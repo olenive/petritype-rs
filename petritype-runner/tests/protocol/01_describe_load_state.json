@@ -43,6 +43,8 @@
             {"name": "trays", "description": "A unit is handed an order through one tray and its shots are collected from another", "mode": "manual",
              "params": []},
             {"name": "post-office", "description": "Letters are delivered to a post's inbox, and a forgery written into its ledger is refused", "mode": "manual",
+             "params": []},
+            {"name": "ballroom", "description": "A dance takes a lady and a gentleman from the floor, and two couples form a set", "mode": "manual",
              "params": []}
           ]
         }}

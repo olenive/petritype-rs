@@ -7,8 +7,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use petritype::control::{Control, ControlKind, Pressed, Value as Pressing};
 use petritype::style::{PlaceStyle, Rgb, Style};
 use petritype::{
-    DrainEdge, Firing, MutateEdge, Nested, Net, NetBuilder, Param, Stepping, SurveyEdge, TakeEdge,
-    Templates, TieBreak,
+    DrainEdge, Filter, Firing, Inputs, KeyValue, MutateEdge, Nested, Net, NetBuilder, Param,
+    PlaceRef, ReadEdge, SnapshotEdge, Stepping, SurveyEdge, TakeEdge, TakeWhereEdge, Templates,
+    TieBreak,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{
@@ -620,6 +621,258 @@ fn drain_and_survey_edges_go_out_with_their_kinds() {
     let s = h.result("get_state", json!({}));
     assert_eq!(s["marking"]["places"]["Notices"]["count"], 1);
     assert_eq!(s["marking"]["places"]["Bin"]["count"], 0);
+}
+
+/// A dancer, and whether a lady or a gentleman.
+#[derive(Debug, Clone, PartialEq)]
+struct Dancer {
+    name: &'static str,
+    role: &'static str,
+}
+
+/// A lady and a gentleman, bound to their edges by name.
+#[derive(Inputs)]
+struct Couple {
+    lady: Dancer,
+    gentleman: Dancer,
+}
+
+/// The places of [`hall`], and its builder.
+struct Hall {
+    b: NetBuilder,
+    floor: PlaceRef<Dancer>,
+    radicals: PlaceRef<u32>,
+    ledger: PlaceRef<u32>,
+    clock: PlaceRef<u32>,
+    band: PlaceRef<String>,
+    out: PlaceRef<String>,
+}
+
+/// A floor keyed by role with a gentleman at its front, so that a keyed
+/// take of a lady passes over him; radicals 1 to 4; a ledger, a clock and a
+/// band for the edges that consume nothing; and `Out`. The case declares
+/// its one transition, `T`.
+fn hall() -> Hall {
+    let mut b = NetBuilder::new();
+    let floor = b.place::<Dancer>("Floor");
+    let radicals = b.place::<u32>("Radicals");
+    let ledger = b.place::<u32>("Ledger");
+    let clock = b.place::<u32>("Clock");
+    let band = b.place::<String>("Band");
+    let out = b.place::<String>("Out");
+    b.keys(floor, ["role"], |d: &Dancer| [KeyValue::from(d.role)]);
+    b.seed(
+        floor,
+        [
+            ("Ben", "gentleman"),
+            ("Ada", "lady"),
+            ("Dan", "gentleman"),
+            ("Cleo", "lady"),
+        ]
+        .map(|(name, role)| Dancer { name, role }),
+    );
+    b.seed(radicals, 1..=4);
+    b.seed(ledger, [0]);
+    b.seed(clock, [9]);
+    b.seed(band, ["waltz".to_owned()]);
+    Hall {
+        b,
+        floor,
+        radicals,
+        ledger,
+        clock,
+        band,
+        out,
+    }
+}
+
+fn role(name: &str) -> Filter {
+    Filter::new().key_in("role", [name])
+}
+
+fn couple(a: Dancer, c: Dancer) -> (String,) {
+    (format!("{} and {}", a.name, c.name),)
+}
+
+/// One case of the order: its net, its transition's consuming edges as
+/// `(kind, the role a filter names)` in the order declared, and the tokens
+/// a firing takes, edge by edge, each by its place and its place in the
+/// seed.
+struct Order {
+    case: &'static str,
+    net: fn(&Params) -> Result<Net, LoadError>,
+    edges: &'static [(&'static str, Option<&'static str>)],
+    taken: &'static [(&'static str, usize)],
+}
+
+const LADY_THEN_GENTLEMAN: &[(&str, Option<&str>)] = &[
+    ("take_where", Some("lady")),
+    ("take_where", Some("gentleman")),
+];
+
+/// A reader may rely on the order of a topology's edges (PROTOCOL.md §5.1,
+/// since 2026-11-28): the same on every read, after a reset and in a net
+/// built afresh, and a transition's consuming edges in the order its
+/// firing's `consumed` names their tokens, through the awkward cases: a
+/// keyed take after a plain one and before it, a struct of edges whose
+/// literal names its fields in another order, three takes, a failed firing
+/// that puts its tokens back, and edges that consume nothing declared
+/// between the takes.
+#[test]
+fn a_transitions_consuming_edges_name_their_tokens_in_the_order_the_topology_lists_them() {
+    let cases = [
+        Order {
+            case: "a plain take before a keyed take",
+            net: |_| {
+                let mut h = hall();
+                let edges = (TakeEdge(h.floor), TakeWhereEdge(h.floor, role("lady")));
+                h.b.transition("T", edges, (h.out,), couple);
+                Ok(h.b.build()?)
+            },
+            edges: &[("take", None), ("take_where", Some("lady"))],
+            taken: &[("Floor", 0), ("Floor", 1)],
+        },
+        Order {
+            case: "a keyed take before a plain take",
+            net: |_| {
+                let mut h = hall();
+                let edges = (TakeWhereEdge(h.floor, role("lady")), TakeEdge(h.floor));
+                h.b.transition("T", edges, (h.out,), couple);
+                Ok(h.b.build()?)
+            },
+            edges: &[("take_where", Some("lady")), ("take", None)],
+            taken: &[("Floor", 1), ("Floor", 0)],
+        },
+        Order {
+            case: "a struct of edges written in another order than its fields",
+            net: |_| {
+                let mut h = hall();
+                let edges = (CoupleEdges {
+                    gentleman: TakeWhereEdge(h.floor, role("gentleman")),
+                    lady: TakeWhereEdge(h.floor, role("lady")),
+                },);
+                h.b.transition("T", edges, (h.out,), |c: Couple| {
+                    (format!("{} and {}", c.lady.name, c.gentleman.name),)
+                });
+                Ok(h.b.build()?)
+            },
+            edges: LADY_THEN_GENTLEMAN,
+            taken: &[("Floor", 1), ("Floor", 0)],
+        },
+        Order {
+            case: "three plain takes",
+            net: |_| {
+                let mut h = hall();
+                let r = h.radicals;
+                h.b.transition(
+                    "T",
+                    (TakeEdge(r), TakeEdge(r), TakeEdge(r)),
+                    (h.out,),
+                    |a: u32, b: u32, c: u32| (format!("{a}-{b}-{c}"),),
+                );
+                Ok(h.b.build()?)
+            },
+            edges: &[("take", None), ("take", None), ("take", None)],
+            taken: &[("Radicals", 0), ("Radicals", 1), ("Radicals", 2)],
+        },
+        Order {
+            case: "a failed firing that puts its tokens back",
+            net: |_| {
+                let mut h = hall();
+                let edges = (
+                    TakeWhereEdge(h.floor, role("lady")),
+                    TakeWhereEdge(h.floor, role("gentleman")),
+                );
+                h.b.transition("T", edges, (h.out,), |_: Dancer, _: Dancer| {
+                    Err::<(String,), _>(Refused)
+                })
+                .restore_tokens_on_failure();
+                Ok(h.b.build()?)
+            },
+            edges: LADY_THEN_GENTLEMAN,
+            taken: &[("Floor", 1), ("Floor", 0)],
+        },
+        Order {
+            case: "edges that consume nothing declared between the takes",
+            net: |_| {
+                let mut h = hall();
+                let edges = (
+                    TakeWhereEdge(h.floor, role("lady")),
+                    MutateEdge(h.ledger),
+                    SnapshotEdge(h.clock),
+                    ReadEdge(h.band),
+                    TakeWhereEdge(h.floor, role("gentleman")),
+                );
+                h.b.transition(
+                    "T",
+                    edges,
+                    (h.out,),
+                    |l: Dancer, n: &mut u32, hour: u32, tune: &String, g: Dancer| {
+                        *n += 1;
+                        (format!("{} and {} at {hour} to {tune}", l.name, g.name),)
+                    },
+                );
+                Ok(h.b.build()?)
+            },
+            edges: LADY_THEN_GENTLEMAN,
+            taken: &[("Floor", 1), ("Floor", 0)],
+        },
+    ];
+    let consuming = ["take", "take_where", "take_all", "drain"];
+    for order in cases {
+        let case = order.case;
+        let loaded = || {
+            let mut h = H::over(vec![NetEntry::new("hall", order.net)]);
+            h.result("load", json!({"net": "hall"}));
+            h
+        };
+        let mut h = loaded();
+        let before = h.result("get_state", json!({}));
+        let edges = before["topology"]["edges"].clone();
+        let declared: Vec<(&str, Option<&str>)> = edges
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["direction"] == "in" && consuming.contains(&e["kind"].as_str().unwrap()))
+            .map(|e| {
+                let role = e["filter"]["clauses"][0]["values"][0].as_str();
+                (e["kind"].as_str().unwrap(), role)
+            })
+            .collect();
+        assert_eq!(
+            declared, order.edges,
+            "{case}: the consuming edges, as declared"
+        );
+
+        let taken: Vec<Value> = order
+            .taken
+            .iter()
+            .map(|&(place, at)| {
+                json!([
+                    place,
+                    before["marking"]["places"][place]["tokens"][at]["id"]
+                ])
+            })
+            .collect();
+        let lines = h.send("step", json!({}));
+        let told: Vec<&Value> = lines
+            .iter()
+            .filter(|line| {
+                ["launched", "fired", "failed"].contains(&line["method"].as_str().unwrap_or(""))
+            })
+            .collect();
+        let fails = case.starts_with("a failed");
+        assert_eq!(told.len(), if fails { 2 } else { 1 }, "{case}: {lines:#?}");
+        for line in told {
+            assert_eq!(line["params"]["consumed"], json!(taken), "{case}: {line}");
+        }
+
+        let read = |h: &mut H| h.result("get_state", json!({}))["topology"]["edges"].clone();
+        assert_eq!(read(&mut h), edges, "{case}: the next read");
+        h.result("reset", json!({}));
+        assert_eq!(read(&mut h), edges, "{case}: after a reset");
+        assert_eq!(read(&mut loaded()), edges, "{case}: built afresh");
+    }
 }
 
 #[test]

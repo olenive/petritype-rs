@@ -33,9 +33,11 @@
 //! fail their firings, and whose load parameter `restore` gives them back),
 //! `cellar`, `harbour`, `odd-names`, `couriers` (whose orders and calls
 //! each choose the courier they name), `roll-call` (whose roll call reads
-//! the squads in the barracks without taking them) and `trays` (whose unit,
-//! a net with two ports, is handed an order and gives up its shots). This file is the whole of what an
-//! author writes besides them.
+//! the squads in the barracks without taking them), `trays` (whose unit,
+//! a net with two ports, is handed an order and gives up its shots),
+//! `post-office` and `ballroom` (whose dance takes a lady and a gentleman
+//! from one floor). This file is the whole of what an author writes
+//! besides them.
 
 use std::process::ExitCode;
 

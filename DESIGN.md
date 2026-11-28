@@ -374,8 +374,9 @@ edge is what gives each token its argument.
   shared place has two edges to one transition; `petritype-dot` writes
   two `p -> t` lines, which Graphviz draws apart, and `petritype-layout`
   counts them (`Layout::edges_between`) and gives each a control point to
-  one side of the chord (`Layout::fan`). PROTOCOL.md §5.1 still says a
-  reader keys an edge by its endpoints, which two such edges share.
+  one side of the chord (`Layout::fan`). A reader tells two such edges
+  apart by position, which PROTOCOL.md §5.1 promises (since 2026-11-28)
+  is the order `consumed` names their tokens in.
 - **Tests:** `tests/edges_sharing_a_place.rs`, the cases of Python's
   `tests/test_edges_sharing_a_place.py` that both runtimes allow, and the
   refusals.

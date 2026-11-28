@@ -27,9 +27,13 @@
 //!   boolean is not a number), `"<any>"` any value at all.
 //!   `{"<unordered>": [...]}` (an object with that one key) matches an array
 //!   holding the same elements in some order, each matched by a distinct
-//!   element. `"<id:NAME>"` matches any string and binds it to `NAME` for the
-//!   rest of the transcript: a later `"<id:NAME>"` in an `expect` must be that
-//!   string, and one anywhere in a `send`'s params is replaced by it whole,
+//!   element; an element `{"<in_order>": [...]}` of it stands for its
+//!   elements, which must stand in the array in that order, though not side
+//!   by side (since 2026-11-28, for a transition's consuming edges, whose
+//!   order PROTOCOL.md §5.1 promises). `"<id:NAME>"` matches any string and
+//!   binds it to `NAME` for the rest of the transcript: a later
+//!   `"<id:NAME>"` in an `expect` must be that string, and one anywhere in a
+//!   `send`'s params is replaced by it whole,
 //!   a token id in a step of a path included
 //!   (`{"place": "Depot", "token": "<id:bus>", "net": "cabin"}`). A line that
 //!   fails to match binds nothing, and neither does an exchange that fails.
@@ -111,7 +115,9 @@
 //! over `post-office` (2026-11-23, a closed net and an open one: a body's
 //! write and an `inject` at a port landing, an `inject` at another place
 //! of the closed net answered `closed_net` and landing in the open one,
-//! and a body's write there failing its firing) are verbatim copies too.
+//! and a body's write there failing its firing) and `20_edge_order.json`
+//! over `ballroom` (2026-11-28, the order of each transition's consuming
+//! edges, and the tokens its firings name in it) are verbatim copies too.
 //! All the shared ones but `10`, `11` and `14` were copied again on
 //! 2026-11-28, as the Python repository recorded them for every net being
 //! closed unless it declares itself open; `05` and `09` hold here only once
@@ -122,7 +128,7 @@
 //! The shared set of §11, over the conformance nets `parcel-distribution`,
 //! `transit`, `wildlife`, `shop`, `traffic-light`, `stepping-rules`,
 //! `levels`, `groups`, `workshop`, `cellar`, `harbour`, `odd-names`,
-//! `couriers`, `roll-call`, `trays` and `post-office`,
+//! `couriers`, `roll-call`, `trays`, `post-office` and `ballroom`,
 //! lives in the Python repository and is replayed here from a sibling
 //! checkout by `the_shared_transcripts_hold`.
 //! A transcript over a conformance net is replayed against a runner carrying
@@ -290,6 +296,7 @@ const STRING_MASKS: [&str; 3] = ["<label>", "<time>", "<id>"];
 const NUMBER_MASKS: [&str; 2] = ["<ms>", "<version>"];
 const ANY: &str = "<any>";
 const UNORDERED: &str = "<unordered>";
+const IN_ORDER: &str = "<in_order>";
 
 /// The `NAME` of a `"<id:NAME>"` mask, if `value` is one.
 fn capture_name(value: &str) -> Option<&str> {
@@ -343,7 +350,9 @@ fn match_value(expected: &Value, actual: &Value, bindings: &mut Bindings) -> boo
 }
 
 /// `{"<unordered>": [...]}`: an array holding the same elements in any
-/// order, each expected element matched by a distinct actual one.
+/// order, each expected element matched by a distinct actual one, and the
+/// elements of an `{"<in_order>": [...]}` group each by one further on than
+/// the one before it.
 ///
 /// It searches for such a pairing, backtracking, rather than giving each
 /// expected element the first unused actual one it matches: with masks the
@@ -354,21 +363,44 @@ fn match_unordered(expected: &Value, actual: &Value, bindings: &mut Bindings) ->
     let (Some(expected), Some(actual)) = (expected.as_array(), actual.as_array()) else {
         return false;
     };
+    // Each expected element, and whether it follows the one before it in a
+    // group.
+    let atoms: Vec<(&Value, bool)> = expected
+        .iter()
+        .flat_map(|element| {
+            let group = element
+                .as_object()
+                .filter(|e| e.len() == 1)
+                .and_then(|e| e.get(IN_ORDER))
+                .and_then(Value::as_array);
+            match group {
+                Some(items) => items
+                    .iter()
+                    .enumerate()
+                    .map(|(n, item)| (item, n > 0))
+                    .collect(),
+                None => vec![(element, false)],
+            }
+        })
+        .collect();
     let mut used = vec![false; actual.len()];
-    expected.len() == actual.len() && pair_up(expected, actual, &mut used, bindings)
+    atoms.len() == actual.len() && pair_up(&atoms, actual, &mut used, 0, bindings)
 }
 
+/// Pairs `atoms` with unused elements of `actual`, an atom that follows the
+/// one before it only with an element after `previous`, where that one went.
 fn pair_up(
-    expected: &[Value],
+    atoms: &[(&Value, bool)],
     actual: &[Value],
     used: &mut [bool],
+    previous: usize,
     bindings: &mut Bindings,
 ) -> bool {
-    let Some((first, rest)) = expected.split_first() else {
+    let Some((&(first, follows), rest)) = atoms.split_first() else {
         return true;
     };
     for index in 0..actual.len() {
-        if used[index] {
+        if used[index] || (follows && index < previous) {
             continue;
         }
         let mut trial = bindings.clone();
@@ -376,7 +408,7 @@ fn pair_up(
             continue;
         }
         used[index] = true;
-        if pair_up(rest, actual, used, &mut trial) {
+        if pair_up(rest, actual, used, index, &mut trial) {
             *bindings = trial;
             return true;
         }
@@ -438,6 +470,7 @@ fn conformance_registry(net: &str) -> Option<Vec<petritype_runner::NetEntry>> {
         "roll-call" => nets::roll_call_registry(),
         "trays" => nets::trays_registry(),
         "post-office" => nets::post_office_registry(),
+        "ballroom" => nets::ballroom_registry(),
         _ => return None,
     })
 }
@@ -829,6 +862,32 @@ fn the_masks() {
         !matches(&json!({"<unordered>": [1], "x": 2}), &json!([1]), b),
         "only a lone <unordered> key is the mask"
     );
+    assert!(
+        matches(
+            &json!({"<unordered>": [{"<in_order>": [1, 2]}, 3]}),
+            &json!([1, 3, 2]),
+            b
+        ),
+        "in order, not side by side"
+    );
+    assert!(!matches(
+        &json!({"<unordered>": [{"<in_order>": [1, 2]}, 3]}),
+        &json!([2, 3, 1]),
+        b
+    ));
+    assert!(
+        matches(
+            &json!({"<unordered>": [{"<in_order>": ["<any>", 1]}, 2]}),
+            &json!([2, 1, 1]),
+            b
+        ),
+        "a mask takes what lets the rest follow"
+    );
+    assert!(!matches(
+        &json!({"<unordered>": [{"<in_order>": [1, 1]}]}),
+        &json!([1]),
+        b
+    ));
 }
 
 #[test]

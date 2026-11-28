@@ -9,13 +9,10 @@
 //! `petritype/examples/shop/net.rs` and
 //! `petritype/examples/traffic_light/net.rs` as they are, not copied; and
 //! `stepping-rules` (§11, §12.3), which has no example of its own and is
-//! written here. The conformance nets `levels` (§11, §12.7), `groups` (§11,
-//! §5.1), `workshop` (§11, §6.3), `cellar` (§11, §12.7, §13), `harbour`
-//! (§11, §12.1, §12.6) and `odd-names` (§11, §2) are written here too, each
-//! carried alone by its own registry ([`levels_registry`],
-//! [`groups_registry`], [`workshop_registry`], [`cellar_registry`],
-//! [`harbour_registry`], [`odd_names_registry`]) for the transcripts over it
-//! and by the example binary with the rest.
+//! written here. Every other conformance net of §11 is written here too,
+//! from `levels` to `ballroom`, each carried alone by its own registry
+//! ([`levels_registry`] and the rest) for the transcripts over it and by the
+//! example binary with the rest.
 
 use std::fmt;
 
@@ -1626,6 +1623,120 @@ pub mod post_office {
     }
 }
 
+/// The protocol's conformance net `ballroom` (PROTOCOL.md §11, §5.1):
+/// `Dance` takes a lady and a gentleman from one floor through two keyed
+/// edges, the lady's first, and `Form a Set` takes two couples from one
+/// place through two plain take edges, so that a transcript shows the order
+/// of a topology's edges that a reader may rely on: each transition's
+/// consuming edges in the order its firings name their tokens. Its names,
+/// places, key, transitions and seed are fixed by §11; the Python twin is
+/// `tests/protocol_nets/ballroom.py`.
+pub mod ballroom {
+    use std::fmt;
+
+    use petritype::{Filter, KeyValue, Net, NetBuilder, TakeEdge, TakeWhereEdge};
+    use petritype_runner::LoadError;
+    use serde::{Deserialize, Serialize};
+
+    /// A dancer, and whether a lady or a gentleman.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Dancer {
+        pub name: String,
+        pub role: String,
+    }
+
+    /// Why `Dance` failed: the gentleman cannot dance.
+    #[derive(Debug)]
+    pub struct TwoLeftFeet(pub String);
+
+    impl fmt::Display for TwoLeftFeet {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    impl std::error::Error for TwoLeftFeet {}
+
+    fn role(name: &str) -> Filter {
+        Filter::new().key_in("role", [name])
+    }
+
+    /// The net as §11 seeds it: `Floor` (keyed by `role`) holding Ben, Ada,
+    /// Dan, Cleo, Eve and Fred, a gentleman in front; `Couples` and `Sets`
+    /// empty. `Form a Set`, declared first so that a set forms as soon as
+    /// two couples stand, takes two couples; `Dance` takes a lady and then
+    /// a gentleman and fails for Fred. Both restore their inputs on failure,
+    /// as the Python net does for the whole net.
+    pub fn ballroom(_: &petritype_runner::Params) -> Result<Net, LoadError> {
+        let mut b = NetBuilder::new();
+        let floor = b.place::<Dancer>("Floor");
+        let couples = b.place::<String>("Couples");
+        let sets = b.place::<String>("Sets");
+        b.serializable(floor);
+        b.serializable(couples);
+        b.serializable(sets);
+        b.keys(floor, ["role"], |d: &Dancer| {
+            [KeyValue::from(d.role.as_str())]
+        });
+        b.seed(
+            floor,
+            [
+                ("Ben", "gentleman"),
+                ("Ada", "lady"),
+                ("Dan", "gentleman"),
+                ("Cleo", "lady"),
+                ("Eve", "lady"),
+                ("Fred", "gentleman"),
+            ]
+            .map(|(name, role)| Dancer {
+                name: name.to_owned(),
+                role: role.to_owned(),
+            }),
+        );
+        b.transition(
+            "Form a Set",
+            (TakeEdge(couples), TakeEdge(couples)),
+            (sets,),
+            |first: String, second: String| (format!("{first} with {second}"),),
+        )
+        .restore_tokens_on_failure();
+        b.transition(
+            "Dance",
+            (
+                TakeWhereEdge(floor, role("lady")),
+                TakeWhereEdge(floor, role("gentleman")),
+            ),
+            (couples,),
+            |lady: Dancer, gentleman: Dancer| -> Result<(String,), TwoLeftFeet> {
+                if gentleman.name == "Fred" {
+                    return Err(TwoLeftFeet(format!(
+                        "{} treads on {}'s toes",
+                        gentleman.name, lady.name
+                    )));
+                }
+                Ok((format!("{} and {}", lady.name, gentleman.name),))
+            },
+        )
+        .restore_tokens_on_failure();
+        Ok(b.build()?)
+    }
+}
+
+/// The `ballroom` entry, as PROTOCOL.md §11 names and describes it.
+fn ballroom_entry() -> NetEntry {
+    NetEntry::new("ballroom", ballroom::ballroom)
+        .description(
+            "A dance takes a lady and a gentleman from the floor, and two couples form a set",
+        )
+        .hosting(Hosting::Manual)
+}
+
+/// The `ballroom` net alone, for the transcripts over it (PROTOCOL.md §11).
+#[allow(dead_code)]
+pub fn ballroom_registry() -> Vec<NetEntry> {
+    vec![ballroom_entry()]
+}
+
 /// The `post-office` entry, as PROTOCOL.md §11 names and describes it.
 fn post_office_entry() -> NetEntry {
     NetEntry::new("post-office", post_office::post_office)
@@ -1727,5 +1838,6 @@ pub fn registry() -> Vec<NetEntry> {
         roll_call_entry(),
         trays_entry(),
         post_office_entry(),
+        ballroom_entry(),
     ]
 }

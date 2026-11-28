@@ -422,6 +422,8 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
                 group: t.group.clone(),
             })
             .collect(),
+        // In the core's order, which a reader may rely on (PROTOCOL.md §5.1):
+        // a transition's consuming edges in the order `consumed` names their tokens.
         edges: topology
             .edges
             .iter()

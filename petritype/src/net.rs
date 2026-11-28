@@ -323,7 +323,9 @@ impl Net {
 
     /// Every edge of the net, as a diagram draws it: transition by
     /// transition in declaration order, each one's input edges in
-    /// declaration order and then its output edges.
+    /// declaration order and then its output edges. A transition's
+    /// consuming edges are thus in the order its events' `consumed` names
+    /// the tokens they take, edge by edge.
     ///
     /// The same wiring [`transitions`](Net::transitions) reports, one edge at
     /// a time and with both endpoints named, which is the form a layout or a

@@ -1302,9 +1302,52 @@ fn dropping_the_server_closes_every_connection_and_frees_the_port() {
         );
     }
     // The listener has stopped: the port can be bound again.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while std::net::TcpListener::bind(address).is_err() {
-        assert!(Instant::now() < deadline, "the listener kept the port");
-        std::thread::sleep(Duration::from_millis(5));
+    std::net::TcpListener::bind(address).expect("the listener kept the port");
+}
+
+/// Until 2026-11-29 the drop returned once the listener was woken, a moment
+/// before the listener closed the port, so a second server on the address
+/// could be refused. Many rounds, since the listener often won the race.
+#[test]
+fn the_port_can_be_bound_again_when_the_drop_returns() {
+    let mut address = bound(HostServerConfig::default()).local_addr();
+    for round in 0..200 {
+        let server =
+            HostServer::bind_with(address, "doubler", doubler(), HostServerConfig::default())
+                .unwrap_or_else(|error| panic!("round {round}: the port was kept: {error}"));
+        address = server.local_addr();
+        // Every other round with a viewer connected and never let in.
+        let viewer = (round % 2 == 1).then(|| TcpStream::connect(address).expect("it listens"));
+        drop(server);
+        drop(viewer);
+    }
+}
+
+/// The listener may be waiting to hand a connection over when the server is
+/// dropped, with no room among the arrivals: the drop waits for the
+/// listener, so it must not leave it waiting for room.
+#[test]
+fn a_drop_ends_with_the_listener_waiting_for_room_among_the_arrivals() {
+    for _ in 0..20 {
+        let mut config = HostServerConfig::default();
+        config.arrival_queue_capacity = 1;
+        let server = bound(config);
+        let address = server.local_addr();
+        // Never served: the first fills the arrivals, and the listener
+        // waits to add the second.
+        let viewers: Vec<TcpStream> = (0..4)
+            .map(|_| TcpStream::connect(address).expect("it listens"))
+            .collect();
+        std::thread::sleep(Duration::from_millis(20));
+        let (done, dropped) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(server);
+            let _ = done.send(());
+        });
+        dropped
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the drop never returned");
+        drop(viewers);
+        std::net::TcpListener::bind(address).expect("the listener kept the port");
     }
 }

@@ -255,8 +255,13 @@ fn lines(outgoing: Vec<Outgoing>) -> Vec<String> {
 const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
 /// How long dropping a [`HostServer`] waits to connect to its own listener,
-/// which wakes the listener's `accept` so that it sees the server has gone.
+/// which wakes the listener's `accept` so that it sees the server has gone,
+/// and how long it then waits for a listener it could not reach.
 const WAKE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long dropping a [`HostServer`] sleeps between looks at a listener it
+/// could not reach.
+const WAKE_PAUSE: Duration = Duration::from_millis(1);
 
 /// How a [`HostServer`] treats its viewers: how many it lets in, how much
 /// it reads from and holds for each, how much of the program's time one
@@ -489,6 +494,9 @@ pub struct HostServer {
     viewers: Vec<Viewer>,
     last_heartbeat: Instant,
     shared: Arc<Shared>,
+    /// The listening thread, which owns the listening socket: the port is
+    /// closed once it has ended. `None` only while the server is dropped.
+    listener: Option<thread::JoinHandle<()>>,
 }
 
 impl HostServer {
@@ -525,7 +533,7 @@ impl HostServer {
         let address = listener.local_addr()?;
         let (to_server, arrivals) = mpsc::sync_channel(config.arrival_queue_capacity);
         let shared = Arc::new(Shared::default());
-        thread::Builder::new()
+        let listener = thread::Builder::new()
             .name("petritype host listener".into())
             .spawn({
                 let shared = Arc::clone(&shared);
@@ -543,6 +551,7 @@ impl HostServer {
             viewers: Vec::new(),
             last_heartbeat: Instant::now(),
             shared,
+            listener: Some(listener),
         })
     }
 
@@ -766,9 +775,14 @@ impl HostServer {
 }
 
 impl Drop for HostServer {
-    /// Closes every connection and stops the listener, without waiting for
-    /// any thread: each reader and writer ends once its connection is shut
-    /// down, and the listener once it is woken.
+    /// Closes every connection and the port. The port is closed when this
+    /// returns, so the address can be bound again at once: the drop waits
+    /// for the listening thread, which it wakes with a connection of its
+    /// own. Until 2026-11-29 it returned once the listener was woken, a
+    /// moment before the port closed. A listener it cannot reach within a
+    /// second (its interface gone) it waits one more second for and then
+    /// leaves, to end at its next connection. No reader or writer is waited
+    /// for: each ends once its connection is shut down.
     fn drop(&mut self) {
         self.shared.closed.store(true, Ordering::Release);
         // Every connection the listener let in, those still waiting among
@@ -791,10 +805,33 @@ impl Drop for HostServer {
                 let _ = stream.shutdown(Shutdown::Both);
             }
         }
-        // The listener is waiting in `accept`: a connection wakes it, and
+        // Nobody takes an arrival from here on. The receiving end goes now
+        // and not with the server's fields, after this returns: the listener
+        // may be waiting to hand a connection over, in room the readers'
+        // last words have filled again, and would be waited for below for
+        // good. With no receiver its send fails, and it ends.
+        let (_, nobody) = mpsc::sync_channel(1);
+        drop(std::mem::replace(arrivals, nobody));
+        // Or the listener is waiting in `accept`: a connection wakes it, and
         // it sees the flag. An address that names every interface is
         // reached through loopback.
-        let _ = TcpStream::connect_timeout(&wake_address(self.address), WAKE_TIMEOUT);
+        let woken = TcpStream::connect_timeout(&wake_address(self.address), WAKE_TIMEOUT).is_ok();
+        let Some(listener) = self.listener.take() else {
+            return;
+        };
+        // The listening socket is the listener's own, so the port is closed
+        // once the thread has ended. A woken listener ends at once. One that
+        // was not reached has either ended already, its port refusing the
+        // connection, or has connections waiting that will wake it; it is
+        // given as long again, and no longer, since nothing can wake a
+        // listener whose address is out of reach.
+        let deadline = Instant::now() + WAKE_TIMEOUT;
+        while !woken && !listener.is_finished() && Instant::now() < deadline {
+            thread::sleep(WAKE_PAUSE);
+        }
+        if woken || listener.is_finished() {
+            let _ = listener.join();
+        }
     }
 }
 

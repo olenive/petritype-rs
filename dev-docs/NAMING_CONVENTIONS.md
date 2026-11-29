@@ -1,7 +1,7 @@
 # Naming conventions
 
-Shared vocabulary for petritype-rs, and the rename backlog for Python petritype so
-the two libraries converge. Decided 2026-09-19.
+Shared vocabulary for petritype-rs, and the rename backlog for Python
+petritype, so that the two libraries converge. Decided 2026-09-19.
 
 ## Principle
 
@@ -14,11 +14,11 @@ Keep the Python name unless one of these holds:
 3. **The Rust name is agreed to be better**, in which case Python is renamed to
    match (aliases kept for a deprecation period).
 
-"Edge", not "arc". Users know graph vocabulary better than Petri net
+"Edge", not "arc": users know graph vocabulary better than Petri net
 vocabulary, and `Arc` is a Rust smart pointer. Edge types carry the `Edge`
-suffix in code, as in Python, for readability at the declaration site.
+suffix, as in Python, to read well where they are declared.
 
-"Net", not "graph": it is a Petri net. Python's `ExecutableGraph` goes on the
+"Net", not "graph": it is a Petri net. Python's `ExecutableGraph` is on the
 rename backlog.
 
 ## Vocabulary
@@ -33,11 +33,14 @@ rename backlog.
 | consuming input, all tokens | `TakeAllEdge(place)` | `ArgumentEdgeToTransition` + `list[T]` annotation | |
 | non-consuming read, cloned | `SnapshotEdge(place)` | `SnapshotEdge` | |
 | non-consuming read, live `&mut` | `MutateEdge(place)` | `MutateEdge` | |
-| consuming input, the oldest token a filter accepts | `TakeWhereEdge(place, filter)` (the spec's `TakeWhere`, with the crate's `Edge` suffix), `EdgeKind::TakeWhere`, `"take_where"` | `TakeWhereEdge` | |
+| consuming input, the oldest token a filter accepts | `TakeWhereEdge(place, filter)` (the spec's `TakeWhere` with the `Edge` suffix), `EdgeKind::TakeWhere`, `"take_where"` | `TakeWhereEdge` | |
 | non-consuming read, live `&mut` of the oldest token a filter accepts | `MutateWhereEdge(place, filter)`, `EdgeKind::MutateWhere`, `"mutate_where"` | `MutateWhereEdge` | |
 | consuming input, every token, zero or more: never holds its transition back (a *reset arc*) | `DrainEdge(place)`, `EdgeKind::Drain`, `"drain"` (the `Vec::drain` idiom) | `DrainEdge`, argument annotated `list[T]` | |
 | non-consuming read, clones of every token, zero or more: never holds its transition back | `SurveyEdge(place)`, `EdgeKind::Survey`, `"survey"` | `SurveyEdge` | |
-| whether an input edge needs something in its place before its transition may fire | **presence**; `EdgeKind::requires_presence` (false exactly for drain and survey) | | |
+| non-consuming read, the front token lent where it lies, `&T` | `ReadEdge(place)`, `EdgeKind::Read`, `"read"` | `ReadEdge` | |
+| non-consuming read, the oldest token a filter accepts lent where it lies, `&T` | `ReadWhereEdge(place, filter)`, `EdgeKind::ReadWhere`, `"read_where"` | `ReadWhereEdge` | |
+| non-consuming read, every token lent where it lies, `Vec<&T>`, zero or more: never holds its transition back | `ReadAllEdge(place)`, `EdgeKind::ReadAll`, `"read_all"` | `ReadAllEdge`, argument annotated `list[T]` | |
+| whether an input edge needs a token in its place before its transition may fire | **presence**; `EdgeKind::requires_presence` (false exactly for drain, survey and read-all) | | |
 | output connection | output edge (positional in the builder tuple) | `ReturnedEdgeFromTransition` | |
 | author-written router after the body | output distribution function; body method `body.output_distribution(f)` (extension trait `OutputDistribution`, wrapper `WithOutputDistribution`) | `output_distribution_function` field | rename `output_distribution` (alias kept); `guard` / `priority` already omit `_function` |
 | value returned by an output distribution function | `Distribution` (`Distribution::new().to(place, token)`, chainable; `push` for loops; one constructor only) | the `{name: token}` dict | |
@@ -71,7 +74,7 @@ rename backlog.
 | transitions whose bodies are running | `in_flight`, `is_in_flight` | `in_flight` | |
 | stage-1 result, owns tokens + body | `Firing` (`transition`, `is_pending`, `run`) | the tuple `stage_1_…` returns | |
 | stage-2 result, carries the body home | `Completed` (`transition`, `succeeded`) | | |
-| no `MutateEdge` input, so the body may run elsewhere | `detachable` | | |
+| no input that lends a token (mutate, mutate-where, read, read-where, read-all), so the body may run elsewhere | `detachable` | | |
 | a `Completed` from another net / for a transition not in flight | `NetError::ForeignFiring`, `NetError::NotInFlight` | | |
 | switch a transition off/on | `enable`, `disable`, `set_enabled`, `is_enabled` | `Enable`, `Disable` commands | |
 | append tokens | `extend` (many), `put` (one) | `Extend` | |
@@ -141,21 +144,20 @@ rename backlog.
 
 ## Rust-specific conventions
 
-- Getters are bare nouns (`enabled`, `count`); setters are `set_` (`set_enabled`).
-  `enable` / `disable` are sugar over `set_enabled`.
-- Error types have no `Error` suffix when they are variants; top-level enums do
-  (`BuildError`, `NetError`, `CommandError`). `FiringFailed` and
-  `TooManyFirings` are variants.
+- Getters are bare nouns (`enabled`, `count`), setters `set_` (`set_enabled`);
+  `enable` and `disable` are sugar over `set_enabled`.
+- Variants carry no `Error` suffix (`FiringFailed`, `TooManyFirings`);
+  top-level error enums do (`BuildError`, `NetError`, `CommandError`).
 - Ids: `PlaceId`, `TransitionId`, `TokenId`. Typed handle: `PlaceRef<T>`.
 - A runtime error about an existing place or transition carries its id *and*
-  a `name: String`; the name is for the message, the id is what a program
-  matches on (`DistributionError` names both its transition and its place).
-  Not-found errors carry the id only; `BuildError` names only; events ids
+  a `name: String`: the name for the message, the id for a program to match
+  on (`DistributionError` names both its transition and its place).
+  Not-found errors carry the id only, `BuildError` names only, events ids
   only.
 - Events are past tense: `Fired`, `Launched`, `Distributed`, `Failed`, `Added`,
   `Removed`, `Mutated`, `Toggled`.
-- Output forms: *positional* (tuple), *routed* (by type), *distribution*
-  (explicit `Distribution` value).
-- One constructor per type (`new()` plus chainable methods); no second spelling
-  for the same thing. Sugar, if ever wanted, is a macro (like `vec!`), not a
+- Output forms: *positional* (tuple), *routed* (by type), *named* (a struct
+  deriving `Outputs`), *distribution* (explicit `Distribution` value).
+- One constructor per type (`new()` plus chainable methods), and one spelling
+  for each thing. Sugar, if ever wanted, is a macro (like `vec!`), not a
   second constructor.

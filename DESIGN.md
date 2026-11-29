@@ -283,8 +283,8 @@ in the place's type.
 ```rust
 struct TransitionSlot {
     name: String,
-    inputs: Vec<(PlaceId, EdgeKind)>,      // EdgeKind::{Take, TakeAll, Snapshot, Mutate, TakeWhere, MutateWhere, Drain, Survey}
-    filters: Vec<Option<Filter>>,          // beside inputs: Some exactly for the two keyed kinds (slice 19)
+    inputs: Vec<(PlaceId, EdgeKind)>,      // EdgeKind::{Take, TakeAll, Snapshot, Mutate, TakeWhere, MutateWhere, Drain, Survey, Read, ReadWhere, ReadAll}
+    filters: Vec<Option<Filter>>,          // beside inputs: Some exactly for the three keyed kinds (slice 19, §8.4)
     outputs: Vec<PlaceId>,                 // positional; also the target set for routed / Distribution
     // no routing field: a routed body's TypeId -> output index table is resolved from types when the
     // body is wrapped (transition()) and captured by the erased closure; problems surface at build()
@@ -293,7 +293,7 @@ struct TransitionSlot {
     priority: Option<Box<dyn Fn(&Net) -> f64 + Send + Sync>>,
     enabled: bool,
     restore_tokens_on_failure: bool,
-    detachable: bool,                      // false iff any input is a MutateEdge or a MutateWhereEdge
+    detachable: bool,                      // false iff any input lends a token: a mutate, mutate-where or read edge (§8.4)
 }
 ```
 
@@ -399,7 +399,7 @@ individual tokens.)
 pub struct DrainEdge<T>(pub PlaceRef<T>);     // body parameter Vec<T>, every token, consumed
 pub struct SurveyEdge<T>(pub PlaceRef<T>);    // body parameter Vec<T>, clones of every token; T: Clone
 #[non_exhaustive] pub enum EdgeKind { .., Drain, Survey }   // "drain", "survey"
-kind.requires_presence() -> bool;   // false exactly for Drain and Survey
+kind.requires_presence() -> bool;   // false exactly for Drain, Survey and ReadAll (§8.4)
 EdgeKind::Drain.consumes() == true;  EdgeKind::Survey.consumes() == false
 ```
 
@@ -481,11 +481,12 @@ its own branch. A function is bound to a net in one of three ways, on
 either side: **by position** (a tuple of inputs is the parameter list, a
 returned tuple fills the outputs in order), **by name** (a struct's fields,
 below) and **by type** (routed outputs, §4.5). Inputs and outputs are both
-*edges with a kind*: the input side has the eight kinds above, with
-`Param<T>` beside them; the output side has one kind today, *put*, a place
-handle that appends what a field is worth (§4.5), and a new one (replace,
-put at the front, upsert by key) would be added as a struct with an impl of
-its own, as drain and survey were added on the input side.
+*edges with a kind*: the input side has the eight kinds above and the
+three read edges of §8.4, with `Param<T>` beside them; the output side
+has one kind today, *put*, a place handle that appends what a field is
+worth (§4.5), and a new one (replace, put at the front, upsert by key)
+would be added as a struct with an impl of its own, as drain and survey
+were added on the input side.
 
 Binding by position goes wrong at the sizes a game reaches
 (`dev-docs/TRANSITION_ARITY.md` §1): an insertion shifts every later
@@ -3397,282 +3398,106 @@ effects, which the viewer attributes; 232 tests with `http`.
 
 ## 18. Implementation plan
 
-Slices, each with tests, in order:
+The plan was a list of slices, each with its tests, and every slice is
+built. Each line names the sections that describe what it built, and
+`petritype/tests/sliceN.rs` holds its tests where that file exists; the
+numbers stay because this document and the code cite them.
 
-1. Ids, `PlaceMeta`, `PlaceSlot`, `NetBuilder` with `place` / `seed` /
-   `build`, read API for places and tokens. `extend`, `put`, `set_tokens`,
-   `remove`, `replace`; `Added` / `Removed` / `Mutated` events.
-2. Edge kinds, `IntoTokens`, `IntoOutcome`, the arity macro for bodies,
-   `transition()` with positional outputs. Compile-fail tests (`trybuild`)
-   for mismatched bodies.
-3. Enabledness, selector, `step()`, `Fired` event, guards, priority,
-   enable/disable.
-4. Routed outputs: `RoutedOutput`, build-time resolution, `Either`,
-   `petritype-derive` with `#[derive(Routed)]`.
-5. `Distribution` output form.
-6. `launch` / `run` / `distribute`, `Firing`, `Completed`, in-flight set,
-   `Launched` / `Distributed`; detachable vs inline; `MutateEdge`.
-7. Failure: `IntoOutcome` for `Result`, panic catching,
-   `restore_tokens_on_failure`, `Failed` event.
-8. Build-time checks: names, no-clone constraints, `assert_acyclic`,
-   `assert_no_source_transitions`.
-9. Drivers: `run` with `Mode`, limits, fuse, `OnFailure`; `run_indefinitely`.
-10. `Command` / `apply`; `serde` feature: `json()`, serialisable commands.
-11. `snapshot()`; `Param::<T>`, `b.param`, `set_param`, `ParamChanged`.
-12. `petritype-dot`; port the Python examples as integration tests.
-13. `petritype-bevy`, first cut done 2026-09-20 in its own repository
-    (§15): `MirrorPlugin` (headless) + `RenderPlugin` + the parcel demo;
-    run modes, animation, layered layout, hover, theme and reset added
-    2026-10-02 (26 headless tests). Remote source designed 2026-10-03;
-    slices 1 to 4 of 5 landed by 2026-10-04 (the `NetReader`, the
-    remote mirror, driving, the child process; 98 tests, five of them
-    run against each real runner). Slice 5, HTTP through the server,
-    landed 2026-10-05 behind the `http` feature (122 tests with it, 13
-    of them against a fake control plane on a local socket).
-14. Interop (§19): `PlaceInfo::serializable`, the owned `Topology`,
-    `Serialize` on `Event`, `EdgeInfo` and `EdgeKind`; then the
-    `petritype-runner` crate (function-table registry, `--describe`, the
-    stdout guard, the owner loop), tested against protocol transcripts.
-    Core part and runner crate landed 2026-10-03. The Python repository
-    adopted the transcript format the same day and holds the shared set
-    (`../petritype/tests/protocol/`, four files over the conformance net
-    `../petritype/tests/protocol_nets/parcel_distribution.py`, a copy of
-    our `parcel_distribution` example). Done 2026-10-03: the runner
-    example carries that net under the shared name (the demo net became
-    `parcel-fleet`), the harness has the §11 masks, and all four shared
-    files hold against this runner (§19.3.10).
-15. Nets as tokens (§6.6), 2026-10-09, phase 1 of
-    `Cyberpunk2020-Simulation/dev-docs/NETS_AS_TOKENS.md` (its R1 to R4):
-    `Nested` and `place_nested`, passive places, `step_deep` and
-    `is_quiescent_deep`, `nested` and `nested_scope`, `place_ref`,
-    `Event::Nested` and the six lifting rules, `NetId` as the stable id,
-    `FiringFailed.path`, `BuildError::NotNested`, the drivers stepping deep;
-    the `transit` example running the acceptance script's steps 1 to 5 and
-    7 (a script that gave way on 2026-10-10 to a city that runs on its own,
-    below), and `tests/slice15.rs`. Phase 2 (serialising nested tokens,
-    templates, marking export, a cloneable nested place, step 6) and phase 3
-    (the runner protocol) follow.
-16. Nets as tokens, phase 2 (§6.6), 2026-10-09, the proposal's R5a, R5b,
-    R5 and R6, all behind `serde`: `Marking`, `export_marking` and
-    `import_marking` with `Event::Resynced` (§9); `Templates`, `Params`,
-    the stamp, `NetBuilder::template` and `templates`, `Net::template` and
-    `templates`; `Serialize` and `Deserialize` for `Net` in PROTOCOL.md
-    §12.5's form, through the thread-local template scope; `Net::fork`,
-    `Nested::fork` with a refusing default, the vtable's `fork`, and
-    `Net::snapshot` forking nested places, with `Snapshot::nested`; seven
-    `NetError` variants and `TemplateError`. The transit example became the
-    protocol's conformance net (PROTOCOL.md §11) in `examples/transit/net.rs`
-    and runs the acceptance script's step 6; `tests/slice16.rs`.
-17. Nets as tokens, phase 3 (§19.3.11), 2026-10-09, the proposal's R8 on
-    PROTOCOL.md §12: the runner addresses inner nets by `path` or
-    `nested_id`, keeps a record per inner net (its own `marking_version`,
-    names, progress, fireable set), wraps inner events in `nested` in the
-    wire's order, steps inner nets inline, lists `nets` on token entries,
-    filters `get_log` by the chain of nets, and carries the conformance net
-    `transit` (the core example, included by path); the shared transcript
-    `05_nested_nets.json` replays unchanged. The core gained
-    `Net::step_inside`, `Net::param_name` and `TransitionInfo::positional`;
-    `tests/slice17.rs`.
-18. Token keys, phase 1 (§8.3), 2026-10-09, R1 and R2 of
-    `Cyberpunk2020-Simulation/dev-docs/TOKEN_QUERYING_AND_FILTERING.md`:
-    `KeyValue`, `Keys`, `NetBuilder::keys` with `BuildError::DuplicateKeyName`
-    and `KeysAlreadyDeclared`, the vtable's `keys`, `PlaceInfo::key_names`
-    and `TopologyPlace::key_names`; `Filter`, `Clause`, `Match`,
-    `Net::keys`, `Net::query`, `Net::distinct_values` and `Net::matches`,
-    the same four on `Snapshot` by scanning; the key index and every point
-    that keeps it. The example `wildlife`, the protocol's conformance net of
-    that name with `Migrate` in its before-keyed-edges form, holds the
-    proposal's §6 answers; `tests/slice18.rs`. Next, as it turned out: keyed
-    edges (R5, slice 19), then the runner (PROTOCOL.md §13, the proposal's
-    R3), each on a branch of its own.
-19. Token keys, phase 2 (§8.3, "Keyed input edges"), 2026-10-09, R5 of the
-    same proposal: `TakeWhereEdge` and `MutateWhereEdge`, `EdgeKind::
-    {TakeWhere, MutateWhere}` (and `EdgeKind` `#[non_exhaustive]`),
-    `EdgeKind::is_keyed`, `TransitionInfo::filters`,
-    `TopologyTransition::filters`, the filter on `EdgeInfo::Input` (which
-    lost `Copy`), `Net::first_match`, `BuildError::KeyedEdgeOnUnkeyedPlace`,
-    and with `serde` `Filter` and `Clause` in the protocol's shape (places by
-    id). Fireability and the token chosen are asked of the key index; the
-    mutating path finds its token by position rather than at the front.
-    `Migrate Forest Wetland` in `wildlife` is one `TakeWhereEdge`, and the
-    proposal's done-when is its test; the game's pattern P2 is one edge
-    (§8.3, "Pattern notes"). `petritype-dot` labels a keyed edge with its
-    filter; the runner sends one without `kind` until its own half of keys.
-    `tests/slice19.rs`, two `trybuild` cases.
-20. Token keys, phase 3 (§19.3.12), 2026-10-09, R3 of the same proposal on
-    PROTOCOL.md §13: the runner puts `key_names` on places, `keys` on token
-    entries, `added` and `mutated`, and as the fifth element of a `produced`
-    entry; sends keyed edges with `kind` and `filter` by name; answers
-    `query`, `distinct` and `set_filter`; and projects each net, the outer
-    one or an inner one, through the connection's filter, with `matching`
-    in reads and `hidden` in place of what the filter hides. It carries the
-    conformance net `wildlife` (the core example, included by path), and
-    the shared `06_keys_query_filter.json` replays unchanged, as 01 to 05
-    still do. The outer `progress` counts inner firings under their paths,
-    as Python's does. The core gained `Net::query_ids` and
-    `Snapshot::query_ids`; `tests/slice20.rs`.
+1. Places and tokens: ids, `NetBuilder`, the read API, the token writes and
+   their events (§4.1, §4.2, §8).
+2. Edge kinds, bodies over tuples and `transition()` (§4.4, §16), with
+   compile-fail cases in `petritype/tests/ui/`.
+3. Fireability, the selector, `step()`, guards, priority, enable and
+   disable (§6.1).
+4. Outputs routed by type, `#[derive(Routed)]` (§4.5).
+5. The `Distribution` output form (§4.5).
+6. One firing in three stages, detachable or inline, and `MutateEdge`
+   (§6.2).
+7. Failure (§7).
+8. Build-time checks (§12).
+9. Drivers (§13).
+10. `Command` and `apply`, and the `serde` feature (§9).
+11. `snapshot()` and parameters (§8.2, §10).
+12. `petritype-dot` (§14), and the Python examples ported as integration
+    tests.
+13. petritype-bevy, in its own repository (§15): a first cut on 2026-09-20,
+    and its remote source, HTTP behind the `http` feature included, by
+    2026-10-05.
+14. Interop (§19), 2026-10-03: the owned `Topology`, `Serialize` on events
+    and edges, and the `petritype-runner` crate, held to the shared
+    transcripts (§19.3.10).
+15. Nets as tokens, phase 1 (§6.6), 2026-10-09: R1 to R4 of
+    `Cyberpunk2020-Simulation/dev-docs/NETS_AS_TOKENS.md`.
+16. Nets as tokens, phase 2, saving and forking (§6.6, §9), 2026-10-09: the
+    same proposal's R5a, R5b, R5 and R6.
+17. Nets as tokens, phase 3, inner nets on the wire (§19.3.11), 2026-10-09:
+    its R8, on PROTOCOL.md §12.
+18. Token keys, phase 1, keys and queries (§8.3), 2026-10-09: R1 and R2 of
+    `Cyberpunk2020-Simulation/dev-docs/TOKEN_QUERYING_AND_FILTERING.md`.
+19. Token keys, phase 2, keyed input edges (§8.3), 2026-10-09: its R5.
+20. Token keys, phase 3, keys on the wire (§19.3.12), 2026-10-09: its R3,
+    on PROTOCOL.md §13.
 21. Engine policies and the protocol's wording gaps (§6.1, §6.6, §13,
-    §19.3.13), 2026-10-12, decisions A and B of the phase, shared with the
-    Python track: `TieBreak::RoundRobin` with its cursor and `Net::choose`;
-    `DeepPolicy::{OuterFirst, Interleaved}`, set with
-    `NetBuilder::deep_policy` and `Net::set_deep_policy`, read with
-    `Net::deep_policy`, with its own cursor, and `Net::step_deep_staged`
-    with `StagedStep` for a driver that fires in stages; `step_deep` and both
-    drivers honour it. Defaults unchanged, neither cursor saved. The runner:
-    `inject` into an inner net answers with its address (A2), `null` counts
-    as absent for every optional field (A5), an inner net that an outer
-    firing produces has its fireable set taken at the landing (A7), and
-    `step` and a running net follow the loaded net's policies;
-    `tests/slice21.rs`. The deep policy, and slice 15's passive mark, gave
-    way on 2026-11-21 to the stepping rule per place (§6.6;
-    `tests/stepping.rs`).
-22. Edges on empty places (§4.4, §6.1, §12, §19.3.14), 2026-10-14, R1 to R6
-    of `dev-docs/EDGES_ON_EMPTY_PLACES.md`, shared with the Python track:
-    `DrainEdge` and `SurveyEdge`, body parameter `Vec<T>`, `EdgeKind::
-    {Drain, Survey}` and `EdgeKind::requires_presence`; the fireability
-    scan skips the presence check for them; a drain launches as a take-all
-    (and restores as one), a survey clones every token at launch and moves
-    nothing; a survey of a no-clone place is `SnapshotOfNoClonePlace`; the
-    source rule and the acyclicity walk count only the edges that always
-    take a token, so a drain alone is a source. `petritype-dot` draws the
-    two with a hollow arrowhead. The example `shop`, the protocol's
-    conformance net of that name, runs the proposal's script to its table;
-    the runner sends `"drain"` and `"survey"`, carries `shop` (the core
-    example, included by path), and the shared `07_empty_place_edges.json`
-    replays unchanged. `tests/slice22.rs`, two `trybuild` cases. The viewer
-    (R7) is petritype-bevy's.
-23. Binding by name (§4.4, §4.5, §5, §16), 2026-10-15, R2 to R9 of
-    `dev-docs/BINDING_BY_NAME.md` (R1, the tuple cap, is a branch of its
-    own). An input position may bind several edges: `EdgeSealed` describes
-    into a vec and extracts from a cursor, and nothing after the builder
-    changed. `#[derive(Inputs)]` generates a struct of edges bounded by
-    `Reads<V>`, one input position whose edges are its fields' in field
-    order, `&'a mut T` fields included; `#[derive(Outputs)]` generates a
-    struct of outputs bounded by `Accepts<V>`, the whole of the outputs, and
-    returning the struct is the named form, marker `Named`, positional for
-    the read API and the wire. The engine traits the derives implement are
-    named through the hidden `petritype::binding`; the routed form asks for a
-    tuple of outputs, so `Routed` and `Outputs` on one struct never clash. A
-    lone struct without the tuple (R6) was tried and dropped: it made the
-    diagnostics of every input tuple worse. The example `pricing` wires one
-    library function into a shop and a wholesaler, with the mixed form;
-    `tests/binding.rs` holds the rest and the till of
-    `TRANSITION_ARITY.md` §2 by name, fourteen inputs and thirteen outputs;
-    eight `trybuild` cases. No wire, runner, protocol or Python change.
+    §19.3.13), 2026-10-12: decisions A and B, shared with the Python track.
+    Its deep policy, and slice 15's passive mark, gave way on 2026-11-21 to
+    the stepping rule per place (§6.6, `tests/stepping.rs`).
+22. Edges on empty places (§4.4, §6.1, §12, §19.3.14), 2026-10-14: R1 to R6
+    of `dev-docs/EDGES_ON_EMPTY_PLACES.md`; the viewer's R7 is
+    petritype-bevy's.
+23. Binding by name (§4.4, §4.5, §5, §16), 2026-10-15: R2 to R9 of
+    `dev-docs/BINDING_BY_NAME.md`, its tests in `tests/binding.rs`.
 
-**2026-10-10: the `transit` example runs its own journey** (no slice: an
-example, a conformance net and a transcript changed, the crates' API did not).
-The Bevy viewer surfaced it: stepped there with nothing switched off, the city
-of slices 15 to 17 boarded its three passengers at `Depot` and alighted them
-again in turn, for ever, and no cabin fired once. `step_deep` fires the outer
-net first and an inner net only when the outer has nothing; the default
-tie-break took the first declared of `Board Depot` and `Alight Depot`, and the
-two kept each other fireable, the passengers going between the platform and
-the bus's `Door`. The script had hidden it by holding `Alight`, `Depart` and
-`Arrive` back and firing them by hand, and an example is meant to show a net
-that runs its process correctly on its own, not a net and a script that makes
-it work. So a vehicle's state became what the Petri net idiom makes it, where
-tokens are in its cabin: every template has two places, `Doors Open` and
-`Doors Closed`, holding one token per door (a ferry has two), and with the
-announcement they are the vehicle's phase. The city's guards count them, and
-`Close Doors` and `Arrive` move the doors from one to the other, `Arrive` in
-its own body because a cabin that opened its own doors would leave `Depart`
-fireable until the cabin's turn came. (The first cut, the same day, kept the
-phase as a word in one token of a single place; the viewer drew that place
-holding one token, `Close Doors` a loop on it, and showed nothing of the
-phase. As two places the phase is where the tokens are, each change of phase
-is an arrow, and more doors are more tokens.) Alighted passengers go to a new
-place `Arrived` rather than back to a platform, where they would board again;
-vehicles follow a fixed loop, the parameter `destination` now an override
-(`null` as built); Dara, Eve, Finn and Gwen wait at `Central` and `Harbour`.
-From the seed all seven arrive in 45 firings of plain `step_deep`, under
-either tie-break; `City::hold_back`, `City::order` and `City::run_to_quiet`
-are gone (§6.6). PROTOCOL.md §11 changed with it, the Python track recorded
-the shared `05_nested_nets.json` again with nothing held back, and it replays
-here after one runner fix: an injected token's inner nets have their fireable
-sets taken silently at the inject (§19.3.11). Recorded again for the doors as
-two places, it replays here with no runner change.
+Three changes have no slice number, and their reasons are recorded here.
 
-**2026-10-16: the shop reads, the traffic light drains** (no slice: examples,
-conformance nets and transcripts changed, the crates' API did not). Decided by
-Oleg: the shop of slice 22 mixed two mechanics, and draining promotions read
-badly. The shop keeps its survey alone: `Price Order` reads every promotion
-running and leaves them running, and `Day End`, `Expired` and `Close Day` are
-gone. A new example, the traffic light, shows the drain, with a plain snapshot
-beside it as the simpler kind of read: `Go` takes every car waiting while the
-light is green and reads the light; `Change` moves the light on, for ever
-(the shape as it ended the day, below). Both are conformance nets of
-PROTOCOL.md §11, and the runner's example carries `traffic-light` beside
-`shop`. The Python track recorded `07_empty_place_edges.json` again and
-`08_traffic_light.json` new; both replay here with no runner change. The
-pricing example's wholesaler surveys its promotions rather than draining them.
-The drain tests of `tests/slice22.rs` and `petritype-dot` moved from the
-shop's `Close Day` onto the traffic light; the drain edge itself is unchanged.
+**2026-10-10: the `transit` example runs its own journey.** Stepped in the
+Bevy viewer with nothing switched off, the city of slices 15 to 17 boarded
+its three passengers at `Depot` and alighted them again, for ever, and no
+cabin fired once. `step_deep` fired the outer net first and an inner net
+only when the outer had nothing; the default tie-break took the first
+declared of `Board Depot` and `Alight Depot`, and the two kept each other
+fireable. The acceptance script had hidden it by holding `Alight`, `Depart`
+and `Arrive` back and firing them by hand. An example shows a net that runs
+its process correctly on its own, not a net and a script that makes it
+work, so a vehicle's state became what the Petri net idiom makes it, where
+tokens are in its cabin: one token per door in `Doors Open` or
+`Doors Closed` (§6.6). A first cut the same day kept the phase as a word in
+one token of one place, which the viewer drew as one token with
+`Close Doors` a loop on it, showing nothing of the phase; as two places the
+phase is where the tokens are, each change of phase is an arrow, and more
+doors are more tokens. `Arrive` opens the doors in its own body, because a
+cabin that opened its own doors would leave `Depart` fireable until the
+cabin's turn came. Alighted passengers go to `Arrived` rather than back to
+a platform, where they would board again. §19.3.11 has what the transcript
+and the runner gained.
 
-**2026-10-16, later: the traffic light is one place.** Decided by Oleg the
-same day: three places for the light (`Red`, `Green`, `Amber`, a token
-`"light"` standing in one) and four transitions would make a junction of
-several lights unreadable. `Light` holds one token whose value is the colour,
-and `Change` takes from and writes back to it, which needed no core change.
-`08_traffic_light.json` was recorded again and replays with no runner change.
+**2026-10-16: the shop surveys, the traffic light drains** (§4.4). Decided
+by Oleg: the shop of slice 22 mixed two mechanics, and draining promotions
+read badly, so the shop keeps its survey alone and a new example, the
+traffic light, shows the drain. Its light is one place, `Light`, whose one
+token is the colour, since three places (`Red`, `Green`, `Amber`, a token
+standing in one) and four transitions would make a junction of several
+lights unreadable; and it has two transitions, as Oleg expected: `Change`
+for the light and `Go` for the cars.
 
-**2026-10-16, later still: two transitions.** Oleg expected two, one for the
-light and one for the cars: the shape went three places → one place → two
-transitions, `Go` (guarded on green and someone waiting, a drain beside a
-read) and `Change` (unguarded); `08_traffic_light.json` was recorded again and
-replays with no runner change.
+**2026-10-16: net-declared controls and token styles.** Decided with Oleg:
+a net declares, as data, the buttons it wants and how its tokens look; a
+viewer renders that with widgets it already has and never names a net; and
+a press runs code written beside the net, in the net's language, through
+the net's public API, so its every effect is an ordinary event. The core's
+half is the `control` and `style` modules, the wire's PROTOCOL.md §5.1 and
+§6.6.
 
-**2026-10-16, last: net-declared controls and token styles.** Decided with
-Oleg the same day: a net declares, as data, the buttons it wants and how its
-tokens look; a viewer renders that with widgets it already has and never
-names a net, and a press runs code written beside the net, in the net's
-language. The core gained two public modules. `style`: `Rgb` (written and
-read as `#rrggbb`), `Style { colour }` (`#[non_exhaustive]`, `Default`; a
-glyph and an image join it later), the trait `TokenStyle`, and `PlaceStyle {
-fill: Fill::Token }`, a rule the viewer evaluates (the place filled with the
-colour of its one token). `NetBuilder::style(place, f)` keeps `f` in the
-place's vtable as `keys` keeps its extractor, an `Arc<dyn Fn(&dyn Any) ->
-Style>`; `styled(place)` is that with `T::style`, the one line that opts a
-place in, since places have no trait bound and Rust no specialisation to
-default one; `place_style` gives the place its rule. `Net::style(place,
-token)` reads one token's style, `None` for a place without one, and
-`PlaceInfo::style` and `TopologyPlace::style` carry the place's, the latter
-`{"fill": "token"}` under `serde`. `control`: a `Control` is a name, a label,
-a `ControlKind` (button, toggle, slider, select, text, each with its
-settings), an optional `Node` and `Action` (inject, fire, enable) for the
-viewer's lighting and hover, an initial `Value`, and a handler `Fn(&mut Net,
-Value) -> Result<Pressed, String>`; there is a constructor per kind and one
-per action, `Control::fire` answering `Pressed::Nothing("<transition> is not
-fireable")` where `Net::fire` refuses. `NetBuilder::control` declares one,
-`BuildError::DuplicateControlName` for a name used twice, and the net carries
-them: `Net::controls` in declaration order, `Net::press(name, value)`, which
-checks the value against the kind (`PressError::WrongKind` covers an option
-not listed and a number outside a slider's bounds, so a runner only decodes
-JSON), clones the handler's `Arc` and calls it with the net, `Refused` with
-its message for an `Err`. Carrying them on the net is the one point where
-Rust differs from Python's control map kept off it: the `Net` is what both a
-runner's factory and the viewer's `NetRes` hand over. Every effect of a press
-goes through the public API, so it is an ordinary event. The runner serves
-the outer net's `topology.controls` (`node`, `action` and `config` only when
-there are some, `config.value` only for an initial value) and
-`places[].style`; `press {control, value?}` joins `METHODS` and
-`OUTER_ONLY`, flushes the events as `inject` does, logs and counts each
-firing as a step's, and answers `{status: "pressed" | "nothing", reason?,
-marking_version}`, with the new code `unknown_control`, `invalid_params` for
-a value the kind cannot take, and `internal` for a handler that refuses or
-panics. And Rust now sends a token's `color` where its place's style gives
-one: in token entries, in `added`, and fourth in `produced` (three elements
-with neither colour nor keys, four with a colour, five with keys, the colour
-or `null` fourth). The traffic light's token became the example's own
-`Colour`, `"red"` on the wire still, styled with the lamps' hexes (red
-`#ff6347`, green `#32cd32`, amber `#ffa500`) and filling `Light`, with two
-controls, `car` (`+ Car`, a text box on `Waiting`) and `change` (`Change`, a
-button firing `Change`). `Control::inject`'s `make` is handed the value and
-the net as it stands, `Fn(Value, &Net) -> T`, as Python's `make(value,
-graph)` may be, so `car` is an inject given a text box whose `make` names an
-untyped car `Car N` from the marking. The Python track recorded
-`08_traffic_light.json` again with six `press` exchanges at the end; it
-replays here once the runner knew `press`. `tests/controls.rs`.
+- The net carries its controls, the one point where Rust differs from
+  Python's control map kept off the net: the `Net` is what both a runner's
+  factory and the viewer's `NetRes` hand over.
+- `Net::press` checks the value against the control's kind, an option not
+  listed and a number outside a slider's bounds included, so a runner only
+  decodes JSON.
+- A token's colour comes from its place's style (`Net::style`, written
+  `#rrggbb`), and the runner sends it as the token's `color`: in token
+  entries, in `added`, and fourth in `produced`.
+- A style is a colour for now. A glyph and an image join it later, which is
+  why `Style` is `#[non_exhaustive]`.
 
 ## 19. Interop: one protocol, two runtimes, two viewers
 

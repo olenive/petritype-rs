@@ -3,7 +3,7 @@
 //!
 //! Input arity and output arity are both capped at 16, as in DESIGN §5: where
 //! Bevy's `IntoSystem` and axum's handlers stop. The cap exists because each
-//! arity costs an impl per trait, twelve impls in all across the edge, body
+//! arity costs an impl per trait, thirteen impls in all across the edge, body
 //! and output macros. It was 12 until 2026-10-15, when a game's busiest
 //! transitions were heading for fourteen to sixteen inputs and thirteen to
 //! fifteen outputs, and every way of staying under twelve hid something the

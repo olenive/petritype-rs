@@ -9,5 +9,5 @@
 - Conformance transcripts are shared with `../petritype`: change both runtimes together, re-record there, copy verbatim here.
 
 # Writing
-- Plain English: technical terms yes, jargon no. Commas or a second sentence, never em-dashes. Say what is true rather than what is not. Name the thing, never an issue number.
+- Plain English: technical terms yes, jargon no. Say what is true rather than what is not. Name the thing, never an issue number.
 - Keep the markdown files short. When you touch one, tidy it and shrink it where you can: say the same in fewer words without losing meaning, remove what the code now says, and keep decisions with their reasons and what is still open.

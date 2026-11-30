@@ -1,7 +1,11 @@
 //! The core's errors mapped onto the protocol's closed set of codes
-//! (DESIGN §19.3.7): one function, a test per arm.
+//! (DESIGN §19.3.7): one function, a test per arm; and the message of a
+//! refusal of the rule of closed nets, with each net named as the wire
+//! names it.
 
-use petritype::{CommandError, NetError, PressError};
+use std::fmt;
+
+use petritype::{ClosedRefusal, CommandError, Net, NetError, NetId, PressError};
 
 use crate::protocol::ErrorCode;
 use crate::registry::LoadError;
@@ -23,7 +27,8 @@ pub(crate) enum CoreError<'a> {
 }
 
 /// The protocol code for a core or factory error. The message sent with it is
-/// the error's `Display`.
+/// the error's `Display`, but for a refusal of the rule of closed nets
+/// ([`closed_message`]).
 pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
     match error {
         CoreError::Command(error) => match error {
@@ -92,6 +97,162 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             _ => ErrorCode::Internal,
         },
     }
+}
+
+/// How the runner's text names a net (since 2026-11-30): the loaded net by
+/// the name `load` gave it, `net "controls"`; an inner net by its template
+/// and nested id, `net "Cabin" (nested_id 17)`, or by its nested id alone
+/// when no template built it, `the net with nested_id 17`; and a net that
+/// is not loaded, one a body built itself, say, `net "Cabin" (not loaded)`,
+/// or `a net that is not loaded`. The core names a net with no template by
+/// its id's `Debug` form, `NetId(17)`, which the wire spells nowhere else.
+#[derive(Debug)]
+pub(crate) enum WireNet {
+    /// The loaded net, by its name in `describe`.
+    Loaded(&'static str),
+    /// An inner net: the template that built it, if one did, and its
+    /// nested id.
+    Inner {
+        template: Option<String>,
+        nested_id: NetId,
+    },
+    /// A net that is not loaded, by the template that built it, if one did.
+    NotLoaded { template: Option<String> },
+}
+
+impl WireNet {
+    /// A net the runner does not know, which the core names `core`, by the
+    /// id `id` when it is known: not loaded, and built by a template when
+    /// `core` is not the id's `Debug` form (with no id, any `NetId(7)`).
+    pub(crate) fn not_loaded(core: &str, id: Option<NetId>) -> WireNet {
+        let unnamed = match id {
+            Some(id) => core == format!("{id:?}"),
+            None => core
+                .strip_prefix("NetId(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .and_then(|number| number.parse::<u64>().ok().map(|n| n.to_string() == number))
+                .unwrap_or(false),
+        };
+        WireNet::NotLoaded {
+            template: (!unnamed).then(|| core.to_owned()),
+        }
+    }
+
+    /// How a sentence names this net first, and how it names it again: in
+    /// full both times, but for a net that is not loaded and has no
+    /// template, `that net` again, so that it does not read as another.
+    pub(crate) fn phrases(&self) -> (String, String) {
+        let first = self.to_string();
+        let again = match self {
+            WireNet::NotLoaded { template: None } => "that net".to_owned(),
+            _ => first.clone(),
+        };
+        (first, again)
+    }
+}
+
+impl fmt::Display for WireNet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WireNet::Loaded(name) => write!(f, "net {name:?}"),
+            WireNet::Inner {
+                template: Some(template),
+                nested_id,
+            } => write!(f, "net {template:?} (nested_id {nested_id})"),
+            WireNet::Inner {
+                template: None,
+                nested_id,
+            } => write!(f, "the net with nested_id {nested_id}"),
+            WireNet::NotLoaded {
+                template: Some(template),
+            } => write!(f, "net {template:?} (not loaded)"),
+            WireNet::NotLoaded { template: None } => f.write_str("a net that is not loaded"),
+        }
+    }
+}
+
+/// One net, as a refusal of the core's names it and as the wire does.
+#[derive(Debug)]
+pub(crate) struct Named {
+    /// The core's name for it: its template, or its id's `Debug` form.
+    core: String,
+    wire: WireNet,
+}
+
+impl Named {
+    /// `net`, which is the loaded net when `loaded` gives its name.
+    pub(crate) fn new(net: &Net, loaded: Option<&'static str>) -> Named {
+        let template = net.template();
+        Named {
+            core: template.map_or_else(|| format!("{:?}", net.id()), str::to_owned),
+            wire: match loaded {
+                Some(name) => WireNet::Loaded(name),
+                None => WireNet::Inner {
+                    template: template.map(str::to_owned),
+                    nested_id: net.id(),
+                },
+            },
+        }
+    }
+}
+
+/// The nets a refusal of a request's write can name: the net written to,
+/// and the nearest closed net around it, if there is one.
+#[derive(Debug)]
+pub(crate) struct Reached {
+    pub(crate) net: Named,
+    pub(crate) around: Option<Named>,
+}
+
+/// The message of a [`NetError::ClosedNet`] that a request's write met,
+/// the core's ([`NetError::message_naming`]) with each net named as the
+/// wire names it ([`WireNet`]).
+///
+/// A net is renamed only when it is the one `reached` expects there, under
+/// the core's name for it: the net written to for the refused net, and the
+/// nearest closed net around it for the net of [`ClosedRefusal::Around`].
+/// So a template that looks like an id names its own net. `None`, the
+/// message staying the core's, for any other error, for a name that is not
+/// the expected net's, and for a refusal no request meets: an import, and a
+/// body's ([`ClosedRefusal::Undeclared`], [`ClosedRefusal::Deeper`]).
+pub(crate) fn closed_message(error: CoreError<'_>, reached: &Reached) -> Option<String> {
+    let (CoreError::Net(error) | CoreError::Command(CommandError::Net(error))) = error else {
+        return None;
+    };
+    let NetError::ClosedNet {
+        net,
+        place: Some(_),
+        why,
+        ..
+    } = error
+    else {
+        return None;
+    };
+    let wire = |core: &str, named: Option<&Named>| {
+        named
+            .filter(|named| named.core == core)
+            .map(|named| named.wire.phrases())
+    };
+    let net = wire(net, Some(&reached.net))?;
+    let around = match why {
+        ClosedRefusal::NotAPort => None,
+        ClosedRefusal::Around { net: around } => Some(wire(around, reached.around.as_ref())?),
+        _ => return None,
+    };
+    Some(named_message(error, Some(&net), around.as_ref()))
+}
+
+/// [`NetError::message_naming`], each net given as the pair of phrases
+/// [`WireNet::phrases`] gives.
+pub(crate) fn named_message(
+    error: &NetError,
+    net: Option<&(String, String)>,
+    around: Option<&(String, String)>,
+) -> String {
+    fn pair(phrases: &(String, String)) -> (&str, &str) {
+        (&phrases.0, &phrases.1)
+    }
+    error.message_naming(net.map(pair), around.map(pair))
 }
 
 #[cfg(test)]
@@ -304,6 +465,212 @@ mod tests {
         assert!(matches!(e, CommandError::Net(NetError::ClosedNet { .. })));
         assert_eq!(command(e), ErrorCode::ClosedNet);
         assert_eq!(ErrorCode::ClosedNet.as_str(), "closed_net");
+    }
+
+    /// A closed post, `Inbox` its port and `Ledger` not, built by the
+    /// template `template` when one is given.
+    fn post(template: Option<&str>) -> Net {
+        let build = |_: &petritype::Params| {
+            let mut b = NetBuilder::new();
+            let inbox = b.place::<u32>("Inbox");
+            let ledger = b.place::<u32>("Ledger");
+            b.serializable(inbox);
+            b.serializable(ledger);
+            b.port(inbox);
+            b.build()
+        };
+        match template {
+            Some(name) => {
+                let mut templates = petritype::Templates::new();
+                templates.register(name, build);
+                templates.build(name, &petritype::Params::new()).unwrap()
+            }
+            None => build(&petritype::Params::new()).unwrap(),
+        }
+    }
+
+    /// The `net` a refusal of the core's at `post`'s `Ledger` names it by.
+    fn named_by_the_core(post: &mut Net) -> String {
+        let error = post
+            .apply_json(JsonCommand::Extend {
+                place: "Ledger".into(),
+                tokens: vec![json!(1)],
+            })
+            .unwrap_err();
+        match error {
+            CommandError::Net(NetError::ClosedNet { net, .. }) => net,
+            other => panic!("not a refusal: {other}"),
+        }
+    }
+
+    #[test]
+    fn a_net_is_named_on_the_wire_by_its_load_name_or_its_template_and_nested_id() {
+        let mut bare = post(None);
+        let mut cabin = post(Some("Cabin"));
+        let (bare_id, cabin_id) = (bare.id(), cabin.id());
+        let loaded = Named::new(&bare, Some("controls"));
+        assert_eq!(loaded.wire.to_string(), "net \"controls\"");
+        let inner = Named::new(&cabin, None);
+        assert_eq!(
+            inner.wire.to_string(),
+            format!("net \"Cabin\" (nested_id {cabin_id})")
+        );
+        let unnamed = Named::new(&bare, None);
+        assert_eq!(
+            unnamed.wire.to_string(),
+            format!("the net with nested_id {bare_id}")
+        );
+        // What the core calls each, so that a refusal's net is recognised.
+        assert_eq!(loaded.core, named_by_the_core(&mut bare));
+        assert_eq!(unnamed.core, format!("NetId({bare_id})"));
+        assert_eq!(unnamed.core, named_by_the_core(&mut bare));
+        assert_eq!(inner.core, named_by_the_core(&mut cabin));
+    }
+
+    #[test]
+    fn a_net_that_is_not_loaded_is_named_by_its_template_or_as_one_not_loaded() {
+        let id = post(None).id();
+        let phrases = |wire: WireNet| wire.phrases();
+        let bare = ("a net that is not loaded".to_owned(), "that net".to_owned());
+        let cabin = "net \"Cabin\" (not loaded)".to_owned();
+        assert_eq!(
+            phrases(WireNet::not_loaded(&format!("{id:?}"), Some(id))),
+            bare
+        );
+        assert_eq!(phrases(WireNet::not_loaded("NetId(70)", None)), bare);
+        assert_eq!(
+            phrases(WireNet::not_loaded("Cabin", Some(id))),
+            (cabin.clone(), cabin)
+        );
+        // A template named like an id names its own net while the id says
+        // otherwise; with no id, the core's spelling of one is taken for it.
+        let odd = "net \"NetId(70)\" (not loaded)".to_owned();
+        assert_eq!(
+            phrases(WireNet::not_loaded("NetId(70)", Some(id))),
+            (odd.clone(), odd)
+        );
+        for spelled in ["NetId(07)", "NetId(+7)", "NetId()", "NetId(7) "] {
+            assert!(
+                matches!(
+                    WireNet::not_loaded(spelled, None),
+                    WireNet::NotLoaded { template: Some(_) }
+                ),
+                "{spelled}"
+            );
+        }
+        // Every other net is named in full each time.
+        let loaded = WireNet::Loaded("controls");
+        assert_eq!(phrases(loaded).1, "net \"controls\"");
+    }
+
+    fn refusal(net: &str, place: Option<&str>, why: ClosedRefusal) -> NetError {
+        NetError::ClosedNet {
+            net: net.into(),
+            place: place.map(str::to_owned),
+            act: "add tokens to",
+            why,
+        }
+    }
+
+    /// The bare post as the loaded net `controls`, a `Cabin` inside it.
+    fn reached(controls: &Net, cabin: &Net) -> Reached {
+        Reached {
+            net: Named::new(cabin, None),
+            around: Some(Named::new(controls, Some("controls"))),
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_its_nets_as_the_wire_does_in_both_wrappings() {
+        let (controls, cabin) = (post(None), post(Some("Cabin")));
+        let reached = reached(&controls, &cabin);
+        let around = ClosedRefusal::Around {
+            net: format!("{:?}", controls.id()),
+        };
+        let cabin_id = cabin.id();
+        for (why, said) in [
+            (
+                ClosedRefusal::NotAPort,
+                format!(
+                    "cannot add tokens to \"Ledger\" from outside net \"Cabin\" (nested_id \
+                     {cabin_id}), which is closed: from outside it, tokens are written only at \
+                     its ports, and \"Ledger\" is not one. Mark the place as a port, start the \
+                     net with the token in its definition, or declare the net open"
+                ),
+            ),
+            (
+                around,
+                format!(
+                    "cannot add tokens to \"Ledger\" of net \"Cabin\" (nested_id {cabin_id}): the \
+                     net is inside net \"controls\", which is closed, so from outside net \
+                     \"controls\" nothing inside it is written. Put the token at a port of net \
+                     \"controls\" and let one of its transitions carry it in, or declare net \
+                     \"controls\" open"
+                ),
+            ),
+        ] {
+            let error = refusal("Cabin", Some("Ledger"), why);
+            assert_eq!(
+                closed_message(CoreError::Net(&error), &reached).as_deref(),
+                Some(&said[..])
+            );
+            let error = CommandError::Net(error);
+            assert_eq!(
+                closed_message(CoreError::Command(&error), &reached).as_deref(),
+                Some(&said[..])
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusal_keeps_the_core_s_message_unless_it_names_the_nets_expected() {
+        let (controls, cabin) = (post(None), post(Some("Cabin")));
+        let reached = reached(&controls, &cabin);
+        let around = |net: &str| ClosedRefusal::Around { net: net.into() };
+        let controls_id = format!("{:?}", controls.id());
+        for (error, why) in [
+            (
+                refusal("Galley", Some("Ledger"), ClosedRefusal::NotAPort),
+                "another net written to",
+            ),
+            (
+                refusal(&controls_id, Some("Ledger"), ClosedRefusal::NotAPort),
+                "the net around as the net written to",
+            ),
+            (
+                refusal("Cabin", Some("Ledger"), around("Cabin")),
+                "the net written to as the net around",
+            ),
+            (
+                refusal("Cabin", None, around(&controls_id)),
+                "an import, which no request makes",
+            ),
+            (
+                refusal("Cabin", Some("Ledger"), ClosedRefusal::Undeclared),
+                "a body's",
+            ),
+            (
+                refusal("Cabin", Some("Ledger"), ClosedRefusal::Deeper),
+                "a body's",
+            ),
+            (NetError::NoSuchParam { type_name: "X" }, "not a refusal"),
+        ] {
+            assert_eq!(
+                closed_message(CoreError::Net(&error), &reached),
+                None,
+                "{why}"
+            );
+        }
+        let alone = Reached {
+            net: Named::new(&cabin, None),
+            around: None,
+        };
+        let error = refusal("Cabin", Some("Ledger"), around(&controls_id));
+        assert_eq!(
+            closed_message(CoreError::Net(&error), &alone),
+            None,
+            "no closed net around"
+        );
     }
 
     #[test]

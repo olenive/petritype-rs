@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `petritype-runner`'s tests replay the new shared transcript `21_edge_order_running.json`, which runs the conformance net `ballroom` with `start` and pins the order in which each firing names its tokens, with nothing on the wire changed. A test holds the same order under `drivers::run` in `Mode::Concurrent`, in a net, a token's net and a subnet.
+- `petritype-runner` names a net in its text as its wire does, where it said `net "NetId(0)"`: the loaded net by the name `load` gave it (`net "controls"`); an inner net by its template and nested id (`net "Cabin" (nested_id 17)`) or by its nested id alone (`the net with nested_id 17`); a net that is not loaded, such as one a body built, by its template (`net "Cabin" (not loaded)`) or as `a net that is not loaded`. A place or transition with a name is named by it alone, and no net by a path of place ids; a token, and a transition the net does not have, keep their ids. This holds in every error answer and in the text of a failed firing or of a choice that could not be made, in `failed`, `nested`, `execution_stopped` and the log, a failure a body passes on from a net it holds included. Text that a net's own code wrote is unchanged.
+- `petritype` gains, with nothing a program already does changed: `Net::drain_events_naming`, which drains events as `drain_events` does and words each failure with the caller's name for every net, given a `NetMention` (what the failure knew of the net), and with each place and transition by its name alone; `NetError::message_naming`, `CommandError::message_naming` and `SelectionFailed::message_naming`, an error's words with the caller's names for its nets (the last two also name a place or transition by its name alone); and `SelectionFailed::nested_id`, the id of the net that chose. The errors' own messages are unchanged.
+
 ## 0.4.0, 2026-11-29
 
 The [`v0.4.0` tag](https://github.com/olenive/petritype-rs/tree/v0.4.0). A minor version, since several changes can break a program: each entry marked as such says what a program changes.

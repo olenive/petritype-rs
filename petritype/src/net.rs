@@ -18,9 +18,24 @@ use crate::index::KeyIndex;
 use crate::nested::{Stepping, lift_from};
 use crate::param::{ParamSlot, param_of, param_slot_index};
 use crate::place::{ErasedToken, PlaceSlot, Window, erase_all};
+use crate::said::{NetMention, Said};
 use crate::style::{PlaceStyle, Style};
 use crate::topology::Topology;
 use crate::transition::{TransitionInfo, TransitionSlot};
+
+/// One entry of a net's log: an event, and beside a
+/// [`Failed`](Event::Failed) what its error said, when it is the library's.
+pub(crate) type Logged = (Event, Option<Box<Said>>);
+
+/// The text of the [`Failed`](Event::Failed) that `event` is, or wraps at
+/// any depth.
+fn failed_error(event: &mut Event) -> Option<&mut String> {
+    match event {
+        Event::Failed { error, .. } => Some(error),
+        Event::Nested { event, .. } | Event::Subnet { event, .. } => failed_error(event),
+        _ => None,
+    }
+}
 
 /// A built net: places, their tokens, and the log of what has changed.
 ///
@@ -85,10 +100,10 @@ pub struct Net {
     /// The nearest closed net around this one, while a
     /// [`nested_scope`](Net::nested_scope) or
     /// [`subnet_scope`](Net::subnet_scope) has lent it from inside one: a
-    /// [`Weak`](std::sync::Weak) to the name that scope keeps, which lapses
-    /// when the scope ends, however it ends (DESIGN §6.9). Never saved,
-    /// forked or copied.
-    pub(crate) shield: Option<std::sync::Weak<str>>,
+    /// [`Weak`](std::sync::Weak) to what that scope keeps of it, which
+    /// lapses when the scope ends, however it ends (DESIGN §6.9). Never
+    /// saved, forked or copied.
+    pub(crate) shield: Option<std::sync::Weak<crate::closed::Shield>>,
     /// True while [`press`](Net::press) runs one of this net's own
     /// controls' handlers, which are inside the net and write where they
     /// like.
@@ -97,6 +112,11 @@ pub struct Net {
     pub(crate) label_limit: usize,
     /// Appended to by the net, drained by the driver.
     pub(crate) events: Vec<Event>,
+    /// Beside `events`, one entry each: what the error a firing failed with
+    /// said, beside its [`Failed`](Event::Failed), lifted or not, when it is
+    /// the library's, and `None` beside every other event. Never saved,
+    /// forked or copied.
+    pub(crate) said: Vec<Option<Box<Said>>>,
     /// The controls the builder declared, in declaration order (see the
     /// [`control`](crate::control) module). Never saved: a net rebuilt from
     /// its template declares them again.
@@ -736,14 +756,107 @@ impl Net {
     /// [`NetError::HeldByBody`]. A body reads the net's marking instead.
     pub fn drain_events(&mut self) -> std::vec::Drain<'_, Event> {
         self.admit_knob_or_panic(DRAIN_EVENTS);
-        self.take_events()
+        self.said.clear();
+        self.events.drain(..)
     }
 
-    /// [`drain_events`](Net::drain_events) without the check: the engine's
-    /// own lifting of an inner net's events into the log of the net around
-    /// it, which a body that holds the inner net does not stop.
-    pub(crate) fn take_events(&mut self) -> std::vec::Drain<'_, Event> {
-        self.events.drain(..)
+    /// [`drain_events`](Net::drain_events), the text of each
+    /// [`Event::Failed`], lifted or not, written for a reader outside the
+    /// process (since 2026-11-30): when the firing failed with an error of
+    /// this library, every place and transition it names is named by its
+    /// name alone, without the id its message writes beside it, and every
+    /// net it names is written by `name`, given what the failure knew of the
+    /// net ([`NetMention`]). A failure the body of a firing passed on, from
+    /// a net the firing held, says so with the nets that net's firing knew.
+    /// Every other event, and a failure with an error of its body's own, is
+    /// as `drain_events` gives it.
+    ///
+    /// A runner writes nets by the names on its wire this way, where a
+    /// message says `NetId(7)` of a net no template built. What the text is
+    /// made from is kept beside the event and never in it, so nothing that
+    /// saves, serialises or sends events carries it.
+    ///
+    /// ```
+    /// use petritype::{Event, MutateEdge, Net, NetBuilder, NetError, TakeEdge};
+    ///
+    /// let mut post = NetBuilder::new();
+    /// let inbox = post.place::<String>("Inbox");
+    /// post.place::<String>("Ledger");
+    /// post.port(inbox);
+    /// let post = post.build()?;
+    /// let post_id = post.id();
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let orders = b.place::<String>("Orders");
+    /// let posts = b.place_nested::<Net>("Posts");
+    /// b.seed(orders, ["IOU".to_owned()]);
+    /// b.seed(posts, [post]);
+    /// b.transition(
+    ///     "Forge",
+    ///     (TakeEdge(orders), MutateEdge(posts)),
+    ///     (),
+    ///     |order: String, post: &mut Net| -> Result<(), NetError> {
+    ///         let ledger = post.place_ref::<String>("Ledger").expect("a post");
+    ///         post.try_put(ledger, order).map(drop)
+    ///     },
+    /// );
+    /// let mut office = b.build()?;
+    /// let forge = office.transition_named("Forge").expect("Forge");
+    /// assert!(office.fire(forge).is_err());
+    ///
+    /// let events = office.drain_events_naming(|net| {
+    ///     assert_eq!(net.id, Some(post_id));
+    ///     "the post".to_owned()
+    /// });
+    /// let failed = events.iter().find_map(|event| match event {
+    ///     Event::Failed { error, .. } => Some(error.as_str()),
+    ///     _ => None,
+    /// });
+    /// assert_eq!(
+    ///     failed,
+    ///     Some(
+    ///         "cannot put a token into \"Ledger\" from outside the post, which is closed: from \
+    ///          outside it, tokens are written only at its ports, and \"Ledger\" is not one. \
+    ///          Mark the place as a port, start the net with the token in its definition, or \
+    ///          declare the net open"
+    ///     )
+    /// );
+    /// # Ok::<(), petritype::BuildError>(())
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// As [`drain_events`](Net::drain_events) does, when a body of the net
+    /// around this one holds it.
+    pub fn drain_events_naming(
+        &mut self,
+        mut name: impl FnMut(NetMention<'_>) -> String,
+    ) -> Vec<Event> {
+        self.admit_knob_or_panic(DRAIN_EVENTS);
+        self.take_events()
+            .map(|(mut event, said)| {
+                if let Some(said) = said
+                    && let Some(error) = failed_error(&mut event)
+                {
+                    *error = said.render(&mut name);
+                }
+                event
+            })
+            .collect()
+    }
+
+    /// The engine's own draining of an inner net's events, each beside
+    /// what its failure said, to lift into the log of the net around it,
+    /// which a body that holds the inner net does not stop.
+    pub(crate) fn take_events(&mut self) -> impl Iterator<Item = Logged> + '_ {
+        debug_assert_eq!(self.events.len(), self.said.len());
+        self.events.drain(..).zip(self.said.drain(..))
+    }
+
+    /// Empties the log, events and what their failures said alike.
+    pub(crate) fn forget_events(&mut self) {
+        self.events.clear();
+        self.said.clear();
     }
 
     // ----- external input -------------------------------------------------
@@ -1057,7 +1170,23 @@ impl Net {
     /// [`Failed`](Event::Failed), plus once per
     /// [`Mutated`](Event::Mutated) a mutating edge produced.
     pub(crate) fn emit(&mut self, event: Event) {
+        self.emit_logged((event, None));
+    }
+
+    /// [`emit`](Net::emit) with the refusal beside the event, for a
+    /// [`Failed`](Event::Failed), its own or lifted.
+    ///
+    /// While a body holds this net, what a failure lifted from inside it
+    /// said goes to the body's firing too, for a body that passes that
+    /// failure on ([`Hold::passed`](crate::closed::Hold::passed)).
+    pub(crate) fn emit_logged(&mut self, (event, said): Logged) {
+        if let Some(said) = &said
+            && let Some(holder) = self.holder()
+        {
+            holder.pass(said);
+        }
         self.events.push(event);
+        self.said.push(said);
         self.state_counter += 1;
     }
 
@@ -1398,7 +1527,7 @@ impl Net {
             .iter()
             .map(|(_, value)| KeyIndex::before(meta, &**value))
             .collect();
-        let removed: Vec<(TokenId, Vec<Event>)> = slot
+        let removed: Vec<(TokenId, Vec<Logged>)> = slot
             .tokens
             .drain(..)
             .zip(keys)
@@ -1440,7 +1569,10 @@ impl fmt::Debug for Net {
             .field("resettable", &self.resettable)
             .field("open", &self.open)
             .field("held", &self.is_held())
-            .field("shielded_by", &self.live_shield())
+            .field(
+                "shielded_by",
+                &self.live_shield().map(|around| around.name.clone()),
+            )
             .field("pending_events", &self.events.len())
             .field(
                 "controls",

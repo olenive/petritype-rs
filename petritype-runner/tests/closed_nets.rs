@@ -5,8 +5,9 @@
 //! declared open, whose topology says `open: true`; inside a closed net
 //! (since 2026-11-28) it answers `closed_net` at any place of the nets
 //! inside, by path and by nested id alike, and a body's write at a port its
-//! edge does not name fails its firing; and the `post-office` conformance
-//! net, step by step, as the nineteenth shared recorded fixture goes.
+//! edge does not name fails its firing; its message names each net as the
+//! wire does (since 2026-11-30); and the `post-office` conformance net,
+//! step by step, as the nineteenth shared recorded fixture goes.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -294,11 +295,12 @@ fn an_inject_by_path_and_by_nested_id_lands_inside_an_open_net_only() {
                     let (error, lines) = h.error("inject", params);
                     assert_eq!(error["code"], "closed_net", "{address}");
                     let message = error["message"].as_str().expect("a message");
-                    assert!(
-                        message.contains("of net \"Post\": the net is inside net")
-                            && message.contains("which is closed"),
-                        "{message}"
+                    let inside = format!(
+                        "of net \"Post\" (nested_id {}): the net is inside net \
+                         \"sorting-office\", which is closed",
+                        net["nested_id"].as_str().expect("a nested id")
                     );
+                    assert!(message.contains(&inside), "{message}");
                     assert!(lines.is_empty(), "nothing was told: {lines:#?}");
                 }
             }
@@ -407,6 +409,239 @@ fn the_runner_fails_the_body_s_write_and_injects_at_the_same_port_inside_an_open
             inside["marking"]["places"]["Shots Out"]["count"],
             if open { 1 } else { 0 }
         );
+    }
+}
+
+// ----- how a refusal names a net (since 2026-11-30) ----------------------------
+
+/// The message of a refusal at `place`, not a port of the closed net
+/// `net`, named as the wire names it.
+fn not_a_port(place: &str, net: &str) -> String {
+    format!(
+        "cannot add tokens to {place:?} from outside {net}, which is closed: from outside it, \
+         tokens are written only at its ports, and {place:?} is not one. Mark the place as a \
+         port, start the net with the token in its definition, or declare the net open"
+    )
+}
+
+/// The message of a refusal at `place` of `net`, which is inside the
+/// closed net `around`.
+fn inside(place: &str, net: &str, around: &str) -> String {
+    format!(
+        "cannot add tokens to {place:?} of {net}: the net is inside {around}, which is closed, \
+         so from outside {around} nothing inside it is written. Put the token at a port of \
+         {around} and let one of its transitions carry it in, or declare {around} open"
+    )
+}
+
+/// How the wire names the inner net `net`, an entry of a token's `nets`
+/// or a subnet place's `subnet`.
+fn wire_name(net: &Value) -> String {
+    let id = net["nested_id"].as_str().expect("a nested id");
+    match net["template"].as_str() {
+        Some(template) => format!("net {template:?} (nested_id {id})"),
+        None => format!("the net with nested_id {id}"),
+    }
+}
+
+/// The message of the `closed_net` an `inject` with `params` is answered
+/// with; nothing is told before it.
+fn refused(h: &mut H, params: Value) -> String {
+    let (error, lines) = h.error("inject", params);
+    assert_eq!(error["code"], "closed_net", "{error}");
+    assert!(lines.is_empty(), "nothing was told: {lines:#?}");
+    error["message"].as_str().expect("a message").to_owned()
+}
+
+/// A closed post that no template built: `Inbox`, its port, and `Ledger`.
+fn bare_post() -> Result<Net, petritype::BuildError> {
+    let mut b = NetBuilder::new();
+    let inbox = b.place::<String>("Inbox");
+    let ledger = b.place::<String>("Ledger");
+    b.serializable(inbox);
+    b.serializable(ledger);
+    b.port(inbox);
+    b.build()
+}
+
+/// A shed: `Sacks`, a passive place of nets, holding a `Post`, a bare post
+/// and a post built by a template named like the core's id of a net,
+/// `NetId(0)`; and the subnet place `Branch`, holding a bare post.
+/// Declared open when `open` is.
+fn shed(open: bool) -> Result<Net, LoadError> {
+    let mut templates = post_templates();
+    templates.register("NetId(0)", |_: &Params| bare_post());
+    let build = |name: &str| {
+        templates
+            .build(name, &petritype::Params::new())
+            .map_err(|error| LoadError::Other(error.to_string()))
+    };
+    let mut b = NetBuilder::new();
+    let sacks = b.place_nested::<Net>("Sacks");
+    b.stepping(sacks, Stepping::Passive);
+    b.seed(sacks, [build("Post")?, bare_post()?, build("NetId(0)")?]);
+    b.subnet_place("Branch", bare_post()?);
+    if open {
+        b.open();
+    }
+    Ok(b.build()?)
+}
+
+/// A ship: `Cabins`, a passive place of nets holding a bare post. Closed
+/// unless `open`.
+fn ship(open: bool) -> Result<Net, petritype::BuildError> {
+    let mut b = NetBuilder::new();
+    let cabins = b.place_nested::<Net>("Cabins");
+    b.stepping(cabins, Stepping::Passive);
+    b.seed(cabins, [bare_post()?]);
+    if open {
+        b.open();
+    }
+    b.build()
+}
+
+/// A wharf: `Ships`, a passive place of nets holding a closed ship built
+/// by the template `Ship`, a closed bare ship and an open bare one.
+/// Declared open when `open` is.
+fn wharf(open: bool) -> Result<Net, LoadError> {
+    let mut templates = Templates::new();
+    templates.register("Ship", |_: &Params| ship(false));
+    let built = templates
+        .build("Ship", &petritype::Params::new())
+        .map_err(|error| LoadError::Other(error.to_string()))?;
+    let mut b = NetBuilder::new();
+    let ships = b.place_nested::<Net>("Ships");
+    b.stepping(ships, Stepping::Passive);
+    b.seed(ships, [built, ship(false)?, ship(true)?]);
+    if open {
+        b.open();
+    }
+    Ok(b.build()?)
+}
+
+fn sheds_and_wharves() -> Vec<NetEntry> {
+    vec![
+        NetEntry::new("shed", |_| shed(false)),
+        NetEntry::new("open-shed", |_| shed(true)),
+        NetEntry::new("wharf", |_| wharf(false)),
+        NetEntry::new("open-wharf", |_| wharf(true)),
+    ]
+}
+
+/// The inner nets a state lists at `place`: each token's first net, or a
+/// subnet place's subnet.
+fn inner_nets(state: &Value, place: &str) -> Vec<Value> {
+    let entry = &state["marking"]["places"][place];
+    match entry.get("subnet") {
+        Some(subnet) => vec![subnet.clone()],
+        None => entry["tokens"]
+            .as_array()
+            .expect("tokens")
+            .iter()
+            .map(|token| token["nets"][0].clone())
+            .collect(),
+    }
+}
+
+#[test]
+fn a_refusal_names_the_loaded_net_by_the_name_load_gave_it() {
+    let mut h = H::loaded(desks(), "desk");
+    let message = refused(&mut h, json!({"place": "Ledger", "token": "IOU"}));
+    assert_eq!(message, not_a_port("Ledger", "net \"desk\""));
+    let message = refused(
+        &mut h,
+        json!({"place": "Level", "port": "Lobby", "token": "Bram"}),
+    );
+    assert_eq!(message, not_a_port("Lobby", "net \"desk\""), "a window");
+}
+
+#[test]
+fn a_refusal_names_an_inner_net_by_its_template_and_nested_id_or_by_its_nested_id_alone() {
+    let mut h = H::loaded(sheds_and_wharves(), "open-shed");
+    let state = h.result("get_state", json!({}));
+    let mut nets = inner_nets(&state, "Sacks");
+    nets.extend(inner_nets(&state, "Branch"));
+    let ids: Vec<&str> = nets
+        .iter()
+        .map(|net| net["nested_id"].as_str().expect("a nested id"))
+        .collect();
+    let names = [
+        format!("net \"Post\" (nested_id {})", ids[0]),
+        format!("the net with nested_id {}", ids[1]),
+        format!("net \"NetId(0)\" (nested_id {})", ids[2]),
+        format!("the net with nested_id {}", ids[3]),
+    ];
+    // A template, none, a template named like an id, and a bare subnet.
+    for (net, name) in nets.iter().zip(&names) {
+        assert_eq!(&wire_name(net), name);
+        for address in [
+            json!({"nested_id": net["nested_id"]}),
+            json!({"path": net["path"]}),
+        ] {
+            let mut params = json!({"place": "Ledger", "token": "IOU"});
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(address.as_object().unwrap().clone());
+            assert_eq!(
+                refused(&mut h, params),
+                not_a_port("Ledger", name),
+                "{address}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_refusal_inside_a_closed_net_names_the_net_written_to_and_the_loaded_net_around_it() {
+    let mut h = H::loaded(sheds_and_wharves(), "shed");
+    let state = h.result("get_state", json!({}));
+    let mut nets = inner_nets(&state, "Sacks");
+    nets.extend(inner_nets(&state, "Branch"));
+    assert_eq!(nets.len(), 4);
+    for net in &nets {
+        let at =
+            |place: &str| json!({"place": place, "token": "IOU", "nested_id": net["nested_id"]});
+        assert_eq!(
+            refused(&mut h, at("Inbox")),
+            inside("Inbox", &wire_name(net), "net \"shed\"")
+        );
+        // A place that is not a port: the net's own rule speaks first.
+        assert_eq!(
+            refused(&mut h, at("Ledger")),
+            not_a_port("Ledger", &wire_name(net))
+        );
+    }
+}
+
+#[test]
+fn a_refusal_inside_a_closed_net_names_the_nearest_closed_net_around() {
+    for name in ["wharf", "open-wharf"] {
+        let mut h = H::loaded(sheds_and_wharves(), name);
+        let state = h.result("get_state", json!({}));
+        let ships = inner_nets(&state, "Ships");
+        assert_eq!(ships.len(), 3);
+        for (at, ship) in ships.iter().enumerate() {
+            let aboard = h.result("get_state", json!({"nested_id": ship["nested_id"]}));
+            let cabin = inner_nets(&aboard, "Cabins").remove(0);
+            let params =
+                json!({"place": "Inbox", "token": "Note", "nested_id": cabin["nested_id"]});
+            // The first two ships are closed; the third is open, so the
+            // wharf around it decides.
+            let around = match (at, name) {
+                (0 | 1, _) => wire_name(ship),
+                (_, "wharf") => "net \"wharf\"".to_owned(),
+                _ => {
+                    assert_eq!(h.result("inject", params)["status"], "injected");
+                    continue;
+                }
+            };
+            assert_eq!(
+                refused(&mut h, params),
+                inside("Inbox", &wire_name(&cabin), &around),
+                "{name}, ship {at}"
+            );
+        }
     }
 }
 

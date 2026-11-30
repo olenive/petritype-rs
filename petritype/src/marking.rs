@@ -8,7 +8,7 @@ use crate::error::{CommandError, NetError};
 use crate::event::Event;
 use crate::ids::{PlaceId, TransitionId};
 use crate::nested::forget_inner_events;
-use crate::net::Net;
+use crate::net::{Logged, Net};
 use crate::place::ErasedToken;
 use crate::template::Loaded;
 
@@ -440,12 +440,15 @@ impl Net {
                 subnet.transitions[transition.0 as usize].enabled = enabled;
             }
             let nested_id = subnet.id();
-            let lifted: Vec<Event> = subnet
+            let lifted: Vec<Logged> = subnet
                 .take_events()
-                .map(|event| Event::Subnet {
-                    place,
-                    nested_id,
-                    event: Box::new(event),
+                .map(|(event, refusal)| {
+                    let event = Event::Subnet {
+                        place,
+                        nested_id,
+                        event: Box::new(event),
+                    };
+                    (event, refusal)
                 })
                 .collect();
             self.emit_all(lifted);

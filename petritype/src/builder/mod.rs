@@ -495,7 +495,7 @@ impl NetBuilder {
     /// Whatever `net` had logged before it was handed over is setup, as for
     /// a seeded token's inner nets, and is dropped.
     pub fn subnet_place(&mut self, name: impl Into<String>, mut net: Net) -> SubnetRef {
-        net.events.clear();
+        net.forget_events();
         let id = PlaceId(self.places.len() as u32);
         // One window per port, in the subnet's place order: the outer net
         // knows every port, whether or not an edge of its own uses it. A

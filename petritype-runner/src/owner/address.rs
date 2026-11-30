@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use petritype::{Event, Net, NetId, PlaceId, TokenId};
 use serde_json::Value;
 
+use crate::errors::{Named, Reached};
 use crate::protocol::{self, ErrorCode, PathStep};
 use crate::translate::{self, Names};
 
@@ -457,6 +458,25 @@ impl Loaded {
                 "\"nested_id\" must be a string",
             )),
         }
+    }
+
+    /// The nets a refusal of a write at the net `levels` lead to can name:
+    /// that net, and the nearest closed net on the way down to it, which is
+    /// the one whose shield the scopes of [`descend_mut`] lend it with.
+    /// `None` if the levels lead nowhere.
+    pub(super) fn reached(&self, levels: &[Level]) -> Option<Reached> {
+        let mut way = vec![&self.net];
+        for level in levels {
+            way.push(descend(way.last()?, std::slice::from_ref(level))?);
+        }
+        let named = |depth: usize| Named::new(way[depth], (depth == 0).then_some(self.name));
+        Some(Reached {
+            net: named(levels.len()),
+            around: (0..levels.len())
+                .rev()
+                .find(|&depth| way[depth].is_closed())
+                .map(named),
+        })
     }
 
     /// Makes sure the net `found` names has a record, its fireable set

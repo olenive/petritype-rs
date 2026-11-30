@@ -1120,6 +1120,72 @@ pub enum NetError {
     SelectionFailed(#[from] SelectionFailed),
 }
 
+impl NetError {
+    /// This error's message with the nets it names written as the caller
+    /// names them (since 2026-11-30): a runner by the names on its wire,
+    /// say, where the message says `NetId(7)` of a net no template built.
+    ///
+    /// `net` is for the net a [`ClosedNet`](NetError::ClosedNet) or a
+    /// [`HeldByBody`](NetError::HeldByBody) names first, `around` for the
+    /// closed net around of [`ClosedRefusal::Around`]. Each is two whole
+    /// phrases, how the message first names the net and how it names it
+    /// again: `("net \"Cabin\" (nested_id 17)", "net \"Cabin\" (nested_id
+    /// 17)")`, or `("a net that is not loaded", "that net")`. `None` keeps
+    /// the error's own wording for that net. Every other word is the
+    /// error's own, and any other error's message is its `Display`.
+    ///
+    /// ```
+    /// use petritype::{ClosedRefusal, NetError};
+    ///
+    /// let refused = NetError::ClosedNet {
+    ///     net: "Cabin".into(),
+    ///     place: Some("Galley".into()),
+    ///     act: "put a token into",
+    ///     why: ClosedRefusal::NotAPort,
+    /// };
+    /// let cabin = "net \"Cabin\" (nested_id 17)";
+    /// assert_eq!(
+    ///     refused.message_naming(Some((cabin, cabin)), None),
+    ///     "cannot put a token into \"Galley\" from outside net \"Cabin\" (nested_id 17), which \
+    ///      is closed: from outside it, tokens are written only at its ports, and \"Galley\" is \
+    ///      not one. Mark the place as a port, start the net with the token in its definition, \
+    ///      or declare the net open"
+    /// );
+    /// assert_eq!(refused.message_naming(None, None), refused.to_string());
+    /// ```
+    pub fn message_naming(
+        &self,
+        net: Option<(&str, &str)>,
+        around: Option<(&str, &str)>,
+    ) -> String {
+        fn wording<'a>(given: Option<(&'a str, &'a str)>, own: &'a str) -> Wording<'a> {
+            match given {
+                Some((first, again)) => Wording::Given(first, again),
+                None => Wording::Own(own),
+            }
+        }
+        match self {
+            NetError::ClosedNet {
+                net: own,
+                place,
+                act,
+                why,
+            } => {
+                let net = wording(net, own.as_str());
+                let around = match why {
+                    ClosedRefusal::Around { net: own } => Some(wording(around, own.as_str())),
+                    _ => None,
+                };
+                closed_sentence(net, place.as_deref(), act, why, around)
+            }
+            NetError::HeldByBody { net: own, act } => {
+                held_sentence(wording(net, own.as_str()), act)
+            }
+            other => other.to_string(),
+        }
+    }
+}
+
 /// An erased [`Command`](crate::Command) the net would not carry out,
 /// returned by [`Net::apply`](crate::Net::apply).
 ///
@@ -1334,6 +1400,64 @@ pub enum CommandError {
     },
 }
 
+impl CommandError {
+    /// This error's message for a reader outside the process (since
+    /// 2026-11-30): the place it names first by its name alone, without the
+    /// id `Display` writes beside it, and the nets a refusal names as the
+    /// caller names them, as [`NetError::message_naming`] does with `net`
+    /// and `around`. A cause it quotes keeps its own words, and any other
+    /// error's message is its `Display`.
+    ///
+    /// ```
+    /// # #[cfg(feature = "serde")] {
+    /// use petritype::{JsonCommand, NetBuilder};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// b.place::<String>("Notes");
+    /// b.open();
+    /// let mut net = b.build().expect("a net");
+    ///
+    /// let refused = net
+    ///     .apply_json(JsonCommand::Extend { place: "Notes".into(), tokens: vec!["x".into()] })
+    ///     .unwrap_err();
+    /// assert_eq!(refused.to_string(), "place \"Notes\" (PlaceId(0)) is not marked serializable");
+    /// assert_eq!(
+    ///     refused.message_naming(None, None),
+    ///     "place \"Notes\" is not marked serializable"
+    /// );
+    /// # }
+    /// ```
+    pub fn message_naming(
+        &self,
+        net: Option<(&str, &str)>,
+        around: Option<(&str, &str)>,
+    ) -> String {
+        match self {
+            CommandError::Net(error) => error.message_naming(net, around),
+            #[cfg(feature = "serde")]
+            other => other.place_alone(),
+        }
+    }
+
+    /// The `Display` of an error of the JSON route, the place it names
+    /// first by its name alone.
+    #[cfg(feature = "serde")]
+    fn place_alone(&self) -> String {
+        let text = self.to_string();
+        if let CommandError::NotSerializable { place, name }
+        | CommandError::InvalidToken { place, name, .. }
+        | CommandError::CannotLoadSubnet { place, name, .. }
+        | CommandError::CannotEncodeToken { place, name, .. } = self
+        {
+            let named = format!("place {name:?}");
+            if let Some(rest) = text.strip_prefix(&format!("{named} ({place:?})")) {
+                return named + rest;
+            }
+        }
+        text
+    }
+}
+
 /// Why a token of a [serializable](crate::NetBuilder::serializable) place
 /// has no JSON form now, for [`Net::json`](crate::Net::json) and
 /// [`Match::json`](crate::Match::json) (since 2026-11-28; until then the
@@ -1477,6 +1601,35 @@ pub struct SelectionFailed {
     /// stepped: one [`PathStep`] per level, outer to inner, as
     /// [`FiringFailed::path`] names them. Empty for the net's own choice.
     pub path: Vec<PathStep>,
+    /// The net that chose, when it is not the net that was stepped: see
+    /// [`nested_id`](SelectionFailed::nested_id).
+    chose: Option<ChoseIn>,
+}
+
+/// The nested id of the net that chose, kept in eight bytes, as one more
+/// than the id, so that the errors that carry a [`SelectionFailed`] stay
+/// small.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ChoseIn(std::num::NonZeroU64);
+
+impl ChoseIn {
+    /// `id`, kept; `None` for the one id it cannot keep, `u64::MAX`, which
+    /// no process mints.
+    fn of(id: NetId) -> Option<ChoseIn> {
+        id.0.checked_add(1)
+            .and_then(std::num::NonZeroU64::new)
+            .map(ChoseIn)
+    }
+
+    fn id(self) -> NetId {
+        NetId(self.0.get() - 1)
+    }
+}
+
+impl std::fmt::Debug for ChoseIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.id(), f)
+    }
 }
 
 impl SelectionFailed {
@@ -1485,7 +1638,54 @@ impl SelectionFailed {
         SelectionFailed {
             why,
             path: Vec::new(),
+            chose: None,
         }
+    }
+
+    /// The nested id of the net that chose, the one
+    /// [`path`](SelectionFailed::path) leads to (since 2026-11-30): what
+    /// tells apart two nets of one name in one token, which the path names
+    /// alike. `None` for the net's own choice.
+    pub fn nested_id(&self) -> Option<NetId> {
+        self.chose.map(ChoseIn::id)
+    }
+
+    /// This failure's message for a reader outside the process (since
+    /// 2026-11-30): the net that chose, when it is not the net that was
+    /// stepped, written as `net` says in place of its
+    /// [`path`](SelectionFailed::path) (`the net with nested_id 7`, say),
+    /// and each transition by its name alone where it has one. A
+    /// transition the net does not have keeps its id, having no name.
+    ///
+    /// ```
+    /// use petritype::{Net, NetBuilder, TakeEdge};
+    ///
+    /// let mut wheel = NetBuilder::new();
+    /// let spokes = wheel.place::<u32>("Spokes");
+    /// wheel.seed(spokes, [1]);
+    /// wheel
+    ///     .transition("Turn", (TakeEdge(spokes),), (), |_: u32| ())
+    ///     .priority(|_| f64::NAN);
+    /// let mut b = NetBuilder::new();
+    /// let wheels = b.place_nested::<Net>("Wheels");
+    /// b.seed(wheels, [wheel.build()?]);
+    /// let mut cart = b.build()?;
+    ///
+    /// let failed = cart.step_deep().unwrap_err();
+    /// let failed = failed.selection().expect("a choice that could not be made");
+    /// assert_eq!(
+    ///     failed.message_naming("the front wheel"),
+    ///     "the priority of transition \"Turn\" inside the front wheel is NaN, which ranks \
+    ///      neither above nor below any other, so no transition can be chosen by it. Give it a \
+    ///      number; infinity ranks as itself"
+    /// );
+    /// # Ok::<(), petritype::BuildError>(())
+    /// ```
+    pub fn message_naming(&self, net: &str) -> String {
+        worded(
+            &selection_pieces(&self.why, inside_net(&self.path), false),
+            &[Wording::Given(net, net)],
+        )
     }
 }
 
@@ -1520,12 +1720,29 @@ pub enum SelectionFault {
 
 /// The message of a [`SelectionFailed`].
 fn selection_message(why: &SelectionFault, path: &[PathStep]) -> String {
-    let inside = inside(path);
-    match why {
-        SelectionFault::NanPriority { transition, name } => format!(
-            "the priority of transition {name:?} ({transition:?}){inside} is NaN, which ranks \
-             neither above nor below any other, so no transition can be chosen by it. Give it a \
-             number; infinity ranks as itself"
+    worded(
+        &selection_pieces(why, vec![Piece::text(inside(path))], true),
+        &[],
+    )
+}
+
+/// The pieces of the message of a [`SelectionFailed`], `inside` saying
+/// where the net that chose is, and each transition's id beside its name
+/// when `ids` is true.
+pub(crate) fn selection_pieces(why: &SelectionFault, inside: Vec<Piece>, ids: bool) -> Vec<Piece> {
+    let named = |name: &str, transition: TransitionId| {
+        if ids {
+            format!("{name:?} ({transition:?})")
+        } else {
+            format!("{name:?}")
+        }
+    };
+    let (before, after) = match why {
+        SelectionFault::NanPriority { transition, name } => (
+            format!("the priority of transition {}", named(name, *transition)),
+            " is NaN, which ranks neither above nor below any other, so no transition can be \
+             chosen by it. Give it a number; infinity ranks as itself"
+                .to_owned(),
         ),
         SelectionFault::NotOffered {
             chosen,
@@ -1534,21 +1751,46 @@ fn selection_message(why: &SelectionFault, path: &[PathStep]) -> String {
         } => {
             let chosen = match name {
                 Some(name) => {
-                    format!("transition {name:?} ({chosen:?}), which is not fireable now")
+                    format!(
+                        "transition {}, which is not fireable now",
+                        named(name, *chosen)
+                    )
                 }
                 None => format!("{chosen:?}, which this net does not have"),
             };
             let offered: Vec<String> = offered
                 .iter()
-                .map(|(transition, name)| format!("{name:?} ({transition:?})"))
+                .map(|(transition, name)| named(name, *transition))
                 .collect();
-            format!(
-                "the selector{inside} chose {chosen}; it was offered the fireable transitions \
-                 [{}], and answers with one of them, or None to fire nothing",
-                offered.join(", ")
+            (
+                "the selector".to_owned(),
+                format!(
+                    " chose {chosen}; it was offered the fireable transitions [{}], and answers \
+                     with one of them, or None to fire nothing",
+                    offered.join(", ")
+                ),
             )
         }
+    };
+    let mut pieces = vec![Piece::Text(before)];
+    pieces.extend(inside);
+    pieces.push(Piece::Text(after));
+    pieces
+}
+
+/// The pieces that say a net is inside the net that was stepped, the net
+/// in place 0; none for the net's own.
+pub(crate) fn inside_net(path: &[PathStep]) -> Vec<Piece> {
+    if path.is_empty() {
+        return Vec::new();
     }
+    vec![
+        Piece::text(" inside "),
+        Piece::Net {
+            which: 0,
+            again: false,
+        },
+    ]
 }
 
 /// Why a step fired nothing of what it chose (since 2026-11-28): a firing
@@ -1647,15 +1889,23 @@ impl StepError {
 
     /// The same error one level further out: `step` goes in front of its
     /// path, and for a failed firing `nested_id`, the id of the net it
-    /// leads to, in front of its nested ids. A refusal is only ever the
-    /// net's that was stepped, and has no path to grow.
+    /// leads to, in front of its nested ids, for a choice the id of the net
+    /// that chose when it has none yet. A refusal is only ever the net's
+    /// that was stepped, and has no path to grow.
     pub(crate) fn one_level_out(mut self, step: PathStep, nested_id: NetId) -> StepError {
         match &mut self {
             StepError::FiringFailed(failed) => {
                 failed.path.insert(0, step);
                 failed.nested_ids.insert(0, nested_id);
             }
-            StepError::SelectionFailed(failed) => failed.path.insert(0, step),
+            StepError::SelectionFailed(failed) => {
+                failed.path.insert(0, step);
+                // The first level out is the one that leads to the net
+                // that chose.
+                if failed.chose.is_none() {
+                    failed.chose = ChoseIn::of(nested_id);
+                }
+            }
             StepError::HeldByBody { .. } => {}
         }
         self
@@ -1677,6 +1927,7 @@ impl SelectionFailed {
     /// [`FiringFailed::along`].
     pub(crate) fn along(mut self, way: &[crate::deep::Level]) -> SelectionFailed {
         self.path = way.iter().map(|level| level.step.clone()).collect();
+        self.chose = way.last().and_then(|level| ChoseIn::of(level.id));
         self
     }
 }
@@ -1885,43 +2136,172 @@ pub enum ClosedRefusal {
 /// The message of a [`NetError::ClosedNet`], one for each
 /// [`ClosedRefusal`].
 fn closed_message(net: &str, place: &Option<String>, act: &str, why: &ClosedRefusal) -> String {
+    closed_sentence(Wording::Own(net), place.as_deref(), act, why, None)
+}
+
+/// One piece of a message that names nets: words, or a net, which the
+/// message's own wording, a caller's phrases ([`NetError::message_naming`])
+/// or a caller's names ([`Net::drain_events_naming`](crate::Net::drain_events_naming))
+/// write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Piece {
+    Text(String),
+    /// The net in place `which` of the message, 0 for the net it names
+    /// first and 1 for the closed net around, named `again` when the
+    /// message has named it already.
+    Net {
+        which: usize,
+        again: bool,
+    },
+}
+
+impl Piece {
+    fn text(text: impl Into<String>) -> Piece {
+        Piece::Text(text.into())
+    }
+}
+
+/// How a message writes one net: by the error's own name for it, or in the
+/// phrases a caller gave ([`NetError::message_naming`]).
+#[derive(Debug, Clone, Copy)]
+enum Wording<'a> {
+    /// The error's own name, `"Post"` or `"NetId(7)"`.
+    Own(&'a str),
+    /// Whole phrases: where the message first names the net, and where it
+    /// names it again.
+    Given(&'a str, &'a str),
+}
+
+impl Wording<'_> {
+    /// The net where a sentence first says which net: `net "Post"`.
+    fn net(self) -> String {
+        match self {
+            Wording::Own(name) => format!("net {name:?}"),
+            Wording::Given(first, _) => first.to_owned(),
+        }
+    }
+
+    /// The net named again: `"Post"`.
+    fn again(self) -> String {
+        match self {
+            Wording::Own(name) => format!("{name:?}"),
+            Wording::Given(_, again) => again.to_owned(),
+        }
+    }
+}
+
+/// `pieces` written out, each net in place `which` as `words[which]` says.
+fn worded(pieces: &[Piece], words: &[Wording<'_>]) -> String {
+    pieces
+        .iter()
+        .map(|piece| match piece {
+            Piece::Text(text) => text.clone(),
+            Piece::Net {
+                which,
+                again: false,
+            } => words[*which].net(),
+            Piece::Net { which, again: true } => words[*which].again(),
+        })
+        .collect()
+}
+
+/// [`closed_message`] with each net written as `net` and `around` say, the
+/// closed net around being the one [`ClosedRefusal::Around`] names when
+/// `around` is `None`, or the net written to for an import without it.
+fn closed_sentence(
+    net: Wording<'_>,
+    place: Option<&str>,
+    act: &str,
+    why: &ClosedRefusal,
+    around: Option<Wording<'_>>,
+) -> String {
+    let around = around.unwrap_or(match why {
+        ClosedRefusal::Around { net } => Wording::Own(net),
+        _ => net,
+    });
+    worded(&closed_pieces(place, act, why), &[net, around])
+}
+
+/// The pieces of the message of a [`NetError::ClosedNet`]: the net written
+/// to is in place 0, and the closed net around in place 1 for
+/// [`ClosedRefusal::Around`], or the net written to again for an import
+/// without it.
+pub(crate) fn closed_pieces(place: Option<&str>, act: &str, why: &ClosedRefusal) -> Vec<Piece> {
+    let around = usize::from(matches!(why, ClosedRefusal::Around { .. }));
+    let net = Piece::Net {
+        which: 0,
+        again: false,
+    };
+    let around_first = Piece::Net {
+        which: around,
+        again: false,
+    };
+    let around_again = || Piece::Net {
+        which: around,
+        again: true,
+    };
     let Some(place) = place else {
         // An import, which writes every place: only a closed net around
         // refuses it.
-        let around = match why {
-            ClosedRefusal::Around { net } => net.as_str(),
-            _ => net,
-        };
-        return format!(
-            "cannot {act} net {net:?}: the net is inside net {around:?}, which is closed, and an \
-             import replaces the tokens of every place, so from outside {around:?} it is not \
-             done. Import a marking into {around:?} as a whole, which loads the nets inside it, \
-             or declare {around:?} open"
-        );
+        return vec![
+            Piece::text(format!("cannot {act} ")),
+            net,
+            Piece::text(": the net is inside "),
+            around_first,
+            Piece::text(
+                ", which is closed, and an import replaces the tokens of every place, so from \
+                 outside ",
+            ),
+            around_again(),
+            Piece::text(" it is not done. Import a marking into "),
+            around_again(),
+            Piece::text(" as a whole, which loads the nets inside it, or declare "),
+            around_again(),
+            Piece::text(" open"),
+        ];
     };
     match why {
-        ClosedRefusal::Around { net: around } => format!(
-            "cannot {act} {place:?} of net {net:?}: the net is inside net {around:?}, which is \
-             closed, so from outside {around:?} nothing inside it is written. Put the token at a \
-             port of {around:?} and let one of its transitions carry it in, or declare \
-             {around:?} open"
-        ),
-        ClosedRefusal::Deeper => format!(
-            "cannot {act} {place:?} of net {net:?} from a body: the net is inside the net the \
-             body holds, and an edge's reaching names ports of the net it hands over, not of the \
-             nets inside it. Put the token at a port of the net the body holds, and let a \
-             transition of that net carry it further in"
-        ),
-        ClosedRefusal::Undeclared => format!(
-            "cannot {act} {place:?} of net {net:?} from a body: the place is a port, but the edge \
-             that hands the body the net does not name it in its reaching. Name it there, \
-             .reaching([{place:?}]), beside any port the edge names already"
-        ),
-        ClosedRefusal::NotAPort => format!(
-            "cannot {act} {place:?} from outside net {net:?}, which is closed: from outside it, \
-             tokens are written only at its ports, and {place:?} is not one. Mark the place as a \
-             port, start the net with the token in its definition, or declare the net open"
-        ),
+        ClosedRefusal::Around { .. } => vec![
+            Piece::text(format!("cannot {act} {place:?} of ")),
+            net,
+            Piece::text(": the net is inside "),
+            around_first,
+            Piece::text(", which is closed, so from outside "),
+            around_again(),
+            Piece::text(" nothing inside it is written. Put the token at a port of "),
+            around_again(),
+            Piece::text(" and let one of its transitions carry it in, or declare "),
+            around_again(),
+            Piece::text(" open"),
+        ],
+        ClosedRefusal::Deeper => vec![
+            Piece::text(format!("cannot {act} {place:?} of ")),
+            net,
+            Piece::text(
+                " from a body: the net is inside the net the body holds, and an edge's reaching \
+                 names ports of the net it hands over, not of the nets inside it. Put the token \
+                 at a port of the net the body holds, and let a transition of that net carry it \
+                 further in",
+            ),
+        ],
+        ClosedRefusal::Undeclared => vec![
+            Piece::text(format!("cannot {act} {place:?} of ")),
+            net,
+            Piece::text(format!(
+                " from a body: the place is a port, but the edge that hands the body the net does \
+                 not name it in its reaching. Name it there, .reaching([{place:?}]), beside any \
+                 port the edge names already"
+            )),
+        ],
+        ClosedRefusal::NotAPort => vec![
+            Piece::text(format!("cannot {act} {place:?} from outside ")),
+            net,
+            Piece::text(format!(
+                ", which is closed: from outside it, tokens are written only at its ports, and \
+                 {place:?} is not one. Mark the place as a port, start the net with the token in \
+                 its definition, or declare the net open"
+            )),
+        ],
     }
 }
 
@@ -1948,6 +2328,17 @@ fn edge_struct(kind: crate::edge::EdgeKind) -> &'static str {
 /// [`DriverError::HeldByBody`](crate::drivers::DriverError::HeldByBody):
 /// what was refused, and what to do instead, which depends on the act.
 pub(crate) fn held_message(net: &str, act: &str) -> String {
+    held_sentence(Wording::Own(net), act)
+}
+
+/// [`held_message`] with the net written as `net` says.
+fn held_sentence(net: Wording<'_>, act: &str) -> String {
+    worded(&held_pieces(act), &[net])
+}
+
+/// The pieces of the message of a [`NetError::HeldByBody`], the net held
+/// in place 0.
+pub(crate) fn held_pieces(act: &str) -> Vec<Piece> {
     let instead = match act {
         closed::DRAIN_EVENTS => {
             "the events of a net a body holds go to the log of the net around it, which lifts \
@@ -1981,7 +2372,14 @@ pub(crate) fn held_message(net: &str, act: &str) -> String {
              its own that does it"
         }
     };
-    format!("cannot {act} net {net:?} from a body of the net around it: {instead}")
+    vec![
+        Piece::text(format!("cannot {act} ")),
+        Piece::Net {
+            which: 0,
+            again: false,
+        },
+        Piece::text(format!(" from a body of the net around it: {instead}")),
+    ]
 }
 
 /// The part of a [`FiringFailed`] message that says which inner net the

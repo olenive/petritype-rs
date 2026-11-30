@@ -15,7 +15,7 @@ use crate::ids::{PlaceId, TokenId, TransitionId};
 use crate::index::{KeyIndex, first_free_match};
 use crate::keys::KeyValue;
 use crate::nested::lift_from;
-use crate::net::{Net, slot_of};
+use crate::net::{Logged, Net, slot_of};
 use crate::pairing::pair;
 use crate::param::{ParamSlot, param_slot};
 use crate::place::{ErasedToken, PlaceMeta, PlaceSlot, Window};
@@ -250,7 +250,7 @@ impl Net {
         &mut self,
         index: usize,
         home: &mut Option<ErasedBody>,
-        lifted: &mut Vec<Event>,
+        lifted: &mut Vec<Logged>,
         busy: Option<Busy<'_>>,
     ) -> StageOne {
         let mut consumed = Vec::new();
@@ -646,7 +646,7 @@ fn lift_and_mark(
     places: &mut [PlaceSlot],
     transition: &TransitionSlot,
     planned: &[Planned],
-    lifted: &mut Vec<Event>,
+    lifted: &mut Vec<Logged>,
     hold: &mut Option<Arc<Hold>>,
 ) {
     for step in planned {

@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Instant, SystemTime};
 
 use petritype::control::Pressed;
-use petritype::{Command, Event, JsonCommand, Net};
+use petritype::{Command, CommandError, Event, JsonCommand, Net};
 use serde_json::{Value, json};
 
 use crate::errors::CoreError;
@@ -15,7 +15,7 @@ use crate::registry::Params;
 use crate::time::iso8601;
 use crate::translate::{self, Names};
 
-use super::address::{Target, descend_mut};
+use super::address::{Level, Target, descend_mut};
 use super::args::{Args, optional, port_arg, string_arg};
 use super::events::fireable_names;
 use super::firing::Timed;
@@ -35,7 +35,8 @@ impl Owner {
     /// `added` comes out `nested`, and the answer carries that net's version
     /// and its address, `path` and `nested_id`. The scopes shield a net
     /// inside a closed net, so such an inject answers `closed_net` (since
-    /// 2026-11-28), after `unknown_place` and `invalid_token`.
+    /// 2026-11-28), after `unknown_place` and `invalid_token`. A
+    /// `closed_net` names each net as the wire does ([`Owner::not_put`]).
     pub(super) fn inject(
         &mut self,
         id: &str,
@@ -57,7 +58,8 @@ impl Owner {
                 let put = catch_unwind(AssertUnwindSafe(|| {
                     put_json(net, &place, port.as_deref(), token)
                 }));
-                self.injected(put, now, out)??;
+                self.injected(put, now, out)?
+                    .map_err(|not_put| self.not_put(not_put, &[]))?;
                 let flushed = self.flush_injected(now, out);
                 let added = flushed
                     .events
@@ -80,12 +82,14 @@ impl Owner {
                         put_json(net, &place, port.as_deref(), token)
                     })
                 }));
-                self.injected(put, now, out)?.ok_or_else(|| {
-                    RpcError::new(
-                        ErrorCode::UnknownNet,
-                        format!("no live inner net at {}", path_text(&found.path)),
-                    )
-                })??;
+                self.injected(put, now, out)?
+                    .ok_or_else(|| {
+                        RpcError::new(
+                            ErrorCode::UnknownNet,
+                            format!("no live inner net at {}", path_text(&found.path)),
+                        )
+                    })?
+                    .map_err(|not_put| self.not_put(not_put, &found.levels))?;
                 let flushed = self.flush_injected(now, out);
                 let added = flushed
                     .events
@@ -116,6 +120,21 @@ impl Owner {
             }
         }
         Ok(())
+    }
+
+    /// The answer to an inject that put nothing into the net `levels` lead
+    /// to, a refusal of the rule of closed nets naming that net and the
+    /// nearest closed net around it as the wire does
+    /// ([`WireNet`](crate::errors::WireNet), since 2026-11-30). The refused
+    /// put changed nothing, so the nets are where they were.
+    fn not_put(&self, not_put: NotPut, levels: &[Level]) -> RpcError {
+        match not_put {
+            NotPut::Answer(answer) => answer,
+            NotPut::Core(error) => RpcError::core_reached(
+                CoreError::Command(&error),
+                self.loaded_ref().reached(levels).as_ref(),
+            ),
+        }
     }
 
     /// What an inject's put came to, a panic of the net's own code, a key
@@ -169,7 +188,7 @@ impl Owner {
         // A token the control put into a nested place may carry nets nobody
         // has seen: their fireable sets are taken now, silently (§7.2).
         let live = loaded.know_new();
-        let events: Vec<Event> = loaded.net.drain_events().collect();
+        let events = loaded.drain_named();
         let timed = Timed::only(&events, took);
         let flushed = self.tell_events(events, now, None, timed.as_ref(), true, out);
         self.log_pressed(&flushed.events, timed.as_ref(), now);
@@ -429,20 +448,26 @@ impl Owner {
     }
 }
 
+/// Why [`put_json`] put nothing: an answer of the runner's own, or the
+/// core's error, which [`Owner::not_put`] answers, knowing where the net is.
+enum NotPut {
+    Answer(RpcError),
+    Core(CommandError),
+}
+
 /// Appends one token, as JSON, to `place` of `net`, or to the port `port`
 /// of its subnet place `place` (PROTOCOL.md §6.4, §12.7). A port's token is
 /// decoded as the subnet's port decodes it and put into the place `net`
 /// has for the port, so that `net` tells of it, under the subnet's id.
-fn put_json(net: &mut Net, place: &str, port: Option<&str>, token: Value) -> Result<(), RpcError> {
-    let failed = |error: petritype::CommandError| RpcError::core(CoreError::Command(&error));
-    let id = resolve_place(net, place, port)?;
+fn put_json(net: &mut Net, place: &str, port: Option<&str>, token: Value) -> Result<(), NotPut> {
+    let id = resolve_place(net, place, port).map_err(NotPut::Answer)?;
     let Some(port) = port else {
         return net
             .apply_json(JsonCommand::Extend {
                 place: place.to_owned(),
                 tokens: vec![token],
             })
-            .map_err(failed);
+            .map_err(NotPut::Core);
     };
     let subnet = net
         .place_named(place)
@@ -455,10 +480,10 @@ fn put_json(net: &mut Net, place: &str, port: Option<&str>, token: Value) -> Res
             tokens: vec![token],
         },
     )
-    .map_err(failed)?;
+    .map_err(NotPut::Core)?;
     let Command::Extend { tokens, .. } = decoded else {
         unreachable!("an extend decodes to an extend")
     };
     net.apply(Command::Extend { place: id, tokens })
-        .map_err(failed)
+        .map_err(NotPut::Core)
 }

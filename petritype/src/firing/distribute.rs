@@ -2,7 +2,7 @@
 //! home first of all, then what it produced landed in its output places,
 //! or its failure accounted for.
 
-use crate::closed::DISTRIBUTE;
+use crate::closed::{DISTRIBUTE, Hold};
 use crate::distribution::{DistributionError, FOREIGN_PLACE};
 use crate::erased::{ErasedOutcome, OutputTarget};
 use crate::error::{DistributeError, FiringFailed, NetError};
@@ -10,6 +10,7 @@ use crate::event::Event;
 use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
 use crate::net::Net;
 use crate::place::ErasedToken;
+use crate::said::Said;
 
 use super::{Completed, Report};
 
@@ -123,6 +124,23 @@ impl Net {
         self.transitions[transition.0 as usize].body = Some(body);
         let landed =
             self.distribute_outcome(transition, outcome, consumed, mutated, restore, report);
+        // What the error said goes beside the `Failed`, the last event a
+        // failure logs, for a caller that names nets its own way; and, while
+        // a body holds this net, onto that body's firing, for a body that
+        // passes the failure on.
+        if let Err(failed) = &landed {
+            let error: &(dyn std::error::Error + 'static) = &*failed.error;
+            let hold = hold.as_deref();
+            let said = Said::of(error, hold.and_then(Hold::refused_nets), hold)
+                .map(|said| said.made_from(error));
+            if let (Some(said), Some(around)) = (&said, self.holder()) {
+                around.pass(said);
+            }
+            if let Some(beside) = self.said.last_mut() {
+                debug_assert!(matches!(self.events.last(), Some(Event::Failed { .. })));
+                *beside = said.map(Box::new);
+            }
+        }
         // The firing has ended, and with it the mark on every net it handed
         // its body, wherever the body put them (DESIGN §6.9).
         drop(hold);

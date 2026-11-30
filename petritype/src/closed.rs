@@ -47,13 +47,15 @@
 //! marked net lends the nets inside it marked *deeper* for the closure's
 //! time. A refusal is recorded on the hold, and the firing fails with the
 //! first one after its body returns, even when the body dropped the `Err`,
-//! or caught the panic, that told it.
+//! or caught the panic, that told it; the ids of the nets it names go
+//! beside the firing's `Failed` event (`said.rs`), and so does what a
+//! failure in a net the firing holds said, for a body that passes it on.
 //!
 //! **The shield.** A scope opened on a closed net, or on a shielded one,
-//! lends the nets inside it with a [`Weak`] to the name of the nearest
-//! closed net around (through a window, the subnet behind it first), kept
-//! by the scope: it lapses when the scope ends,
-//! also when the closure panics, and no fork, save or copy carries it. A
+//! lends the nets inside it with a [`Weak`] to the name and id of the
+//! nearest closed net around (through a window, the subnet behind it
+//! first), kept by the scope: it lapses when the scope ends, also when the
+//! closure panics, and no fork, save or copy carries it. A
 //! scope opened by a net's own control handler shields nothing by that
 //! net, the handler being inside it, and the looking stops at a net a body
 //! holds by an edge, whose side the body is on.
@@ -65,6 +67,7 @@ use crate::ids::{NetId, PlaceId};
 use crate::nested::NestedVtable;
 use crate::net::Net;
 use crate::place::{ErasedToken, PlaceSlot, Window};
+use crate::said::{Origin, Said};
 
 /// What a refused token write was, as [`NetError::ClosedNet`] says it.
 pub(crate) const PUT: &str = "put a token into";
@@ -122,17 +125,32 @@ pub(crate) const DISABLE_ON_FAILURE: &str = "switch off the failing transitions 
 /// body may run on another thread with the token it owns.
 #[derive(Debug)]
 pub(crate) struct Hold {
-    /// The first refusal, kept until the firing takes it.
-    refusal: Mutex<Option<NetError>>,
+    /// The first refusal, kept until the firing takes it, and the nets it
+    /// names, kept until the firing ends.
+    refusal: Mutex<(Option<NetError>, Option<RefusedNets>)>,
+    /// What the failures of firings in the nets this firing holds said, for
+    /// a body that passes one on: see [`passed`](Hold::passed).
+    passed: Mutex<Vec<Said>>,
     /// The transition's `reaches`, one entry per input edge, in edge order.
     reaches: Arc<[Vec<String>]>,
 }
 
+/// The nets a refusal names, by id: the net it names first, and for
+/// [`ClosedRefusal::Around`] the closed net around.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RefusedNets {
+    pub(crate) net: NetId,
+    pub(crate) around: Option<NetId>,
+}
+
 impl Hold {
-    /// Keeps `refusal` unless an earlier one is kept already.
-    fn record(&self, refusal: NetError) {
+    /// Keeps `refusal`, which names `nets`, unless an earlier one is kept
+    /// already.
+    fn record(&self, refusal: NetError, nets: RefusedNets) {
         let mut kept = self.refusal.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.get_or_insert(refusal);
+        if kept.1.is_none() {
+            *kept = (Some(refusal), Some(nets));
+        }
     }
 
     /// The first refusal, if there was one, taken out.
@@ -140,7 +158,43 @@ impl Hold {
         self.refusal
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .0
             .take()
+    }
+
+    /// The nets the first refusal named, if there was one: what the firing
+    /// that fails with it tells beside its `Failed` event.
+    pub(crate) fn refused_nets(&self) -> Option<RefusedNets> {
+        self.refusal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .1
+    }
+
+    /// Keeps what the error a firing in a net this firing holds failed
+    /// with said: a body that passes that failure on fails with it, and its
+    /// own record says it again with the nets that firing knew. `said` is
+    /// one made from an error ([`Said::origin`]).
+    pub(crate) fn pass(&self, said: &Said) {
+        if said.origin().is_some() {
+            self.passed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(said.clone());
+        }
+    }
+
+    /// What `error` said when the firing in a net this firing holds failed
+    /// with it, if one did.
+    pub(crate) fn passed(&self, error: &(dyn std::error::Error + 'static)) -> Option<Said> {
+        let origin = Origin::of(error);
+        self.passed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .rev()
+            .find(|said| said.origin() == Some(&origin))
+            .cloned()
     }
 
     /// Whether the input edge at `edge` names `port` in its reaching.
@@ -186,6 +240,7 @@ impl Mark {
         let hold = hold.get_or_insert_with(|| {
             Arc::new(Hold {
                 refusal: Mutex::default(),
+                passed: Mutex::default(),
                 reaches: Arc::clone(reaches),
             })
         });
@@ -238,19 +293,27 @@ pub(crate) fn unmark(nested: NestedVtable, value: &mut ErasedToken, mut before: 
 /// or shielded itself.
 ///
 /// The scope keeps it until it ends, also when the closure panics: the
-/// shield's name lives in it, so every net it shielded is shielded no
-/// longer once it is dropped, wherever that net went.
+/// shield lives in it, so every net it shielded is shielded no longer once
+/// it is dropped, wherever that net went.
 pub(crate) struct Lending {
     /// The mark to lend with, *deeper*.
     mark: Option<Mark>,
-    /// The name of the nearest closed net around the nets lent.
-    shield: Option<Arc<str>>,
+    /// The nearest closed net around the nets lent.
+    shield: Option<Arc<Shield>>,
+}
+
+/// The nearest closed net around a lent net, as a refusal names it: by
+/// name, and by id.
+#[derive(Debug)]
+pub(crate) struct Shield {
+    pub(crate) name: String,
+    pub(crate) id: NetId,
 }
 
 /// What a [`Lending`] found on one net, for [`Lending::restore`].
 pub(crate) struct Found {
     held: Option<Mark>,
-    shield: Option<Weak<str>>,
+    shield: Option<Weak<Shield>>,
 }
 
 impl Lending {
@@ -310,11 +373,12 @@ impl Lending {
 }
 
 /// A refusal of the token check, before the act is known: the net and the
-/// place it names, and why.
+/// place it names, and why, and the nets it names by id.
 struct Refused {
     net: String,
     place: String,
     why: ClosedRefusal,
+    ids: RefusedNets,
 }
 
 impl Net {
@@ -420,9 +484,14 @@ impl Net {
         self.held.as_ref().filter(|mark| mark.is_live())
     }
 
-    /// The name of the nearest closed net around this one, while a scope
-    /// that lent it from inside one lasts.
-    pub(crate) fn live_shield(&self) -> Option<Arc<str>> {
+    /// The hold of the firing whose body holds this net, while it lasts.
+    pub(crate) fn holder(&self) -> Option<Arc<Hold>> {
+        self.live_mark().and_then(|mark| mark.hold.upgrade())
+    }
+
+    /// The nearest closed net around this one, while a scope that lent it
+    /// from inside one lasts.
+    pub(crate) fn live_shield(&self) -> Option<Arc<Shield>> {
         self.shield.as_ref().and_then(Weak::upgrade)
     }
 
@@ -436,17 +505,21 @@ impl Net {
         });
         Lending {
             mark,
-            shield: self.shield_for(window).map(Arc::from),
+            shield: self.shield_for(window).map(Arc::new),
         }
     }
 
     /// The nearest closed net around the nets a scope opened on this net
-    /// lends, by name, if there is one the opener is outside of.
-    fn shield_for(&self, window: Option<Window>) -> Option<String> {
+    /// lends, if there is one the opener is outside of.
+    fn shield_for(&self, window: Option<Window>) -> Option<Shield> {
+        let shield = |net: &Net| Shield {
+            name: net.display_name(),
+            id: net.id,
+        };
         if let Some(window) = window {
             let subnet = self.subnet_at(window);
             if subnet.is_closed() {
-                return Some(subnet.display_name());
+                return Some(shield(subnet));
             }
         }
         if self.inside {
@@ -454,7 +527,7 @@ impl Net {
             return None;
         }
         if self.is_closed() {
-            return Some(self.display_name());
+            return Some(shield(self));
         }
         match self.live_mark() {
             // A body is on its side of the net its edge handed it.
@@ -462,7 +535,10 @@ impl Net {
                 reach: Reach::Edge(_),
                 ..
             }) => None,
-            _ => self.live_shield().map(|around| around.to_string()),
+            _ => self.live_shield().map(|around| Shield {
+                name: around.name.clone(),
+                id: around.id,
+            }),
         }
     }
 
@@ -485,11 +561,11 @@ impl Net {
         format!("{:?}", self.id)
     }
 
-    /// The refusal `refusal()` makes, recorded on the mark first when a
-    /// body holds this net.
-    fn refuse(&self, refusal: impl Fn() -> NetError) -> NetError {
+    /// The refusal `refusal()` makes, which names `nets`, recorded on the
+    /// mark first when a body holds this net.
+    fn refuse(&self, nets: RefusedNets, refusal: impl Fn() -> NetError) -> NetError {
         if let Some(hold) = self.live_mark().and_then(|mark| mark.hold.upgrade()) {
-            hold.record(refusal());
+            hold.record(refusal(), nets);
         }
         refusal()
     }
@@ -512,6 +588,10 @@ impl Net {
             net: self.display_name(),
             place: slot.meta.name.clone(),
             why,
+            ids: RefusedNets {
+                net: self.id,
+                around: None,
+            },
         };
         let refused = match (self.live_mark(), self.is_closed()) {
             (Some(mark), true) => match mark.reach {
@@ -536,7 +616,12 @@ impl Net {
         };
         match refused {
             None => Ok(()),
-            Some(Refused { net, place, why }) => Err(self.refuse(|| NetError::ClosedNet {
+            Some(Refused {
+                net,
+                place,
+                why,
+                ids,
+            }) => Err(self.refuse(ids, || NetError::ClosedNet {
                 net: net.clone(),
                 place: Some(place.clone()),
                 act,
@@ -554,6 +639,10 @@ impl Net {
             net: subnet.display_name(),
             place: subnet.places[window.port.0 as usize].meta.name.clone(),
             why: ClosedRefusal::Deeper,
+            ids: RefusedNets {
+                net: subnet.id,
+                around: None,
+            },
         })
     }
 
@@ -564,7 +653,11 @@ impl Net {
             net: self.display_name(),
             place: slot.meta.name.clone(),
             why: ClosedRefusal::Around {
-                net: around.to_string(),
+                net: around.name.clone(),
+            },
+            ids: RefusedNets {
+                net: self.id,
+                around: Some(around.id),
             },
         })
     }
@@ -597,7 +690,7 @@ impl Net {
                 place: None,
                 act: IMPORT,
                 why: ClosedRefusal::Around {
-                    net: around.to_string(),
+                    net: around.name.clone(),
                 },
             }),
         }
@@ -609,7 +702,11 @@ impl Net {
         if !self.is_held() {
             return Ok(());
         }
-        Err(self.refuse(|| NetError::HeldByBody {
+        let nets = RefusedNets {
+            net: self.id,
+            around: None,
+        };
+        Err(self.refuse(nets, || NetError::HeldByBody {
             net: self.display_name(),
             act,
         }))
@@ -624,7 +721,11 @@ impl Net {
             return Ok(());
         }
         let net = self.display_name();
-        self.refuse(|| NetError::HeldByBody {
+        let nets = RefusedNets {
+            net: self.id,
+            around: None,
+        };
+        self.refuse(nets, || NetError::HeldByBody {
             net: net.clone(),
             act,
         });

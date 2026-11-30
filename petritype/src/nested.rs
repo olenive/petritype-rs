@@ -57,7 +57,7 @@ use crate::error::{NetError, PathStep, StepError};
 use crate::event::Event;
 use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
 use crate::index::KeyIndex;
-use crate::net::Net;
+use crate::net::{Logged, Net};
 use crate::place::{ErasedToken, PlaceSlot};
 
 /// A token type that owns Petri nets of its own, each under a name.
@@ -275,16 +275,19 @@ pub(crate) fn lift_from(
     value: &mut ErasedToken,
     place: PlaceId,
     token: TokenId,
-) -> Vec<Event> {
+) -> Vec<Logged> {
     let mut lifted = Vec::new();
     for (name, inner) in (nested.nets_mut)(&mut **value) {
         let nested_id = inner.id();
-        lifted.extend(inner.take_events().map(|event| Event::Nested {
-            place,
-            token,
-            net: name.to_owned(),
-            nested_id,
-            event: Box::new(event),
+        lifted.extend(inner.take_events().map(|(event, refusal)| {
+            let event = Event::Nested {
+                place,
+                token,
+                net: name.to_owned(),
+                nested_id,
+                event: Box::new(event),
+            };
+            (event, refusal)
         }));
     }
     lifted
@@ -297,7 +300,7 @@ pub(crate) fn lift_from(
 /// owner starts, with nothing to report.
 pub(crate) fn forget_inner_events(nested: NestedVtable, value: &mut ErasedToken) {
     for (_, inner) in (nested.nets_mut)(&mut **value) {
-        inner.events.clear();
+        inner.forget_events();
     }
 }
 
@@ -907,12 +910,15 @@ impl Net {
             "subnet_scope: the closure put another net in the place of the subnet of {place:?}, \
              which holds its subnet for its net's whole life",
         );
-        let lifted: Vec<Event> = subnet
+        let lifted: Vec<Logged> = subnet
             .take_events()
-            .map(|event| Event::Subnet {
-                place,
-                nested_id,
-                event: Box::new(event),
+            .map(|(event, refusal)| {
+                let event = Event::Subnet {
+                    place,
+                    nested_id,
+                    event: Box::new(event),
+                };
+                (event, refusal)
             })
             .collect();
         self.emit_all(lifted);
@@ -1550,21 +1556,22 @@ impl Net {
                 Ok(Err(failed)) => Ok(Err(failed)),
                 Err(panic) => Err(panic),
             };
-            let events: Vec<Event> = inner.take_events().collect();
+            let events: Vec<Logged> = inner.take_events().collect();
             (name.to_owned(), inner.id(), events, result)
         };
         // Rule 1: lifted right after the inner firing, under the place and
         // token the token sits in; before the token is indexed again, so
         // that a key extractor that panics there loses none of it (since
         // 0.4.0).
-        for event in events {
-            self.emit(Event::Nested {
+        for (event, refusal) in events {
+            let event = Event::Nested {
                 place,
                 token,
                 net: name.clone(),
                 nested_id,
                 event: Box::new(event),
-            });
+            };
+            self.emit_logged((event, refusal));
         }
         // An inner net fired, and a key may read it: the token is indexed
         // again as it is now (DESIGN §8.3). Its keys are not read before
@@ -1629,13 +1636,14 @@ impl Net {
             Err(panic) => Err(panic),
         };
         let nested_id = subnet.id();
-        let events: Vec<Event> = subnet.take_events().collect();
-        for event in events {
-            self.emit(Event::Subnet {
+        let events: Vec<Logged> = subnet.take_events().collect();
+        for (event, refusal) in events {
+            let event = Event::Subnet {
                 place,
                 nested_id,
                 event: Box::new(event),
-            });
+            };
+            self.emit_logged((event, refusal));
         }
         let result = result.unwrap_or_else(|panic| resume_unwind(panic));
         Some(match result {
@@ -1703,9 +1711,9 @@ impl Net {
     /// [`emit`](Net::emit), once per event and in order: every lifted event
     /// is a change here too, and moves
     /// [`state_counter`](Net::state_counter) by one.
-    pub(crate) fn emit_all(&mut self, events: Vec<Event>) {
-        for event in events {
-            self.emit(event);
+    pub(crate) fn emit_all(&mut self, events: Vec<Logged>) {
+        for logged in events {
+            self.emit_logged(logged);
         }
     }
 }

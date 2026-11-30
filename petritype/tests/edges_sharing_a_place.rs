@@ -11,12 +11,15 @@
 //! built, and so is a bound edge or a source on a shared place. A firing
 //! takes all its tokens or none, a failed one that restores puts each back
 //! at the front of the place it came from, the first edge's first, and the
-//! events, the read API and the topology name each edge. Two output edges of
-//! one transition to one place are refused at build.
+//! events, the read API and the topology name each edge. Under the
+//! concurrent driver the events name a firing's tokens in edge order too,
+//! in the net it runs and in the nets inside it. Two output edges of one
+//! transition to one place are refused at build.
 //!
 //! Python allows more beside a take on one place (a snapshot, a drain, a
 //! list-mode take); the Rust core refuses those, as the owner decided.
 
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -26,8 +29,8 @@ use petritype::drivers::{self, Limits, Mode, OnFailure};
 use petritype::{
     BuildError, ClosedRefusal, Distribution, DrainEdge, EdgeInfo, EdgeKind, Event, Filter,
     FiringFailed, Inputs, KeyValue, MutateEdge, MutateWhereEdge, Net, NetBuilder, NetError,
-    Outputs, PlaceRef, ReadAllEdge, ReadEdge, ReadWhereEdge, Routed, SnapshotEdge, SurveyEdge,
-    TakeAllEdge, TakeEdge, TakeWhereEdge, TokenId, TransitionId,
+    Outputs, PlaceId, PlaceRef, ReadAllEdge, ReadEdge, ReadWhereEdge, Routed, SnapshotEdge,
+    SurveyEdge, TakeAllEdge, TakeEdge, TakeWhereEdge, TokenId, TransitionId,
 };
 
 #[derive(Debug)]
@@ -864,6 +867,191 @@ fn the_concurrent_driver_takes_distinct_tokens_for_every_launch() {
             .collect();
         seen.sort_unstable();
         assert_eq!(seen, (1..=9).collect::<Vec<_>>(), "{mode:?}: each once");
+    }
+}
+
+/// The conformance ballroom of PROTOCOL.md §11 with `seed` on its floor:
+/// `Form a Set` takes two couples through two plain takes, and `Dance` a
+/// lady and then a gentleman through two take-wheres, failing for Fred and
+/// putting both back.
+struct Ball {
+    net: Net,
+    floor: PlaceRef<Dancer>,
+    form_a_set: TransitionId,
+    dance: TransitionId,
+}
+
+fn ball(seed: &[Dancer]) -> Ball {
+    let mut b = NetBuilder::new();
+    let floor = b.place::<Dancer>("Floor");
+    let couples = b.place::<String>("Couples");
+    let sets = b.place::<String>("Sets");
+    b.keys(floor, ["role"], |d: &Dancer| [KeyValue::from(d.role)]);
+    b.seed(floor, seed.iter().cloned());
+    let form_a_set = b
+        .transition(
+            "Form a Set",
+            (TakeEdge(couples), TakeEdge(couples)),
+            (sets,),
+            |first: String, second: String| (format!("{first} with {second}"),),
+        )
+        .restore_tokens_on_failure()
+        .id();
+    let dance = b
+        .transition(
+            "Dance",
+            (
+                TakeWhereEdge(floor, role("lady")),
+                TakeWhereEdge(floor, role("gentleman")),
+            ),
+            (couples,),
+            |lady: Dancer, gentleman: Dancer| -> Result<(String,), Broken> {
+                if gentleman.name == "Fred" {
+                    return Err(Broken);
+                }
+                Ok((format!("{} and {}", lady.name, gentleman.name),))
+            },
+        )
+        .restore_tokens_on_failure()
+        .id();
+    Ball {
+        net: b.build().expect("the ballroom"),
+        floor,
+        form_a_set,
+        dance,
+    }
+}
+
+/// Where the ballroom stands when the concurrent driver runs.
+#[derive(Debug, Clone, Copy)]
+enum Standing {
+    Alone,
+    InAToken,
+    InASubnet,
+}
+
+/// What [`run_concurrently`] gives back: the run's result, the dancers on
+/// the ballroom's floor by name, and what the run logged.
+type Run = (
+    Result<drivers::RunSummary, drivers::DriverError>,
+    HashMap<(PlaceId, TokenId), &'static str>,
+    Vec<Event>,
+);
+
+/// The ballroom run by the concurrent driver, standing as `at` says, with
+/// an inner net's events unwrapped.
+fn run_concurrently(room: Ball, at: Standing) -> Run {
+    fn unwrapped(event: Event) -> Event {
+        match event {
+            Event::Nested { event, .. } | Event::Subnet { event, .. } => unwrapped(*event),
+            other => other,
+        }
+    }
+    let names = ids(&room.net, room.floor)
+        .into_iter()
+        .zip(values(&room.net, room.floor))
+        .map(|(id, dancer)| ((room.floor.id(), id), dancer.name))
+        .collect();
+    let mut net = match at {
+        Standing::Alone => room.net,
+        Standing::InAToken => {
+            let mut b = NetBuilder::new();
+            let halls = b.place_nested::<Net>("Halls");
+            b.seed(halls, [room.net]);
+            b.build().expect("a token carries the ballroom")
+        }
+        Standing::InASubnet => {
+            let mut b = NetBuilder::new();
+            b.subnet_place("Ballroom", room.net);
+            b.build().expect("a subnet place holds the ballroom")
+        }
+    };
+    let result = drivers::run(
+        &mut net,
+        Mode::Concurrent,
+        Limits::default(),
+        OnFailure::Stop,
+    );
+    let events = net.drain_events().map(unwrapped).collect();
+    (result, names, events)
+}
+
+/// The protocol has no concurrent mode, so this holds the order of
+/// PROTOCOL.md §5.1 off the wire: under [`Mode::Concurrent`] a firing's
+/// `Launched` and `Failed` name its tokens in the order of its consuming
+/// edges, the lady's take-where before the gentleman's though a gentleman
+/// stands in front, and of two plain takes the first the front couple; in
+/// the net the driver runs, in a token's net and in a subnet.
+#[test]
+fn the_concurrent_driver_names_a_firing_s_tokens_in_the_order_of_its_consuming_edges() {
+    for at in [Standing::Alone, Standing::InAToken, Standing::InASubnet] {
+        let room = ball(&[
+            gentleman("Ben"),
+            lady("Ada"),
+            gentleman("Dan"),
+            lady("Cleo"),
+        ]);
+        let (dance, form_a_set) = (room.dance, room.form_a_set);
+        let (result, names, events) = run_concurrently(room, at);
+        assert!(result.expect("the ball runs").quiesced, "{at:?}");
+        let launched = |of: TransitionId| -> Vec<Vec<(PlaceId, TokenId)>> {
+            events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Launched {
+                        transition,
+                        consumed,
+                    } if *transition == of => Some(consumed.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let danced: Vec<Vec<&str>> = launched(dance)
+            .iter()
+            .map(|consumed| consumed.iter().map(|pair| names[pair]).collect())
+            .collect();
+        assert_eq!(danced, [["Ada", "Ben"], ["Cleo", "Dan"]], "{at:?}");
+        let couples: Vec<(PlaceId, TokenId)> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Distributed {
+                    transition,
+                    produced,
+                } if *transition == dance => Some(produced.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(
+            launched(form_a_set),
+            [couples],
+            "{at:?}: the front couple first"
+        );
+
+        let (result, names, events) = run_concurrently(ball(&[gentleman("Fred"), lady("Eve")]), at);
+        assert!(
+            matches!(result, Err(drivers::DriverError::FiringFailed { .. })),
+            "{at:?}"
+        );
+        let told: Vec<(&str, Vec<&str>)> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Launched { consumed, .. } => Some(("launched", consumed)),
+                Event::Failed {
+                    consumed, restored, ..
+                } if *restored => Some(("failed", consumed)),
+                _ => None,
+            })
+            .map(|(what, consumed)| (what, consumed.iter().map(|pair| names[pair]).collect()))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("launched", vec!["Eve", "Fred"]),
+                ("failed", vec!["Eve", "Fred"])
+            ],
+            "{at:?}"
+        );
     }
 }
 

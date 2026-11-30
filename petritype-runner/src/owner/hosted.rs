@@ -112,7 +112,7 @@ impl Owner {
         let mut out = Vec::new();
         let loaded = self.loaded.as_mut().expect(HOSTED);
         let result = change(&mut loaded.net);
-        let events: Vec<Event> = loaded.net.drain_events().collect();
+        let events = loaded.drain_named();
         if events.is_empty() {
             return (result, out);
         }

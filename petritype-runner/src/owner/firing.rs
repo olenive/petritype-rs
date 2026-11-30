@@ -18,6 +18,7 @@ use crate::time::iso8601;
 
 use super::address::inner_address;
 use super::lifted::Lifted;
+use super::naming::failed_text;
 use super::{
     InFlight, Outgoing, Owner, RpcError, StatusCell, lock, panic_message, push, respond,
     respond_error,
@@ -155,8 +156,11 @@ impl Owner {
             }
             // A choice that could not be made: nothing fired, so nothing is
             // told, and the answer says why, as the Python runner's does
-            // (`internal`).
-            Err(error) => return Err(RpcError::new(ErrorCode::Internal, error.to_string())),
+            // (`internal`), naming an inner net as the wire does.
+            Err(error) => {
+                let text = self.loaded_ref().step_text(&error);
+                return Err(RpcError::new(ErrorCode::Internal, text));
+            }
             Ok(None) => {
                 let running = self.loaded_ref().running;
                 respond(
@@ -241,9 +245,19 @@ impl Owner {
         loaded.idle = false;
         // A token the firing put into a nested place may carry nets nobody
         // has seen: their fireable sets are taken now, silently (§7.2).
-        let events: Vec<Event> = loaded.net.drain_events().collect();
+        let events = loaded.drain_named();
         let live = loaded.know_new_after(&events);
         let flushed = self.tell_events(events, now, None, timed.as_ref(), true, out);
+        // The failure as its event was told, its nets named as the wire
+        // names them.
+        let failure = failure.map(|failure| {
+            failure.told(timed.as_ref().and_then(|timed| {
+                flushed
+                    .events
+                    .iter()
+                    .find(|event| timed.of(event).is_some())
+            }))
+        });
         let loaded = self.loaded_mut();
         if let Some(live) = &live {
             loaded.prune(live);
@@ -396,7 +410,7 @@ impl Owner {
         // A token the firing produced may carry nets nobody has seen: their
         // fireable sets are taken at the landing, silently (§7.2), so the
         // first `fireable` for one reports its first change.
-        let events: Vec<Event> = loaded.net.drain_events().collect();
+        let events = loaded.drain_named();
         let live = loaded.know_new_after(&events);
         *lock(&self.status) = None;
         let events = self
@@ -415,7 +429,12 @@ impl Owner {
         });
         let failure = match &result {
             Ok(()) => None,
-            Err(NetError::FiringFailed(failed)) => Some(Failure::of(failed)),
+            // As its event was told, its nets named as the wire names them.
+            Err(NetError::FiringFailed(failed)) => Some(Failure::of(failed).told(
+                events.iter().find(|event| {
+                    matches!(event, Event::Failed { transition, .. } if *transition == flight.transition)
+                }),
+            )),
             Err(other) => Some(Failure {
                 error_type: None,
                 message: other.to_string(),
@@ -578,13 +597,14 @@ impl Owner {
                 } else {
                     "error"
                 };
+                let message = self.loaded_ref().step_text(&error);
                 self.loaded_mut().running = false;
                 push(
                     out,
                     Notification::ExecutionStopped {
                         reason: "transition_failed".into(),
                         error_type: Some(error_type.into()),
-                        message: Some(error.to_string()),
+                        message: Some(message),
                         marking_version: self.marking_version,
                         running: false,
                     },
@@ -707,6 +727,15 @@ struct Failure {
 }
 
 impl Failure {
+    /// The same failure, its message the text the `Failed` that `event` is,
+    /// or wraps, was told with, when there is one.
+    fn told(mut self, event: Option<&Event>) -> Failure {
+        if let Some(text) = event.and_then(failed_text) {
+            text.clone_into(&mut self.message);
+        }
+        self
+    }
+
     fn of(failed: &FiringFailed) -> Failure {
         let panicked = failed.error.downcast_ref::<BodyPanicked>().is_some();
         Failure {

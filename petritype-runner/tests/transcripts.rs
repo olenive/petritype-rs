@@ -115,9 +115,11 @@
 //! over `post-office` (2026-11-23, a closed net and an open one: a body's
 //! write and an `inject` at a port landing, an `inject` at another place
 //! of the closed net answered `closed_net` and landing in the open one,
-//! and a body's write there failing its firing) and `20_edge_order.json`
+//! and a body's write there failing its firing), `20_edge_order.json`
 //! over `ballroom` (2026-11-28, the order of each transition's consuming
-//! edges, and the tokens its firings name in it) are verbatim copies too.
+//! edges, and the tokens its firings name in it) and
+//! `21_edge_order_running.json` over `ballroom` (2026-11-29, the same order
+//! in a running net) are verbatim copies too.
 //! All the shared ones but `10`, `11` and `14` were copied again on
 //! 2026-11-28, as the Python repository recorded them for every net being
 //! closed unless it declares itself open; `05` and `09` hold here only once

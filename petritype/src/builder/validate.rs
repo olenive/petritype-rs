@@ -446,6 +446,7 @@ impl NetBuilder {
             resettable: self.resettable,
             label_limit: self.label_limit,
             events: Vec::new(),
+            said: Vec::new(),
             controls: self.controls,
             groups: self.groups,
             // Filled by the seeds below, which go in through the one

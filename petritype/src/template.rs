@@ -560,7 +560,7 @@ impl Net {
     /// (rebuilt, restored or forked), and of every subnet in it, so that it
     /// starts, as a freshly built net does, with nothing to report.
     fn forget_setup(&mut self) {
-        self.events.clear();
+        self.forget_events();
         self.state_counter = 0;
         self.fired_count = 0;
         for slot in &mut self.places {

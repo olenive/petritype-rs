@@ -31,7 +31,7 @@ use crate::error::PathStep;
 use crate::event::Event;
 use crate::ids::{NetId, PlaceId, TokenId};
 use crate::nested::{At, Member, Stepping};
-use crate::net::{Net, slot_of};
+use crate::net::{Logged, Net, slot_of};
 use crate::place::PlaceSlot;
 
 /// One level of the way down to a net inside another: the step a path
@@ -318,7 +318,7 @@ impl Net {
                 id: member.id,
             };
             let result = catch_unwind(AssertUnwindSafe(|| f(&mut *subnet, level)));
-            let events: Vec<Event> = subnet.take_events().collect();
+            let events: Vec<Logged> = subnet.take_events().collect();
             self.lift_subnet(place, member.id, events);
             return Some(result.unwrap_or_else(|panic| resume_unwind(panic)));
         };
@@ -340,7 +340,7 @@ impl Net {
                 id: member.id,
             };
             let result = catch_unwind(AssertUnwindSafe(|| f(&mut *inner, level)));
-            let events: Vec<Event> = inner.take_events().collect();
+            let events: Vec<Logged> = inner.take_events().collect();
             (name, result, events)
         };
         self.lift_token(place, token, at, &name, member.id, events);
@@ -387,7 +387,7 @@ impl Net {
                 if matches!(result, Ok(Err(_))) {
                     return result.unwrap_or_else(|panic| resume_unwind(panic));
                 }
-                let events: Vec<Event> = subnet.take_events().collect();
+                let events: Vec<Logged> = subnet.take_events().collect();
                 self.lift_subnet(place, level.id, events);
                 result.unwrap_or_else(|panic| resume_unwind(panic))
             }
@@ -411,7 +411,7 @@ impl Net {
                     if matches!(result, Ok(Err(_))) {
                         return result.unwrap_or_else(|panic| resume_unwind(panic));
                     }
-                    let events: Vec<Event> = inner.take_events().collect();
+                    let events: Vec<Logged> = inner.take_events().collect();
                     (name, result, events)
                 };
                 self.lift_token(place, token, at, &name, level.id, events);
@@ -475,13 +475,14 @@ impl Net {
 
     /// What a subnet logged, lifted into this net's log as
     /// [`Event::Subnet`].
-    fn lift_subnet(&mut self, place: PlaceId, nested_id: NetId, events: Vec<Event>) {
-        for event in events {
-            self.emit(Event::Subnet {
+    fn lift_subnet(&mut self, place: PlaceId, nested_id: NetId, events: Vec<Logged>) {
+        for (event, refusal) in events {
+            let event = Event::Subnet {
                 place,
                 nested_id,
                 event: Box::new(event),
-            });
+            };
+            self.emit_logged((event, refusal));
         }
     }
 
@@ -497,19 +498,20 @@ impl Net {
         at: usize,
         name: &str,
         nested_id: NetId,
-        events: Vec<Event>,
+        events: Vec<Logged>,
     ) {
         if events.is_empty() {
             return;
         }
-        for event in events {
-            self.emit(Event::Nested {
+        for (event, refusal) in events {
+            let event = Event::Nested {
                 place,
                 token,
                 net: name.to_owned(),
                 nested_id,
                 event: Box::new(event),
-            });
+            };
+            self.emit_logged((event, refusal));
         }
         let slot = &self.places[place.0 as usize];
         if slot.meta.keys.is_some() {

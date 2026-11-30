@@ -19,6 +19,7 @@ mod events;
 mod firing;
 mod hosted;
 mod lifted;
+mod naming;
 mod reads;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -28,7 +29,7 @@ use std::time::{Duration, SystemTime};
 
 use petritype::{Completed, Firing, Net, NetId, PlaceId, TokenId, Topology, TransitionId};
 
-use crate::errors::{CoreError, code_of};
+use crate::errors::{CoreError, Reached, closed_message, code_of};
 use crate::projection::Projection;
 use crate::protocol::{
     self, Describe, ErrorCode, LogEntry, Notification, PathStep, Request, Response,
@@ -517,16 +518,28 @@ impl RpcError {
     }
 
     /// The answer to an error of the core's or a factory's: the code
-    /// [`code_of`] gives it, and the error's `Display` as the message.
+    /// [`code_of`] gives it, and the error's `Display` as the message, but
+    /// for an error of the JSON route, which names a place by its name
+    /// alone (since 2026-11-30; [`petritype::CommandError::message_naming`]).
     fn core(error: CoreError<'_>) -> RpcError {
         let message = match error {
-            CoreError::Command(error) => error.to_string(),
+            CoreError::Command(error) => error.message_naming(None, None),
             CoreError::Net(error) => error.to_string(),
             CoreError::Load(error) => error.to_string(),
             CoreError::Filter(error) => error.to_string(),
             CoreError::Press(error) => error.to_string(),
         };
         RpcError::new(code_of(error), message)
+    }
+
+    /// [`core`](RpcError::core) for an error that a write at a net a
+    /// request named met: a refusal of the rule of closed nets names the
+    /// nets `reached` gives as the wire names them ([`closed_message`]).
+    fn core_reached(error: CoreError<'_>, reached: Option<&Reached>) -> RpcError {
+        match reached.and_then(|reached| closed_message(error, reached)) {
+            Some(message) => RpcError::new(code_of(error), message),
+            None => RpcError::core(error),
+        }
     }
 }
 

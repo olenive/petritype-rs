@@ -433,6 +433,7 @@ mod pairing;
 mod param;
 mod place;
 pub mod routing;
+mod said;
 mod sealed;
 mod sharing;
 mod snapshot;
@@ -474,6 +475,7 @@ pub use nested::{DeepStep, InnerBody, Nested, StagedStep, Stepping};
 pub use net::{Net, PlaceInfo};
 pub use param::Param;
 pub use routing::{Either, RoutedOutput};
+pub use said::NetMention;
 pub use snapshot::Snapshot;
 #[cfg(feature = "serde")]
 pub use template::{Params, Templates};

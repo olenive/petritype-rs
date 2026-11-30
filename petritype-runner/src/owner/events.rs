@@ -787,7 +787,7 @@ impl Owner {
     /// `load` (§7.2).
     pub(super) fn flush_injected(&mut self, now: SystemTime, out: &mut Vec<Outgoing>) -> Flushed {
         let loaded = self.loaded_mut();
-        let events: Vec<Event> = loaded.net.drain_events().collect();
+        let events = loaded.drain_named();
         loaded.know_new_after(&events);
         self.tell_events(events, now, None, None, true, out)
     }
@@ -807,7 +807,7 @@ impl Owner {
         out: &mut Vec<Outgoing>,
     ) -> Flushed {
         let loaded = self.loaded.as_mut().expect("events need a net");
-        let events: Vec<Event> = loaded.net.drain_events().collect();
+        let events = loaded.drain_named();
         self.tell_events(events, now, flight, None, compare_fireable, out)
     }
 

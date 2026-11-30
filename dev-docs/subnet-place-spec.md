@@ -234,7 +234,8 @@ both views (§2.2).
   ports and inside it; the history player shows counts at the port circles;
   the token filter and the view filter treat a port place as a place.
 - Unfolding the box inside the outer drawing is not in this round.
-- The web app and the share page are not changed in this round.
+- The web app and the share page are not changed in this round (they moved
+  to version 2 on 2026-11-25).
 
 ## 8. Order of work
 
@@ -263,4 +264,4 @@ Firing in parallel across levels, which the concurrent driver does since
 0.4.0. A step limit against a net that never rests. Unfolding a subnet
 inside the outer drawing. A builder shorthand for a forwarding transition.
 A place shared by sibling subnets. Moving the web app and the share page to
-version 2.
+version 2, which the platform did on 2026-11-25.

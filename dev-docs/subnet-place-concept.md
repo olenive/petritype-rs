@@ -85,7 +85,8 @@ outer net lives.
   ways a token's net is already shown. Unfolding the box inside the outer
   drawing is for a second round. The first round covered the desktop viewer
   in full and the closed symbol in the Python library's Graphviz drawing;
-  the web app and the share page were left out.
+  the web app and the share page were left out, and moved to version 2 on
+  2026-11-25.
 
 ## How it relates to what exists
 

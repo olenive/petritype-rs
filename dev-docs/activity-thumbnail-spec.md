@@ -142,26 +142,11 @@ keeps the decisions with their reasons, and what was deferred.
 
 `petritype-layout` depends on the core alone and `petritype-activity` on
 both, with `serde` behind a feature; the core knows nothing of viewers.
-Both were in the first release, 0.1.0, and share the workspace's version.
 petrivelte was not in this round. The spec was written so that a web page
 could later draw the same thumbnail from the same record, through wasm, an
 SVG the server emits, or a short reimplementation of §2 and §3.
 
-## 8. Order of work
+## 8. Deferred
 
-1. The layout move: `petritype-layout`, and petritype-bevy switching to it.
-   Built 2026-10-19.
-2. `petritype-activity`: the model with both clocks, the settings, the grid,
-   the thumbnail and its SVG. Built 2026-10-19.
-3. The viewer: one `Activity` per net shown fed from both sources, the
-   decay in the drawing under Activate, the thumbnail panel, the settings
-   window. Built 2026-10-19, tuned 2026-10-20.
-4. The record: recorder, replay, coarsening, files, tensor, and a player in
-   the viewer. Built 2026-10-20, with the event log beside it.
-5. Deferred, by Oleg's decision: a baseline with a deviation mode;
-   classifiers; the Epimemer feed and a bar of many nets; whether Epimemer's
-   nets move to Rust.
-
-## 9. Open points
-
-None. Every point was decided by 2026-10-19, as recorded above.
+By Oleg's decision: a baseline with a deviation mode; classifiers; the
+Epimemer feed and a bar of many nets; whether Epimemer's nets move to Rust.

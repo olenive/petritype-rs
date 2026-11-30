@@ -7,8 +7,7 @@ petritype-bevy (its DESIGN §3.11, slice 14). The code carries the API and
 the behaviour: `petritype/src/control.rs` and `style.rs`, the runner's
 `press`, PROTOCOL.md §5.1 and §6.6, and Python's `ControlSpec` and
 `PlaceStyle` in `petritype/runtime.py`. This file keeps the principle, the
-decisions with their reasons, what was built differently, and what is not
-built.
+decisions with their reasons, and what is still open.
 
 ## 0. The principle
 
@@ -53,6 +52,10 @@ opted in where the place is declared.
   the carrier, and no side table is needed in both. The core stores and runs
   controls and interprets neither kind nor action. A handler changes the net
   through its public API, so every effect is an ordinary event.
+- **Rust's `Control::inject` gives its `make` the press's value and the
+  net**, where the spec gave it the value alone, so that the car's name
+  counts the cars in the net; Python's takes `make(value)` or
+  `make(value, graph)`.
 - **The traffic light's colours**: in Python a `Colour(str)` whose `color`
   gives the lamp's hex, so that the JSON form stays `"red"`; in Rust an enum
   `Colour` serialising as the lowercase string and implementing
@@ -67,18 +70,7 @@ opted in where the place is declared.
   error goes to a timed note on the status line with the control's label,
   the first general status note from a request.
 
-## Built differently
-
-- Rust's `Control::inject` gives its `make` the press's value and the net,
-  where the spec gave it the value alone, so that the car's name counts the
-  cars in the net; Python's takes `make(value)` or `make(value, graph)`.
-- Since 0.4.0 a `Control`'s fields are private, and `Control::slider`,
-  `select`, `with_kind` and `with_initial` check what they are given,
-  returning `Result<Control, ControlError>`.
-- The transcript `08_traffic_light.json` gained six press exchanges, where
-  the spec named three.
-
-## Not built
+## Still open
 
 - **Mirrors** (the slice after the legend): a control whose node is a place
   or transition gets a badge at that node, folded by default, in the manner
@@ -92,15 +84,6 @@ opted in where the place is declared.
   element or in an object form is decided when they are built.
 - **A control with several values**, such as a parcel's weight and
   destination: a `form` kind whose value is an object, a row with several
-  widgets.
-- Outside these repositories, as separate work: petritype-server has a
-  `press` route; petrivelte's legend and the game's own controls were not
-  checked here.
-
-## Open points for Oleg, as of 2026-10-16
-
-Settled as built: the legend's place and key; the Rust `Net` carrying
-`Control` and `Style`; the Python `Colour(str)`, with a one-field `Lamp`
-model as the fallback it did not need. Open: whether one value per control
-is enough until the `form` kind, and how `produced` carries `glyph` and
-`image`.
+  widgets. Whether one value per control will do until then is open.
+- Outside these repositories, the game's own controls were not checked
+  here.

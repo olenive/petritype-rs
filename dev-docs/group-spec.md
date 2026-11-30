@@ -4,8 +4,8 @@ Written 2026-11-21 and built the next day in both runtimes, the wire, the
 layout crate and the viewer, in place of the viewer's clusters by name
 prefix. DESIGN §6.8 and the code carry the rules and the API
 (`NetBuilder::group`, `in_group`, `TransitionBuilder::group`; Python
-`group=`); this file keeps the decisions, their reasons, the order the work
-went in, and where the build settled what the text left open (§12).
+`group=`); this file keeps the decisions, their reasons, and the order of
+the work, whose steps other documents cite.
 
 ## 0. What a group is, and what it is not
 
@@ -73,6 +73,8 @@ shared fixture is `11_groups.json`.
   between the box and one node become one arrow each way. With every group
   closed the layout is one layered drawing of boxes and the nodes in no
   group.
+- A shared place is best left in no group: hidden in a closed group, a
+  ghosted place has no ghosts, and its edges out are drawn from the box.
 - A net with no groups lays out exactly as a net with no clustering did, to
   the same numbers.
 
@@ -117,7 +119,7 @@ nothing else.
 ## 9. Order of work
 
 One branch, `groups`, in each of the three repositories, one commit per
-step, each passing its repository's gates on its own.
+step.
 
 | Step | What | Where |
 |---|---|---|
@@ -132,35 +134,3 @@ step, each passing its repository's gates on its own.
 A group inside a group. A group that spans nets. A colour or a description
 for a group. The definition saying which groups start closed. A place shared
 by sibling subnets. Unfolding a subnet place inside the outer drawing.
-
-## 12. As built
-
-- **Order of groups.** In Rust it is the order the groups are declared in.
-  In Python a group exists from its first use, reading the places and then
-  the transitions. A Rust group can be declared and left empty; it is listed
-  and draws nothing.
-- **Misuse in Rust.** Two groups of one name, a node in two groups and a
-  port's outer handle in a group are build errors (a port is drawn in its
-  subnet place's box and goes where the box goes). A group handle from
-  another builder panics, as a foreign place handle does. None of these can
-  arise in Python.
-- **Ports on the wire.** A port listed in a subnet place's `ports` carries
-  no `group`; its group shows in the subnet's own topology.
-- **The layout.** Nodes in no group are packed first, before the framed
-  groups. A ghosted place joined to a closed group gets one ghost on each
-  side of the box that it uses. A ghosted place hidden in a closed group has
-  no ghosts, so its edges to the outside are drawn straight from the box: a
-  shared place is best left in no group.
-- **The viewer.** `O` opens or closes the selected group, `[` closes every
-  group of the view and `]` opens every one; `GroupsAtStart` (closed by
-  default) is the configuration, and the `remote` example takes
-  `--open-groups`. A closed box counts every token in the group's places,
-  and for a subnet place the tokens its ports hold. A reset, a reload, and
-  going into or out of an inner net start a view closed again.
-- **The history player** moves a past token into and out of a closed box as
-  the live drawing does, and a firing wholly inside one box moves nothing
-  and changes the count. While the history is shown, a box on the canvas
-  takes the mark of the transitions it hides: lit when one fires, the
-  running colour while one is in flight, the failed colour after a failure.
-- **A firing inside a subnet place** hidden in a closed group flashes the
-  group's box, as a firing of one of the group's own transitions does.

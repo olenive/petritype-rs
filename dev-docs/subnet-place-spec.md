@@ -144,9 +144,8 @@ the list.
 - **One place, two views.** A port's tokens appear in both nets' states with
   the same ids, a change is told once, and a reader showing both applies it
   to both. After a change of a port, both nets' fireable sets are compared.
-  How each net's `marking_version` moves was settled in PROTOCOL.md §12.7
-  before any code: a change of a port raises both by one, and the
-  notification that tells it carries both new values.
+  A change of a port raises both nets' `marking_version` by one, and the
+  notification that tells it carries both new values (PROTOCOL.md §12.7).
 
 ### 2.3 The stepping rule
 
@@ -233,18 +232,11 @@ both views (§2.2).
 - The thumbnail gives a closed subnet place one cell, lit by activity at its
   ports and inside it; the history player shows counts at the port circles;
   the token filter and the view filter treat a port place as a place.
-- Unfolding the box inside the outer drawing is not in this round.
-- The web app and the share page are not changed in this round (they moved
-  to version 2 on 2026-11-25).
 
 ## 8. Order of work
 
-The plan: the whole change built before it is merged or tested by hand, on
-one branch, `subnet-places`, in each of the three repositories, with one
-commit per step, every commit passing its repository's gates on its own so
-that any of them can be gone back to and tested; nothing to reach `main`
-until all of it is built and Oleg has tested it, and then the three merge
-together.
+One branch, `subnet-places`, in each of the three repositories, one commit
+per step.
 
 | Step | What | Where |
 |---|---|---|
@@ -260,8 +252,6 @@ together.
 
 ## 9. Out of scope
 
-Firing in parallel across levels, which the concurrent driver does since
-0.4.0. A step limit against a net that never rests. Unfolding a subnet
-inside the outer drawing. A builder shorthand for a forwarding transition.
-A place shared by sibling subnets. Moving the web app and the share page to
-version 2, which the platform did on 2026-11-25.
+A step limit against a net that never rests. Unfolding a subnet inside the
+outer drawing. A builder shorthand for a forwarding transition. A place
+shared by sibling subnets.

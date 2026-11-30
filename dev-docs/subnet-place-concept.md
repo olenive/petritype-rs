@@ -75,18 +75,12 @@ outer net lives.
   That is visible in the drawing and the log, where an engine setting is
   not. The principle: prefer what can be modelled in the net over a rule
   hidden in the engine.
-- Firing in parallel across levels is left out of a first version: one
-  firing at a time across the whole tree.
 - **Addresses become lists of steps**, so that no character in a name has a
-  special meaning, and the protocol becomes version 2. Both runtimes gain
-  subnet places in the same round.
+  special meaning, and the protocol becomes version 2.
 - **Viewers**: closed, a box with rounded corners holding a circle per port
   place, where the outer net's arrows end; opened, the subnet in the three
   ways a token's net is already shown. Unfolding the box inside the outer
-  drawing is for a second round. The first round covered the desktop viewer
-  in full and the closed symbol in the Python library's Graphviz drawing;
-  the web app and the share page were left out, and moved to version 2 on
-  2026-11-25.
+  drawing is for a second round.
 
 ## How it relates to what exists
 

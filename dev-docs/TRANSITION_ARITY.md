@@ -52,7 +52,7 @@ not fireable however full the shelves are.
   downstream. Not built: replaced by binding by name.
 - **R3. Raise the flat cap to 16**, where Bevy's `IntoSystem` and axum's
   handlers stop, measuring the compile time and keeping 12 if 16 costs more
-  than a few seconds. Built (As built, below).
+  than a few seconds (As built, below).
 - **R4, R5.** Diagnostics and docs for groups. Not built, with groups.
 - **R6. Python**: nothing, lists have no cap.
 - **R7. Non-goals**: a derive over a struct of edges (D3), and a dynamic,
@@ -80,15 +80,6 @@ consumed nothing.
 - **D4 Name**: `Group` (or `Bundle`, `Edges`, `Many`). Not built.
 
 ## As built
-
-Built 2026-10-15 on the branch `arity-16`. `for_each_arity!` runs its macro
-for arities 0 to 16; the edge, body and output macros were unchanged and
-emitted twelve impls per arity, thirteen since binding by name added
-`TupleOfPlaces`. No API, behaviour, wire or diagnostic changed.
-`petritype/tests/arity16.rs` holds the §2 till written flat with the §6
-checks, and a test at the cap: sixteen `TakeEdge`s in, sixteen places out,
-the body reversing its inputs so that positions 12 to 15 must land where
-they were declared.
 
 **One difference from §6.** "Fourteen input edges" counts the
 `Param<Prices>`, an input position but not an edge of the net (DESIGN §10):

@@ -21,8 +21,7 @@ the side of being too strict.
   stays open. A net may declare itself open (`NetBuilder::open`, Python
   `open=True`), and its topology shows `open: true`. A body is refused the
   knobs and firing by name of a held net that marks a port.
-- **Stage two, 2026-11-28**, approved on 2026-11-27 ahead of the notice to
-  the games' agents planned for it, so that a drawing and the code cannot
+- **Stage two, 2026-11-28**, so that a drawing and the code cannot
   disagree. Every net is closed unless it declares itself open; a body is
   refused the knobs, the controls and firing by name of every net it
   holds, is held to its edge's `reaches`, and writes no closed net inside
@@ -36,9 +35,6 @@ the side of being too strict.
   something that is not a port was built the other way round: what is
   checked is the body's writes, held to the ports its edge names, and naming
   a port the net lacks is no error.
-- **What broke in petritype-rs at stage one**: one runner test, which
-  injected into a level's `Arena` by path; its hero now walks in from the
-  lobby.
 
 ## The findings, as written for the decision
 
@@ -145,12 +141,3 @@ as a person at the viewer trying a net.
   only a port, so for bodies C is A. What it leaves for later is holding the
   program and the runner too, which would break the uses of §2 that are not
   bodies.
-
-### 7. Building A
-
-Built: the Rust and Python checks with their tests, the conformance net
-`post-office` and the nineteenth recorded fixture, `19_closed_nets.json`,
-and the documents. A body's refusal is a `failed` firing, as the findings
-planned; beyond them, the runner answers a refused `inject` with a new error
-code, `closed_net`, and writes `open: true` on an open net's topology. The
-protocol stays version 2.

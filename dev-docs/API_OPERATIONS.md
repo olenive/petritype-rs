@@ -1,0 +1,163 @@
+# Operations and events
+
+The list agreed with Oleg on 2026-12-01, with the reason for each choice at
+the end. It goes with `API_MODEL.md` and `API_DEFINITION.md`. Nothing here
+is built yet, and what each operation takes and answers is still to be
+specified field by field, together with the list of refusals.
+
+The same operations exist in three bindings: the wire, and each library's
+own interface under the same names. An operation either succeeds or is
+refused with a reason from one shared list; a library never panics or
+raises anything else for a refusal.
+
+## Operations
+
+Every operation on a net names it by its id.
+
+**The runner**
+
+| Operation | Takes | Answers | Today |
+|---|---|---|---|
+| `describe` | Nothing | What is registered: templates, bodies, guards, key functions, token types (whether each travels, its schema), the versions spoken | `describe` |
+| `list` | Nothing | Every net the runner holds: id, name, template, where it sits | New |
+| `create` | A definition, or a template's name with values; a drawing document if wanted | The new net's id | `load`, by name only |
+| `replace` | A net, a new definition | The new structure version; tokens are carried over by place name | New |
+| `discard` | A net | Done | New |
+
+**Reading a net**
+
+| Operation | Takes | Answers | Today |
+|---|---|---|---|
+| `get_definition` | A net | Its definition and structure version | Part of `get_state` |
+| `get_drawing`, `set_drawing` | A net; a drawing document | The drawing document | Part of `get_state` |
+| `get_state` | A net | Its marking, each transition's state (switched on, enabled, enabling degree, in flight), its counts and versions, whether it is running | `get_state` |
+| `get_tokens` | A net, a place, a range | Tokens of one place | `get_place_tokens` |
+| `get_token` | A net, a token id | One token | `get_token` |
+| `query`, `distinct` | A net, a filter or a key | Matching tokens; a key's values | Same |
+| `get_log` | A net, a position | That net's events from there on | `get_log` |
+| `subscribe`, `unsubscribe` | Nets, and a filter if wanted | Events from then on | Every event to every connection; `set_filter` |
+
+**Driving a net**
+
+| Operation | Takes | Answers | Today |
+|---|---|---|---|
+| `fire` | A net; a transition if wanted | The firing it launched, or that nothing could fire; with `wait`, its outcome | `step`; fire-by-name is in the libraries only |
+| `step` | A net | The firings it launched, a maximal step; with `wait`, their outcomes | In the libraries only |
+| `start`, `stop` | A net | Done; the net then fires on its own, or stops launching | Same |
+| `reset` | A net | Done; the net is back at its initial marking | Same |
+| `switch_on`, `switch_off` | A net, a transition | Done | `enable`, `disable` |
+| `set_parameter` | A net, a parameter, a value | Done | `set_param` |
+| `press` | A net, a control, a value if it has one | What the control did | Same |
+
+**Tokens from outside**
+
+| Operation | Takes | Answers | Today |
+|---|---|---|---|
+| `inject` | A net, a place, a token | The new token's id | Same |
+| `remove` | A net, a token id | The token | In the libraries only |
+
+**Whole nets**
+
+| Operation | Takes | Answers | Today |
+|---|---|---|---|
+| `save` | A net | A document: its definition, its marking and its counts | In the libraries only |
+| `restore` | A saved document | A new net's id | In the libraries only |
+| `duplicate` | A net | A new net's id | In the libraries only |
+
+## Events
+
+Every event belongs to one net and carries that net's id, its sequence
+number there, the net's marking version after it, and a time. An event in
+an inner net is an ordinary event of that net; nothing wraps it.
+
+| Event | Carries | When |
+|---|---|---|
+| `launched` | The firing's id, the transition, each token taken or read with the arc that did it | A firing's tokens are taken |
+| `landed` | The firing's id, each token produced with its arc, place, label, fill and keys; how long the body ran | A firing's outputs are placed |
+| `failed` | The firing's id, the error, the tokens put back | A body failed |
+| `added` | The place, the token, the ids of any nets it carries | A caller injected a token |
+| `removed` | The place, the token id | A caller removed a token |
+| `switched` | The transition, on or off | The switch changed |
+| `parameter_changed` | The parameter | A parameter was set |
+| `enabled` | Each transition whose enabling degree changed, with the new degree | After any change that moves one |
+| `started`, `stopped` | For `stopped`, the reason: asked, a failure, or quiescent | The net began or ceased firing on its own |
+| `reset` | The new generation | The net returned to its initial marking |
+| `replaced` | The new structure version | The net's definition was replaced |
+| `discarded` | Nothing | The net is gone |
+
+Gone: `fired` (a firing told in one piece), `mutated`, `nested` (the
+wrapper), `fireable` (now `enabled`), `distributed` (now `landed`),
+`toggled` (now `switched`).
+
+A change through a port is two events, one in each net, with the same
+firing id.
+
+## Counts and versions
+
+- **Three counts**, per transition and summed per net: launched, landed,
+  failed. In flight is launched less the other two. `step_count` and
+  `fired_counts` go.
+- **Marking version**: moves once at each event that changes a place.
+- **Structure version**: moves at `replace`.
+- **Generation**: moves at `reset`.
+
+## The choices and their reasons
+
+- **A net is named by its id in every
+  operation.** Where it sits (its location) is something `list` and
+  `get_state` report, never an address. The id still reaches a net whose
+  token has moved or which is hosted elsewhere; a path does not.
+- **A runner holds any number of nets, and
+  `create` adds one.** Creating from a registered template is the old
+  load-by-name; creating from a definition is new. `duplicate` and
+  `restore` need it, since each produces a second net. Isolation stays a
+  hosting choice: a platform may still create one net per runner.
+- **`fire` and `step` answer at launch**, with the
+  ids of the firings they started, and landing is told by events. Both
+  take an option `wait`: the answer then comes when those firings have
+  landed or failed, with what each produced or its error. One answer per
+  moment is the model's truth; waiting is a convenience over the same
+  events, for scripts, tests and agents. In a library `fire` hands back
+  the firing, and the caller may wait on it.
+- **Events are per net, and a caller subscribes**
+  to a net, with or without the nets inside it; a filter that hides tokens
+  from a view is given with the subscription. No wrapper for inner nets.
+  The event that adds a token says which nets it carries, by id, so a
+  subscriber hears of a new net as it arrives. A script that fires and
+  waits needs no subscription.
+- **From outside, a token is injected or removed,
+  never changed.** Replacing a token is a remove and an inject, with a new
+  id, so "a token at rest never changes" has no exception. In an
+  encapsulated net, inject only at a port that takes tokens in and remove
+  only at one that gives them out; inject into a full place is refused,
+  as is a remove below a minimum or of a token a firing in flight is
+  reading (refused with the reason; a caller is not made to wait).
+- **Save, restore and duplicate join the wire**,
+  for nets whose types travel (known at build; `describe` says).
+  `duplicate` is a save and a restore, and a restored net is a new net
+  with a new id. **A save holds only landed work**: a firing in flight is
+  saved as not yet launched, its taken tokens back in their places, which
+  is what a failed firing already does to them. So a busy net can be saved
+  without stopping it. The cost, stated: a body with effects outside the
+  net may run twice after a restore, as after a retry.
+- **Three counts, launched, landed and failed**,
+  per transition and summed per net, replace `step_count` and
+  `fired_counts`. In flight is worked out, not stored. A reset returns
+  them to zero; a save keeps landed and failed and writes launched as
+  their sum, since it holds only landed work.
+- **A body that fails stops the net that was
+  started**, with everything inside it, as today; the stop names the net
+  and the firing that failed, firings in flight land, and the failed
+  firing's tokens go back. **The model adds no control for handling
+  failure** (Oleg: leave it to the net's designer rather than add control
+  surfaces). A designer who expects a failure catches it in the body and
+  produces a token along an ordinary output arc to a place such as
+  "Failed orders", so the failure path is drawn with the arcs the model
+  already has. Considered and not taken: a per-transition choice to switch
+  off or retry, and a special arc for failed work.
+- **One list of refusals**, shared by the wire and both libraries: a code
+  on the wire, an exception of that name in Python, an error value of that
+  name in Rust, which never panics for one. A refusal is an operation that
+  changed nothing; a body that fails is a different thing. The list is
+  written out with the full specification, each refusal with the
+  operations that can give it.

@@ -74,7 +74,7 @@ an inner net is an ordinary event of that net; nothing wraps it.
 | Event | Carries | When |
 |---|---|---|
 | `launched` | The firing's id, the transition, each token taken or read with the arc that did it | A firing's tokens are taken |
-| `landed` | The firing's id, each token produced with its arc, place, label, fill and keys; how long the body ran | A firing's outputs are placed |
+| `landed` | The firing's id, each token produced with its arc, place, label, fill and keys; the body's note if it gave one; how long the body ran | A firing's outputs are placed |
 | `failed` | The firing's id, the error, the tokens put back | A body failed |
 | `added` | The place, the token, the ids of any nets it carries | A caller injected a token |
 | `removed` | The place, the token id | A caller removed a token |

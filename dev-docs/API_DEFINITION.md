@@ -77,7 +77,8 @@ definitions behave identically.
 | `autonomous` | For a place with nets: the engine fires them | `true`; `false` is driven |
 
 A key is `{"name", "field"}`, a field of the token's data, or `{"name",
-"function"}`, a registered function. It says which of four it is: a
+"function"}`, a registered function. In a place that holds nets, a key's
+function may read the net the token carries. It says which of four it is: a
 string, a whole number, true or false, or a number with a fraction; where
 the token's type says, it is read from there.
 
@@ -102,7 +103,7 @@ if it does, the JSON Schema of its tokens. A caller does not send these.
 | Field | Meaning | If absent |
 |---|---|---|
 | `name` | Unique among the transition's inputs; the body's argument | Required |
-| `place` | A place's name, or `{"place", "port"}` for a subnet's port | Required, unless `parameter` or `clock` |
+| `place` | A place's name, or `{"place", "port"}` for a subnet's port. A subnet place named without a port may only be read: the arc reads its net, with the `quiescent` key | Required, unless `parameter` or `clock` |
 | `does` | `"take"`, `"read"` or `"inhibit"` | `"take"` |
 | `count` | A number (the arc weight) or `"all"` | 1 |
 | `at_least` | With `"all"`: tokens that must be present | 0 |

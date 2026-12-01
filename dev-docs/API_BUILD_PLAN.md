@@ -4,7 +4,7 @@ Agreed with Oleg on 2026-12-01, except the points marked open. What is to
 be built is in `API_MODEL.md`, `API_DEFINITION.md` and `API_OPERATIONS.md`.
 This file says in what order, and what the people who depend on the
 libraries are told. The decisions are **P1** to **P8**, listed at the end:
-P1 to P10 are made; P11 is to confirm when its stage is specified. A review by another agent was
+P1 to P11 are all made. A review by another agent was
 checked against the code and its corrections are written in.
 
 ## How the work is done
@@ -166,7 +166,7 @@ decided).
   (`API_MODEL.md`). Raised by two games: one holds 76 transitions back
   behind those that apply changes, another ends a phase only when nothing
   else can fire. Built with Firing.
-- **P11. To confirm when stage 6 is specified:** that a filter, being a
-  function of a token, may read the net the token carries (asked for:
-  "every standing soldier is on the move"), and how a transition asks
-  whether the net in a subnet place is quiescent.
+- **P11. Decided 2026-12-01, both asked by a game:** a read arc may point
+  at a subnet place itself and filter on `quiescent`; and a place that
+  holds nets may declare keys worked out from the carried net
+  (`API_MODEL.md`).

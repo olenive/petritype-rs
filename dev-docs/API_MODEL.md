@@ -176,6 +176,24 @@ in `API_OPERATIONS.md`.
   net it took until a dead marking, the whole turn one outer firing (later
   the invocation transition). This key is how the one exception to "a
   token at rest never changes" shows.
+- **A read arc may point at a subnet place itself**, not only at one of
+  its ports (Oleg, 2026-12-01, asked by a game whose turn waits for its
+  map). For reading, a subnet place is a place that always holds exactly
+  one net, with the same built-in `quiescent` key, so "End phase" reads
+  "Map" with a filter on it and the wait is drawn. Only reading: the net
+  is never taken, since structure is fixed. Not taken: a separate
+  declared condition on the transition.
+- **A place that holds nets may declare keys worked out from the carried
+  net** (Oleg, 2026-12-01): the key function reads the net and never
+  changes it, and the engine works the key out again whenever that net
+  changes, as it does `quiescent`, which is the same mechanism built in.
+  Filters and guards use such a key like any other, and it shows on the
+  token, on the wire and in queries: a soldier's stance, read from his
+  net, lets "Set off" wait until none stands still. A net hosted
+  elsewhere can work out its own keys and send them. Not taken: any
+  filter or guard reading a carried net directly, a dependency shown
+  nowhere; and reading nothing inside, so that a net must report its
+  state out through a port by hand.
 
 ## What a net's own code may read
 
@@ -203,6 +221,15 @@ in `API_OPERATIONS.md`.
     restore. Guarding against that is the designer's.
   - None of it can be fully enforced; it is stated, and the engine relies
     on it.
+- **A body may hand back a note beside its tokens** (Oleg, 2026-12-01):
+  what the firing meant, such as "a casualty at hub 2". It is carried on
+  the firing's landing event and in the answer of `fire` and `step`, tied
+  to the firing's and the net's ids, so a host, a viewer and a remote
+  caller all see it. It is data, not control: nothing in a net or the
+  engine reads it, and it is no part of the marking, so a save holds
+  none. A body may still write to something its host owns, which is an
+  effect on the world; the note is the form the library can show. Not
+  taken: a journal place in every net.
 - **No function of a net keeps state between firings** (Oleg,
   2026-12-01): not a body, a guard, a filter or a timing function. What
   must be remembered is a token. Reasons: a save, a restore and a

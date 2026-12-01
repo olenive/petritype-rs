@@ -20,7 +20,7 @@ Every operation on a net names it by its id.
 |---|---|---|---|
 | `describe` | Nothing | What is registered: templates, bodies, guards, key functions, token types (whether each travels, its schema), the versions spoken | `describe` |
 | `list` | Nothing | Every net the runner holds: id, name, template, where it sits | New |
-| `create` | A definition, or a template's name with values; a drawing document if wanted | The new net's id | `load`, by name only |
+| `create` | A definition, or a template's name with values; a drawing document if wanted; the clock, real or simulated with its starting instant | The new net's id | `load`, by name only |
 | `replace` | A net, a new definition | The new structure version; tokens are carried over by place name | New |
 | `discard` | A net | Done | New |
 
@@ -44,6 +44,7 @@ Every operation on a net names it by its id.
 | `fire` | A net; a transition if wanted | The firing it launched, or that nothing could fire; with `wait`, its outcome | `step`; fire-by-name is in the libraries only |
 | `step` | A net | The firings it launched, a maximal step; with `wait`, their outcomes | In the libraries only |
 | `start`, `stop` | A net | Done; the net then fires on its own, or stops launching | Same |
+| `advance` | A net with a simulated clock; an instant, or "the next time anything is due" | The clock's new reading | New |
 | `reset` | A net | Done; the net is back at its initial marking | Same |
 | `switch_on`, `switch_off` | A net, a transition | Done | `enable`, `disable` |
 | `set_parameter` | A net, a parameter, a value | Done | `set_param` |
@@ -79,7 +80,8 @@ an inner net is an ordinary event of that net; nothing wraps it.
 | `removed` | The place, the token id | A caller removed a token |
 | `switched` | The transition, on or off | The switch changed |
 | `parameter_changed` | The parameter | A parameter was set |
-| `enabled` | Each transition whose enabling degree changed, with the new degree | After any change that moves one |
+| `enabled` | Each transition whose enabling degree changed, with the new degree and, for a timed one, the instant it is due | After any change that moves one |
+| `firable` | A timed transition whose delay has passed | When it comes due |
 | `started`, `stopped` | For `stopped`, the reason: asked, a failure, or quiescent | The net began or ceased firing on its own |
 | `reset` | The new generation | The net returned to its initial marking |
 | `replaced` | The new structure version | The net's definition was replaced |

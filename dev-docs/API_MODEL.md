@@ -70,9 +70,12 @@ in `API_OPERATIONS.md`.
   that may be in flight at once. 1 by default, n, or no limit. It is part
   of the definition and is drawn. Above 1, no order is promised between
   firings of the transition.
-- **Enabled** means the transition can fire now: switched on, its arcs
-  satisfied, its guard passing, and fewer firings in flight than its
-  auto-concurrency. The **enabling degree** is how many more it could
+- **Enabled** means the transition's conditions hold: switched on, its
+  arcs satisfied, its guard passing, and fewer firings in flight than its
+  auto-concurrency. It is **firable** when it is enabled, any delay it
+  declares has passed, and no transition of higher priority in its net is
+  firable (the pair of the literature on time Petri nets); with no delay
+  and no priorities the two are one. The **enabling degree** is how many more it could
   start. The manual switch is **switched on / switched off**.
 - **Readers share, takers are alone.** Any number of firings may read one
   token at once; a firing that takes a token needs it alone; a waiting
@@ -98,6 +101,21 @@ in `API_OPERATIONS.md`.
   long-lived thing is identified by a key; and its place is one token
   short while the body runs, which an inhibitor arc or a survey from
   another transition sees (a capacity does not).
+- **A body is lent what it takes; the engine keeps it** (Oleg,
+  2026-12-01). At launch a taken token is marked as taken and stays with
+  the engine; if the firing fails the mark is removed, and if it lands
+  the token is removed. So taking and reading are one thing until
+  landing, a failed firing always has its tokens to put back, a save in
+  mid-flight has them to write, and a taken token keeps its room because
+  it is still there. The body cannot change what it was lent: to hand on
+  a changed token it builds a new one. Python cannot prevent a change, so
+  it copies a token at launch unless its type is frozen. In Rust every
+  token type must be safe to share between threads, checked at build. The
+  exception is a token that carries a net, which the body must be able to
+  fire and write: what a failed body did to that net stays, and a save
+  waits for such a firing to land. Not taken: giving the body the token
+  and keeping a copy made at launch, a copy on every firing; and losing
+  tokens whose type cannot be copied.
 - **One kind of arc leaves a token and looks at it: the read arc.** The
   token is held, shared, until the firing lands, so what a firing read is
   still true when it lands. Whether the body gets the token on loan or a
@@ -115,6 +133,18 @@ in `API_OPERATIONS.md`.
   no body that runs inside one call, so the runner is never silent for the
   length of a body. To design with care: a token that carries a net, whose
   net must not run while a reader holds it.
+- **A priority holds lower transitions back**, the literature's meaning
+  (Oleg, 2026-12-01): a transition may fire only while no transition of
+  higher priority in its net could fire now. So "apply changes before
+  anything else" is one number, and "end the phase when nothing else can
+  fire" is the lowest priority in the net, where the model's first
+  meaning (a priority only ranks the enabled transitions for the
+  selector) let a `step` launch both. Its scope is one net. Only a
+  firable transition holds others back: one waiting out its delay or in
+  flight at its limit does not. Being outranked does not stop a delay
+  counting, since the transition is still enabled. The literature on
+  priorities has a third word, "has concession", for a transition whose
+  own conditions hold; folding priority into firable spares it.
 - **Conflict** is the situation where firing one enabled transition
   disables another. A net resolves it with its selector and tie-break.
 - **A dead marking** is one in which no transition is enabled. A running
@@ -151,10 +181,36 @@ in `API_OPERATIONS.md`.
 
 - **A guard and a priority read only the tokens their transition's own
   arcs offer, plus the net's parameters.** A selector reads no places: it
-  is handed the transitions that can fire and their priorities. Reason: a
+  is handed the firable transitions, which share one priority. Reason: a
   guard that reads the whole net is a dependency the drawing does not
   show, and could reach into a net hosted elsewhere. Viewers, saving and
   the engine keep full read access.
+- **Functions that decide are pure; a body acts, and only outside the
+  net** (Oleg, 2026-12-01). A guard, filter, key, priority, selector or
+  timing function gives the same answer for the same inputs, and the
+  engine may call it any number of times. A body is where a net touches
+  the world (it pings a host, sends a message), so it is not pure, but
+  towards the net it is: all it knows of the net arrives by its arcs, all
+  it changes in the net leaves by its arcs, and it runs once per firing.
+  What follows:
+  - A body that needs the time asks to be handed the instant of its
+    launch on the net's clock, as it may ask for a net parameter, so it
+    works under a simulated clock.
+  - Randomness is a token: a body takes the generator's state, draws, and
+    returns the advanced state, so the same tokens give the same run.
+  - An effect on the world can happen twice: a failed firing puts its
+    tokens back, and a firing in flight at a save runs again after a
+    restore. Guarding against that is the designer's.
+  - None of it can be fully enforced; it is stated, and the engine relies
+    on it.
+- **No function of a net keeps state between firings** (Oleg,
+  2026-12-01): not a body, a guard, a filter or a timing function. What
+  must be remembered is a token. Reasons: a save, a restore and a
+  duplicate hold tokens and would lose or share anything hidden; hidden
+  state is a dependency the drawing does not show; and two firings of one
+  transition could not overlap. Rust enforces it through the function's
+  type, Python states it. A body may still hold what is not the net's
+  state, such as a connection or a cache.
 - **A guard is a registered function**, named in the definition as a body
   is and shown by name on its transition. It gives the same answer for the
   same inputs: no clock, no outside state (a rule stated, not enforced).
@@ -272,16 +328,92 @@ in `API_OPERATIONS.md`.
     is the capacity. A transition is enabled only if the quantity stays
     within both. The literature's nearest are lending Petri nets and
     differential Petri nets.
-  - An arc says where its amount comes from: a fixed number (the arc
-    weight), a net parameter, a key of another input's token, or all of
-    it; an output's amount may also be decided by the body up to the arc's
-    most. An input's amount is always known at launch. So ordinary and
-    quantitative places work in one net: "Sell" takes an order and takes
-    `order.quantity` from "Stock".
+  - An arc carries a fixed number, the arc weight, or a named amount. A
+    transition's named amounts are all given at launch by its one
+    **amounts function**, which computes the binding for its amounts (the
+    literature's arc expressions, and arc weights that depend on the
+    marking). It is handed, for each place the transition's arcs touch,
+    the amount, what is available and the room, and any tokens the
+    transition takes; so "Sell" takes an order and `order.quantity` from
+    "Stock". It is pure, as a guard is, and may answer that nothing can
+    move, which leaves the transition not enabled. Standard ones cover
+    the common cases, such as "as much as fits, up to a most".
+  - The engine checks the answer against every limit and never adjusts
+    it; an answer that breaks one leaves the transition not enabled.
+    Capping one arc would break what the function relates: a reaction
+    whose gas is split between a dissolved and an emitted place, more
+    dissolving as the container fills, needs the two to add up.
+  - How the functions of a transition relate: filters say which tokens
+    an arc may use, and have no part on a quantitative place; the amounts
+    function says how much moves; the guard, seeing both, says yes or no;
+    the timing says when; the body does the work after launch and is
+    handed what was taken and moved. A transition that only moves
+    amounts needs no body. A body that brings a number in from outside
+    (it reads a meter) may still decide an output's amount within the
+    arc's declared most.
+  - Decided on the way (Oleg): a limit never refers to a net parameter.
+    A limit that changes is another quantitative place the transition
+    reads, or a new definition. Not taken: a list of sources for an
+    amount; a bound per arc with the engine taking the largest that fits,
+    which cannot say that two amounts add up; and leaving the split to
+    the body, which runs after room has been reserved.
   - A date and time is not a quantity: it is one value that changes, a
     place holding one token replaced by an arc out and an arc back.
   - Transitions fire as single events. Flows at a rate, the literature's
     continuous transitions, wait for timed transitions (`FUTURE.md`).
+
+## Timed transitions
+
+Decided 2026-12-01; part of the coming release (`API_BUILD_PLAN.md`, P9).
+The wire and the definition's fields are specified with the stage.
+
+- **Time lives on the transition**, which declares how long it must have
+  been enabled before it fires. Reasons: stochastic nets define their
+  delays there, a quantitative place has no tokens to carry a time, and a
+  cadence is read off the transition in a drawing. Not taken: a time on
+  each token from which it may be used, the way of the coloured Petri net
+  tools; its use, a time per token, can come later as a delay on an
+  output arc.
+- **Each net has one clock, real or simulated**, chosen when the net is
+  created and not part of its definition, so one definition serves
+  production, tests and simulation; the time is one of a net's inputs. A
+  simulated clock stands still until a caller advances it to a given time
+  or lets it jump to the next time anything is due. The clock tells a
+  date and time, and a simulated one starts at an instant the caller
+  gives. A net and the nets inside it share one clock.
+- **A net with something enabled, nothing firable and nothing in flight is
+  waiting**, in plain words. It is not at a dead marking, so it is not
+  quiescent and does not stop; a running net sleeps until the next time
+  anything is due, which a viewer can show. `fire` on a transition that
+  is enabled and not yet firable is refused, and the refusal says when it
+  is due.
+- **A delay counts only while its transition stays enabled.** It starts
+  over when the transition stops being enabled and after each of its own
+  firings (time Petri nets; "enabling memory"). Tokens stay in their
+  places meanwhile, so a rival may take them, and a transition that stays
+  enabled fires at a steady cadence. The limit accepted: the delay
+  belongs to the transition and not to each token, so two alerts 30
+  seconds apart do not each get their own countdown; that is the later
+  delay on an output arc.
+- **A transition's timing is a function**, registered and named in the
+  definition as a filter is: handed the instant the transition became
+  enabled, it answers the instant it is due. Standard ones take their
+  arguments from the definition: `after` (a fixed delay), `every` (the
+  next point on a fixed grid, so a cadence does not drift by the length
+  of each firing) and `daily_at` (a time of day). It never reads the
+  clock itself, so it follows the guard's rule; it may read the net's
+  parameters, so a cadence can be changed on a running net; and a time
+  zone is always named, never taken from the machine. Not taken: a field
+  per kind of timing. A random delay is later a timing function that
+  draws from the engine's seeded randomness.
+- **A save keeps the instant each waiting transition became enabled**,
+  and the clock's reading if the clock is simulated. A save holds facts,
+  and "enabled since 10:00" is one where "180 seconds left" is true only
+  for a moment. On the real clock time has passed, so whatever came due
+  while the net was saved or stopped is firable at once, and fires once,
+  not once per missed cycle; on a simulated clock the net goes on exactly
+  where it was. Not taken: starting every wait over, and keeping the
+  time remaining.
 
 ## Names
 
@@ -301,7 +433,7 @@ repository's `AGENTS.md`).
 | mutate, mutate-where edges | removed | An arc out and an output arc back; a token at rest never changes |
 | closed / open net | encapsulated / exposed net | "Open net" in the literature is a net with interface places |
 | enabled (the switch) | switched on / off | "Enabled" is the literature's word for can-fire |
-| fireable | enabled | As above |
+| fireable | enabled; firable for a timed transition whose delay has passed | As above |
 | distributed | landed | "Distributed" will be read as spread over machines |
 | a token's `color` | `fill` | In coloured Petri nets a token's colour is its value |
 | plan | binding | The literature's word |

@@ -69,6 +69,7 @@ definitions behave identically.
 | `name` | Unique in the net | Required |
 | `type` | A token type registered in the runner | Required, unless `subnet` |
 | `capacity`, `minimum` | The most and the least tokens | No limit |
+| `quantity` | `"whole"` or `"real"`: a quantitative place, holding a number in place of tokens; `capacity` and `minimum` are then its limits, and `minimum` may be below zero | A place of tokens |
 | `port` | `"in"`, `"out"` or `"in_out"` | Not a port |
 | `keys` | Named values worked out from each token | None |
 | `holds_nets` | Its tokens carry nets; gives the built-in `quiescent` key | They do not |
@@ -88,9 +89,11 @@ if it does, the JSON Schema of its tokens. A caller does not send these.
 | Field | Meaning | If absent |
 |---|---|---|
 | `name` | Unique in the net | Required |
-| `body` | A registered body | Required |
+| `body` | A registered body | Required, unless the transition only moves amounts |
 | `guard`, `priority` | Registered names; a priority may also be a number | No guard; priority 0 |
 | `auto_concurrency` | A number, or `"unlimited"` | 1 |
+| `amounts` | The amounts function, with its arguments, that gives every named amount on the transition's arcs | Needed only if an arc names an amount |
+| `timing` | A timing function with its arguments: `{"function": "every", "seconds": 300}`; standard ones are `after`, `every` and `daily_at` | Firable as soon as enabled |
 | `switched_on` | Its switch when the net is built | `true` |
 | `inputs`, `outputs` | Its arcs, in order | None |
 
@@ -99,13 +102,14 @@ if it does, the JSON Schema of its tokens. A caller does not send these.
 | Field | Meaning | If absent |
 |---|---|---|
 | `name` | Unique among the transition's inputs; the body's argument | Required |
-| `place` | A place's name, or `{"place", "port"}` for a subnet's port | Required, unless `parameter` |
+| `place` | A place's name, or `{"place", "port"}` for a subnet's port | Required, unless `parameter` or `clock` |
 | `does` | `"take"`, `"read"` or `"inhibit"` | `"take"` |
 | `count` | A number (the arc weight) or `"all"` | 1 |
 | `at_least` | With `"all"`: tokens that must be present | 0 |
 | `filter` | A filter function with its arguments: `{"function": "greater_than", "key": "amount", "value": 1000}`; with `"inhibit"`, what counts | Any token |
 | `reaches` | For a token that carries a net: the ports the body may write | None |
 | `parameter` | In place of `place`: the body is handed this net parameter | Not a parameter |
+| `clock` | In place of `place`, `true`: the body is handed the instant of its launch on the net's clock | Not the clock |
 
 The four names follow from two fields: take a number is an **arc**, take all
 a **reset arc**, read a number a **read arc**, read all a **survey arc**. An
@@ -129,6 +133,11 @@ inputs.
 | `place` | As for an input | Required |
 | `most` | The most tokens one firing may produce along it | 1 |
 | `at_least` | The fewest: 1 for an exact output, 0 for one that may produce nothing | 1 |
+
+On a quantitative place an arc has no `count` and no `filter`. It has an
+`amount`: a number, the arc weight, or a name that the transition's amounts
+function gives a value at launch. An output may instead leave its amount to
+the body, within its `most`.
 
 An arc's identity is its transition, its direction and its name:
 `Cook order/in/order`.

@@ -10,8 +10,9 @@ freely; an entry moves out when it is designed.
   that exports cleanly to the standard exchange format (PNML) could let
   existing tools do this.
 - **Timed transitions.** A transition with a declared delay or schedule.
-  One example guard reads the clock today ("at most every five seconds"),
-  which the tightened guard rule no longer allows. The literature has two
+  Now part of the coming release and being designed (`API_BUILD_PLAN.md`,
+  P9), since nets in use keep their cadences with guards that read the
+  clock; this entry goes when the design is in `API_MODEL.md`. The literature has two
   schemes and the design must hold both: a duration between launch and
   landing, with the tokens out of their places (what the model has), and
   a delay before an instant firing, with the tokens still in place and

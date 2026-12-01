@@ -1,11 +1,12 @@
 # Building the API model: the plan
 
-Agreed with Oleg on 2026-12-01, except the points marked open. What is to
-be built is in `API_MODEL.md`, `API_DEFINITION.md` and `API_OPERATIONS.md`.
-This file says in what order, and what the people who depend on the
-libraries are told. The decisions are **P1** to **P8**, listed at the end:
-P1 to P11 are all made. A review by another agent was
-checked against the code and its corrections are written in.
+Agreed with Oleg on 2026-12-01. What is to be built is in `API_MODEL.md`,
+`API_DEFINITION.md` and `API_OPERATIONS.md`. This file says in what order,
+and what the people who depend on the libraries are told. The decisions,
+**P1** to **P11**, are listed at the end and all made. Two reviews by
+another agent were checked against the code and the documents; their
+corrections are written in, and the details they asked for are listed
+under "For each stage's specification".
 
 ## How the work is done
 
@@ -21,9 +22,13 @@ checked against the code and its corrections are written in.
   Python records the transcripts and Rust replays them, and where the two
   differ the specification says which is right.
 - **Three proofs in Rust come before stage 2**, since they test whether
-  the design holds: read tokens shared between threads, a read token that
-  carries a net, and a taken token lent to its body while the engine
-  keeps it (P7).
+  the design holds: read tokens shared between threads; a read token that
+  carries a net; and a taken token lent to its body while the engine
+  keeps it (P7). The third must show a token that carries a net moved
+  from one place to another with its net's id kept, and put back when
+  the body fails or panics, trying both a token that owns its net and one
+  that holds a handle to a net the engine owns; the choice between those
+  two is made on what the proof finds.
 - **A stage is done when Python and Rust pass every gate on the
   branches** and the viewer compiles with its in-process tests passing
   (**P6**). The viewer's client for the wire moves once, at Operations,
@@ -61,11 +66,43 @@ checked against the code and its corrections are written in.
 
 **P3** is this order, decided.
 
+## For each stage's specification
+
+Details the second review asked for. Each is settled when its stage is
+specified, with Oleg's word where it is a decision.
+
+- **Arcs.** What a body does to pass a taken token on unchanged, in each
+  language. A Python token whose type allows changes and cannot be
+  copied: the launch fails and the tokens stay.
+- **Firing.** A priority given by a function is asked of the binding the
+  engine would use, the oldest.
+- **Timed transitions.** One firing each time a transition comes due,
+  whatever its auto-concurrency, since the delay starts over. The grid of
+  `every`: anchored at the Unix epoch unless an anchor is given, and due
+  strictly after the instant of enabling. `firable` is sent when a
+  running net's clock reaches the time or `advance` passes it, never by a
+  timer on a stopped net. A changed parameter works the due time out
+  again from the instant of enabling. `advance` to the next due time
+  looks across the net and the nets inside it. `get_state` reports
+  firable, the due time, waiting and the clock.
+- **Quantitative places.** A number in the initial marking. What read,
+  inhibit and survey mean for an amount, and whether a read holds its
+  amount while in flight. `inject`, `remove` and the events in amounts;
+  the token operations refused. Amounts taken and room reserved by
+  firings in flight are kept beside the place's number and never
+  subtracted and added back, so that a failure or a save is exact in
+  floating point.
+- **Nets inside nets.** The event that tells a viewer a token's keys
+  changed because the net it carries did.
+- **Definitions.** How Rust produces the JSON Schema of a type that
+  travels: a library behind a feature, or the derive crate itself.
+
 ## What breaks for a net written today
 
 | Today | Becomes | Stage |
 |---|---|---|
-| edge, closed and open, fireable, distributed, fork, `color`, plan, the `enabled` switch | arc, encapsulated and exposed, enabled, landed, duplicate, `fill`, binding, `switched_on` | 1 |
+| edge, closed and open, fireable, distributed, fork, `color`, plan | arc, encapsulated and exposed, enabled, landed, duplicate, `fill`, binding | 1 |
+| The `enabled` switch, `enable` and `disable`, the event `toggled` | `switched_on`, `switch_on` and `switch_off`, `switched`; all in one stage, and with care, since `enabled` changes hands in the same stage | 1 |
 | A drain edge | A reset arc: an arc that takes all | 2 |
 | A body or guard that keeps state between firings | State in a token (P8) | 2 |
 | A mutate edge | An arc that takes the token and an output arc that returns it; the token gets a new id | 2 |
@@ -76,13 +113,13 @@ checked against the code and its corrections are written in.
 | A priority that only ranks transitions for the selector | A priority that holds lower transitions back while a higher one could fire | 3 |
 | `step` (fire one) | `fire`; `step` now launches everything that can start | 3 |
 | Counts of finished firings | Launched, landed, failed | 3 |
-| The events `fired`, `mutated`, `toggled` | `launched` and `landed`; none; `switched` | 3 |
+| The events `fired`, `mutated` | `launched` and `landed`; none | 3 |
 | A body that owns the tokens it takes; a failed firing that loses them unless told to restore them | A body is lent them and builds a new token to change one; a failed firing always puts them back (P7) | 2 |
 | An output that may produce any number into a place with capacity | Refused when the net is built, unless the arc declares its most | 4 |
 | The four stepping rules | Autonomous or driven, and an arc that filters on `quiescent` | 6 |
 | A path or a nested id as an address | The net's id; a path only describes, as a location | 6 |
 | `load` | `create` |8 |
-| `enable` and `disable`, `set_param`, `get_place_tokens` | `switch_on` and `switch_off`, `set_parameter`, `get_tokens` |8 |
+| `set_param`, `get_place_tokens` | `set_parameter`, `get_tokens` |8 |
 | `get_state` carrying structure and drawing | `get_definition`, `get_drawing`, and `get_state` for what changes |8 |
 | One stream of every event, inner ones wrapped | A subscription per net |8 |
 
@@ -134,8 +171,9 @@ decided).
   agents before the work starts**, with three lines on writing a net today
   that will need no rewrite. Oleg sends it.
 - **P5. Decided 2026-12-01: Python 0.7.0, Rust 0.5.0 for all six crates,
-  protocol 3, definition format 1.** Not 1.0 yet: timed transitions may
-  change the model again.
+  protocol 3, definition format 1.** Not 1.0 yet: continuous flows and
+  invocation transitions are still to come, and protocol 3 has not been
+  used in earnest.
 - **P6. Decided 2026-12-01: what is checked at each stage**, as written
   under "How the work is done". Not taken: every gate of the viewer at
   every stage, which rewrites its wire client for formats that never
@@ -162,8 +200,9 @@ decided).
   guards do carries over: remembered state becomes a token, "that place
   must be empty" an inhibitor arc, and "this one first" a priority.
 - **P10. Decided 2026-12-01: a priority takes the literature's meaning**,
-  holding lower transitions back while a higher one could fire
-  (`API_MODEL.md`). Raised by two games: one holds 76 transitions back
+  holding lower transitions back while a higher one could fire or is in
+  flight (`API_MODEL.md`; "or is in flight" added after the second
+  review traced the first wording). Raised by two games: one holds 76 transitions back
   behind those that apply changes, another ends a phase only when nothing
   else can fire. Built with Firing.
 - **P11. Decided 2026-12-01, both asked by a game:** a read arc may point

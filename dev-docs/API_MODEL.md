@@ -74,7 +74,7 @@ in `API_OPERATIONS.md`.
   arcs satisfied, its guard passing, and fewer firings in flight than its
   auto-concurrency. It is **firable** when it is enabled, any delay it
   declares has passed, and no transition of higher priority in its net is
-  firable (the pair of the literature on time Petri nets); with no delay
+  firable or in flight (the pair of the literature on time Petri nets); with no delay
   and no priorities the two are one. The **enabling degree** is how many more it could
   start. The manual switch is **switched on / switched off**.
 - **Readers share, takers are alone.** Any number of firings may read one
@@ -108,7 +108,9 @@ in `API_OPERATIONS.md`.
   landing, a failed firing always has its tokens to put back, a save in
   mid-flight has them to write, and a taken token keeps its room because
   it is still there. The body cannot change what it was lent: to hand on
-  a changed token it builds a new one. Python cannot prevent a change, so
+  a changed token it builds a new one, and it may pass a token it took on to an output
+  arc as it is, which is how a token that carries a net moves between
+  places with its net's id kept. Python cannot prevent a change, so
   it copies a token at launch unless its type is frozen. In Rust every
   token type must be safe to share between threads, checked at build. The
   exception is a token that carries a net, which the body must be able to
@@ -126,22 +128,29 @@ in `API_OPERATIONS.md`.
   can be added later without breaking a net.
 - **Readers overlap in both libraries.** Two firings that read one token
   may be in flight at once, and the rest of the net carries on. In Rust a
-  place that is read keeps each token behind a shared pointer, a reading
-  body holds a share while in flight, and a taker waits until the shares
-  are back; a read token's type must be safe to share between threads,
-  checked at build. With no arc changing a token in place, Rust then has
+  reading body holds a share of the token while in flight and a taker
+  waits until the shares are back; every token type must be safe to share
+  between threads, as lending requires (above). With no arc changing a
+  token in place, Rust then has
   no body that runs inside one call, so the runner is never silent for the
   length of a body. To design with care: a token that carries a net, whose
   net must not run while a reader holds it.
 - **A priority holds lower transitions back**, the literature's meaning
   (Oleg, 2026-12-01): a transition may fire only while no transition of
-  higher priority in its net could fire now. So "apply changes before
+  higher priority in its net could fire now or is in flight. So "apply changes before
   anything else" is one number, and "end the phase when nothing else can
   fire" is the lowest priority in the net, where the model's first
   meaning (a priority only ranks the enabled transitions for the
-  selector) let a `step` launch both. Its scope is one net. Only a
-  firable transition holds others back: one waiting out its delay or in
-  flight at its limit does not. Being outranked does not stop a delay
+  selector) let a `step` launch both. Its scope is one net; work in a net inside is waited for
+  by reading that net's `quiescent` key. A higher transition holds others
+  back while it is firable and until its firings have landed: in the
+  literature a firing is instant, so its effect is complete before
+  anything lower is considered, and a firing that takes time must be
+  treated the same, or "End phase" would launch while "Apply change" was
+  still in flight. A long body of high priority therefore holds up what
+  is below it. One waiting out its delay holds nothing back. A `step`
+  launches only the highest priority level that is firable when it
+  starts. Being outranked does not stop a delay
   counting, since the transition is still enabled. The literature on
   priorities has a third word, "has concession", for a transition whose
   own conditions hold; folding priority into firable spares it.
@@ -387,7 +396,7 @@ in `API_OPERATIONS.md`.
   - A date and time is not a quantity: it is one value that changes, a
     place holding one token replaced by an arc out and an arc back.
   - Transitions fire as single events. Flows at a rate, the literature's
-    continuous transitions, wait for timed transitions (`FUTURE.md`).
+    continuous transitions, are a later addition (`FUTURE.md`).
 
 ## Timed transitions
 
@@ -495,4 +504,3 @@ invocation transition, is a third, wanted later (`FUTURE.md`).
 
 - The full specification: what each operation takes and answers field by
   field, and the shared list of refusals (`API_OPERATIONS.md`).
-- Timed transitions, held as their own topic (`FUTURE.md`).

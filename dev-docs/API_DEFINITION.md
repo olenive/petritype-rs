@@ -60,7 +60,7 @@ definitions behave identically.
 | `places`, `transitions` | Below | Required |
 | `controls` | Buttons a viewer shows; a press runs registered code | None |
 | `templates` | Definitions this document carries for its subnets and for nets in tokens | None |
-| `initial_marking` | Place name to a list of tokens; a reset returns to it | Every place empty |
+| `initial_marking` | Place name to a list of tokens, or to a number for a quantitative place; a reset returns to it | Every place empty, every quantity 0 |
 
 **A place**
 

@@ -30,7 +30,7 @@ Every operation on a net names it by its id.
 |---|---|---|---|
 | `get_definition` | A net | Its definition and structure version | Part of `get_state` |
 | `get_drawing`, `set_drawing` | A net; a drawing document | The drawing document | Part of `get_state` |
-| `get_state` | A net | Its marking, each transition's state (switched on, enabled, enabling degree, in flight), its counts and versions, whether it is running | `get_state` |
+| `get_state` | A net | Its marking, each transition's state (switched on, enabled, enabling degree, firable, the instant it is due, in flight), its counts and versions, the clock's reading, whether it is running or waiting | `get_state` |
 | `get_tokens` | A net, a place, a range | Tokens of one place | `get_place_tokens` |
 | `get_token` | A net, a token id | One token | `get_token` |
 | `query`, `distinct` | A net, a filter or a key | Matching tokens; a key's values | Same |

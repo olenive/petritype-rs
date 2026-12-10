@@ -1,0 +1,1147 @@
+{
+ "net": "post-office",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "describe",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "1",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "runtime_version": "<label>",
+      "nets": [
+       {
+        "name": "post-office",
+        "description": "Letters are delivered to a post's inbox, and a forgery written into its ledger is refused",
+        "mode": "manual",
+        "params": []
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "post-office",
+     "threads": 4
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "2",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "3",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "post-office",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Letters",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Forgeries",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Posts",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "stepping": "inner_first"
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Deliver",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Forge",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        }
+       ],
+       "arcs": [
+        {
+         "name": "letter",
+         "place": "Letters",
+         "transition": "Deliver",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "post",
+         "place": "Posts",
+         "transition": "Deliver",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "reaches": [
+          "Inbox"
+         ]
+        },
+        {
+         "name": "post",
+         "place": "Posts",
+         "transition": "Deliver",
+         "direction": "out"
+        },
+        {
+         "name": "forgery",
+         "place": "Forgeries",
+         "transition": "Forge",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "post",
+         "place": "Posts",
+         "transition": "Forge",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "post",
+         "place": "Posts",
+         "transition": "Forge",
+         "direction": "out"
+        }
+       ],
+       "exposed": true,
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Deliver": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Forge": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       }
+      },
+      "marking": {
+       "places": {
+        "Letters": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:dear_ada>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Forgeries": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:iou>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Posts": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:post>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:post_2>",
+             "path": [
+              {
+               "place": "Posts",
+               "token": "<id:post>",
+               "net": ""
+              }
+             ],
+             "template": "Post",
+             "count": 0
+            }
+           ]
+          },
+          {
+           "id": "<id:exposed_post>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:exposed_post_2>",
+             "path": [
+              {
+               "place": "Posts",
+               "token": "<id:exposed_post>",
+               "net": ""
+              }
+             ],
+             "template": "Exposed Post",
+             "count": 0
+            }
+           ]
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {
+     "path": [
+      {
+       "place": "Posts",
+       "token": "<id:post>",
+       "net": ""
+      }
+     ]
+    }
+   },
+   "expect": [
+    {
+     "id": "4",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Inbox",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Ledger",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [],
+       "arcs": [],
+       "tie_break": "first_declared"
+      },
+      "transitions": {},
+      "marking": {
+       "places": {
+        "Inbox": {
+         "count": 0,
+         "tokens": []
+        },
+        "Ledger": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "path": [
+       {
+        "place": "Posts",
+        "token": "<id:post>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:post_2>",
+      "template": "Post"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {
+     "path": [
+      {
+       "place": "Posts",
+       "token": "<id:exposed_post>",
+       "net": ""
+      }
+     ]
+    }
+   },
+   "expect": [
+    {
+     "id": "5",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Inbox",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Ledger",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [],
+       "arcs": [],
+       "exposed": true,
+       "tie_break": "first_declared"
+      },
+      "transitions": {},
+      "marking": {
+       "places": {
+        "Inbox": {
+         "count": 0,
+         "tokens": []
+        },
+        "Ledger": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "path": [
+       {
+        "place": "Posts",
+        "token": "<id:exposed_post>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:exposed_post_2>",
+      "template": "Exposed Post"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "Deliver",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "letter",
+        "place": "Letters",
+        "id": "<id:dear_ada>",
+        "does": "take"
+       },
+       {
+        "arc": "post",
+        "place": "Posts",
+        "id": "<id:post>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Deliver": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Posts",
+        "token": "<id:post>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:post_2>",
+      "event": {
+       "method": "added",
+       "params": {
+        "place": "Inbox",
+        "id": "<id:post_dear_ada>",
+        "label": "<label>",
+        "firing": 1,
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Deliver",
+      "produced": [
+       {
+        "arc": "post",
+        "place": "Posts",
+        "id": "<id:post>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "6",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Deliver",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "post",
+          "place": "Posts",
+          "id": "<id:post>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Inbox",
+     "path": [
+      {
+       "place": "Posts",
+       "token": "<id:post>",
+       "net": ""
+      }
+     ],
+     "token": "Note"
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Posts",
+        "token": "<id:post>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:post_2>",
+      "event": {
+       "method": "added",
+       "params": {
+        "place": "Inbox",
+        "id": "<id:post_note>",
+        "label": "<label>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "status": "injected",
+      "id": "<id:post_note>",
+      "marking_version": "<version>",
+      "path": [
+       {
+        "place": "Posts",
+        "token": "<id:post>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:post_2>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Ledger",
+     "path": [
+      {
+       "place": "Posts",
+       "token": "<id:post>",
+       "net": ""
+      }
+     ],
+     "token": "Note"
+    }
+   },
+   "expect": [
+    {
+     "id": "8",
+     "error": {
+      "message": "<label>",
+      "code": "encapsulated_net"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Ledger",
+     "nested_id": "<id:exposed_post_2>",
+     "token": "Note"
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Posts",
+        "token": "<id:exposed_post>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:exposed_post_2>",
+      "event": {
+       "method": "added",
+       "params": {
+        "place": "Ledger",
+        "id": "<id:exposed_post_note>",
+        "label": "<label>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "9",
+     "result": {
+      "status": "injected",
+      "id": "<id:exposed_post_note>",
+      "marking_version": "<version>",
+      "path": [
+       {
+        "place": "Posts",
+        "token": "<id:exposed_post>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:exposed_post_2>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {
+     "path": [
+      {
+       "place": "Posts",
+       "token": "<id:post>",
+       "net": ""
+      }
+     ]
+    }
+   },
+   "expect": [
+    {
+     "id": "10",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Inbox",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Ledger",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [],
+       "arcs": [],
+       "tie_break": "first_declared"
+      },
+      "transitions": {},
+      "marking": {
+       "places": {
+        "Inbox": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:post_dear_ada>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:post_note>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Ledger": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "path": [
+       {
+        "place": "Posts",
+        "token": "<id:post>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:post_2>",
+      "template": "Post"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "Forge",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "forgery",
+        "place": "Forgeries",
+        "id": "<id:iou>",
+        "does": "take"
+       },
+       {
+        "arc": "post",
+        "place": "Posts",
+        "id": "<id:post>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Forge": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "failed",
+     "params": {
+      "firing": 2,
+      "transition": "Forge",
+      "kind": "body",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "forgery",
+        "place": "Forgeries",
+        "id": "<id:iou>"
+       },
+       {
+        "arc": "post",
+        "place": "Posts",
+        "id": "<id:post>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Forge": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "11",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Forge",
+        "status": "failed",
+        "kind": "body",
+        "error": "<label>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "12",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "post-office",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Letters",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Forgeries",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Posts",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "stepping": "inner_first"
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Deliver",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Forge",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        }
+       ],
+       "arcs": [
+        {
+         "name": "letter",
+         "place": "Letters",
+         "transition": "Deliver",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "post",
+         "place": "Posts",
+         "transition": "Deliver",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "reaches": [
+          "Inbox"
+         ]
+        },
+        {
+         "name": "post",
+         "place": "Posts",
+         "transition": "Deliver",
+         "direction": "out"
+        },
+        {
+         "name": "forgery",
+         "place": "Forgeries",
+         "transition": "Forge",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "post",
+         "place": "Posts",
+         "transition": "Forge",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "post",
+         "place": "Posts",
+         "transition": "Forge",
+         "direction": "out"
+        }
+       ],
+       "exposed": true,
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Deliver": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "Forge": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 0,
+         "failed": 1
+        },
+        "priority": 0.0
+       }
+      },
+      "marking": {
+       "places": {
+        "Letters": {
+         "count": 0,
+         "tokens": []
+        },
+        "Forgeries": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:iou>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Posts": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:post>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:post_2>",
+             "path": [
+              {
+               "place": "Posts",
+               "token": "<id:post>",
+               "net": ""
+              }
+             ],
+             "template": "Post",
+             "count": 2
+            }
+           ]
+          },
+          {
+           "id": "<id:exposed_post>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:exposed_post_2>",
+             "path": [
+              {
+               "place": "Posts",
+               "token": "<id:exposed_post>",
+               "net": ""
+              }
+             ],
+             "template": "Exposed Post",
+             "count": 1
+            }
+           ]
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 2,
+        "landed": 1,
+        "failed": 1
+       },
+       "last_landed": "Deliver",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

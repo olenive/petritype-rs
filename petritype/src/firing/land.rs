@@ -1,0 +1,1446 @@
+//! The landing of a firing, [`land`](Net::land): the in-flight mark
+//! cleared first of all, then what the body produced landed in its output
+//! places, or its failure accounted for.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+
+use crate::carried::{Act, Write};
+use crate::distribution::{DistributionError, FOREIGN_PLACE};
+use crate::encapsulated::{Hold, RefusedNets};
+use crate::erased::{ErasedOutcome, ErasedOutput, OutputTarget};
+use crate::error::{
+    BodyPanicked, FiringFailed, KeyRefused, LandError, NetError, PassOnFault, PassOnRefused,
+    TimedOut,
+};
+use crate::event::{Event, FailureKind, PlacedToken};
+use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
+use crate::index::KeyValues;
+use crate::lent::Ticket;
+use crate::nested::NestedVtable;
+use crate::net::{Net, slot_of};
+use crate::observe::Panic;
+use crate::place::{ErasedToken, PlaceSlot, Taken};
+use crate::said::Said;
+
+use super::{Completed, End, Firing, Outcome};
+
+/// A failure as a firing carries it.
+type BoxedError = Box<dyn std::error::Error + Send + Sync>;
+
+/// What landing works through: the firing, less what it produced.
+struct Landing {
+    transition: TransitionId,
+    id: FiringId,
+    consumed: Vec<(PlaceId, TokenId)>,
+    /// Beside `consumed`, the input arc that took each token.
+    arcs: Vec<usize>,
+    /// Beside `consumed`, whether each token taken carries nets.
+    carried: Vec<bool>,
+    /// Where its outcome is kept for the program.
+    end: Arc<End>,
+}
+
+/// One output, checked: a new token, the position among the tokens the
+/// firing took of one passed on, or of one carried on with the new token
+/// that carries its nets on.
+enum Checked {
+    New(ErasedToken),
+    PassedOn(usize),
+    CarriedOn(usize, ErasedToken),
+}
+
+/// Why a net a firing reaches is where the landing looks for it.
+const NET_AT: &str = "a write names a net of a token the firing took";
+
+/// Why a token a firing took is unshared at its landing: the firing's own
+/// share is dropped first, and nothing else holds one, since an arc that
+/// takes passes over a token being read, and no arc reads a token taken.
+const UNSHARED: &str = "a token taken is its place's alone once its firing lands";
+
+/// Why a place keeps a token its firing in flight took.
+const KEPT: &str = "a place keeps the tokens a firing in flight took";
+
+impl Net {
+    // ----- landing --------------------------------------------------------
+
+    /// Lands a firing whose body the caller ran itself, for this crate's
+    /// unit tests ([`land_handed`](Net::land_handed) for the library's own
+    /// callers; public until step 7 of stage 3). It clears the in-flight
+    /// mark and writes what the body produced.
+    ///
+    /// All or nothing: every output, and every write the body made into a
+    /// net it reaches, is checked before any token lands, its place, a
+    /// token passed on, and the keys its place reads, so a firing that
+    /// cannot be applied writes nothing at all and fails, its tokens back
+    /// where they were and the nets it reaches as they were. The mark is
+    /// cleared first of all, on the failing path too, so that a failure
+    /// never strands the transition in flight. The firing's hold on the
+    /// nets it lent its body ends then too: a token it used up is dropped
+    /// held by nothing, and its `Drop` may work its nets as the program
+    /// does.
+    ///
+    /// Emits [`Event::Landed`] naming the firing and the tokens that landed
+    /// (or [`Event::Failed`] if the firing failed), and adds one to the
+    /// transition's landed (or failed) [`counts`](Net::counts). A failed
+    /// firing has
+    /// its tokens back in their places before the `Failed` event is
+    /// appended, so an observer that re-reads the marking when it sees that
+    /// event sees them there.
+    ///
+    /// # Errors
+    ///
+    /// A [`LandError`], whose [`error`](LandError::error) is
+    /// [`NetError::ForeignFiring`] if the `Completed` was launched by
+    /// another net, [`NetError::NotInFlight`] if this net has not that
+    /// firing in flight (its transition has none, or another), and
+    /// [`NetError::FiringFailed`] if the
+    /// body returned `Err` or panicked, named a place it may not write
+    /// to, here or in a net it reaches, passed on or carried on a token it
+    /// may not ([`PassOnRefused`]), or produced or wrote a token whose keys
+    /// its place refuses ([`KeyRefused`](crate::KeyRefused),
+    /// a key function's panic included). The net is untouched in the first
+    /// two cases (the firings it finds dropped are not ended either), and
+    /// the `Completed` comes back in the error
+    /// ([`into_completed`](LandError::into_completed), since 0.4.0;
+    /// until then it was dropped), so that it can still land in the net
+    /// that launched it. In the third the net is consistent, with the
+    /// firing's tokens back in their places, and the transition no longer
+    /// in flight: nothing comes back.
+    ///
+    /// `?` turns the error into a [`NetError`], as this returned until
+    /// 0.4.0, dropping a `Completed` it carries.
+    ///
+    /// # Panics
+    ///
+    /// Not for a panicking body, whose panic arrives as a failure, nor for a
+    /// key function's, which fails the firing, nor for a
+    /// [`Nested::nets_mut`](crate::Nested::nets_mut) that panics as a token
+    /// is carried on ([`Lent::carry_on`](crate::Lent::carry_on)). One that
+    /// answered then and panics later, as the body's writes into the nets
+    /// it reaches are applied, goes on to the caller. The mark is cleared
+    /// by then, so the transition is not left in flight; what had been
+    /// written stays, and the rest is lost.
+    #[cfg(test)]
+    pub(crate) fn land(&mut self, completed: Completed) -> Result<(), LandError> {
+        self.land_handed(completed)
+    }
+
+    /// [`land`](Net::land), for the library's own callers.
+    pub(crate) fn land_handed(&mut self, completed: Completed) -> Result<(), LandError> {
+        // The stamp first, exactly as a `PlaceRef` is checked before it is
+        // used as an index: a `TransitionId` from another net would otherwise
+        // name whatever transition sits at that index here.
+        if completed.net != self.id {
+            let foreign = NetError::ForeignFiring {
+                transition: completed.transition,
+                from: completed.net,
+            };
+            return Err(LandError::handed_back(foreign, completed));
+        }
+        // By its id: a firing of the transition launched since this one
+        // was ended is not this one.
+        let in_flight = self
+            .transitions
+            .get(completed.transition.0 as usize)
+            .is_some_and(|slot| slot.flight(completed.id).is_some());
+        if !in_flight {
+            let grounded = NetError::NotInFlight {
+                transition: completed.transition,
+                name: self.transition_name(completed.transition),
+            };
+            return Err(LandError::handed_back(grounded, completed));
+        }
+        self.sweep_firings_but(Some(completed.id));
+        self.land_completed(completed).map_err(LandError::failed)
+    }
+
+    /// Lands every firing of this net whose body has returned and whose
+    /// result waits here, in the order the firings were launched: what
+    /// every call that lands does first. Hands back what it landed or
+    /// failed, each with its outcome.
+    pub(crate) fn land_returned(&mut self) -> Vec<Firing> {
+        let mut ready: Vec<FiringId> = self
+            .transitions
+            .iter()
+            .flat_map(|slot| slot.flights.iter())
+            .filter(|flight| flight.end.has_returned())
+            .map(|flight| flight.id)
+            .collect();
+        if ready.is_empty() {
+            return Vec::new();
+        }
+        ready.sort_unstable_by_key(|id| id.0);
+        ready
+            .into_iter()
+            .filter_map(|id| self.land_firing(id))
+            .collect()
+    }
+
+    /// Lands firing `firing` of this net, if its body has returned and its
+    /// result waits here: its handle, with its outcome. `None` when it is
+    /// not in flight here, or its result does not wait here.
+    pub(crate) fn land_firing(&mut self, firing: FiringId) -> Option<Firing> {
+        let handle = self.firing_in_flight(firing)?;
+        let completed = handle.end.take()?;
+        // Its failure is kept in its outcome.
+        let _ = self.land_handed(completed);
+        Some(handle)
+    }
+
+    // ----- the landing, written once --------------------------------------
+
+    /// The landing, with the stamp and the in-flight slot already checked.
+    pub(super) fn land_completed(&mut self, completed: Completed) -> Result<(), FiringFailed> {
+        let Completed {
+            transition,
+            id,
+            taken,
+            reads,
+            outcome,
+            hold,
+            watch,
+            mark,
+            ..
+        } = completed;
+        // Taken out before anything else can go wrong, on the failing path
+        // too: DESIGN §7 promises a consistent net after a failure, and a
+        // flight left in its slot would strand the transition in flight.
+        // Taken before the firing's mark lapses below, so that the net never
+        // takes this firing for a dropped one.
+        let flight = self.transitions[transition.0 as usize]
+            .take_flight(id)
+            .expect("a firing lands in the transition it is in flight in");
+        drop(mark);
+        self.mark_transition(transition);
+        // A body that had not returned when its time was up, or never
+        // started, or that returned late, fails as timed out, whatever it
+        // made: its result and its writes are refused (since 2026-12-06).
+        // One still running is abandoned, and runs on.
+        let late = match &outcome {
+            None => Some(watch.abandon()),
+            Some(_) if watch.returned_late() => Some(false),
+            Some(_) => None,
+        };
+        if let Some(running) = late {
+            drop(hold);
+            let carried = taken.iter().map(|holding| holding.carried).collect();
+            drop(taken);
+            drop(reads);
+            let firing = Landing {
+                transition,
+                id,
+                consumed: flight.consumed,
+                arcs: flight.arcs,
+                carried,
+                end: flight.end,
+            };
+            let timed_out = TimedOut {
+                firing: id,
+                transition,
+                name: self.transition_name(transition),
+                limit: watch.limit,
+                abandoned: running,
+            };
+            // Listed before the `Failed`, for an observer to read there.
+            if running {
+                self.abandon(
+                    (id, transition, FailureKind::TimedOut, flight.launched_at),
+                    watch,
+                    (flight.reading, flight.shares),
+                );
+            } else {
+                drop(flight.shares);
+                self.touch_all(&flight.reading);
+            }
+            let failed = self.fail_so(
+                firing,
+                Box::new(timed_out),
+                (FailureKind::TimedOut, running),
+                None,
+            );
+            return Err(failed);
+        }
+        let outcome = outcome.expect("a body that returned in time has an outcome");
+        // The body has returned, so the firing's hold on the nets it lent
+        // ends here, its writes and its refusal taken out first: a token
+        // used up below is held by nothing, and its `Drop` may do what it
+        // likes with its nets.
+        let writes = hold.as_deref().map(Hold::take_writes).unwrap_or_default();
+        let refused_nets = hold.as_deref().and_then(Hold::refused_nets);
+        drop(hold);
+        // Then the firing's shares: each token it took is its place's
+        // alone, to put back, move, or write into the nets of, and each
+        // token it read is free again, whether it lands or fails.
+        let carried = taken.iter().map(|holding| holding.carried).collect();
+        drop(taken);
+        drop(reads);
+        drop(flight.shares);
+        self.touch_all(&flight.reading);
+        let firing = Landing {
+            transition,
+            id,
+            consumed: flight.consumed,
+            arcs: flight.arcs,
+            carried,
+            end: flight.end,
+        };
+        // What the error said goes beside the `Failed`, for a caller that
+        // names nets its own way.
+        self.land_outcome(firing, outcome, writes, refused_nets)
+    }
+
+    /// Places what the body produced and applies what it wrote into the
+    /// nets it reaches, or accounts for its failure.
+    ///
+    /// All or nothing, in four passes. The first checks every output, as
+    /// DESIGN §6.2 asks, and every token passed on or moved into a port:
+    /// one this firing took, once. The second puts the real nets into each
+    /// token carried on, in place of its stand-ins, so that its keys read
+    /// them. The third reads the keys of every token that would land, in a
+    /// place here or in a port of a net the body reaches. Until here a
+    /// failure undoes the swaps and puts every token back. The fourth
+    /// writes: the body's writes into each net, then the outputs.
+    ///
+    /// A body that returned `Err`, panicked, or wrote where a net it was
+    /// lent refused it fails the firing as [`FailureKind::Body`]; anything
+    /// that goes wrong after, as [`FailureKind::Unplaced`].
+    fn land_outcome(
+        &mut self,
+        firing: Landing,
+        outcome: ErasedOutcome,
+        writes: Vec<Write>,
+        refused_nets: Option<RefusedNets>,
+    ) -> Result<(), FiringFailed> {
+        let produced = match outcome {
+            ErasedOutcome::Ok(tokens) => tokens,
+            ErasedOutcome::Err(error) => {
+                return Err(self.fail(firing, error, FailureKind::Body, refused_nets));
+            }
+        };
+        let result = FailureKind::Unplaced;
+
+        // A positional element's index came from the body's return type, which
+        // was matched against the output places at compile time, and a
+        // routed payload's from the table resolved when the transition was
+        // declared, so their target is an index and the bound stays a
+        // `debug_assert!`. A [`Distribution`](crate::Distribution) names its
+        // places itself, from data, so its targets are checked here.
+        let mut passed = vec![false; firing.consumed.len()];
+        let mut resolved = Vec::with_capacity(produced.len());
+        // Beside `resolved`, the output arc each token goes by.
+        let mut out_arcs = Vec::with_capacity(produced.len());
+        for (target, output) in produced {
+            match self.check_output(&firing, &mut passed, target, output) {
+                Ok((arc, checked)) => {
+                    out_arcs.push(arc);
+                    resolved.push(checked);
+                }
+                Err(error) => return Err(self.fail(firing, error, result, refused_nets)),
+            }
+        }
+        for write in &writes {
+            if let Act::Move(ticket) = write.act
+                && let Err(error) = self.check_ticket(&firing, &mut passed, ticket)
+            {
+                return Err(self.fail(firing, error, result, refused_nets));
+            }
+        }
+
+        let mut swapped = Vec::new();
+        if let Err(error) = self.swap_nets(&firing, &mut resolved, &mut swapped) {
+            self.swap_back(&firing, &mut resolved, &swapped);
+            return Err(self.fail(firing, error, result, refused_nets));
+        }
+        // Every token's keys are read for its place, once: a number with a
+        // fraction that is not finite, or a key function that panics, fails
+        // the firing, and the values read are the ones the token is indexed
+        // by when it lands. A token that carries nets the body wrote into is
+        // read again once they are written.
+        let keys = match self.read_landing_keys(&firing, &resolved, &writes) {
+            Ok(keys) => keys,
+            Err(error) => {
+                self.swap_back(&firing, &mut resolved, &swapped);
+                return Err(self.fail(firing, error, result, refused_nets));
+            }
+        };
+        let (mut out_keys, write_keys) = keys;
+
+        // The firing stands: each place's keeping of what it took ends.
+        let Landing {
+            transition,
+            id,
+            consumed,
+            end: firing_end,
+            ..
+        } = firing;
+        let mut kept: Vec<Option<Taken>> = consumed
+            .iter()
+            .map(|&(place, token)| {
+                let (holder, at) = self.holder_mut(place);
+                Some(holder.places[at.0 as usize].release_taken(token))
+            })
+            .collect();
+        let (written, panicked) =
+            self.apply_writes(id, &consumed, &mut kept, &mut resolved, writes, write_keys);
+        for ((place, checked), keys) in resolved.iter().zip(&mut out_keys) {
+            let (at, value) = match checked {
+                Checked::PassedOn(at) => (*at, &kept[*at].as_ref().expect(UNSHARED).value),
+                Checked::CarriedOn(at, value) => (*at, value),
+                Checked::New(_) => continue,
+            };
+            if written[at]
+                && let Ok(again) = self.read_keys(*place, value)
+            {
+                *keys = again;
+            }
+        }
+
+        // A token passed on back to the place it was taken from is where it
+        // stood, since it never left; to another place of its net it keeps
+        // its id and arrives as the newest; through a port into another net
+        // it takes an id of that net, since ids are per net. A token carried
+        // on is a new token, under a new id.
+        // What the `Landed` lists and the outcome keeps; and the tokens
+        // whose nets may have something to tell.
+        let mut landed = Vec::with_capacity(resolved.len());
+        let mut carrying = Vec::new();
+        for (((place, output), values), arc) in resolved.into_iter().zip(out_keys).zip(out_arcs) {
+            let token = match output {
+                Checked::New(value) | Checked::CarriedOn(_, value) => {
+                    self.push_produced(place, value, values)
+                }
+                Checked::PassedOn(at) => {
+                    let taken = kept[at]
+                        .take()
+                        .expect("a token is passed on once, as checked");
+                    let (from, token) = consumed[at];
+                    if from == place {
+                        self.settle(place, taken, values);
+                        token
+                    } else if self.same_holder(from, place) {
+                        self.arrive(place, token, taken.value, values);
+                        token
+                    } else {
+                        self.push_produced(place, taken.value, values)
+                    }
+                }
+            };
+            landed.push(PlacedToken {
+                arc,
+                place,
+                id: token,
+            });
+            if self.places[place.0 as usize].meta.nested.is_some() {
+                carrying.push((place, token));
+            }
+        }
+        // What was neither passed on nor moved is used up here, a token
+        // carried on with the stand-ins it was left with.
+        drop(kept);
+
+        // Rule 4 of DESIGN §6.6: what the body wrote into a nested token that
+        // landed is logged before the event that ends the firing, under the
+        // place and the id that event announces for it.
+        // An observer that panics as they are told does so once the firing
+        // has landed whole.
+        let ((), lifting) = self.keeping_panics(|net| {
+            for (place, token) in carrying {
+                net.lift(place, token);
+            }
+        });
+        // What it took and read was told at launch. Counted first, so that
+        // an observer reads the net as the landing left it.
+        self.transitions[transition.0 as usize].counts.landed += 1;
+        let produced = if self.observed() {
+            landed.clone()
+        } else {
+            Vec::new()
+        };
+        firing_end.ended(Outcome::Landed { produced: landed });
+        self.emit(|| Event::Landed {
+            firing: id,
+            transition,
+            produced,
+        });
+        if let Some(panic) = panicked.or(lifting) {
+            std::panic::resume_unwind(panic);
+        }
+        Ok(())
+    }
+
+    /// One output of a firing, resolved and checked, nothing written: the
+    /// output arc it goes by, its place, and the token, new, or the
+    /// position of one the firing took, passed on or carried on. An error
+    /// is what the firing fails with.
+    fn check_output(
+        &self,
+        firing: &Landing,
+        passed: &mut [bool],
+        target: OutputTarget,
+        output: ErasedOutput,
+    ) -> Result<(usize, (PlaceId, Checked)), BoxedError> {
+        let transition = firing.transition;
+        let checked = match output {
+            ErasedOutput::New(value) => Checked::New(value),
+            ErasedOutput::PassedOn(ticket, carried_on) => {
+                self.check_ticket(firing, passed, ticket)?;
+                match carried_on {
+                    None => Checked::PassedOn(ticket.token),
+                    // Only a loan of a token that carries nets is carried
+                    // on, which `carry_on` makes sure of in the body.
+                    Some(_) if !firing.carried[ticket.token] => {
+                        return Err(self.refused(transition, PassOnFault::NotThisFiring));
+                    }
+                    Some(value) => Checked::CarriedOn(ticket.token, value),
+                }
+            }
+        };
+        let value = match &checked {
+            Checked::New(value) | Checked::CarriedOn(_, value) => value,
+            Checked::PassedOn(at) => {
+                let (from, token) = firing.consumed[*at];
+                &self.kept(from, token).value
+            }
+        };
+        let outputs = &self.transitions[transition.0 as usize].outputs;
+        let (arc, place) = match target {
+            OutputTarget::Index(index) => {
+                debug_assert!(
+                    index < outputs.len(),
+                    "output index {index} is past the outputs of transition {transition:?}"
+                );
+                (index, outputs[index])
+            }
+            OutputTarget::Place(place, net) => {
+                let place = self
+                    .distributed_target(transition, place, net, value)
+                    .map_err(|error| Box::new(error) as BoxedError)?;
+                let arc = outputs.iter().position(|&output| output == place).expect(
+                    "a distribution's place is one of its transition's outputs, as checked",
+                );
+                (arc, place)
+            }
+        };
+        if let Checked::New(value) = &checked
+            && holds_stand_in(slot_of(&self.places, place), value)
+        {
+            return Err(self.refused(transition, PassOnFault::StandIn));
+        }
+        Ok((arc, (place, checked)))
+    }
+
+    /// Checks a token passed on, or moved into a port: one this firing
+    /// took, and once.
+    fn check_ticket(
+        &self,
+        firing: &Landing,
+        passed: &mut [bool],
+        ticket: Ticket,
+    ) -> Result<(), BoxedError> {
+        if ticket.net != self.id
+            || ticket.firing != firing.id
+            || ticket.token >= firing.consumed.len()
+        {
+            return Err(self.refused(firing.transition, PassOnFault::NotThisFiring));
+        }
+        if std::mem::replace(&mut passed[ticket.token], true) {
+            return Err(self.refused(firing.transition, PassOnFault::Twice));
+        }
+        Ok(())
+    }
+
+    /// A [`PassOnRefused`] of `transition`, for `why`.
+    fn refused(&self, transition: TransitionId, why: PassOnFault) -> BoxedError {
+        Box::new(PassOnRefused {
+            transition,
+            name: self.transition_name(transition),
+            why,
+        })
+    }
+
+    /// The token a firing in flight took from `place`, as the place keeps
+    /// it.
+    fn kept(&self, place: PlaceId, token: TokenId) -> &Taken {
+        let slot = slot_of(&self.places, place).expect(KEPT);
+        let at = slot
+            .taken
+            .binary_search_by_key(&token, |taken| taken.token)
+            .expect(KEPT);
+        &slot.taken[at]
+    }
+
+    /// [`kept`](Net::kept), to change.
+    fn kept_mut(&mut self, place: PlaceId, token: TokenId) -> &mut Taken {
+        let (holder, at) = self.holder_mut(place);
+        let slot = &mut holder.places[at.0 as usize];
+        let at = slot
+            .taken
+            .binary_search_by_key(&token, |taken| taken.token)
+            .expect(KEPT);
+        &mut slot.taken[at]
+    }
+
+    /// The vtable of the nested place a token that carries nets was taken
+    /// from.
+    fn nested_at(&self, place: PlaceId) -> NestedVtable {
+        slot_of(&self.places, place)
+            .and_then(|slot| slot.meta.nested)
+            .expect("a token that carries nets was taken from a nested place")
+    }
+
+    /// Puts the real nets of each token carried on into the new token, in
+    /// place of its stand-ins, and the stand-ins into the token taken,
+    /// noting each in `swapped`. The new token must list as many nets as
+    /// the old, under the same names, each a stand-in; a `nets` or
+    /// `nets_mut` that panics fails the firing.
+    fn swap_nets(
+        &mut self,
+        firing: &Landing,
+        resolved: &mut [(PlaceId, Checked)],
+        swapped: &mut Vec<usize>,
+    ) -> Result<(), BoxedError> {
+        for (index, (_, checked)) in resolved.iter_mut().enumerate() {
+            let Checked::CarriedOn(at, value) = checked else {
+                continue;
+            };
+            let (from, token) = firing.consumed[*at];
+            let nested = self.nested_at(from);
+            let old = &self.kept(from, token).value;
+            let fault = catch_unwind(AssertUnwindSafe(|| {
+                let old = (nested.nets)(&**old);
+                let new = (nested.nets)(&**value);
+                if old.len() != new.len() || old.iter().zip(&new).any(|(a, b)| a.0 != b.0) {
+                    Some(PassOnFault::NetsDiffer)
+                } else if new.iter().any(|(_, net)| !net.is_stand_in()) {
+                    Some(PassOnFault::RealNet)
+                } else {
+                    None
+                }
+            }))
+            .map_err(|payload| Box::new(BodyPanicked::from_payload(payload)) as BoxedError)?;
+            if let Some(why) = fault {
+                return Err(self.refused(firing.transition, why));
+            }
+            let old = self.kept_mut(from, token);
+            swap(nested, &mut old.value, value)?;
+            swapped.push(index);
+        }
+        Ok(())
+    }
+
+    /// Undoes [`swap_nets`](Net::swap_nets) for the tokens in `swapped`.
+    ///
+    /// # Panics
+    ///
+    /// If a `nets_mut` that answered once panics now: the caller's panic.
+    fn swap_back(
+        &mut self,
+        firing: &Landing,
+        resolved: &mut [(PlaceId, Checked)],
+        swapped: &[usize],
+    ) {
+        for &index in swapped {
+            let Checked::CarriedOn(at, value) = &mut resolved[index].1 else {
+                unreachable!("only a token carried on is swapped");
+            };
+            let (from, token) = firing.consumed[*at];
+            let nested = self.nested_at(from);
+            let old = self.kept_mut(from, token);
+            if let Err(panicked) = swap(nested, &mut old.value, value) {
+                panic!("{panicked}");
+            }
+        }
+    }
+
+    /// The net `at` names, as the landing finds it once the nets are
+    /// swapped: in the token that carries it on, or in the token taken.
+    fn landing_net<'n>(
+        &'n self,
+        consumed: &[(PlaceId, TokenId)],
+        resolved: &'n [(PlaceId, Checked)],
+        (carrier, net): (usize, usize),
+    ) -> &'n Net {
+        let (place, token) = consumed[carrier];
+        let nested = self.nested_at(place);
+        let value = resolved
+            .iter()
+            .find_map(|(_, checked)| match checked {
+                Checked::CarriedOn(at, value) if *at == carrier => Some(value),
+                _ => None,
+            })
+            .unwrap_or_else(|| &self.kept(place, token).value);
+        (nested.nets)(&**value)
+            .into_iter()
+            .nth(net)
+            .expect(NET_AT)
+            .1
+    }
+
+    /// The key values of every output, and of every token a write puts or
+    /// moves into a port, which must hold no stand-in.
+    #[allow(clippy::type_complexity)]
+    fn read_landing_keys(
+        &self,
+        firing: &Landing,
+        resolved: &[(PlaceId, Checked)],
+        writes: &[Write],
+    ) -> Result<(Vec<Option<KeyValues>>, Vec<Option<KeyValues>>), BoxedError> {
+        let boxed = |refused: KeyRefused| Box::new(refused) as BoxedError;
+        let mut out = Vec::with_capacity(resolved.len());
+        for (place, checked) in resolved {
+            let value = match checked {
+                Checked::New(value) | Checked::CarriedOn(_, value) => value,
+                Checked::PassedOn(at) => {
+                    let (from, token) = firing.consumed[*at];
+                    &self.kept(from, token).value
+                }
+            };
+            out.push(self.read_keys(*place, value).map_err(boxed)?);
+        }
+        let mut written = Vec::with_capacity(writes.len());
+        for write in writes {
+            let net = self.landing_net(&firing.consumed, resolved, write.at);
+            let value = match &write.act {
+                Act::Remove(_) => {
+                    written.push(None);
+                    continue;
+                }
+                Act::Put(value) => {
+                    if holds_stand_in(slot_of(&net.places, write.place), value) {
+                        return Err(self.refused(firing.transition, PassOnFault::StandIn));
+                    }
+                    value
+                }
+                Act::Move(ticket) => {
+                    let (from, token) = firing.consumed[ticket.token];
+                    &self.kept(from, token).value
+                }
+            };
+            written.push(net.read_keys(write.place, value).map_err(boxed)?);
+        }
+        Ok((out, written))
+    }
+
+    /// Applies what the body wrote into the nets it reaches, each net's
+    /// writes in the order the body made them, those into a token moved
+    /// into a port before it moves. Gives, per token taken, whether its
+    /// nets were written, and the first panic of an observer told of a
+    /// write, kept to go on once the firing has landed.
+    ///
+    /// A net written here is lent, if this one is observed, a deferral:
+    /// its events wait to be told until the token that carries it has its
+    /// place, which the way down to it names, and are told as they are
+    /// lifted there.
+    fn apply_writes(
+        &mut self,
+        firing: FiringId,
+        consumed: &[(PlaceId, TokenId)],
+        kept: &mut [Option<Taken>],
+        resolved: &mut [(PlaceId, Checked)],
+        writes: Vec<Write>,
+        keys: Vec<Option<KeyValues>>,
+    ) -> (Vec<bool>, Option<Panic>) {
+        let mut written = vec![false; consumed.len()];
+        let mut panicked = None;
+        if writes.is_empty() {
+            return (written, panicked);
+        }
+        let mut by_carrier: Vec<Vec<(Write, Option<KeyValues>)>> =
+            (0..consumed.len()).map(|_| Vec::new()).collect();
+        for (write, keys) in writes.into_iter().zip(keys) {
+            written[write.at.0] = true;
+            by_carrier[write.at.0].push((write, keys));
+        }
+        // A token moved into a port has its own writes applied first: the
+        // moves of one body make a forest, since each loan is spent once.
+        let mut order = Vec::with_capacity(consumed.len());
+        let mut seen = vec![false; consumed.len()];
+        for carrier in 0..consumed.len() {
+            visit(carrier, &by_carrier, &mut seen, &mut order);
+        }
+        for carrier in order {
+            let nested = self.nested_at(consumed[carrier].0);
+            for (write, keys) in std::mem::take(&mut by_carrier[carrier]) {
+                let moved = match write.act {
+                    Act::Move(ticket) => Some(
+                        kept[ticket.token]
+                            .take()
+                            .expect("a token is moved once, as checked")
+                            .value,
+                    ),
+                    _ => None,
+                };
+                let holder = resolved
+                    .iter_mut()
+                    .find_map(|(_, checked)| match checked {
+                        Checked::CarriedOn(at, value) if *at == carrier => Some(value),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| &mut kept[carrier].as_mut().expect(NET_AT).value);
+                let mut nets = (nested.nets_mut)(Arc::get_mut(holder).expect(UNSHARED));
+                let net = &mut *nets.get_mut(write.at.1).expect(NET_AT).1;
+                net.set_lent(self.observation.lend_deferred());
+                let ((), kept_panic) = net.keeping_panics(|net| match (write.act, moved) {
+                    (Act::Put(value), _) => {
+                        net.push_read(write.place, value, keys, firing);
+                    }
+                    (Act::Remove(token), _) => net
+                        .remove_admitted(write.place, token, Some(firing))
+                        .expect(
+                            "a token a body removes is in its net, held still, and no firing \
+                             reads it, as checked when the body removed it",
+                        ),
+                    (Act::Move(_), Some(value)) => {
+                        // Read again: its own nets were written just now.
+                        let keys = net.read_keys(write.place, &value).unwrap_or(keys);
+                        net.push_read(write.place, value, keys, firing);
+                    }
+                    (Act::Move(_), None) => unreachable!("a move has its token"),
+                });
+                net.set_lent(None);
+                if let Some(panic) = kept_panic {
+                    panicked.get_or_insert(panic);
+                }
+            }
+        }
+        (written, panicked)
+    }
+
+    /// A token passed on back to the place it was taken from, where it
+    /// stood among the tokens there, by when it arrived, with its id.
+    fn settle(&mut self, place: PlaceId, taken: Taken, values: Option<KeyValues>) {
+        let (holder, at) = self.holder_mut(place);
+        let slot = &mut holder.places[at.0 as usize];
+        holder
+            .index
+            .enter_values(&slot.meta, at, taken.arrival, values);
+        slot.put_back(taken.token, taken.value, taken.arrival);
+        self.touch(place);
+    }
+
+    /// A failed firing accounted for: every token it took back in its
+    /// place, where it was among the others, with its id; and the
+    /// [`Failed`](Event::Failed), of `kind`.
+    fn fail(
+        &mut self,
+        firing: Landing,
+        error: BoxedError,
+        kind: FailureKind,
+        refused_nets: Option<RefusedNets>,
+    ) -> FiringFailed {
+        self.fail_so(firing, error, (kind, false), refused_nets)
+    }
+
+    /// [`fail`](Net::fail), saying whether its function runs on, abandoned.
+    fn fail_so(
+        &mut self,
+        firing: Landing,
+        error: BoxedError,
+        (kind, abandoned): (FailureKind, bool),
+        refused_nets: Option<RefusedNets>,
+    ) -> FiringFailed {
+        let Landing {
+            transition,
+            id,
+            consumed,
+            arcs,
+            end,
+            ..
+        } = firing;
+        let error: Arc<dyn std::error::Error + Send + Sync> = Arc::from(error);
+        let said = || Said::of(&*error, refused_nets).map(Box::new);
+        let failed = FiringFailed {
+            firing: id,
+            transition,
+            name: self.transitions[transition.0 as usize].name.clone(),
+            kind,
+            error: Arc::clone(&error),
+            path: Vec::new(),
+            nested_ids: Vec::new(),
+        };
+        // Ended before it is told, for an observer to read there.
+        end.ended(Outcome::Failed(failed.clone()));
+        self.put_back_failed(
+            transition,
+            id,
+            (consumed, arcs),
+            (kind, abandoned),
+            &*failed.error,
+            said,
+        );
+        failed
+    }
+
+    /// The end of a failed firing, the one of transition `transition` with
+    /// id `id`, written once: every token it took, `consumed` in arc order
+    /// beside the arcs that took them, back in its place, where it was among
+    /// the others, with its id; the [`Failed`](Event::Failed), of `kind`,
+    /// saying `error`; and the transition's failed count up by one.
+    pub(super) fn put_back_failed(
+        &mut self,
+        transition: TransitionId,
+        id: FiringId,
+        (consumed, arcs): (Vec<(PlaceId, TokenId)>, Vec<usize>),
+        (kind, abandoned): (FailureKind, bool),
+        error: &(dyn std::error::Error + 'static),
+        said: impl FnOnce() -> Option<Box<Said>>,
+    ) {
+        // The tokens go back first, held still by a function that runs on,
+        // and the failure is counted, so that the net is whole when an
+        // observer reads it at the `Failed`.
+        for &(place, token) in &consumed {
+            let (holder, at) = self.holder_mut(place);
+            let taken = holder.places[at.0 as usize].release_taken(token);
+            let keys = taken.keys.clone();
+            self.settle(place, taken, keys);
+        }
+        if abandoned {
+            self.keep_put_back(id, &consumed);
+        }
+        self.transitions[transition.0 as usize].counts.failed += 1;
+        // The text and the list are made only for a net something observes.
+        self.emit_said(|| {
+            let put_back = consumed
+                .into_iter()
+                .zip(arcs)
+                .map(|((place, token), arc)| PlacedToken {
+                    arc,
+                    place,
+                    id: token,
+                })
+                .collect();
+            let event = Event::Failed {
+                firing: id,
+                transition,
+                kind,
+                error: error.to_string(),
+                put_back,
+                abandoned,
+            };
+            (event, said())
+        });
+    }
+
+    /// Checks one pair of a [`Distribution`](crate::Distribution) against this
+    /// transition, and answers with the place to write to.
+    ///
+    /// Three things are asked, in the order they can go wrong:
+    ///
+    /// - the handle was stamped with *this* net, so that a
+    ///   [`PlaceRef`](crate::PlaceRef) from another net is caught rather than
+    ///   read as an index into this one;
+    /// - the place is one this transition declared as an output, because the
+    ///   output tuple is what a diagram draws and a firing may not write
+    ///   outside it;
+    /// - the token really is of that place's type. The typed API has already
+    ///   guaranteed this ([`Distribution::to`](crate::Distribution::to) takes
+    ///   a `PlaceRef<T>` and a `T`), so it is a cheap defence against a
+    ///   foreign handle whose index happens to coincide, and not a check the
+    ///   author is meant to rely on.
+    fn distributed_target(
+        &self,
+        transition: TransitionId,
+        place: PlaceId,
+        net: NetId,
+        token: &ErasedToken,
+    ) -> Result<PlaceId, DistributionError> {
+        let slot = &self.transitions[transition.0 as usize];
+        if net != self.id || !slot.outputs.contains(&place) {
+            return Err(DistributionError::NotAnOutput {
+                transition,
+                transition_name: slot.name.clone(),
+                place,
+                // A handle stamped with another net names nothing here, and
+                // this net's place at that index is a different place
+                // entirely, so it is not named.
+                name: if net == self.id {
+                    self.place_name(place)
+                } else {
+                    String::from(FOREIGN_PLACE)
+                },
+            });
+        }
+        let meta = &self.places[place.0 as usize].meta;
+        // `(**token)` and not `token`: an `Arc<dyn Any + ..>` is itself `Any`,
+        // so asking the pointer would answer with the pointer's own type.
+        if (**token).type_id() != meta.type_id {
+            return Err(DistributionError::WrongType {
+                transition,
+                transition_name: slot.name.clone(),
+                place,
+                name: meta.name.clone(),
+                expected: meta.type_name,
+            });
+        }
+        Ok(place)
+    }
+}
+
+/// Swaps the nets of `old`, a token taken, with those of `new`, the token
+/// that carries them on, pair by pair: a `nets_mut` that panics, which it
+/// does before anything moves, is the firing's failure.
+fn swap(
+    nested: NestedVtable,
+    old: &mut ErasedToken,
+    new: &mut ErasedToken,
+) -> Result<(), BoxedError> {
+    let old = Arc::get_mut(old).expect(UNSHARED);
+    let new = Arc::get_mut(new).expect("a token a body built is its own");
+    catch_unwind(AssertUnwindSafe(|| {
+        let olds = (nested.nets_mut)(old);
+        let news = (nested.nets_mut)(new);
+        for ((_, old), (_, new)) in olds.into_iter().zip(news) {
+            std::mem::swap(old, new);
+        }
+    }))
+    .map_err(|payload| Box::new(BodyPanicked::from_payload(payload)) as BoxedError)
+}
+
+/// Whether `value`, a token for `slot`, holds a stand-in: only a token of
+/// a nested place can.
+fn holds_stand_in(slot: Option<&PlaceSlot>, value: &ErasedToken) -> bool {
+    let Some(nested) = slot.and_then(|slot| slot.meta.nested) else {
+        return false;
+    };
+    (nested.nets)(&**value)
+        .iter()
+        .any(|(_, net)| net.is_stand_in())
+}
+
+/// Puts `carrier` in `order` after every token moved into its nets.
+fn visit(
+    carrier: usize,
+    writes: &[Vec<(Write, Option<KeyValues>)>],
+    seen: &mut [bool],
+    order: &mut Vec<usize>,
+) {
+    if std::mem::replace(&mut seen[carrier], true) {
+        return;
+    }
+    for (write, _) in &writes[carrier] {
+        if let Act::Move(ticket) = write.act {
+            visit(ticket.token, writes, seen, order);
+        }
+    }
+    if !writes[carrier].is_empty() {
+        order.push(carrier);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arc::TakeArc;
+    use crate::{Event, Lent, NetBuilder};
+
+    /// [`NetError::NotInFlight`] is a guard the safe API cannot reach: a
+    /// [`Completed`] is minted only by [`Net::launch`], which leaves its
+    /// transition in flight, and [`Net::land`] consumes the one it is
+    /// given, so there is never a second one to hand over. It is exercised
+    /// from in here, where a `Completed` for a transition no longer in
+    /// flight can be built by hand.
+    #[test]
+    fn landing_a_transition_that_is_not_in_flight_is_refused() {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.seed(inbox, [1]);
+        let copy = b
+            .transition(
+                "Copy",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
+            .id();
+        let mut net = b.build().expect("a one-transition net");
+        net.record_events(true);
+
+        let firing = net.launch(copy).expect("enabled");
+        net.land(firing.run()).expect("in flight");
+        assert!(net.in_flight().is_empty(), "the firing has landed");
+
+        let ghost = Completed {
+            net: net.id(),
+            transition: copy,
+            id: FiringId(u64::MAX),
+            taken: Vec::new(),
+            reads: Vec::new(),
+            outcome: Some(ErasedOutcome::Ok(Vec::new())),
+            hold: None,
+            watch: Arc::new(crate::firing::BodyWatch::new(
+                FiringId(u64::MAX),
+                std::time::Duration::from_secs(1),
+            )),
+            mark: Arc::new(crate::transition::FlightMark),
+        };
+        let refused = net
+            .land(ghost)
+            .expect_err("the firing has landed, so nothing is in flight");
+        assert!(refused.completed().is_some(), "the ghost is handed back");
+        let error = NetError::from(refused);
+        assert!(
+            matches!(error, NetError::NotInFlight { transition, .. } if transition == copy),
+            "{error:?}",
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("transition \"Copy\" ({copy:?}) is not in flight"),
+            "the name is what a reader needs once the error has left the net",
+        );
+
+        assert_eq!(
+            net.counts().landed,
+            1,
+            "the rejected firing changed nothing"
+        );
+        assert_eq!(net.count(out.id()), 1);
+        let events: Vec<Event> = net.drain_events().collect();
+        assert!(
+            matches!(events[..], [Event::Launched { .. }, Event::Landed { .. }]),
+            "the one firing that did happen, and nothing since: {events:?}"
+        );
+    }
+
+    /// A `Completed` of a firing the net has ended as dropped, whose
+    /// transition has a firing of its own in flight since, is not that
+    /// firing: `land` refuses it and changes nothing, and the firing in
+    /// flight lands as itself. The safe API cannot reach it either, since a
+    /// `Completed` holds its firing's mark, so it is built here by hand.
+    #[test]
+    fn a_completed_of_a_firing_ended_as_dropped_is_refused() {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.seed(inbox, [1, 2]);
+        let copy = b
+            .transition(
+                "Copy",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
+            .id();
+        let mut net = b.build().expect("a one-transition net");
+
+        let dropped = net.launch(copy).expect("enabled");
+        let dropped_id = dropped.id();
+        drop(dropped);
+        let firing = net.launch(copy).expect("the dropped one is ended first");
+        assert_ne!(firing.id(), dropped_id);
+        net.drain_events().for_each(drop);
+
+        let ghost = Completed {
+            net: net.id(),
+            transition: copy,
+            id: dropped_id,
+            taken: Vec::new(),
+            reads: Vec::new(),
+            outcome: Some(ErasedOutcome::Ok(Vec::new())),
+            hold: None,
+            watch: Arc::new(crate::firing::BodyWatch::new(
+                dropped_id,
+                std::time::Duration::from_secs(1),
+            )),
+            mark: Arc::new(crate::transition::FlightMark),
+        };
+        let refused = net.land(ghost).expect_err("that firing has ended");
+        assert!(refused.completed().is_some(), "the ghost is handed back");
+        assert!(
+            matches!(refused.error(), NetError::NotInFlight { transition, .. } if *transition == copy),
+            "{refused:?}"
+        );
+        assert_eq!(net.in_flight(), [copy], "the firing in flight is as it was");
+        assert_eq!(net.drain_events().count(), 0, "nothing logged");
+
+        net.land(firing.run()).expect("lands as itself");
+        assert_eq!(net.count(out.id()), 1);
+        assert_eq!(
+            net.count(inbox.id()),
+            1,
+            "the dropped firing's token is back"
+        );
+    }
+
+    /// The pair of [`DistributionError`] messages, taken straight from the
+    /// check that produces them.
+    ///
+    /// [`WrongType`](DistributionError::WrongType) cannot be reached through
+    /// the safe API at all ([`Distribution::to`](crate::Distribution::to)
+    /// takes a `PlaceRef<T>` and a `T`), and the foreign half of
+    /// [`NotAnOutput`](DistributionError::NotAnOutput) needs a second net's
+    /// handle, so both are asked of `distributed_target` directly.
+    #[test]
+    fn a_refused_distribution_names_the_transition_and_the_place() {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let uploads = b.place::<u32>("Uploads");
+        let elsewhere = b.place::<u32>("Elsewhere");
+        b.seed(inbox, [1]);
+        let weigh = b
+            .transition(
+                "Weigh",
+                (TakeArc::new(inbox).named("inbox"),),
+                (uploads.named("uploads"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
+            .id();
+        let net = b.build().expect("a one-transition net");
+
+        // A place of this net that this transition may not write to.
+        let error = net
+            .distributed_target(weigh, elsewhere.id(), net.id(), &erased(1u32))
+            .expect_err("Elsewhere is not an output of Weigh");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "transition \"Weigh\" ({weigh:?}) distributed a token to place \"Elsewhere\" \
+                 ({:?}), which is not one of its outputs",
+                elsewhere.id(),
+            ),
+        );
+
+        // A handle from another net, whose places this one cannot name.
+        let error = net
+            .distributed_target(weigh, uploads.id(), NetId(u64::MAX), &erased(1u32))
+            .expect_err("the stamp is checked before the index is used");
+        assert!(
+            error.to_string().contains(FOREIGN_PLACE),
+            "this net's place at that index is a different place: {error}",
+        );
+
+        // An output place of this transition, and a token it cannot hold.
+        let error = net
+            .distributed_target(weigh, uploads.id(), net.id(), &erased(String::from("x")))
+            .expect_err("Uploads holds u32");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "transition \"Weigh\" ({weigh:?}) distributed a token to place \"Uploads\" \
+                 ({:?}), which holds u32",
+                uploads.id(),
+            ),
+        );
+    }
+
+    /// One token with its type forgotten, as a firing's outputs reach
+    /// [`Net::distributed_target`].
+    fn erased<T: Send + Sync + 'static>(token: T) -> ErasedToken {
+        std::sync::Arc::new(token)
+    }
+
+    /// A token passed on twice in one result, which the safe API cannot
+    /// write (a loan is passed on once, and a `PassOn` is not `Clone`), and
+    /// one named in another net, are each refused at landing: the firing
+    /// fails, nothing lands, and the token is back where it was.
+    #[test]
+    fn a_ticket_used_twice_or_from_another_net_fails_the_firing() {
+        use crate::Lent;
+        use crate::erased::ErasedOutput;
+        use crate::error::{PassOnFault, PassOnRefused};
+        use crate::lent::Ticket;
+
+        for (fault, twice) in [
+            (PassOnFault::Twice, true),
+            (PassOnFault::NotThisFiring, false),
+        ] {
+            let mut b = NetBuilder::new();
+            let inbox = b.place::<u32>("Inbox");
+            let out = b.place::<u32>("Out");
+            b.seed(inbox, [1, 2]);
+            let echo = b
+                .transition(
+                    "Echo",
+                    (TakeArc::new(inbox).named("inbox"),),
+                    (out.named("out"),),
+                    |n: Lent<u32>| (n.pass_on(),),
+                )
+                .id();
+            let mut net = b.build().expect("a one-transition net");
+            let before: Vec<TokenId> = net.tokens(inbox.id()).map(|(id, _)| id).collect();
+
+            let mut completed = net.launch(echo).expect("enabled").run();
+            let ticket = Ticket {
+                net: if twice { net.id() } else { NetId(u64::MAX) },
+                firing: completed.id,
+                token: 0,
+            };
+            let mut produced = vec![(OutputTarget::Index(0), ErasedOutput::PassedOn(ticket, None))];
+            if twice {
+                produced.push((OutputTarget::Index(0), ErasedOutput::PassedOn(ticket, None)));
+            }
+            completed.outcome = Some(ErasedOutcome::Ok(produced));
+            let failed = match net.land(completed).map_err(NetError::from) {
+                Err(NetError::FiringFailed(failed)) => failed,
+                other => panic!("a failed firing, not {other:?}"),
+            };
+            let refused = failed
+                .error
+                .downcast_ref::<PassOnRefused>()
+                .expect("the ticket is refused");
+            assert_eq!(refused.why, fault);
+            assert_eq!(net.count(out.id()), 0, "{fault:?}: nothing landed");
+            assert_eq!(
+                net.tokens(inbox.id()).map(|(id, _)| id).collect::<Vec<_>>(),
+                before,
+                "{fault:?}: the token is back"
+            );
+        }
+    }
+
+    /// The smallest net to launch and land: one token in, twice as much
+    /// out.
+    fn doubling_net() -> (Net, TransitionId, crate::PlaceRef<u32>, PlaceId) {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.seed(inbox, [21]);
+        b.port(inbox);
+        let double = b
+            .transition(
+                "Double",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out"),),
+                |n: Lent<u32>| (*n * 2,),
+            )
+            .id();
+        (
+            b.build().expect("a one-transition net"),
+            double,
+            inbox,
+            out.id(),
+        )
+    }
+
+    /// `land` refuses a firing another net launched, changes nothing, and
+    /// hands it back to be landed where it was launched.
+    #[test]
+    fn a_firing_from_another_net_is_refused_and_changes_nothing() {
+        let (mut here, double, _, out) = doubling_net();
+        here.record_events(true);
+        let (mut there, elsewhere, _, _) = doubling_net();
+
+        let foreign = there.launch(elsewhere).expect("enabled").run();
+        let net_id = there.id();
+        here.drain_events().for_each(drop);
+
+        let refused = here.land(foreign).expect_err("another net's firing");
+        match refused.error() {
+            NetError::ForeignFiring { transition, from } => {
+                assert_eq!(*transition, elsewhere);
+                assert_eq!(*from, net_id, "the net that launched it, named");
+            }
+            other => panic!("expected a foreign firing, got {other:?}"),
+        }
+        assert_eq!(refused.to_string(), refused.error().to_string());
+        let source = std::error::Error::source(&refused).expect("the error is the source");
+        assert_eq!(source.to_string(), refused.error().to_string());
+
+        assert_eq!(here.count(out), 0, "nothing was written");
+        assert_eq!(here.counts().landed, 0);
+        assert!(here.in_flight().is_empty(), "this net launched nothing");
+        assert_eq!(here.drain_events().count(), 0);
+        assert_eq!(
+            there.in_flight(),
+            [elsewhere],
+            "the net it belongs to keeps the transition in flight until it lands"
+        );
+
+        // The firing comes back with the error, and lands where it was
+        // launched, so the transition is not in flight for good.
+        let (_, handed_back) = refused.into_parts();
+        let handed_back = handed_back.expect("a refused firing is handed back");
+        assert_eq!(handed_back.transition, elsewhere);
+        there.land(handed_back).expect("its own net");
+        assert!(there.in_flight().is_empty(), "the body is home");
+        assert_eq!(there.counts().landed, 1);
+
+        // The net that was written to at least still works.
+        let firing = here
+            .fire_with(double, crate::Launch::WAIT)
+            .expect("enabled")
+            .expect("named");
+        assert!(firing.outcome().is_some_and(Outcome::landed));
+        assert_eq!(here.count(out), 1);
+    }
+
+    /// `land`'s error goes with `?` whichever error a caller returns: a
+    /// `NetError`, which drops the firing it carries, or a boxed error,
+    /// which keeps it whole.
+    #[test]
+    fn a_land_error_goes_with_the_question_mark() {
+        fn as_net_error(net: &mut Net, completed: Completed) -> Result<(), NetError> {
+            net.land(completed)?;
+            Ok(())
+        }
+        type Boxed = Box<dyn std::error::Error + Send + Sync>;
+        fn as_boxed(net: &mut Net, completed: Completed) -> Result<(), Boxed> {
+            net.land(completed)?;
+            Ok(())
+        }
+
+        let (mut here, double, _, _) = doubling_net();
+        let (mut there, elsewhere, inbox, _) = doubling_net();
+        there.put(inbox, 4);
+        let foreign = there.launch(elsewhere).expect("enabled").run();
+        let boxed = as_boxed(&mut here, foreign).expect_err("another net's firing");
+        let refused = boxed.downcast::<LandError>().expect("the error, whole");
+        let (_, handed_back) = refused.into_parts();
+        there
+            .land(handed_back.expect("handed back"))
+            .expect("its own net");
+
+        let foreign = there.launch(elsewhere).expect("enabled").run();
+        let error = as_net_error(&mut here, foreign).expect_err("another net's firing");
+        assert!(
+            matches!(error, NetError::ForeignFiring { transition, .. } if transition == elsewhere)
+        );
+        assert_eq!(there.in_flight(), [elsewhere], "dropped with the firing");
+
+        let own = here.launch(double).expect("enabled").run();
+        as_net_error(&mut here, own).expect("its own net");
+    }
+
+    /// `land` reports a body's failure as its error, with nothing handed
+    /// back: the firing is no longer in flight.
+    #[test]
+    fn a_failure_landed_by_hand_hands_nothing_back() {
+        #[derive(Debug)]
+        struct Refused;
+        impl std::fmt::Display for Refused {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("refused")
+            }
+        }
+        impl std::error::Error for Refused {}
+
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.seed(inbox, [1, 2]);
+        let fussy = b
+            .transition(
+                "Fussy",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out"),),
+                |n: Lent<u32>| -> Result<(u32,), Refused> {
+                    if *n == 1 { Err(Refused) } else { Ok((*n,)) }
+                },
+            )
+            .id();
+        let mut net = b.build().expect("one transition");
+
+        let completed = net.launch(fussy).expect("enabled").run();
+        assert!(!completed.succeeded(), "the body returned Err");
+        match net.land(completed).map_err(LandError::into_parts) {
+            Err((NetError::FiringFailed(failure), None)) => {
+                assert_eq!(failure.transition, fussy);
+                assert_eq!(failure.error.to_string(), "refused");
+            }
+            other => panic!("expected a wrapped firing failure, got {other:?}"),
+        }
+        assert!(!net.is_in_flight(fussy));
+        assert_eq!(net.count(inbox.id()), 2, "the token is back");
+    }
+}

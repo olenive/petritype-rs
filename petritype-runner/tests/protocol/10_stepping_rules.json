@@ -10,7 +10,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -29,7 +29,8 @@
    "send": {
     "method": "load",
     "params": {
-     "net": "stepping-rules"
+     "net": "stepping-rules",
+     "threads": 4
     }
    },
    "expect": [
@@ -69,7 +70,7 @@
     {
      "id": "3",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "stepping-rules",
       "generation": 1,
@@ -119,30 +120,46 @@
        "transitions": [
         {
          "name": "Forward",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Inbox",
-          "transition": "Forward",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Outbox",
-          "transition": "Forward",
-          "direction": "out"
-         }
-        ]
-       }
+       "arcs": [
+        {
+         "name": "job",
+         "place": "Inbox",
+         "transition": "Forward",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "job",
+         "place": "Outbox",
+         "transition": "Forward",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Forward": {
+        "switched_on": true,
         "enabled": true,
-        "fireable": true,
-        "in_flight": false,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
         "priority": 0.0
        }
       },
@@ -268,10 +285,18 @@
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       }
      }
     }
@@ -294,7 +319,7 @@
     {
      "id": "4",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "",
       "generation": 1,
@@ -323,30 +348,46 @@
        "transitions": [
         {
          "name": "Plan",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Todo",
-          "transition": "Plan",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Done",
-          "transition": "Plan",
-          "direction": "out"
-         }
-        ]
-       }
+       "arcs": [
+        {
+         "name": "job",
+         "place": "Todo",
+         "transition": "Plan",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "job",
+         "place": "Done",
+         "transition": "Plan",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Plan": {
+        "switched_on": true,
         "enabled": true,
-        "fireable": true,
-        "in_flight": false,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
         "priority": 0.0
        }
       },
@@ -397,10 +438,18 @@
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "path": [
        {
@@ -417,7 +466,10 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
@@ -432,23 +484,66 @@
       ],
       "nested_id": "<id:early_2>",
       "event": {
-       "method": "fired",
+       "method": "launched",
        "params": {
+        "firing": 1,
         "transition": "Plan",
-        "consumed": [
-         [
-          "Todo",
-          "<id:early_n0>"
-         ]
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:early_n0>",
+          "does": "take"
+         }
         ],
-        "produced": [
-         [
-          "Done",
-          "<id:early_n0_done>",
-          "<label>"
-         ]
-        ],
-        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Early",
+        "token": "<id:early>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:early_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Plan": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": false
        }
@@ -469,9 +564,19 @@
       ],
       "nested_id": "<id:early_2>",
       "event": {
-       "method": "fireable",
+       "method": "landed",
        "params": {
-        "transitions": [],
+        "firing": 1,
+        "transition": "Plan",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:early_n0>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
         "marking_version": "<version>",
         "running": false
        }
@@ -481,18 +586,43 @@
      }
     },
     {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
      "id": "5",
      "result": {
-      "fired": true,
-      "transition": "Plan",
-      "path": [
+      "firings": [
        {
-        "place": "Early",
-        "token": "<id:early>",
-        "net": ""
+        "firing": 1,
+        "transition": "Plan",
+        "path": [
+         {
+          "place": "Early",
+          "token": "<id:early>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:early_2>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:early_n0>",
+          "label": "<label>"
+         }
+        ]
        }
       ],
-      "nested_id": "<id:early_2>",
       "marking_version": "<version>",
       "running": false
      }
@@ -501,7 +631,10 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
@@ -521,23 +654,156 @@
       ],
       "nested_id": "<id:helpers>",
       "event": {
-       "method": "fired",
+       "method": "launched",
        "params": {
+        "firing": 1,
         "transition": "Work",
-        "consumed": [
-         [
-          "Todo",
-          "<id:helpers_todo>"
-         ]
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:helpers_todo>",
+          "does": "take"
+         }
         ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Early",
+        "token": "<id:early>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id:early_helpers>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:helpers>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Early",
+        "token": "<id:early>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id:early_helpers>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:helpers>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 1,
+        "transition": "Work",
         "produced": [
-         [
-          "Done",
-          "<id:helpers_n0>",
-          "<label>"
-         ]
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:helpers_todo>",
+          "label": "<label>"
+         }
         ],
         "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Early",
+        "token": "<id:early>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id:early_helpers>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:helpers>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": false
        }
@@ -549,21 +815,34 @@
     {
      "id": "6",
      "result": {
-      "fired": true,
-      "transition": "Work",
-      "path": [
+      "firings": [
        {
-        "place": "Early",
-        "token": "<id:early>",
-        "net": ""
-       },
-       {
-        "place": "Helpers",
-        "token": "<id:early_helpers>",
-        "net": ""
+        "firing": 1,
+        "transition": "Work",
+        "path": [
+         {
+          "place": "Early",
+          "token": "<id:early>",
+          "net": ""
+         },
+         {
+          "place": "Helpers",
+          "token": "<id:early_helpers>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:helpers>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:helpers_todo>",
+          "label": "<label>"
+         }
+        ]
        }
       ],
-      "nested_id": "<id:helpers>",
       "marking_version": "<version>",
       "running": false
      }
@@ -572,7 +851,10 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
@@ -592,21 +874,107 @@
       ],
       "nested_id": "<id:helpers>",
       "event": {
-       "method": "fired",
+       "method": "launched",
        "params": {
+        "firing": 2,
         "transition": "Work",
-        "consumed": [
-         [
-          "Todo",
-          "<id:helpers_todo_todo>"
-         ]
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:helpers_todo_todo>",
+          "does": "take"
+         }
         ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Early",
+        "token": "<id:early>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id:early_helpers>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:helpers>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Early",
+        "token": "<id:early>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id:early_helpers>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:helpers>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 2,
+        "transition": "Work",
         "produced": [
-         [
-          "Done",
-          "<id:helpers_n1>",
-          "<label>"
-         ]
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:helpers_todo_todo>",
+          "label": "<label>"
+         }
         ],
         "duration_ms": "<ms>",
         "marking_version": "<version>",
@@ -618,28 +986,12 @@
      }
     },
     {
-     "method": "nested",
+     "method": "enabled",
      "params": {
-      "path": [
-       {
-        "place": "Early",
-        "token": "<id:early>",
-        "net": ""
-       },
-       {
-        "place": "Helpers",
-        "token": "<id:early_helpers>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:helpers>",
-      "event": {
-       "method": "fireable",
-       "params": {
-        "transitions": [],
-        "marking_version": "<version>",
-        "running": false
-       }
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "marking_version": "<version>",
       "running": false
@@ -648,21 +1000,34 @@
     {
      "id": "7",
      "result": {
-      "fired": true,
-      "transition": "Work",
-      "path": [
+      "firings": [
        {
-        "place": "Early",
-        "token": "<id:early>",
-        "net": ""
-       },
-       {
-        "place": "Helpers",
-        "token": "<id:early_helpers>",
-        "net": ""
+        "firing": 2,
+        "transition": "Work",
+        "path": [
+         {
+          "place": "Early",
+          "token": "<id:early>",
+          "net": ""
+         },
+         {
+          "place": "Helpers",
+          "token": "<id:early_helpers>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:helpers>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:helpers_todo_todo>",
+          "label": "<label>"
+         }
+        ]
        }
       ],
-      "nested_id": "<id:helpers>",
       "marking_version": "<version>",
       "running": false
      }
@@ -671,25 +1036,66 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "fired",
+     "method": "launched",
      "params": {
+      "firing": 1,
       "transition": "Forward",
-      "consumed": [
-       [
-        "Inbox",
-        "<id:n0>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "job",
+        "place": "Inbox",
+        "id": "<id:n0>",
+        "does": "take"
+       }
       ],
-      "produced": [
-       [
-        "Outbox",
-        "<id:n0_outbox>",
-        "<label>"
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Forward": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
        ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Forward",
+      "produced": [
+       {
+        "arc": "job",
+        "place": "Outbox",
+        "id": "<id:n0>",
+        "label": "<label>"
+       }
       ],
       "duration_ms": "<ms>",
       "marking_version": "<version>",
@@ -697,10 +1103,42 @@
      }
     },
     {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Forward": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
      "id": "8",
      "result": {
-      "fired": true,
-      "transition": "Forward",
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Forward",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Outbox",
+          "id": "<id:n0>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -709,7 +1147,10 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
@@ -724,23 +1165,141 @@
       ],
       "nested_id": "<id:ring_2>",
       "event": {
-       "method": "fired",
+       "method": "launched",
        "params": {
+        "firing": 1,
         "transition": "Work",
-        "consumed": [
-         [
-          "Todo",
-          "<id:ring_todo>"
-         ]
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:ring_todo>",
+          "does": "take"
+         }
         ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Ring",
+        "token": "<id:ring>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:ring_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Ring",
+        "token": "<id:ring>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:ring_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 1,
+        "transition": "Work",
         "produced": [
-         [
-          "Done",
-          "<id:ring_n0>",
-          "<label>"
-         ]
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:ring_todo>",
+          "label": "<label>"
+         }
         ],
         "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Ring",
+        "token": "<id:ring>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:ring_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": false
        }
@@ -752,16 +1311,29 @@
     {
      "id": "9",
      "result": {
-      "fired": true,
-      "transition": "Work",
-      "path": [
+      "firings": [
        {
-        "place": "Ring",
-        "token": "<id:ring>",
-        "net": ""
+        "firing": 1,
+        "transition": "Work",
+        "path": [
+         {
+          "place": "Ring",
+          "token": "<id:ring>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:ring_2>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:ring_todo>",
+          "label": "<label>"
+         }
+        ]
        }
       ],
-      "nested_id": "<id:ring_2>",
       "marking_version": "<version>",
       "running": false
      }
@@ -770,25 +1342,66 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "fired",
+     "method": "launched",
      "params": {
+      "firing": 2,
       "transition": "Forward",
-      "consumed": [
-       [
-        "Inbox",
-        "<id:n1>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "job",
+        "place": "Inbox",
+        "id": "<id:n1>",
+        "does": "take"
+       }
       ],
-      "produced": [
-       [
-        "Outbox",
-        "<id:n1_outbox>",
-        "<label>"
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Forward": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
        ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "Forward",
+      "produced": [
+       {
+        "arc": "job",
+        "place": "Outbox",
+        "id": "<id:n1>",
+        "label": "<label>"
+       }
       ],
       "duration_ms": "<ms>",
       "marking_version": "<version>",
@@ -796,10 +1409,42 @@
      }
     },
     {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Forward": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
      "id": "10",
      "result": {
-      "fired": true,
-      "transition": "Forward",
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Forward",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Outbox",
+          "id": "<id:n1>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -808,7 +1453,10 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
@@ -823,23 +1471,66 @@
       ],
       "nested_id": "<id:ring_2>",
       "event": {
-       "method": "fired",
+       "method": "launched",
        "params": {
+        "firing": 2,
         "transition": "Work",
-        "consumed": [
-         [
-          "Todo",
-          "<id:ring_todo_todo>"
-         ]
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:ring_todo_todo>",
+          "does": "take"
+         }
         ],
-        "produced": [
-         [
-          "Done",
-          "<id:ring_n1>",
-          "<label>"
-         ]
-        ],
-        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Ring",
+        "token": "<id:ring>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:ring_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": false
        }
@@ -860,12 +1551,34 @@
       ],
       "nested_id": "<id:ring_2>",
       "event": {
-       "method": "fireable",
+       "method": "landed",
        "params": {
-        "transitions": [],
+        "firing": 2,
+        "transition": "Work",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:ring_todo_todo>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
         "marking_version": "<version>",
         "running": false
        }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "marking_version": "<version>",
       "running": false
@@ -874,16 +1587,29 @@
     {
      "id": "11",
      "result": {
-      "fired": true,
-      "transition": "Work",
-      "path": [
+      "firings": [
        {
-        "place": "Ring",
-        "token": "<id:ring>",
-        "net": ""
+        "firing": 2,
+        "transition": "Work",
+        "path": [
+         {
+          "place": "Ring",
+          "token": "<id:ring>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:ring_2>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:ring_todo_todo>",
+          "label": "<label>"
+         }
+        ]
        }
       ],
-      "nested_id": "<id:ring_2>",
       "marking_version": "<version>",
       "running": false
      }
@@ -892,25 +1618,66 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "fired",
+     "method": "launched",
      "params": {
+      "firing": 3,
       "transition": "Forward",
-      "consumed": [
-       [
-        "Inbox",
-        "<id:n2>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "job",
+        "place": "Inbox",
+        "id": "<id:n2>",
+        "does": "take"
+       }
       ],
-      "produced": [
-       [
-        "Outbox",
-        "<id:n2_outbox>",
-        "<label>"
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Forward": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
        ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 3,
+      "transition": "Forward",
+      "produced": [
+       {
+        "arc": "job",
+        "place": "Outbox",
+        "id": "<id:n2>",
+        "label": "<label>"
+       }
       ],
       "duration_ms": "<ms>",
       "marking_version": "<version>",
@@ -918,9 +1685,13 @@
      }
     },
     {
-     "method": "fireable",
+     "method": "enabled",
      "params": {
-      "transitions": [],
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -928,8 +1699,21 @@
     {
      "id": "12",
      "result": {
-      "fired": true,
-      "transition": "Forward",
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Forward",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Outbox",
+          "id": "<id:n2>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -938,7 +1722,10 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
@@ -953,21 +1740,97 @@
       ],
       "nested_id": "<id:late_2>",
       "event": {
-       "method": "fired",
+       "method": "launched",
        "params": {
+        "firing": 1,
         "transition": "Work",
-        "consumed": [
-         [
-          "Todo",
-          "<id:late_todo>"
-         ]
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:late_todo>",
+          "does": "take"
+         }
         ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Late",
+        "token": "<id:late>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:late_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Late",
+        "token": "<id:late>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:late_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 1,
+        "transition": "Work",
         "produced": [
-         [
-          "Done",
-          "<id:late_n0>",
-          "<label>"
-         ]
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:late_todo>",
+          "label": "<label>"
+         }
         ],
         "duration_ms": "<ms>",
         "marking_version": "<version>",
@@ -979,23 +1842,12 @@
      }
     },
     {
-     "method": "nested",
+     "method": "enabled",
      "params": {
-      "path": [
-       {
-        "place": "Late",
-        "token": "<id:late>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:late_2>",
-      "event": {
-       "method": "fireable",
-       "params": {
-        "transitions": [],
-        "marking_version": "<version>",
-        "running": false
-       }
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "marking_version": "<version>",
       "running": false
@@ -1004,16 +1856,29 @@
     {
      "id": "13",
      "result": {
-      "fired": true,
-      "transition": "Work",
-      "path": [
+      "firings": [
        {
-        "place": "Late",
-        "token": "<id:late>",
-        "net": ""
+        "firing": 1,
+        "transition": "Work",
+        "path": [
+         {
+          "place": "Late",
+          "token": "<id:late>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:late_2>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:late_todo>",
+          "label": "<label>"
+         }
+        ]
        }
       ],
-      "nested_id": "<id:late_2>",
       "marking_version": "<version>",
       "running": false
      }
@@ -1022,13 +1887,16 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
      "id": "14",
      "result": {
-      "fired": false,
+      "firings": [],
       "marking_version": "<version>",
       "running": false
      }
@@ -1043,7 +1911,7 @@
     {
      "id": "15",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "stepping-rules",
       "generation": 1,
@@ -1093,31 +1961,46 @@
        "transitions": [
         {
          "name": "Forward",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Inbox",
-          "transition": "Forward",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Outbox",
-          "transition": "Forward",
-          "direction": "out"
-         }
-        ]
-       }
+       "arcs": [
+        {
+         "name": "job",
+         "place": "Inbox",
+         "transition": "Forward",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "job",
+         "place": "Outbox",
+         "transition": "Forward",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Forward": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 3,
+         "landed": 3,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -1226,15 +2109,15 @@
          "count": 3,
          "tokens": [
           {
-           "id": "<id:n0_outbox>",
+           "id": "<id:n0>",
            "label": "<label>"
           },
           {
-           "id": "<id:n1_outbox>",
+           "id": "<id:n1>",
            "label": "<label>"
           },
           {
-           "id": "<id:n2_outbox>",
+           "id": "<id:n2>",
            "label": "<label>"
           }
          ]
@@ -1242,12 +2125,18 @@
        }
       },
       "progress": {
-       "step_count": 3,
-       "last_fired": "Forward",
-       "fired_counts": {
-        "Forward": 3
+       "counts": {
+        "launched": 3,
+        "landed": 3,
+        "failed": 0
        },
+       "last_landed": "Forward",
        "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       }
      }
     }
@@ -1302,23 +2191,66 @@
       ],
       "nested_id": "<id:net>",
       "event": {
-       "method": "fired",
+       "method": "launched",
        "params": {
+        "firing": 1,
         "transition": "Plan",
-        "consumed": [
-         [
-          "Todo",
-          "<id:net_todo>"
-         ]
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:net_todo>",
+          "does": "take"
+         }
         ],
-        "produced": [
-         [
-          "Done",
-          "<id:net_n0>",
-          "<label>"
-         ]
-        ],
-        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Early",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Plan": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": true
        }
@@ -1339,9 +2271,121 @@
       ],
       "nested_id": "<id:net>",
       "event": {
-       "method": "fireable",
+       "method": "landed",
        "params": {
-        "transitions": [],
+        "firing": 1,
+        "transition": "Plan",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:net_todo>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Early",
+        "token": "<id>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_2>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 1,
+        "transition": "Work",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:net_todo_todo>",
+          "does": "take"
+         }
+        ],
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Early",
+        "token": "<id>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": true
        }
@@ -1367,23 +2411,66 @@
       ],
       "nested_id": "<id:net_2>",
       "event": {
-       "method": "fired",
+       "method": "landed",
        "params": {
+        "firing": 1,
         "transition": "Work",
-        "consumed": [
-         [
-          "Todo",
-          "<id:net_todo_todo>"
-         ]
-        ],
         "produced": [
-         [
-          "Done",
-          "<id:net_n0_done>",
-          "<label>"
-         ]
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:net_todo_todo>",
+          "label": "<label>"
+         }
         ],
         "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Early",
+        "token": "<id>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": true
        }
@@ -1409,23 +2496,71 @@
       ],
       "nested_id": "<id:net_2>",
       "event": {
-       "method": "fired",
+       "method": "launched",
        "params": {
+        "firing": 2,
         "transition": "Work",
-        "consumed": [
-         [
-          "Todo",
-          "<id:net_todo_todo_2>"
-         ]
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:net_todo_todo_2>",
+          "does": "take"
+         }
         ],
-        "produced": [
-         [
-          "Done",
-          "<id:net_n1>",
-          "<label>"
-         ]
-        ],
-        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Early",
+        "token": "<id>",
+        "net": ""
+       },
+       {
+        "place": "Helpers",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": true
        }
@@ -1451,66 +2586,17 @@
       ],
       "nested_id": "<id:net_2>",
       "event": {
-       "method": "fireable",
+       "method": "landed",
        "params": {
-        "transitions": [],
-        "marking_version": "<version>",
-        "running": true
-       }
-      },
-      "marking_version": "<version>",
-      "running": true
-     }
-    },
-    {
-     "method": "fired",
-     "params": {
-      "transition": "Forward",
-      "consumed": [
-       [
-        "Inbox",
-        "<id:inbox>"
-       ]
-      ],
-      "produced": [
-       [
-        "Outbox",
-        "<id:n0_outbox_2>",
-        "<label>"
-       ]
-      ],
-      "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": true
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Ring",
-        "token": "<id>",
-        "net": ""
-       }
-      ],
-      "nested_id": "<id:net_3>",
-      "event": {
-       "method": "fired",
-       "params": {
+        "firing": 2,
         "transition": "Work",
-        "consumed": [
-         [
-          "Todo",
-          "<id:net_todo_todo_3>"
-         ]
-        ],
         "produced": [
-         [
-          "Done",
-          "<id:net_n0_done_2>",
-          "<label>"
-         ]
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:net_todo_todo_2>",
+          "label": "<label>"
+         }
         ],
         "duration_ms": "<ms>",
         "marking_version": "<version>",
@@ -1522,23 +2608,92 @@
      }
     },
     {
-     "method": "fired",
+     "method": "enabled",
      "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 4,
       "transition": "Forward",
-      "consumed": [
-       [
-        "Inbox",
-        "<id:inbox_inbox>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "job",
+        "place": "Inbox",
+        "id": "<id:inbox>",
+        "does": "take"
+       }
       ],
-      "produced": [
-       [
-        "Outbox",
-        "<id:n1_outbox_2>",
-        "<label>"
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Forward": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
        ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 4,
+      "transition": "Forward",
+      "produced": [
+       {
+        "arc": "job",
+        "place": "Outbox",
+        "id": "<id:inbox>",
+        "label": "<label>"
+       }
       ],
       "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Forward": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
       "marking_version": "<version>",
       "running": true
      }
@@ -1555,21 +2710,97 @@
       ],
       "nested_id": "<id:net_3>",
       "event": {
-       "method": "fired",
+       "method": "launched",
        "params": {
+        "firing": 1,
         "transition": "Work",
-        "consumed": [
-         [
-          "Todo",
-          "<id:net_todo_todo_4>"
-         ]
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:net_todo_todo_3>",
+          "does": "take"
+         }
         ],
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Ring",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_3>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Ring",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_3>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 1,
+        "transition": "Work",
         "produced": [
-         [
-          "Done",
-          "<id:net_n1_done>",
-          "<label>"
-         ]
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:net_todo_todo_3>",
+          "label": "<label>"
+         }
         ],
         "duration_ms": "<ms>",
         "marking_version": "<version>",
@@ -1581,6 +2812,18 @@
      }
     },
     {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
      "method": "nested",
      "params": {
       "path": [
@@ -1592,9 +2835,16 @@
       ],
       "nested_id": "<id:net_3>",
       "event": {
-       "method": "fireable",
+       "method": "enabled",
        "params": {
-        "transitions": [],
+        "transitions": {
+         "Work": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": true
        }
@@ -1604,21 +2854,59 @@
      }
     },
     {
-     "method": "fired",
+     "method": "launched",
      "params": {
+      "firing": 5,
       "transition": "Forward",
-      "consumed": [
-       [
-        "Inbox",
-        "<id:inbox_inbox_2>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "job",
+        "place": "Inbox",
+        "id": "<id:inbox_inbox>",
+        "does": "take"
+       }
       ],
-      "produced": [
-       [
-        "Outbox",
-        "<id:n2_outbox_2>",
-        "<label>"
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Forward": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
        ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 5,
+      "transition": "Forward",
+      "produced": [
+       {
+        "arc": "job",
+        "place": "Outbox",
+        "id": "<id:inbox_inbox>",
+        "label": "<label>"
+       }
       ],
       "duration_ms": "<ms>",
       "marking_version": "<version>",
@@ -1626,9 +2914,217 @@
      }
     },
     {
-     "method": "fireable",
+     "method": "enabled",
      "params": {
-      "transitions": [],
+      "transitions": {
+       "Forward": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Ring",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_3>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 2,
+        "transition": "Work",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:net_todo_todo_4>",
+          "does": "take"
+         }
+        ],
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Ring",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_3>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Ring",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_3>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 2,
+        "transition": "Work",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:net_todo_todo_4>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 6,
+      "transition": "Forward",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "job",
+        "place": "Inbox",
+        "id": "<id:inbox_inbox_2>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Forward": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 6,
+      "transition": "Forward",
+      "produced": [
+       {
+        "arc": "job",
+        "place": "Outbox",
+        "id": "<id:inbox_inbox_2>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
       "marking_version": "<version>",
       "running": true
      }
@@ -1645,23 +3141,66 @@
       ],
       "nested_id": "<id:net_4>",
       "event": {
-       "method": "fired",
+       "method": "launched",
        "params": {
+        "firing": 1,
         "transition": "Work",
-        "consumed": [
-         [
-          "Todo",
-          "<id:net_todo_todo_5>"
-         ]
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "job",
+          "place": "Todo",
+          "id": "<id:net_todo_todo_5>",
+          "does": "take"
+         }
         ],
-        "produced": [
-         [
-          "Done",
-          "<id:net_n0_done_3>",
-          "<label>"
-         ]
-        ],
-        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Late",
+        "token": "<id>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:net_4>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Work": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": true
        }
@@ -1682,12 +3221,34 @@
       ],
       "nested_id": "<id:net_4>",
       "event": {
-       "method": "fireable",
+       "method": "landed",
        "params": {
-        "transitions": [],
+        "firing": 1,
+        "transition": "Work",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Done",
+          "id": "<id:net_todo_todo_5>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
         "marking_version": "<version>",
         "running": true
        }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "marking_version": "<version>",
       "running": true
@@ -1696,7 +3257,7 @@
     {
      "method": "execution_stopped",
      "params": {
-      "reason": "no_fireable_transitions",
+      "reason": "no_enabled_transitions",
       "marking_version": "<version>",
       "running": false
      }

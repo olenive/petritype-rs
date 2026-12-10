@@ -1,7 +1,6 @@
 //! A hypothetical web scrape: fetch, classify, and rescue the odd ones.
 //!
-//! A port of the Python
-//! `examples/illustrations/hypothetical_web_scrape.py`. The fetches are
+//! A port of the Python library's hypothetical web scrape. The fetches are
 //! simulated, as they are there: the point is the shape of the pipeline, not
 //! the network.
 //!
@@ -18,8 +17,8 @@
 //! failed firing (DESIGN §7): an expected bad outcome is a token like any
 //! other.
 
-use petritype::drivers::{self, Limits, Mode, OnFailure};
-use petritype::{BuildError, Net, NetBuilder, PlaceRef, Routed, TakeEdge};
+use petritype::drivers::{self, Limits, Mode};
+use petritype::{BuildError, Lent, Net, NetBuilder, PlaceRef, Routed, TakeArc};
 
 /// What to scrape.
 #[derive(Debug, Clone, PartialEq)]
@@ -78,7 +77,7 @@ struct Pipeline {
 }
 
 /// A scrape that never leaves the process: the URL decides what comes back.
-fn simulated_scrape_attempt(parameters: ScrapeParameters) -> ScrapedData {
+fn simulated_scrape_attempt(parameters: &ScrapeParameters) -> ScrapedData {
     let data = if parameters.url.starts_with("wrong/page") {
         "Encountered a wrong error"
     } else if parameters.url.starts_with("difficult/page") {
@@ -87,38 +86,38 @@ fn simulated_scrape_attempt(parameters: ScrapeParameters) -> ScrapedData {
         "Valid data"
     };
     ScrapedData {
-        parameters,
+        parameters: parameters.clone(),
         data: data.to_owned(),
     }
 }
 
 /// Anything that mentions trouble is uncertain; the rest is a success.
-fn classify_scrape_data(data: ScrapedData) -> Classified {
+fn classify_scrape_data(data: &ScrapedData) -> Classified {
     let lower = data.data.to_lowercase();
     if lower.contains("difficult") || lower.contains("wrong") {
         Classified::Uncertain(UncertainScrapeResult {
             parameters: data.parameters.clone(),
-            result: data,
+            result: data.clone(),
         })
     } else {
         Classified::Successful(SuccessfulScrape {
             parameters: data.parameters.clone(),
-            result: data,
+            result: data.clone(),
         })
     }
 }
 
 /// A "maybe" is rescued; anything else is a definite failure.
-fn handle_special_cases(data: UncertainScrapeResult) -> Resolution {
+fn handle_special_cases(data: &UncertainScrapeResult) -> Resolution {
     if data.result.data.to_lowercase().contains("maybe") {
         Resolution::Successful(SuccessfulScrape {
-            parameters: data.parameters,
-            result: data.result,
+            parameters: data.parameters.clone(),
+            result: data.result.clone(),
         })
     } else {
         Resolution::Failed(FailedScrape {
-            parameters: data.parameters,
-            result: data.result,
+            parameters: data.parameters.clone(),
+            result: data.result.clone(),
             error: String::from("Definite error encountered"),
         })
     }
@@ -149,21 +148,21 @@ fn build() -> Result<Pipeline, BuildError> {
 
     b.transition(
         "Scrape",
-        (TakeEdge(input),),
-        (response,),
-        |parameters: ScrapeParameters| (simulated_scrape_attempt(parameters),),
+        (TakeArc::new(input).named("input"),),
+        (response.named("response"),),
+        |parameters: Lent<ScrapeParameters>| (simulated_scrape_attempt(&parameters),),
     );
     b.transition(
         "Classify",
-        (TakeEdge(response),),
-        (successes, uncertain),
-        classify_scrape_data,
+        (TakeArc::new(response).named("response"),),
+        (successes.named("successes"), uncertain.named("uncertain")),
+        |data: Lent<ScrapedData>| classify_scrape_data(&data),
     );
     b.transition(
         "Special Cases",
-        (TakeEdge(uncertain),),
-        (successes, failures),
-        handle_special_cases,
+        (TakeArc::new(uncertain).named("uncertain"),),
+        (successes.named("successes"), failures.named("failures")),
+        |data: Lent<UncertainScrapeResult>| handle_special_cases(&data),
     );
 
     Ok(Pipeline {
@@ -183,14 +182,9 @@ fn fields<T: 'static, R>(net: &Net, place: PlaceRef<T>, of: impl Fn(&T) -> R) ->
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut pipeline = build()?;
-    let summary = drivers::run(
-        &mut pipeline.net,
-        Mode::Sequential,
-        Limits::default(),
-        OnFailure::Stop,
-    )?;
+    let summary = drivers::run(&mut pipeline.net, Mode::Sequential, Limits::default())?;
 
-    println!("{} firings", summary.fired_count);
+    println!("{} firings", summary.counts.landed);
     println!(
         "successes: {:?}",
         fields(&pipeline.net, pipeline.successes, |s| s
@@ -215,22 +209,17 @@ mod tests {
     use super::{
         build, classify_scrape_data, fields, handle_special_cases, simulated_scrape_attempt,
     };
-    use petritype::drivers::{self, Limits, Mode, OnFailure};
+    use petritype::drivers::{self, Limits, Mode};
 
     /// Builds the pipeline and runs it to quiescence.
     fn run() -> super::Pipeline {
         let mut pipeline = build().expect("the net builds");
-        let summary = drivers::run(
-            &mut pipeline.net,
-            Mode::Sequential,
-            Limits::default(),
-            OnFailure::Stop,
-        )
-        .expect("a bad scrape is data, not a failed firing");
+        let summary = drivers::run(&mut pipeline.net, Mode::Sequential, Limits::default())
+            .expect("a bad scrape is data, not a failed firing");
         assert!(summary.quiesced);
-        assert_eq!(summary.failed_count, 0);
+        assert_eq!(summary.counts.failed, 0);
         // Four scrapes, four classifications, two special cases.
-        assert_eq!(summary.fired_count, 10);
+        assert_eq!(summary.counts.landed, 10);
         pipeline
     }
 
@@ -274,22 +263,22 @@ mod tests {
 
     #[test]
     fn each_branch_of_each_union_is_reachable() {
-        let clean = simulated_scrape_attempt(ScrapeParameters {
+        let clean = simulated_scrape_attempt(&ScrapeParameters {
             url: String::from("valid/page_03"),
         });
         assert!(matches!(
-            classify_scrape_data(clean),
+            classify_scrape_data(&clean),
             Classified::Successful(_)
         ));
 
-        let odd = simulated_scrape_attempt(ScrapeParameters {
+        let odd = simulated_scrape_attempt(&ScrapeParameters {
             url: String::from("difficult/page_03"),
         });
-        let Classified::Uncertain(odd) = classify_scrape_data(odd) else {
+        let Classified::Uncertain(odd) = classify_scrape_data(&odd) else {
             panic!("a difficult page is uncertain");
         };
         assert!(matches!(
-            handle_special_cases(odd),
+            handle_special_cases(&odd),
             Resolution::Successful(_)
         ));
     }

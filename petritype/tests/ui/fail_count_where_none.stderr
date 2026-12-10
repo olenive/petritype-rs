@@ -1,0 +1,59 @@
+error[E0277]: only a take or a read arc has a count
+ --> tests/ui/fail_count_where_none.rs:9:30
+  |
+9 |     let _ = ResetArc::new(p).count(2);
+  |                              ^^^^^ this arc has no count
+  |
+  = help: the trait `petritype::sealed::CountOnTakeOrRead` is not implemented for `ResetArc<u32>`
+  = note: a count is the arc weight of a `TakeArc` or a `ReadArc`, and hands the body a list; a `ResetArc` or a `SurveyArc` takes or reads every token, and says how many must be there with `.at_least(n)`
+note: required by a bound in `ResetArc::<T>::count`
+ --> src/arc.rs
+  |
+  |         impl<$t> $name<$t> {
+  |             pub fn count(self, _count: u32) -> Self
+  |             where
+  |                 Self: CountOnTakeOrRead,
+  |                       ^^^^^^^^^^^^^^^^^ required by this bound in `ResetArc::<T>::count`
+...
+  | no_count!(ResetArc<T>, SurveyArc<T>);
+  | ------------------------------------ in this macro invocation
+  = note: this error originates in the macro `no_count` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: only a take or a read arc has a count
+  --> tests/ui/fail_count_where_none.rs:10:31
+   |
+10 |     let _ = SurveyArc::new(p).count(2);
+   |                               ^^^^^ this arc has no count
+   |
+   = help: the trait `petritype::sealed::CountOnTakeOrRead` is not implemented for `SurveyArc<u32>`
+   = note: a count is the arc weight of a `TakeArc` or a `ReadArc`, and hands the body a list; a `ResetArc` or a `SurveyArc` takes or reads every token, and says how many must be there with `.at_least(n)`
+note: required by a bound in `SurveyArc::<T>::count`
+  --> src/arc.rs
+   |
+   |         impl<$t> $name<$t> {
+   |             pub fn count(self, _count: u32) -> Self
+   |             where
+   |                 Self: CountOnTakeOrRead,
+   |                       ^^^^^^^^^^^^^^^^^ required by this bound in `SurveyArc::<T>::count`
+...
+   | no_count!(ResetArc<T>, SurveyArc<T>);
+   | ------------------------------------ in this macro invocation
+   = note: this error originates in the macro `no_count` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: an arc's name is written last
+  --> tests/ui/fail_count_where_none.rs:11:43
+   |
+11 |     let _ = TakeArc::new(p).named("pair").count(2);
+   |                                           ^^^^^ this comes after `.named(..)`
+   |
+   = help: the trait `petritype::sealed::NameWrittenLast` is not implemented for `NamedArc<TakeArc<u32>>`
+   = note: write the arc's other methods before its name: `TakeArc::new(p).filter(f).named("order")`
+note: required by a bound in `NamedArc::<A>::count`
+  --> src/arc.rs
+   |
+   | impl<A> NamedArc<A> {
+...
+   |     pub fn count(self, _count: u32) -> Self
+   |     where
+   |         Self: NameWrittenLast,
+   |               ^^^^^^^^^^^^^^^ required by this bound in `NamedArc::<A>::count`

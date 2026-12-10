@@ -1,6 +1,6 @@
 //! The derives of [petritype]: `#[derive(Routed)]`, which lets a transition
 //! body return a value and have it land in the output place of its type, and
-//! `#[derive(Inputs)]` and `#[derive(Outputs)]`, which bind a body's inputs
+//! `#[derive(Inputs)]` and `#[derive(Outputs)]`, which wire a body's inputs
 //! and outputs to a net by field name.
 //!
 //! The macros are re-exported by the `petritype` crate, which is where they
@@ -12,7 +12,7 @@
 #![warn(missing_docs, missing_debug_implementations, unreachable_pub)]
 #![forbid(unsafe_code)]
 
-mod binding;
+mod wiring;
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -191,47 +191,55 @@ fn variants(data: &DataEnum) -> Result<(Vec<TokenStream2>, Vec<TokenStream2>)> {
     Ok((payloads, arms))
 }
 
-/// Binds a body's inputs to a net by field name.
+/// Wires a body's inputs to a net by field name.
 ///
 /// On a struct with one named field per input, it generates a second
-/// struct, the *wiring*, named after the first with `Edges` appended: the
+/// struct, the *wiring*, named after the first with `Arcs` appended: the
 /// same field names, one type parameter per field, each bounded by
 /// `petritype::Reads<field type>`. A net fills each field with any input
 /// that reads that type, and passes the wiring where an input goes:
 ///
 /// ```ignore
 /// #[derive(Inputs)]
-/// pub struct Pricing {
-///     pub order: Order,
-///     pub promos: Vec<Promo>,
+/// pub struct Pricing<'a> {
+///     pub order: Lent<'a, Order>,
+///     pub promos: Vec<Lent<'a, Promo>>,
 ///     pub prices: Prices,
 /// }
 ///
 /// b.transition(
 ///     "Price Order",
-///     (PricingEdges { order: TakeEdge(orders), promos: SurveyEdge(promos), prices: Param::new() },),
-///     (priced,),
-///     |p: Pricing| (p.order,),
+///     (PricingArcs {
+///         order: TakeArc::new(orders),
+///         promos: ResetArc::new(promos),
+///         prices: Param::named("prices"),
+///     },),
+///     (priced.named("priced"),),
+///     |p: Pricing<'_>| (p.order.pass_on(),),
 /// );
 /// ```
 ///
-/// The wiring is one input position: the body takes a `Pricing` there, and
-/// the transition's edges are its fields' edges in field order, which is
+/// The field names its arc, so an arc in the wiring has no name of its own:
+/// `TakeArc::new(orders)`, never `.named(..)`, which does not compile
+/// there.
+///
+/// The wiring is one input position: the body takes a `Pricing<'_>` there, and
+/// the transition's arcs are its fields' arcs in field order, which is
 /// what the read API and the wire report. Like any input it goes in the
 /// input tuple, a lone one with the trailing comma. It is as visible as the
 /// struct, fields included, and `Clone`, `Copy` and `Debug` where its
-/// inputs are.
+/// inputs are (an arc carries its name, so it is `Clone` and not `Copy`).
 ///
-/// The struct may have one lifetime, for the fields that borrow a token
-/// where it lies: `&'a mut T`, which a `MutateEdge` or a `MutateWhereEdge`
-/// fills, and `&'a T` or `Vec<&'a T>`, which a `ReadEdge`, a
-/// `ReadWhereEdge` or a `ReadAllEdge` fills; the body then takes
-/// `Pricing<'_>`. It may not have type or const parameters (a field's type
-/// is what the net wires against), and needs at least one named field.
+/// The struct may have one lifetime, for the fields that borrow tokens for
+/// a call: `Lent<'a, T>` or `Vec<Lent<'a, T>>`, which a `TakeArc` or a
+/// `ResetArc` fills, and `&'a T` or `Vec<&'a T>`, which a `ReadArc` or a
+/// `SurveyArc` fills; the body then takes `Pricing<'_>`. It may not have type or const
+/// parameters (a field's type is what the net wires against), and needs at
+/// least one named field.
 ///
-/// `#[binding(edges = "Name")]` names the wiring something else, and
-/// `#[binding(inputs = "Name")]` does so for this derive alone, for a struct
-/// that also derives another binding. `#[binding(crate = "path")]` names
+/// `#[wiring(arcs = "Name")]` names the wiring something else, and
+/// `#[wiring(inputs = "Name")]` does so for this derive alone, for a struct
+/// that also derives `Outputs`. `#[wiring(crate = "path")]` names
 /// `petritype` by another path, for a caller that reaches it through a
 /// renamed dependency or a re-export. A key given twice is refused. The
 /// expansion names everything by its full path and its impls are
@@ -239,26 +247,27 @@ fn variants(data: &DataEnum) -> Result<(Vec<TokenStream2>, Vec<TokenStream2>)> {
 /// module, and its type parameters are named so that none is a name the
 /// struct or its field types use (a struct called `F0` keeps its name).
 ///
-/// The expansion implements the engine traits of `petritype::binding` for
+/// The expansion implements the engine traits of `petritype::wiring` for
 /// the wiring; the crate's documentation of `Reads` says what may fill a
 /// field.
-#[proc_macro_derive(Inputs, attributes(binding))]
+#[proc_macro_derive(Inputs, attributes(wiring))]
 pub fn derive_inputs(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    binding::inputs(&input)
+    wiring::inputs(&input)
         .unwrap_or_else(Error::into_compile_error)
         .into()
 }
 
-/// Binds a body's outputs to a net by field name.
+/// Wires a body's outputs to a net by field name.
 ///
 /// On a struct a body returns, with one named field per output, it
-/// generates the struct of outputs, named after it with `Edges` appended:
+/// generates the struct of outputs, named after it with `Arcs` appended:
 /// the same field names, one type parameter per field, each bounded by
 /// `petritype::Accepts<field type>`. A net fills each field with a place
-/// that accepts that type (a field `T` one token, `Option<T>` zero or one,
-/// `Vec<T>` any number, into a place of `T`) and passes the struct of
-/// outputs, whole, as the transition's outputs:
+/// that accepts that type (a field `T`, `PassOn<T>` or `Out<T>` one token,
+/// an `Option` of one zero or one, a `Vec` of one any number, into a place
+/// of `T`) and passes the struct of outputs, whole, as the transition's
+/// outputs:
 ///
 /// ```ignore
 /// #[derive(Outputs)]
@@ -268,27 +277,31 @@ pub fn derive_inputs(input: TokenStream) -> TokenStream {
 ///     pub restock: Vec<Item>,
 /// }
 ///
-/// b.transition("Price Order", (TakeEdge(orders),), PricedEdges { order: priced, note: log, restock }, price);
+/// b.transition(
+///     "Price Order",
+///     (TakeArc::new(orders).named("order"),),
+///     PricedArcs { order: priced, note: log, restock },
+///     price,
+/// );
 /// ```
 ///
 /// Returning the struct, or a `Result` of it, is then the *named* output
 /// form, beside the positional and the routed ones: each field's tokens go
-/// to the place wired to its name. The transition's output edges are the
-/// fields', in field order, and the form reads back as positional, since
-/// that order is real. A struct that also derives `Routed` is routed by
-/// type where the outputs are a tuple, and bound by name where they are its
-/// own struct of outputs.
+/// to the place wired to its name. The transition's output arcs are the
+/// fields', each named by its field, in field order. A struct that also
+/// derives `Routed` is routed by type where the outputs are a tuple, and
+/// wired by name where they are its own struct of outputs.
 ///
 /// The struct may not have lifetimes (a token is an owned value), type or
 /// const parameters, and needs at least one named field.
-/// `#[binding(edges = "Name")]` names the struct of outputs something else,
-/// and `#[binding(outputs = "Name")]` does so for this derive alone, for a
-/// struct that also derives `Inputs`. `#[binding(crate = "path")]` and the
+/// `#[wiring(arcs = "Name")]` names the struct of outputs something else,
+/// and `#[wiring(outputs = "Name")]` does so for this derive alone, for a
+/// struct that also derives `Inputs`. `#[wiring(crate = "path")]` and the
 /// rest are as for `Inputs`.
-#[proc_macro_derive(Outputs, attributes(binding))]
+#[proc_macro_derive(Outputs, attributes(wiring))]
 pub fn derive_outputs(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    binding::outputs(&input)
+    wiring::outputs(&input)
         .unwrap_or_else(Error::into_compile_error)
         .into()
 }

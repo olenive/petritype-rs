@@ -1,0 +1,4797 @@
+{
+ "net": "depot",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "describe"
+   },
+   "expect": [
+    {
+     "id": "1",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "runtime_version": "<label>",
+      "nets": [
+       {
+        "name": "depot",
+        "description": "Parcels are weighed, held, lifted and loaded by their keys",
+        "mode": "manual",
+        "params": []
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "depot",
+     "threads": 4
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "2",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "3",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "depot",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Dock",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Heavy",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Light",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Held",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Crane",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Van",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Truck",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Claimed",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "weigh_heavy",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "weigh_light",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "hold",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "lift",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "load_van",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "load_truck",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "claim",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        }
+       ],
+       "arcs": [
+        {
+         "name": "parcel",
+         "place": "Dock",
+         "transition": "weigh_heavy",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "greater_than",
+          "key": "weight",
+          "parameter": "limit"
+         }
+        },
+        {
+         "name": "heavy",
+         "place": "Heavy",
+         "transition": "weigh_heavy",
+         "direction": "out"
+        },
+        {
+         "name": "parcel",
+         "place": "Dock",
+         "transition": "weigh_light",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "all_of",
+          "filters": [
+           {
+            "function": "at_most",
+            "key": "weight",
+            "parameter": "limit"
+           },
+           {
+            "function": "present",
+            "key": "courier"
+           }
+          ]
+         }
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "weigh_light",
+         "direction": "out"
+        },
+        {
+         "name": "parcel",
+         "place": "Dock",
+         "transition": "hold",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "all_of",
+          "filters": [
+           {
+            "function": "at_most",
+            "key": "weight",
+            "parameter": "limit"
+           },
+           {
+            "function": "absent",
+            "key": "courier"
+           }
+          ]
+         }
+        },
+        {
+         "name": "held",
+         "place": "Held",
+         "transition": "hold",
+         "direction": "out"
+        },
+        {
+         "name": "parcels",
+         "place": "Heavy",
+         "transition": "lift",
+         "direction": "in",
+         "does": "take",
+         "count": "all",
+         "at_least": 1,
+         "filter": {
+          "function": "two_heaviest",
+          "over": "all"
+         }
+        },
+        {
+         "name": "lifted",
+         "place": "Crane",
+         "transition": "lift",
+         "direction": "out"
+        },
+        {
+         "name": "parcels",
+         "place": "Light",
+         "transition": "load_van",
+         "direction": "in",
+         "does": "take",
+         "count": "all",
+         "at_least": 2,
+         "filter": {
+          "function": "equal",
+          "key": "zone",
+          "parameter": "home"
+         }
+        },
+        {
+         "name": "loaded",
+         "place": "Van",
+         "transition": "load_van",
+         "direction": "out"
+        },
+        {
+         "name": "parcel",
+         "place": "Light",
+         "transition": "load_truck",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "not_equal",
+          "key": "zone",
+          "parameter": "home"
+         }
+        },
+        {
+         "name": "rush",
+         "place": "Dock",
+         "transition": "load_truck",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 1,
+         "filter": {
+          "function": "one_of",
+          "key": "zone",
+          "values": [
+           7,
+           9
+          ]
+         }
+        },
+        {
+         "name": "loaded",
+         "place": "Truck",
+         "transition": "load_truck",
+         "direction": "out"
+        },
+        {
+         "name": "parcel",
+         "place": "Held",
+         "transition": "claim",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "even_zone"
+         }
+        },
+        {
+         "name": "claimed",
+         "place": "Claimed",
+         "transition": "claim",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "last_declared"
+      },
+      "transitions": {
+       "weigh_heavy": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "weigh_light": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "hold": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "lift": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "load_van": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "load_truck": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "claim": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Dock": {
+         "count": 0,
+         "tokens": []
+        },
+        "Heavy": {
+         "count": 0,
+         "tokens": []
+        },
+        "Light": {
+         "count": 0,
+         "tokens": []
+        },
+        "Held": {
+         "count": 0,
+         "tokens": []
+        },
+        "Crane": {
+         "count": 0,
+         "tokens": []
+        },
+        "Van": {
+         "count": 0,
+         "tokens": []
+        },
+        "Truck": {
+         "count": 0,
+         "tokens": []
+        },
+        "Claimed": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Dock",
+     "token": {
+      "id": "p1",
+      "weight": 12.5,
+      "zone": 2
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Dock",
+      "id": "<id:p1>",
+      "label": "<label>",
+      "keys": {
+       "weight": 12.5,
+       "zone": 2
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "hold": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "4",
+     "result": {
+      "status": "injected",
+      "id": "<id:p1>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Dock",
+     "token": {
+      "id": "p2",
+      "weight": 20.0,
+      "zone": 1,
+      "courier": "Ada"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Dock",
+      "id": "<id:p2>",
+      "label": "<label>",
+      "keys": {
+       "weight": 20.0,
+       "zone": 1,
+       "courier": "Ada"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "weigh_light": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "5",
+     "result": {
+      "status": "injected",
+      "id": "<id:p2>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Dock",
+     "token": {
+      "id": "p3",
+      "weight": 20.5,
+      "zone": 3,
+      "courier": "Ben"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Dock",
+      "id": "<id:p3>",
+      "label": "<label>",
+      "keys": {
+       "weight": 20.5,
+       "zone": 3,
+       "courier": "Ben"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "weigh_heavy": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "6",
+     "result": {
+      "status": "injected",
+      "id": "<id:p3>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Dock",
+     "token": {
+      "id": "p4",
+      "weight": 35.0,
+      "zone": 4
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Dock",
+      "id": "<id:p4>",
+      "label": "<label>",
+      "keys": {
+       "weight": 35.0,
+       "zone": 4
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "status": "injected",
+      "id": "<id:p4>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Dock",
+     "token": {
+      "id": "p5",
+      "weight": 45.0,
+      "zone": 5,
+      "courier": "Cy"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Dock",
+      "id": "<id:p5>",
+      "label": "<label>",
+      "keys": {
+       "weight": 45.0,
+       "zone": 5,
+       "courier": "Cy"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "8",
+     "result": {
+      "status": "injected",
+      "id": "<id:p5>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Dock",
+     "token": {
+      "id": "p6",
+      "weight": 35.0,
+      "zone": 6
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Dock",
+      "id": "<id:p6>",
+      "label": "<label>",
+      "keys": {
+       "weight": 35.0,
+       "zone": 6
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "9",
+     "result": {
+      "status": "injected",
+      "id": "<id:p6>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "query",
+    "params": {
+     "filter": {
+      "function": "greater_than",
+      "key": "weight",
+      "value": 20.0
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "10",
+     "result": {
+      "marking_version": "<version>",
+      "count": 4,
+      "matches": [
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p3>",
+         "label": "<label>",
+         "keys": {
+          "weight": 20.5,
+          "zone": 3,
+          "courier": "Ben"
+         }
+        },
+        "json": {
+         "id": "<id:dock>",
+         "weight": 20.5,
+         "zone": 3,
+         "courier": "Ben"
+        }
+       },
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p4>",
+         "label": "<label>",
+         "keys": {
+          "weight": 35.0,
+          "zone": 4
+         }
+        },
+        "json": {
+         "id": "<id:dock_dock>",
+         "weight": 35.0,
+         "zone": 4,
+         "courier": null
+        }
+       },
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p5>",
+         "label": "<label>",
+         "keys": {
+          "weight": 45.0,
+          "zone": 5,
+          "courier": "Cy"
+         }
+        },
+        "json": {
+         "id": "<id:dock_dock_2>",
+         "weight": 45.0,
+         "zone": 5,
+         "courier": "Cy"
+        }
+       },
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p6>",
+         "label": "<label>",
+         "keys": {
+          "weight": 35.0,
+          "zone": 6
+         }
+        },
+        "json": {
+         "id": "<id:dock_dock_3>",
+         "weight": 35.0,
+         "zone": 6,
+         "courier": null
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "query",
+    "params": {
+     "filter": {
+      "function": "absent",
+      "key": "courier"
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "11",
+     "result": {
+      "marking_version": "<version>",
+      "count": 3,
+      "matches": [
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p1>",
+         "label": "<label>",
+         "keys": {
+          "weight": 12.5,
+          "zone": 2
+         }
+        },
+        "json": {
+         "id": "<id:dock_dock_4>",
+         "weight": 12.5,
+         "zone": 2,
+         "courier": null
+        }
+       },
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p4>",
+         "label": "<label>",
+         "keys": {
+          "weight": 35.0,
+          "zone": 4
+         }
+        },
+        "json": {
+         "id": "<id:dock_dock>",
+         "weight": 35.0,
+         "zone": 4,
+         "courier": null
+        }
+       },
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p6>",
+         "label": "<label>",
+         "keys": {
+          "weight": 35.0,
+          "zone": 6
+         }
+        },
+        "json": {
+         "id": "<id:dock_dock_3>",
+         "weight": 35.0,
+         "zone": 6,
+         "courier": null
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "query",
+    "params": {
+     "filter": {
+      "function": "present",
+      "key": "courier"
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "12",
+     "result": {
+      "marking_version": "<version>",
+      "count": 3,
+      "matches": [
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p2>",
+         "label": "<label>",
+         "keys": {
+          "weight": 20.0,
+          "zone": 1,
+          "courier": "Ada"
+         }
+        },
+        "json": {
+         "id": "<id:dock_dock_5>",
+         "weight": 20.0,
+         "zone": 1,
+         "courier": "Ada"
+        }
+       },
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p3>",
+         "label": "<label>",
+         "keys": {
+          "weight": 20.5,
+          "zone": 3,
+          "courier": "Ben"
+         }
+        },
+        "json": {
+         "id": "<id:dock>",
+         "weight": 20.5,
+         "zone": 3,
+         "courier": "Ben"
+        }
+       },
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p5>",
+         "label": "<label>",
+         "keys": {
+          "weight": 45.0,
+          "zone": 5,
+          "courier": "Cy"
+         }
+        },
+        "json": {
+         "id": "<id:dock_dock_2>",
+         "weight": 45.0,
+         "zone": 5,
+         "courier": "Cy"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "query",
+    "params": {
+     "filter": {
+      "function": "not_equal",
+      "key": "courier",
+      "value": "Ada"
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "13",
+     "result": {
+      "marking_version": "<version>",
+      "count": 5,
+      "matches": [
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p1>",
+         "label": "<label>",
+         "keys": {
+          "weight": 12.5,
+          "zone": 2
+         }
+        },
+        "json": {
+         "id": "<id:dock_dock_4>",
+         "weight": 12.5,
+         "zone": 2,
+         "courier": null
+        }
+       },
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p3>",
+         "label": "<label>",
+         "keys": {
+          "weight": 20.5,
+          "zone": 3,
+          "courier": "Ben"
+         }
+        },
+        "json": {
+         "id": "<id:dock>",
+         "weight": 20.5,
+         "zone": 3,
+         "courier": "Ben"
+        }
+       },
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p4>",
+         "label": "<label>",
+         "keys": {
+          "weight": 35.0,
+          "zone": 4
+         }
+        },
+        "json": {
+         "id": "<id:dock_dock>",
+         "weight": 35.0,
+         "zone": 4,
+         "courier": null
+        }
+       },
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p5>",
+         "label": "<label>",
+         "keys": {
+          "weight": 45.0,
+          "zone": 5,
+          "courier": "Cy"
+         }
+        },
+        "json": {
+         "id": "<id:dock_dock_2>",
+         "weight": 45.0,
+         "zone": 5,
+         "courier": "Cy"
+        }
+       },
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p6>",
+         "label": "<label>",
+         "keys": {
+          "weight": 35.0,
+          "zone": 6
+         }
+        },
+        "json": {
+         "id": "<id:dock_dock_3>",
+         "weight": 35.0,
+         "zone": 6,
+         "courier": null
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "query",
+    "params": {
+     "filter": {
+      "function": "one_of",
+      "key": "zone",
+      "values": [
+       5,
+       6
+      ]
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "14",
+     "result": {
+      "marking_version": "<version>",
+      "count": 2,
+      "matches": [
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p5>",
+         "label": "<label>",
+         "keys": {
+          "weight": 45.0,
+          "zone": 5,
+          "courier": "Cy"
+         }
+        },
+        "json": {
+         "id": "<id:dock_dock_2>",
+         "weight": 45.0,
+         "zone": 5,
+         "courier": "Cy"
+        }
+       },
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p6>",
+         "label": "<label>",
+         "keys": {
+          "weight": 35.0,
+          "zone": 6
+         }
+        },
+        "json": {
+         "id": "<id:dock_dock_3>",
+         "weight": 35.0,
+         "zone": 6,
+         "courier": null
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "query",
+    "params": {
+     "filter": {
+      "function": "all_of",
+      "filters": [
+       {
+        "function": "at_most",
+        "key": "weight",
+        "parameter": "limit"
+       },
+       {
+        "function": "present",
+        "key": "courier"
+       }
+      ]
+     },
+     "places": [
+      "Dock"
+     ]
+    }
+   },
+   "expect": [
+    {
+     "id": "15",
+     "result": {
+      "marking_version": "<version>",
+      "count": 1,
+      "matches": [
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p2>",
+         "label": "<label>",
+         "keys": {
+          "weight": 20.0,
+          "zone": 1,
+          "courier": "Ada"
+         }
+        },
+        "json": {
+         "id": "<id:dock_dock_5>",
+         "weight": 20.0,
+         "zone": 1,
+         "courier": "Ada"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "query",
+    "params": {
+     "filter": {
+      "function": "equal",
+      "key": "weight",
+      "value": 20.0
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "16",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_params"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "query",
+    "params": {
+     "filter": {
+      "function": "two_heaviest",
+      "over": "all"
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "17",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_params"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "query",
+    "params": {
+     "filter": {
+      "function": "greater_than",
+      "key": "weight",
+      "value": 20.0,
+      "parameter": "limit"
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "18",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_params"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "distinct",
+    "params": {
+     "key": "courier"
+    }
+   },
+   "expect": [
+    {
+     "id": "19",
+     "result": {
+      "marking_version": "<version>",
+      "key": "courier",
+      "values": [
+       "Ada",
+       "Ben",
+       "Cy"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "set_filter",
+    "params": {
+     "filter": {
+      "function": "present",
+      "key": "courier"
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "20",
+     "result": {
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "21",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "depot",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Dock",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Heavy",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Light",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Held",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Crane",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Van",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Truck",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Claimed",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "weigh_heavy",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "weigh_light",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "hold",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "lift",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "load_van",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "load_truck",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "claim",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        }
+       ],
+       "arcs": [
+        {
+         "name": "parcel",
+         "place": "Dock",
+         "transition": "weigh_heavy",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "greater_than",
+          "key": "weight",
+          "parameter": "limit"
+         }
+        },
+        {
+         "name": "heavy",
+         "place": "Heavy",
+         "transition": "weigh_heavy",
+         "direction": "out"
+        },
+        {
+         "name": "parcel",
+         "place": "Dock",
+         "transition": "weigh_light",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "all_of",
+          "filters": [
+           {
+            "function": "at_most",
+            "key": "weight",
+            "parameter": "limit"
+           },
+           {
+            "function": "present",
+            "key": "courier"
+           }
+          ]
+         }
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "weigh_light",
+         "direction": "out"
+        },
+        {
+         "name": "parcel",
+         "place": "Dock",
+         "transition": "hold",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "all_of",
+          "filters": [
+           {
+            "function": "at_most",
+            "key": "weight",
+            "parameter": "limit"
+           },
+           {
+            "function": "absent",
+            "key": "courier"
+           }
+          ]
+         }
+        },
+        {
+         "name": "held",
+         "place": "Held",
+         "transition": "hold",
+         "direction": "out"
+        },
+        {
+         "name": "parcels",
+         "place": "Heavy",
+         "transition": "lift",
+         "direction": "in",
+         "does": "take",
+         "count": "all",
+         "at_least": 1,
+         "filter": {
+          "function": "two_heaviest",
+          "over": "all"
+         }
+        },
+        {
+         "name": "lifted",
+         "place": "Crane",
+         "transition": "lift",
+         "direction": "out"
+        },
+        {
+         "name": "parcels",
+         "place": "Light",
+         "transition": "load_van",
+         "direction": "in",
+         "does": "take",
+         "count": "all",
+         "at_least": 2,
+         "filter": {
+          "function": "equal",
+          "key": "zone",
+          "parameter": "home"
+         }
+        },
+        {
+         "name": "loaded",
+         "place": "Van",
+         "transition": "load_van",
+         "direction": "out"
+        },
+        {
+         "name": "parcel",
+         "place": "Light",
+         "transition": "load_truck",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "not_equal",
+          "key": "zone",
+          "parameter": "home"
+         }
+        },
+        {
+         "name": "rush",
+         "place": "Dock",
+         "transition": "load_truck",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 1,
+         "filter": {
+          "function": "one_of",
+          "key": "zone",
+          "values": [
+           7,
+           9
+          ]
+         }
+        },
+        {
+         "name": "loaded",
+         "place": "Truck",
+         "transition": "load_truck",
+         "direction": "out"
+        },
+        {
+         "name": "parcel",
+         "place": "Held",
+         "transition": "claim",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "even_zone"
+         }
+        },
+        {
+         "name": "claimed",
+         "place": "Claimed",
+         "transition": "claim",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "last_declared"
+      },
+      "transitions": {
+       "weigh_heavy": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "weigh_light": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "hold": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "lift": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "load_van": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "load_truck": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "claim": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Dock": {
+         "count": 6,
+         "matching": 3,
+         "tokens": [
+          {
+           "id": "<id:p2>",
+           "label": "<label>",
+           "keys": {
+            "weight": 20.0,
+            "zone": 1,
+            "courier": "Ada"
+           }
+          },
+          {
+           "id": "<id:p3>",
+           "label": "<label>",
+           "keys": {
+            "weight": 20.5,
+            "zone": 3,
+            "courier": "Ben"
+           }
+          },
+          {
+           "id": "<id:p5>",
+           "label": "<label>",
+           "keys": {
+            "weight": 45.0,
+            "zone": 5,
+            "courier": "Cy"
+           }
+          }
+         ]
+        },
+        "Heavy": {
+         "count": 0,
+         "matching": 0,
+         "tokens": []
+        },
+        "Light": {
+         "count": 0,
+         "matching": 0,
+         "tokens": []
+        },
+        "Held": {
+         "count": 0,
+         "matching": 0,
+         "tokens": []
+        },
+        "Crane": {
+         "count": 0,
+         "matching": 0,
+         "tokens": []
+        },
+        "Van": {
+         "count": 0,
+         "matching": 0,
+         "tokens": []
+        },
+        "Truck": {
+         "count": 0,
+         "matching": 0,
+         "tokens": []
+        },
+        "Claimed": {
+         "count": 0,
+         "matching": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "query"
+   },
+   "expect": [
+    {
+     "id": "22",
+     "result": {
+      "marking_version": "<version>",
+      "count": 3,
+      "matches": [
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p2>",
+         "label": "<label>",
+         "keys": {
+          "weight": 20.0,
+          "zone": 1,
+          "courier": "Ada"
+         }
+        },
+        "json": {
+         "id": "<id:dock_dock_5>",
+         "weight": 20.0,
+         "zone": 1,
+         "courier": "Ada"
+        }
+       },
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p3>",
+         "label": "<label>",
+         "keys": {
+          "weight": 20.5,
+          "zone": 3,
+          "courier": "Ben"
+         }
+        },
+        "json": {
+         "id": "<id:dock>",
+         "weight": 20.5,
+         "zone": 3,
+         "courier": "Ben"
+        }
+       },
+       {
+        "place": "Dock",
+        "token": {
+         "id": "<id:p5>",
+         "label": "<label>",
+         "keys": {
+          "weight": 45.0,
+          "zone": 5,
+          "courier": "Cy"
+         }
+        },
+        "json": {
+         "id": "<id:dock_dock_2>",
+         "weight": 45.0,
+         "zone": 5,
+         "courier": "Cy"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "set_filter"
+   },
+   "expect": [
+    {
+     "id": "23",
+     "result": {
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "hold",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Dock",
+        "id": "<id:p1>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "hold": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "hold",
+      "produced": [
+       {
+        "arc": "held",
+        "place": "Held",
+        "id": "<id:p1>",
+        "label": "<label>",
+        "keys": {
+         "weight": 12.5,
+         "zone": 2
+        }
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "claim": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "24",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "hold",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "held",
+          "place": "Held",
+          "id": "<id:p1>",
+          "label": "<label>",
+          "keys": {
+           "weight": 12.5,
+           "zone": 2
+          }
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "claim",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Held",
+        "id": "<id:p1>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "claim": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "claim",
+      "produced": [
+       {
+        "arc": "claimed",
+        "place": "Claimed",
+        "id": "<id:p1>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "25",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "claim",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "claimed",
+          "place": "Claimed",
+          "id": "<id:p1>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 3,
+      "transition": "weigh_light",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Dock",
+        "id": "<id:p2>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "weigh_light": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 3,
+      "transition": "weigh_light",
+      "produced": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:p2>",
+        "label": "<label>",
+        "keys": {
+         "weight": 20.0,
+         "zone": 1,
+         "courier": "Ada"
+        }
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "26",
+     "result": {
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "weigh_light",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "light",
+          "place": "Light",
+          "id": "<id:p2>",
+          "label": "<label>",
+          "keys": {
+           "weight": 20.0,
+           "zone": 1,
+           "courier": "Ada"
+          }
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 4,
+      "transition": "weigh_heavy",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Dock",
+        "id": "<id:p3>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "weigh_heavy": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 4,
+      "transition": "weigh_heavy",
+      "produced": [
+       {
+        "arc": "heavy",
+        "place": "Heavy",
+        "id": "<id:p3>",
+        "label": "<label>",
+        "keys": {
+         "weight": 20.5,
+         "zone": 3,
+         "courier": "Ben"
+        }
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "weigh_heavy": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "lift": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "27",
+     "result": {
+      "firings": [
+       {
+        "firing": 4,
+        "transition": "weigh_heavy",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "heavy",
+          "place": "Heavy",
+          "id": "<id:p3>",
+          "label": "<label>",
+          "keys": {
+           "weight": 20.5,
+           "zone": 3,
+           "courier": "Ben"
+          }
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 5,
+      "transition": "lift",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcels",
+        "place": "Heavy",
+        "id": "<id:p3>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "lift": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 5,
+      "transition": "lift",
+      "produced": [
+       {
+        "arc": "lifted",
+        "place": "Crane",
+        "id": "<id:p3>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "28",
+     "result": {
+      "firings": [
+       {
+        "firing": 5,
+        "transition": "lift",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "lifted",
+          "place": "Crane",
+          "id": "<id:p3>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 6,
+      "transition": "weigh_heavy",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Dock",
+        "id": "<id:p4>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "weigh_heavy": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 6,
+      "transition": "weigh_heavy",
+      "produced": [
+       {
+        "arc": "heavy",
+        "place": "Heavy",
+        "id": "<id:p4>",
+        "label": "<label>",
+        "keys": {
+         "weight": 35.0,
+         "zone": 4
+        }
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "weigh_heavy": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "lift": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "29",
+     "result": {
+      "firings": [
+       {
+        "firing": 6,
+        "transition": "weigh_heavy",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "heavy",
+          "place": "Heavy",
+          "id": "<id:p4>",
+          "label": "<label>",
+          "keys": {
+           "weight": 35.0,
+           "zone": 4
+          }
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 7,
+      "transition": "lift",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcels",
+        "place": "Heavy",
+        "id": "<id:p4>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "lift": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 7,
+      "transition": "lift",
+      "produced": [
+       {
+        "arc": "lifted",
+        "place": "Crane",
+        "id": "<id:p4>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "30",
+     "result": {
+      "firings": [
+       {
+        "firing": 7,
+        "transition": "lift",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "lifted",
+          "place": "Crane",
+          "id": "<id:p4>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 8,
+      "transition": "weigh_heavy",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Dock",
+        "id": "<id:p5>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "weigh_heavy": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 8,
+      "transition": "weigh_heavy",
+      "produced": [
+       {
+        "arc": "heavy",
+        "place": "Heavy",
+        "id": "<id:p5>",
+        "label": "<label>",
+        "keys": {
+         "weight": 45.0,
+         "zone": 5,
+         "courier": "Cy"
+        }
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "weigh_heavy": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "lift": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "31",
+     "result": {
+      "firings": [
+       {
+        "firing": 8,
+        "transition": "weigh_heavy",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "heavy",
+          "place": "Heavy",
+          "id": "<id:p5>",
+          "label": "<label>",
+          "keys": {
+           "weight": 45.0,
+           "zone": 5,
+           "courier": "Cy"
+          }
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 9,
+      "transition": "lift",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcels",
+        "place": "Heavy",
+        "id": "<id:p5>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "lift": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 9,
+      "transition": "lift",
+      "produced": [
+       {
+        "arc": "lifted",
+        "place": "Crane",
+        "id": "<id:p5>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "32",
+     "result": {
+      "firings": [
+       {
+        "firing": 9,
+        "transition": "lift",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "lifted",
+          "place": "Crane",
+          "id": "<id:p5>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Dock",
+     "token": {
+      "id": "p7",
+      "weight": 8.0,
+      "zone": 3,
+      "courier": "Di"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Dock",
+      "id": "<id:p7>",
+      "label": "<label>",
+      "keys": {
+       "weight": 8.0,
+       "zone": 3,
+       "courier": "Di"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "weigh_light": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "33",
+     "result": {
+      "status": "injected",
+      "id": "<id:p7>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 10,
+      "transition": "weigh_light",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Dock",
+        "id": "<id:p7>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "weigh_light": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 10,
+      "transition": "weigh_light",
+      "produced": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:p7>",
+        "label": "<label>",
+        "keys": {
+         "weight": 8.0,
+         "zone": 3,
+         "courier": "Di"
+        }
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "load_truck": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "34",
+     "result": {
+      "firings": [
+       {
+        "firing": 10,
+        "transition": "weigh_light",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "light",
+          "place": "Light",
+          "id": "<id:p7>",
+          "label": "<label>",
+          "keys": {
+           "weight": 8.0,
+           "zone": 3,
+           "courier": "Di"
+          }
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Dock",
+     "token": {
+      "id": "p8",
+      "weight": 15.0,
+      "zone": 7
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Dock",
+      "id": "<id:p8>",
+      "label": "<label>",
+      "keys": {
+       "weight": 15.0,
+       "zone": 7
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "hold": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "load_truck": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "35",
+     "result": {
+      "status": "injected",
+      "id": "<id:p8>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 11,
+      "transition": "hold",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Dock",
+        "id": "<id:p8>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "hold": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "load_truck": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 11,
+      "transition": "hold",
+      "produced": [
+       {
+        "arc": "held",
+        "place": "Held",
+        "id": "<id:p8>",
+        "label": "<label>",
+        "keys": {
+         "weight": 15.0,
+         "zone": 7
+        }
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "36",
+     "result": {
+      "firings": [
+       {
+        "firing": 11,
+        "transition": "hold",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "held",
+          "place": "Held",
+          "id": "<id:p8>",
+          "label": "<label>",
+          "keys": {
+           "weight": 15.0,
+           "zone": 7
+          }
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 12,
+      "transition": "load_truck",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Light",
+        "id": "<id:p7>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "load_truck": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 12,
+      "transition": "load_truck",
+      "produced": [
+       {
+        "arc": "loaded",
+        "place": "Truck",
+        "id": "<id:p7>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "37",
+     "result": {
+      "firings": [
+       {
+        "firing": 12,
+        "transition": "load_truck",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "loaded",
+          "place": "Truck",
+          "id": "<id:p7>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Dock",
+     "token": {
+      "id": "p9",
+      "weight": 5.0,
+      "zone": 1,
+      "courier": "Eve"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Dock",
+      "id": "<id:p9>",
+      "label": "<label>",
+      "keys": {
+       "weight": 5.0,
+       "zone": 1,
+       "courier": "Eve"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "weigh_light": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "38",
+     "result": {
+      "status": "injected",
+      "id": "<id:p9>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 13,
+      "transition": "weigh_light",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Dock",
+        "id": "<id:p9>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "weigh_light": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 13,
+      "transition": "weigh_light",
+      "produced": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:p9>",
+        "label": "<label>",
+        "keys": {
+         "weight": 5.0,
+         "zone": 1,
+         "courier": "Eve"
+        }
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "load_van": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "39",
+     "result": {
+      "firings": [
+       {
+        "firing": 13,
+        "transition": "weigh_light",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "light",
+          "place": "Light",
+          "id": "<id:p9>",
+          "label": "<label>",
+          "keys": {
+           "weight": 5.0,
+           "zone": 1,
+           "courier": "Eve"
+          }
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 14,
+      "transition": "load_van",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcels",
+        "place": "Light",
+        "id": "<id:p2>",
+        "does": "take"
+       },
+       {
+        "arc": "parcels",
+        "place": "Light",
+        "id": "<id:p9>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "load_van": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 14,
+      "transition": "load_van",
+      "produced": [
+       {
+        "arc": "loaded",
+        "place": "Van",
+        "id": "<id:p2>",
+        "label": "<label>"
+       },
+       {
+        "arc": "loaded",
+        "place": "Van",
+        "id": "<id:p9>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "40",
+     "result": {
+      "firings": [
+       {
+        "firing": 14,
+        "transition": "load_van",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "loaded",
+          "place": "Van",
+          "id": "<id:p2>",
+          "label": "<label>"
+         },
+         {
+          "arc": "loaded",
+          "place": "Van",
+          "id": "<id:p9>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "set_param",
+    "params": {
+     "param": "limit",
+     "value": 4.0
+    }
+   },
+   "expect": [
+    {
+     "method": "param_changed",
+     "params": {
+      "param": "limit",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "41",
+     "result": {
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Dock",
+     "token": {
+      "id": "p10",
+      "weight": 10.0,
+      "zone": 2
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Dock",
+      "id": "<id:p10>",
+      "label": "<label>",
+      "keys": {
+       "weight": 10.0,
+       "zone": 2
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "42",
+     "result": {
+      "status": "injected",
+      "id": "<id:p10>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 15,
+      "transition": "weigh_heavy",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Dock",
+        "id": "<id:p6>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "weigh_heavy": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 15,
+      "transition": "weigh_heavy",
+      "produced": [
+       {
+        "arc": "heavy",
+        "place": "Heavy",
+        "id": "<id:p6>",
+        "label": "<label>",
+        "keys": {
+         "weight": 35.0,
+         "zone": 6
+        }
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "weigh_heavy": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "lift": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "43",
+     "result": {
+      "firings": [
+       {
+        "firing": 15,
+        "transition": "weigh_heavy",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "heavy",
+          "place": "Heavy",
+          "id": "<id:p6>",
+          "label": "<label>",
+          "keys": {
+           "weight": 35.0,
+           "zone": 6
+          }
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 16,
+      "transition": "lift",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcels",
+        "place": "Heavy",
+        "id": "<id:p6>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "lift": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 16,
+      "transition": "lift",
+      "produced": [
+       {
+        "arc": "lifted",
+        "place": "Crane",
+        "id": "<id:p6>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "44",
+     "result": {
+      "firings": [
+       {
+        "firing": 16,
+        "transition": "lift",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "lifted",
+          "place": "Crane",
+          "id": "<id:p6>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 17,
+      "transition": "weigh_heavy",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Dock",
+        "id": "<id:p10>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "weigh_heavy": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 17,
+      "transition": "weigh_heavy",
+      "produced": [
+       {
+        "arc": "heavy",
+        "place": "Heavy",
+        "id": "<id:p10>",
+        "label": "<label>",
+        "keys": {
+         "weight": 10.0,
+         "zone": 2
+        }
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "lift": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "45",
+     "result": {
+      "firings": [
+       {
+        "firing": 17,
+        "transition": "weigh_heavy",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "heavy",
+          "place": "Heavy",
+          "id": "<id:p10>",
+          "label": "<label>",
+          "keys": {
+           "weight": 10.0,
+           "zone": 2
+          }
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "46",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "depot",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Dock",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Heavy",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Light",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Held",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Crane",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Van",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Truck",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Claimed",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "weigh_heavy",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "weigh_light",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "hold",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "lift",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "load_van",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "load_truck",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "claim",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        }
+       ],
+       "arcs": [
+        {
+         "name": "parcel",
+         "place": "Dock",
+         "transition": "weigh_heavy",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "greater_than",
+          "key": "weight",
+          "parameter": "limit"
+         }
+        },
+        {
+         "name": "heavy",
+         "place": "Heavy",
+         "transition": "weigh_heavy",
+         "direction": "out"
+        },
+        {
+         "name": "parcel",
+         "place": "Dock",
+         "transition": "weigh_light",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "all_of",
+          "filters": [
+           {
+            "function": "at_most",
+            "key": "weight",
+            "parameter": "limit"
+           },
+           {
+            "function": "present",
+            "key": "courier"
+           }
+          ]
+         }
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "weigh_light",
+         "direction": "out"
+        },
+        {
+         "name": "parcel",
+         "place": "Dock",
+         "transition": "hold",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "all_of",
+          "filters": [
+           {
+            "function": "at_most",
+            "key": "weight",
+            "parameter": "limit"
+           },
+           {
+            "function": "absent",
+            "key": "courier"
+           }
+          ]
+         }
+        },
+        {
+         "name": "held",
+         "place": "Held",
+         "transition": "hold",
+         "direction": "out"
+        },
+        {
+         "name": "parcels",
+         "place": "Heavy",
+         "transition": "lift",
+         "direction": "in",
+         "does": "take",
+         "count": "all",
+         "at_least": 1,
+         "filter": {
+          "function": "two_heaviest",
+          "over": "all"
+         }
+        },
+        {
+         "name": "lifted",
+         "place": "Crane",
+         "transition": "lift",
+         "direction": "out"
+        },
+        {
+         "name": "parcels",
+         "place": "Light",
+         "transition": "load_van",
+         "direction": "in",
+         "does": "take",
+         "count": "all",
+         "at_least": 2,
+         "filter": {
+          "function": "equal",
+          "key": "zone",
+          "parameter": "home"
+         }
+        },
+        {
+         "name": "loaded",
+         "place": "Van",
+         "transition": "load_van",
+         "direction": "out"
+        },
+        {
+         "name": "parcel",
+         "place": "Light",
+         "transition": "load_truck",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "not_equal",
+          "key": "zone",
+          "parameter": "home"
+         }
+        },
+        {
+         "name": "rush",
+         "place": "Dock",
+         "transition": "load_truck",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 1,
+         "filter": {
+          "function": "one_of",
+          "key": "zone",
+          "values": [
+           7,
+           9
+          ]
+         }
+        },
+        {
+         "name": "loaded",
+         "place": "Truck",
+         "transition": "load_truck",
+         "direction": "out"
+        },
+        {
+         "name": "parcel",
+         "place": "Held",
+         "transition": "claim",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "even_zone"
+         }
+        },
+        {
+         "name": "claimed",
+         "place": "Claimed",
+         "transition": "claim",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "last_declared"
+      },
+      "transitions": {
+       "weigh_heavy": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 5,
+         "landed": 5,
+         "failed": 0
+        }
+       },
+       "weigh_light": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 3,
+         "landed": 3,
+         "failed": 0
+        }
+       },
+       "hold": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        }
+       },
+       "lift": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 4,
+         "landed": 4,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "load_van": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "load_truck": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "claim": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Dock": {
+         "count": 0,
+         "tokens": []
+        },
+        "Heavy": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:p10>",
+           "label": "<label>",
+           "keys": {
+            "weight": 10.0,
+            "zone": 2
+           }
+          }
+         ]
+        },
+        "Light": {
+         "count": 0,
+         "tokens": []
+        },
+        "Held": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:p8>",
+           "label": "<label>",
+           "keys": {
+            "weight": 15.0,
+            "zone": 7
+           }
+          }
+         ]
+        },
+        "Crane": {
+         "count": 4,
+         "tokens": [
+          {
+           "id": "<id:p3>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:p4>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:p5>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:p6>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Van": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:p2>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:p9>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Truck": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:p7>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Claimed": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:p1>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 17,
+        "landed": 17,
+        "failed": 0
+       },
+       "last_landed": "weigh_heavy",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

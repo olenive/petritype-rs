@@ -7,15 +7,19 @@
 //! own, so every level follows the rules of its own places. These tests are
 //! the bands on one net, two levels with rules of their own, the ring and
 //! its cursor, the default, a net that never comes to rest, the in-flight
-//! rule of outer first, and the drivers. `tests/slice21.rs` holds the
+//! rule of outer first, and the drivers. `tests/taking_turns.rs` holds the
 //! evidence that one level of take turns steps as the interleaved policy
 //! it replaced did; the transit example's tests, that outer first at every
 //! place steps as the old default did.
 
-use petritype::drivers::{self, DriverError, Limits, Mode, OnFailure};
-use petritype::{
-    DeepStep, Event, Net, NetBuilder, NetId, PlaceRef, StagedStep, Stepping, TakeEdge,
-};
+use std::num::NonZeroUsize;
+
+use petritype::drivers::{self, DriverError, Limits, Mode};
+use petritype::{Event, Firing, Launch, Lent, Net, NetBuilder, NetId, PlaceRef, Stepping, TakeArc};
+
+mod support;
+use support::Waiting;
+use support::gate::Gate;
 
 // ----- a few nets -----------------------------------------------------------------
 
@@ -27,7 +31,12 @@ fn worker(jobs: u32) -> Net {
     let done = b.place::<u32>("Done");
     b.port(todo);
     b.seed(todo, 0..jobs);
-    b.transition("Work", (TakeEdge(todo),), (done,), |n: u32| (n,));
+    b.transition(
+        "Work",
+        (TakeArc::new(todo).named("todo"),),
+        (done.named("done"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     b.build().expect("a worker")
 }
 
@@ -36,7 +45,12 @@ fn spinner() -> Net {
     let mut b = NetBuilder::new();
     let wheel = b.place::<u32>("Wheel");
     b.seed(wheel, [0]);
-    b.transition("Spin", (TakeEdge(wheel),), (wheel,), |n: u32| (n + 1,));
+    b.transition(
+        "Spin",
+        (TakeArc::new(wheel).named("wheel"),),
+        (wheel.named("wheel"),),
+        |n: Lent<u32>| (*n + 1,),
+    );
     b.build().expect("a spinner")
 }
 
@@ -52,38 +66,32 @@ fn nets_in(net: &Net, place: petritype::PlaceId) -> Vec<&Net> {
         .collect()
 }
 
-/// Where a deep step fired: the innermost nested id, `None` for the net
-/// that was stepped.
-fn fired_in(step: &DeepStep) -> Option<NetId> {
-    match step {
-        DeepStep::Here { .. } => None,
-        DeepStep::Inside {
-            nested_id, step, ..
-        }
-        | DeepStep::Subnet {
-            nested_id, step, ..
-        } => Some(fired_in(step).unwrap_or(*nested_id)),
-        _ => unreachable!("a deep step of a kind this test does not know: {step:?}"),
-    }
+/// Where a firing of the net's choice was: the nested id of the net it
+/// fired in, `None` for the net that was asked.
+fn fired_in(firing: &Firing) -> Option<NetId> {
+    firing.nested_ids().last().copied()
 }
 
-/// Where each of `n` deep steps fired, named by `names` (`"outer"` for the
-/// net stepped, `"-"` for a step that fired nothing).
+/// Where each of `n` firings of the net's choice was, each waited for,
+/// named by `names` (`"outer"` for the net asked, `"-"` when nothing could
+/// fire).
 fn story(net: &mut Net, n: usize, names: &[(NetId, &'static str)]) -> Vec<&'static str> {
     (0..n)
-        .map(|_| match net.step_deep().expect("nothing fails") {
-            None => "-",
-            Some(step) => match fired_in(&step) {
-                None => "outer",
-                Some(id) => {
-                    names
-                        .iter()
-                        .find(|(named, _)| *named == id)
-                        .expect("every net is named")
-                        .1
-                }
+        .map(
+            |_| match net.fire_choice_and_wait().expect("nothing fails") {
+                None => "-",
+                Some(step) => match fired_in(&step) {
+                    None => "outer",
+                    Some(id) => {
+                        names
+                            .iter()
+                            .find(|(named, _)| *named == id)
+                            .expect("every net is named")
+                            .1
+                    }
+                },
             },
-        })
+        )
         .collect()
 }
 
@@ -98,6 +106,12 @@ struct Office {
 }
 
 fn office(stepping: Option<Stepping>, inbox: u32, jobs: u32) -> Office {
+    gated_office(stepping, inbox, jobs, None)
+}
+
+/// An [`office`] whose `Forward` waits at `gate`, when there is one, before
+/// it hands its job on.
+fn gated_office(stepping: Option<Stepping>, inbox: u32, jobs: u32, gate: Option<Gate>) -> Office {
     let mut b = NetBuilder::new();
     let desk = b.place_nested::<Net>("Desk");
     let tray = b.place::<u32>("Inbox");
@@ -107,7 +121,17 @@ fn office(stepping: Option<Stepping>, inbox: u32, jobs: u32) -> Office {
     b.port(desk);
     b.seed(desk, [worker]);
     b.seed(tray, 0..inbox);
-    b.transition("Forward", (TakeEdge(tray),), (outbox,), |n: u32| (n,));
+    b.transition(
+        "Forward",
+        (TakeArc::new(tray).named("tray"),),
+        (outbox.named("outbox"),),
+        move |n: Lent<u32>| {
+            if let Some(gate) = &gate {
+                gate.pass();
+            }
+            (n.pass_on(),)
+        },
+    );
     if let Some(stepping) = stepping {
         b.stepping(desk, stepping);
     }
@@ -137,11 +161,15 @@ fn the_default_is_inner_first() {
 #[test]
 fn inner_first_fires_one_transition_a_deep_step() {
     let mut o = office(Some(Stepping::InnerFirst), 0, 5);
-    let step = o.net.step_deep().expect("nothing fails").expect("work");
+    let step = o
+        .net
+        .fire_choice_and_wait()
+        .expect("nothing fails")
+        .expect("work");
     assert_eq!(fired_in(&step), Some(o.worker));
     let worker = nets_in(&o.net, o.desk.id())[0];
     assert_eq!(todo(worker), 4, "one firing, not a run to rest");
-    assert_eq!(worker.fired_count(), 1);
+    assert_eq!(worker.counts().landed, 1);
 }
 
 #[test]
@@ -155,7 +183,12 @@ fn an_inner_net_that_never_rests_stops_the_net_around_it_under_inner_first_only(
         let id = spin.id();
         b.seed(desk, [spin]);
         b.seed(inbox, [1]);
-        b.transition("Forward", (TakeEdge(inbox),), (outbox,), |n: u32| (n,));
+        b.transition(
+            "Forward",
+            (TakeArc::new(inbox).named("inbox"),),
+            (outbox.named("outbox"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
         b.stepping(desk, stepping);
         (b.build().expect("builds"), id)
     };
@@ -167,7 +200,7 @@ fn an_inner_net_that_never_rests_stops_the_net_around_it_under_inner_first_only(
         ["spinner"; 20],
         "the outer net never fires"
     );
-    assert_eq!(net.fired_count(), 0);
+    assert_eq!(net.counts().landed, 0);
 
     let (mut net, spin) = build(Stepping::TakeTurns);
     let names = [(spin, "spinner")];
@@ -176,7 +209,7 @@ fn an_inner_net_that_never_rests_stops_the_net_around_it_under_inner_first_only(
         ["outer", "spinner", "spinner", "spinner"],
         "the outer net has its turn, and then nothing left to fire"
     );
-    assert_eq!(net.fired_count(), 1);
+    assert_eq!(net.counts().landed, 1);
 }
 
 // ----- the bands ------------------------------------------------------------------
@@ -184,9 +217,9 @@ fn an_inner_net_that_never_rests_stops_the_net_around_it_under_inner_first_only(
 /// One net with a place of each rule, declared in the opposite order to the
 /// bands': `Late` (outer first) holding a worker with one job, `Ring` (take
 /// turns) one with two, `Early` (inner first) one with two, and `Shelf`
-/// (passive) one with five; and three jobs of its own. Declared open, so
+/// (passive) one with five; and three jobs of its own. Declared exposed, so
 /// that the program may hand its workers more jobs through `nested_scope`:
-/// a closed net shields the nets inside it.
+/// an encapsulated net shields the nets inside it.
 struct Bands {
     net: Net,
     late: PlaceRef<Net>,
@@ -216,12 +249,17 @@ fn bands() -> Bands {
     b.seed(early, [e]);
     b.seed(shelf, [s]);
     b.seed(inbox, 0..3);
-    b.transition("Forward", (TakeEdge(inbox),), (outbox,), |n: u32| (n,));
+    b.transition(
+        "Forward",
+        (TakeArc::new(inbox).named("inbox"),),
+        (outbox.named("outbox"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     b.stepping(late, Stepping::OuterFirst);
     b.stepping(ring, Stepping::TakeTurns);
     b.stepping(early, Stepping::InnerFirst);
     b.stepping(shelf, Stepping::Passive);
-    b.open();
+    b.exposed();
     Bands {
         net: b.build().expect("one net, four rules"),
         late,
@@ -269,12 +307,17 @@ fn a_deep_step_tries_inner_first_then_the_ring_then_outer_first() {
     );
 }
 
+/// With the net's own transition switched off, its turns in the ring have
+/// nothing to fire, and the nets inside take theirs band by band: the
+/// outer-first net once the others are at rest.
 #[test]
-fn step_inside_takes_the_bands_without_the_net_s_own_turn() {
+fn with_nothing_of_its_own_to_fire_the_net_s_choice_takes_the_bands_in_order() {
     let mut c = bands();
+    let forward = c.net.transition_named("Forward").expect("Forward");
+    c.net.switch_off(forward).expect("Forward exists");
     let mut order = Vec::new();
-    while let Some(step) = c.net.step_inside().expect("nothing fails") {
-        let id = fired_in(&step).expect("never the net itself");
+    while let Some(firing) = c.net.fire_choice_and_wait().expect("nothing fails") {
+        let id = fired_in(&firing).expect("never the net itself");
         order.push(c.names.iter().find(|(named, _)| *named == id).unwrap().1);
     }
     assert_eq!(order, ["early", "early", "ring", "ring", "late"]);
@@ -295,7 +338,12 @@ fn two_levels(outer: Stepping, middle: Stepping) -> (Net, Vec<(NetId, &'static s
     let bottom_id = bottom.id();
     b.seed(todo, 0..2);
     b.seed(held, [bottom]);
-    b.transition("Work", (TakeEdge(todo),), (done,), |n: u32| (n,));
+    b.transition(
+        "Work",
+        (TakeArc::new(todo).named("todo"),),
+        (done.named("done"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     b.stepping(held, middle);
     let middle = b.build().expect("the middle net");
     let middle_id = middle.id();
@@ -305,7 +353,12 @@ fn two_levels(outer: Stepping, middle: Stepping) -> (Net, Vec<(NetId, &'static s
     let yard = b.place_nested::<Net>("Yard");
     b.seed(wheel, [0]);
     b.seed(yard, [middle]);
-    b.transition("Spin", (TakeEdge(wheel),), (wheel,), |n: u32| (n + 1,));
+    b.transition(
+        "Spin",
+        (TakeArc::new(wheel).named("wheel"),),
+        (wheel.named("wheel"),),
+        |n: Lent<u32>| (*n + 1,),
+    );
     b.stepping(yard, outer);
     (
         b.build().expect("the outer net"),
@@ -360,14 +413,24 @@ fn carousel() -> Carousel {
     let names = vec![(a.id(), "a"), (c.id(), "b")];
     b.seed(wheel, [0]);
     b.seed(ring, [a, c]);
-    b.transition("Spin", (TakeEdge(wheel),), (wheel,), |n: u32| (n + 1,));
+    b.transition(
+        "Spin",
+        (TakeArc::new(wheel).named("wheel"),),
+        (wheel.named("wheel"),),
+        |n: Lent<u32>| (*n + 1,),
+    );
     let shelve = b
-        .transition("Shelve", (TakeEdge(ring),), (pen,), |net: Net| (net,))
+        .transition(
+            "Shelve",
+            (TakeArc::new(ring).named("ring"),),
+            (pen.named("pen"),),
+            |net: Lent<Net>| (net.pass_on(),),
+        )
         .id();
     b.stepping(ring, Stepping::TakeTurns);
     let mut net = b.build().expect("a carousel");
     // Shelving is the test's to do, by name.
-    net.disable(shelve).expect("Shelve exists");
+    net.switch_off(shelve).expect("Shelve exists");
     Carousel {
         net,
         ring,
@@ -392,9 +455,11 @@ fn a_member_that_moved_to_a_place_with_another_rule_has_left_the_ring() {
     assert_eq!(story(&mut c.net, 2, &c.names), ["outer", "a"]);
     // `a` fired last. Move it to the inner-first pen: the ring has nowhere
     // to go on from but the start, and `a` now goes before everyone.
-    c.net.enable(c.shelve).expect("Shelve exists");
-    c.net.fire(c.shelve).expect("a is at the front of the ring");
-    c.net.disable(c.shelve).expect("Shelve exists");
+    c.net.switch_on(c.shelve).expect("Shelve exists");
+    c.net
+        .fire_and_wait(c.shelve)
+        .expect("a is at the front of the ring");
+    c.net.switch_off(c.shelve).expect("Shelve exists");
     assert_eq!(
         story(&mut c.net, 5, &c.names),
         ["a", "a", "outer", "b", "outer"]
@@ -405,8 +470,9 @@ fn a_member_that_moved_to_a_place_with_another_rule_has_left_the_ring() {
 #[cfg(feature = "serde")]
 mod saved {
     use petritype::serde_json;
-    use petritype::{Net, NetBuilder, Params, Stepping, TakeEdge, Templates};
+    use petritype::{Lent, Net, NetBuilder, Params, Stepping, TakeArc, Templates};
 
+    use super::support::Waiting;
     use super::{fired_in, todo};
 
     /// `Worker`, three jobs, and `Carousel`: `Spin` can always fire, beside
@@ -419,7 +485,12 @@ mod saved {
             b.serializable(todo);
             b.serializable(done);
             b.seed(todo, 0..3);
-            b.transition("Work", (TakeEdge(todo),), (done,), |n: u32| (n,));
+            b.transition(
+                "Work",
+                (TakeArc::new(todo).named("todo"),),
+                (done.named("done"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            );
             b.build()
         }
         let mut templates = Templates::new();
@@ -437,7 +508,12 @@ mod saved {
                 b.serializable(desk);
                 b.seed(wheel, [0]);
                 b.seed(desk, [inner.build("Worker", &Params::new())?]);
-                b.transition("Spin", (TakeEdge(wheel),), (wheel,), |n: u32| (n + 1,));
+                b.transition(
+                    "Spin",
+                    (TakeArc::new(wheel).named("wheel"),),
+                    (wheel.named("wheel"),),
+                    |n: Lent<u32>| (*n + 1,),
+                );
                 b.stepping(desk, Stepping::TakeTurns);
                 Ok(b.build()?)
             },
@@ -446,22 +522,22 @@ mod saved {
     }
 
     #[test]
-    fn the_ring_s_cursor_is_neither_saved_nor_forked() {
+    fn the_ring_s_cursor_is_neither_saved_nor_duplicated() {
         let templates = templates();
         let mut net = templates.build("Carousel", &Params::new()).expect("built");
-        let first = net.step_deep().expect("fires").expect("Spin");
+        let first = net.fire_choice_and_wait().expect("fires").expect("Spin");
         assert_eq!(fired_in(&first), None, "the net itself first");
 
-        let fork = net.fork().expect("a fork");
+        let duplicate = net.duplicate().expect("a duplicate");
         let saved = serde_json::to_value(&net).expect("a stamped net saves");
         let restored = templates.restore(saved).expect("and restores");
-        for (mut copy, what) in [(fork, "forked"), (restored, "restored")] {
-            let step = copy.step_deep().expect("fires").expect("Spin");
+        for (mut copy, what) in [(duplicate, "duplicated"), (restored, "restored")] {
+            let step = copy.fire_choice_and_wait().expect("fires").expect("Spin");
             assert_eq!(fired_in(&step), None, "{what}: the round starts afresh");
         }
 
         // The original keeps its cursor in memory: the worker's turn.
-        let step = net.step_deep().expect("fires").expect("Work");
+        let step = net.fire_choice_and_wait().expect("fires").expect("Work");
         assert!(fired_in(&step).is_some());
         let desk = net.place_named("Desk").expect("Desk");
         let (token, _) = net.tokens(desk).next().expect("the worker");
@@ -477,28 +553,29 @@ fn a_failed_turn_moves_the_cursor_and_a_set_rule_keeps_it() {
     let todo = inner.place::<u32>("Todo");
     let done = inner.place::<u32>("Done");
     inner.seed(todo, [1]);
-    inner
-        .transition(
-            "Fail",
-            (TakeEdge(todo),),
-            (done,),
-            |_: u32| -> Result<(u32,), std::fmt::Error> { Err(std::fmt::Error) },
-        )
-        .restore_tokens_on_failure();
+    inner.transition(
+        "Fail",
+        (TakeArc::new(todo).named("todo"),),
+        (done.named("done"),),
+        |_: Lent<u32>| -> Result<(u32,), std::fmt::Error> { Err(std::fmt::Error) },
+    );
     let inner = inner.build().expect("a failing worker");
     let mut o = office(Some(Stepping::TakeTurns), 3, 0);
     let (token, _) = o.net.tokens(o.desk.id()).next().expect("the idle worker");
     o.net.remove(o.desk.id(), token).expect("removable");
     o.net.put(o.desk, inner);
 
-    assert!(matches!(o.net.step_deep(), Ok(Some(DeepStep::Here { .. }))));
-    let failed = o
-        .net
-        .step_deep()
-        .expect_err("the worker's turn fails")
-        .into_firing()
-        .unwrap();
+    let own = o.net.fire_choice_and_wait().unwrap().expect("Forward");
+    assert!(own.path().is_empty(), "the net's own turn");
+    // The worker's turn: a failure inside is the firing's outcome, and the
+    // firing comes back ended.
+    let inside = o.net.fire(None).unwrap().expect("the worker's turn");
+    let failed = inside
+        .outcome()
+        .and_then(|outcome| outcome.failure())
+        .expect("the worker's turn fails");
     assert_eq!(failed.path.len(), 1);
+    assert_eq!(inside.path(), failed.path);
     // The failure was the worker's turn, so the next is the net's. A rule
     // set meanwhile, and set back, leaves the cursor where it was.
     for stepping in [Stepping::OuterFirst, Stepping::TakeTurns] {
@@ -506,33 +583,57 @@ fn a_failed_turn_moves_the_cursor_and_a_set_rule_keeps_it() {
             .set_stepping(o.desk.id(), stepping)
             .expect("Desk holds nets");
     }
-    assert!(matches!(o.net.step_deep(), Ok(Some(DeepStep::Here { .. }))));
-    assert!(o.net.step_deep().is_err(), "and the worker's again");
+    let own = o.net.fire_choice_and_wait().unwrap().expect("Forward");
+    assert!(own.path().is_empty(), "the net's own turn");
+    assert!(
+        o.net.fire_choice_and_wait().is_err(),
+        "and the worker's again"
+    );
 }
 
 // ----- outer first and a body in flight ----------------------------------------
 
+/// `Forward` waits at a gate, so it is in flight for as long as the test
+/// needs; the capacity leaves a thread for the worker beside it.
 #[test]
 fn outer_first_waits_for_a_body_in_flight_and_the_other_rules_do_not() {
+    let two = Launch {
+        threads: NonZeroUsize::new(2),
+        wait: false,
+    };
     for (stepping, goes) in [
         (Stepping::InnerFirst, true),
         (Stepping::TakeTurns, true),
         (Stepping::OuterFirst, false),
         (Stepping::Passive, false),
     ] {
-        let mut o = office(Some(stepping), 1, 1);
+        let gate = Gate::new();
+        let held = gate.clone();
+        let mut o = gated_office(Some(stepping), 1, 1, Some(held));
         let forward = o.net.transition_named("Forward").expect("Forward");
-        let firing = o.net.launch(forward).expect("Forward is fireable");
-        let step = o.net.step_deep_staged().expect("nothing fails");
+        let firing = o
+            .net
+            .fire_with(forward, two)
+            .expect("Forward is enabled")
+            .expect("named");
+        let step = o.net.fire_with(None, two).expect("nothing fails");
         assert_eq!(
-            matches!(step, Some(StagedStep::Inside(_))),
+            step.as_ref().is_some_and(|step| !step.path().is_empty()),
             goes,
             "{stepping:?}, with Forward airborne: {step:?}"
         );
-        o.net.distribute(firing.run()).expect("it lands");
-        if stepping == Stepping::OuterFirst {
+        if let Some(step) = &step {
             assert!(
-                matches!(o.net.step_deep_staged(), Ok(Some(StagedStep::Inside(_)))),
+                step.outcome().is_some_and(|outcome| outcome.landed()),
+                "a firing inside comes back ended: {step:?}"
+            );
+        }
+        gate.open();
+        assert!(o.net.wait(&[firing]).expect("it lands")[0].landed());
+        if stepping == Stepping::OuterFirst {
+            let step = o.net.fire_with(None, two).expect("nothing fails");
+            assert!(
+                step.is_some_and(|step| !step.path().is_empty()),
                 "once it has landed, the outer-first worker's turn"
             );
         }
@@ -542,18 +643,17 @@ fn outer_first_waits_for_a_body_in_flight_and_the_other_rules_do_not() {
 // ----- the drivers --------------------------------------------------------------
 
 /// What a concurrent run did, in log order: `F` for an outer firing that
-/// landed, `W` for a firing inside. Since 0.4.0 the driver launches the
-/// firings inside beside the outer net's, so they land as the outer ones
-/// do, `Distributed`, rather than `Fired` inline.
+/// landed, `W` for a firing inside that landed. Since 0.4.0 the driver
+/// launches the firings inside beside the outer net's, and they land as the
+/// outer ones do.
 fn concurrent_story(net: &mut Net) -> (String, drivers::RunSummary) {
     net.drain_events().for_each(drop);
-    let summary = drivers::run(net, Mode::Concurrent, Limits::default(), OnFailure::Stop)
-        .expect("nothing fails");
+    let summary = drivers::run(net, Mode::Concurrent, Limits::default()).expect("nothing fails");
     let story = net
         .drain_events()
         .filter_map(|event| match event {
-            Event::Distributed { .. } => Some('F'),
-            Event::Nested { event, .. } if matches!(*event, Event::Distributed { .. }) => Some('W'),
+            Event::Landed { .. } => Some('F'),
+            Event::Nested { event, .. } if matches!(*event, Event::Landed { .. }) => Some('W'),
             _ => None,
         })
         .collect();
@@ -571,6 +671,7 @@ fn the_concurrent_driver_follows_each_rule() {
         (Stepping::Passive, Some("FFF"), 2),
     ] {
         let mut o = office(Some(stepping), 3, 2);
+        o.net.record_events(true);
         let (story, summary) = concurrent_story(&mut o.net);
         match expected {
             Some(expected) => assert_eq!(story, expected, "{stepping:?}"),
@@ -600,7 +701,7 @@ fn the_fuse_blames_what_the_rule_would_try_next() {
                 error_after_n_firings: Some(1),
                 ..Limits::default()
             };
-            match drivers::run(&mut o.net, mode, limits, OnFailure::Stop) {
+            match drivers::run(&mut o.net, mode, limits) {
                 Err(DriverError::TooManyFirings { name, .. }) => {
                     assert_eq!(name, blamed, "{stepping:?}, {mode:?}");
                 }

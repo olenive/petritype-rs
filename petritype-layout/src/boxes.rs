@@ -229,7 +229,7 @@ pub(crate) struct BoxPlan {
 
 #[cfg(test)]
 mod tests {
-    use petritype::{Net, NetBuilder, TakeEdge, TransitionId};
+    use petritype::{Lent, Net, NetBuilder, TakeArc, TransitionId};
 
     use super::*;
     use crate::tests::{id_of, laid_out, laid_out_open};
@@ -266,10 +266,20 @@ mod tests {
         let exit = b.port_of::<u32>(level, "Exit Hall");
         let out = b.place::<u32>("Out");
         let enter = b
-            .transition("Enter", (TakeEdge(door),), (lobby,), |n: u32| (n,))
+            .transition(
+                "Enter",
+                (TakeArc::new(door).named("door"),),
+                (lobby.named("lobby"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
             .id();
         let leave = b
-            .transition("Leave", (TakeEdge(exit),), (out,), |n: u32| (n,))
+            .transition(
+                "Leave",
+                (TakeArc::new(exit).named("exit"),),
+                (out.named("out"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
             .id();
         World {
             net: b.build().expect("the world builds"),
@@ -362,13 +372,28 @@ mod tests {
         let subnet = b.subnet_place("Box", ports_only(&["A", "B", "C", "U"]));
         let [a, b_, c, u] = ["A", "B", "C", "U"].map(|n| b.port_of::<u32>(subnet, n));
         let t1 = b
-            .transition("T1", (TakeEdge(p[0]),), (c,), |n: u32| (n,))
+            .transition(
+                "T1",
+                (TakeArc::new(p[0]).named("p_0"),),
+                (c.named("c"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
             .id();
         let t2 = b
-            .transition("T2", (TakeEdge(p[1]),), (b_,), |n: u32| (n,))
+            .transition(
+                "T2",
+                (TakeArc::new(p[1]).named("p_1"),),
+                (b_.named("b_"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
             .id();
         let t3 = b
-            .transition("T3", (TakeEdge(p[2]),), (a,), |n: u32| (n,))
+            .transition(
+                "T3",
+                (TakeArc::new(p[2]).named("p_2"),),
+                (a.named("a"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
             .id();
         (
             b.build().expect("the net builds"),
@@ -425,14 +450,19 @@ mod tests {
                 let from = b.place::<u32>(format!("From {i}"));
                 b.transition(
                     format!("Put {i}"),
-                    (TakeEdge(from),),
-                    (port,),
-                    |n: u32| (n,),
+                    (TakeArc::new(from).named("from"),),
+                    (port.named("port"),),
+                    |n: Lent<u32>| (n.pass_on(),),
                 );
             }
             if read {
                 let to = b.place::<u32>(format!("To {i}"));
-                b.transition(format!("Take {i}"), (TakeEdge(port),), (to,), |n: u32| (n,));
+                b.transition(
+                    format!("Take {i}"),
+                    (TakeArc::new(port).named("port"),),
+                    (to.named("to"),),
+                    |n: Lent<u32>| (n.pass_on(),),
+                );
             }
         }
         (b.build().expect("the net builds"), subnet.id())
@@ -605,14 +635,19 @@ mod tests {
     }
 
     #[test]
-    fn a_loop_through_a_box_is_a_back_edge_named_by_its_port() {
+    fn a_loop_through_a_box_is_a_back_arc_named_by_its_port() {
         // `Work` takes from the exit hall and puts back into the lobby.
         let mut b = NetBuilder::new();
         let level = b.subnet_place("Level", ports_only(&["Lobby", "Exit Hall"]));
         let lobby = b.port_of::<u32>(level, "Lobby");
         let exit = b.port_of::<u32>(level, "Exit Hall");
         let work = b
-            .transition("Work", (TakeEdge(exit),), (lobby,), |n: u32| (n,))
+            .transition(
+                "Work",
+                (TakeArc::new(exit).named("exit"),),
+                (lobby.named("lobby"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
             .id();
         let net = b.build().expect("the net builds");
         let layout = laid_out(&net, Layout::default());
@@ -621,10 +656,10 @@ mod tests {
             LayoutNode::Place(lobby.id()),
             LayoutNode::Place(exit.id()),
         );
-        assert_eq!(layout.back_edges().count(), 1);
-        assert!(layout.is_back_edge(work, lobby));
-        assert!(!layout.is_back_edge(exit, work));
-        assert!(!layout.is_back_edge(work, LayoutNode::Place(level.id())));
+        assert_eq!(layout.back_arcs().count(), 1);
+        assert!(layout.is_back_arc(work, lobby));
+        assert!(!layout.is_back_arc(exit, work));
+        assert!(!layout.is_back_arc(work, LayoutNode::Place(level.id())));
         assert_eq!(layout.rank_count(), 2);
     }
 
@@ -643,7 +678,7 @@ mod tests {
                 LayoutPlace::new(id, info.name, kind)
             }),
             w.net.transitions().map(|(id, i)| (id, i.name.to_owned())),
-            w.net.edges(),
+            w.net.arcs(),
             &[],
         );
         assert_eq!(by_name, by_net);
@@ -652,7 +687,7 @@ mod tests {
         plain.compute_named(
             w.net.places().map(|(id, i)| (id, i.name.to_owned())),
             w.net.transitions().map(|(id, i)| (id, i.name.to_owned())),
-            w.net.edges(),
+            w.net.arcs(),
             &[],
         );
         assert!(plain.subnet_box(w.level).is_none());
@@ -672,8 +707,8 @@ mod tests {
         layout.compute_subgraph(
             places,
             w.net.transitions().map(|(id, i)| (id, i.name.to_owned())),
-            w.net.edges(),
-            w.net.edges(),
+            w.net.arcs(),
+            w.net.arcs(),
             &[],
             None,
         );
@@ -696,10 +731,20 @@ mod tests {
         b.in_group(def, door);
         b.in_group(def, level);
         b.in_group(atk, camp);
-        b.transition("Enter", (TakeEdge(door),), (lobby,), |n: u32| (n,))
-            .group(def);
-        b.transition("Raid", (TakeEdge(camp),), (lobby,), |n: u32| (n,))
-            .group(atk);
+        b.transition(
+            "Enter",
+            (TakeArc::new(door).named("door"),),
+            (lobby.named("lobby"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        )
+        .group(def);
+        b.transition(
+            "Raid",
+            (TakeArc::new(camp).named("camp"),),
+            (lobby.named("lobby"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        )
+        .group(atk);
         let net = b.build().expect("the net builds");
         let layout = laid_out_open(&net);
         assert_eq!(layout.group_names().collect::<Vec<_>>(), ["Def", "Atk"]);
@@ -711,7 +756,7 @@ mod tests {
         assert!(frame.contains(drawn.min) && frame.contains(drawn.max));
         let other = layout.group_bounds("Atk").unwrap();
         assert!(!overlap(other, frame));
-        // The edge from the other group still ends at the lobby's circle,
+        // The arc from the other group still ends at the lobby's circle,
         // which faces `Enter`, the transition in its own group.
         assert!(layout.position_of_place(lobby).unwrap().y > drawn.center().y);
         assert_clear(&layout, &net, level);
@@ -727,7 +772,7 @@ mod tests {
         assert!(layout.is_ghosted(w.lobby));
         assert!(
             !layout.is_ghosted(w.level),
-            "a subnet place has no edges to ghost"
+            "a subnet place has no arcs to ghost"
         );
         assert!(
             layout
@@ -735,7 +780,7 @@ mod tests {
                 .is_some()
         );
         assert!(layout.position_of_place(w.lobby).is_some());
-        // Without the lobby's edge, nothing ranks the box after Enter.
+        // Without the lobby's arc, nothing ranks the box after Enter.
         assert_eq!(
             layout.placement(LayoutNode::Place(w.level)).unwrap().rank,
             0
@@ -749,7 +794,12 @@ mod tests {
         let level = b.subnet_place("Level 3", ports_only(&["Lobby"]));
         let lobby = b.port_of::<u32>(level, "Lobby");
         let side = b.place::<u32>("Side");
-        b.transition("Enter", (TakeEdge(door),), (lobby, side), |n: u32| (n, n));
+        b.transition(
+            "Enter",
+            (TakeArc::new(door).named("door"),),
+            (lobby.named("lobby"), side.named("side")),
+            |n: Lent<u32>| (*n, n.pass_on()),
+        );
         let net = b.build().expect("the net builds");
         let layout = laid_out(&net, Layout::default());
         let drawn = layout.subnet_box(level.id()).unwrap();

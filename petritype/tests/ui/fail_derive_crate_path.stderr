@@ -1,8 +1,8 @@
 error[E0433]: cannot find module or crate `nowhere` in this scope
- --> tests/ui/fail_derive_crate_path.rs:6:19
+ --> tests/ui/fail_derive_crate_path.rs:6:18
   |
-6 | #[binding(crate = "nowhere")]
-  |                   ^^^^^^^^^ use of unresolved module or unlinked crate `nowhere`
+6 | #[wiring(crate = "nowhere")]
+  |                  ^^^^^^^^^ use of unresolved module or unlinked crate `nowhere`
   |
   = help: if you wanted to use a crate named `nowhere`, use `cargo add nowhere` to add it to your `Cargo.toml`
 

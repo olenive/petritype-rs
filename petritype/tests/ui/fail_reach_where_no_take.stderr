@@ -1,0 +1,83 @@
+error[E0277]: only an arc that takes has a reach
+  --> tests/ui/fail_reach_where_no_take.rs:10:35
+   |
+10 |     let _ = ReadArc::new(garages).reaching(["Bay"]);
+   |                                   ^^^^^^^^ this arc does not take
+   |
+   = help: the trait `petritype::sealed::ReachOnTake` is not implemented for `ReadArc<petritype::Net>`
+   = note: a reach names the ports a body writes at in the nets of the tokens it took: `TakeArc::new(p).reaching([..])` or `ResetArc::new(p).reaching([..])`; a body that reads a token only reads the net it carries, and an inhibitor arc hands it nothing
+   = note: to work on a carried net where its token stands, take the token with the reach and pass it on to its own place, `(token.pass_on(),)`: it keeps its id and its position
+note: required by a bound in `ReadArc::<T>::reaching`
+  --> src/arc.rs
+   |
+   |         impl<$t> $name<$t> {
+   |             pub fn reaching<P>(self, _ports: P) -> Self
+   |             where
+   |                 Self: ReachOnTake,
+   |                       ^^^^^^^^^^^ required by this bound in `ReadArc::<T>::reaching`
+...
+   | no_reaching!(ReadArc<T>, SurveyArc<T>, InhibitorArc<T>);
+   | ------------------------------------------------------- in this macro invocation
+   = note: this error originates in the macro `no_reaching` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: only an arc that takes has a reach
+  --> tests/ui/fail_reach_where_no_take.rs:11:37
+   |
+11 |     let _ = SurveyArc::new(garages).reaching(["Bay"]);
+   |                                     ^^^^^^^^ this arc does not take
+   |
+   = help: the trait `petritype::sealed::ReachOnTake` is not implemented for `SurveyArc<petritype::Net>`
+   = note: a reach names the ports a body writes at in the nets of the tokens it took: `TakeArc::new(p).reaching([..])` or `ResetArc::new(p).reaching([..])`; a body that reads a token only reads the net it carries, and an inhibitor arc hands it nothing
+   = note: to work on a carried net where its token stands, take the token with the reach and pass it on to its own place, `(token.pass_on(),)`: it keeps its id and its position
+note: required by a bound in `SurveyArc::<T>::reaching`
+  --> src/arc.rs
+   |
+   |         impl<$t> $name<$t> {
+   |             pub fn reaching<P>(self, _ports: P) -> Self
+   |             where
+   |                 Self: ReachOnTake,
+   |                       ^^^^^^^^^^^ required by this bound in `SurveyArc::<T>::reaching`
+...
+   | no_reaching!(ReadArc<T>, SurveyArc<T>, InhibitorArc<T>);
+   | ------------------------------------------------------- in this macro invocation
+   = note: this error originates in the macro `no_reaching` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: only an arc that takes has a reach
+  --> tests/ui/fail_reach_where_no_take.rs:12:44
+   |
+12 |     let _ = ReadArc::new(garages).count(2).reaching(["Bay"]);
+   |                                            ^^^^^^^^ this arc does not take
+   |
+   = help: the trait `petritype::sealed::ReachOnTake` is not implemented for `Weighted<ReadArc<petritype::Net>>`
+   = note: a reach names the ports a body writes at in the nets of the tokens it took: `TakeArc::new(p).reaching([..])` or `ResetArc::new(p).reaching([..])`; a body that reads a token only reads the net it carries, and an inhibitor arc hands it nothing
+   = note: to work on a carried net where its token stands, take the token with the reach and pass it on to its own place, `(token.pass_on(),)`: it keeps its id and its position
+note: required by a bound in `Weighted::<ReadArc<T>>::reaching`
+  --> src/arc.rs
+   |
+   | impl<T> Weighted<ReadArc<T>> {
+   |     pub fn reaching<P>(self, _ports: P) -> Self
+   |     where
+   |         Self: ReachOnTake,
+   |               ^^^^^^^^^^^ required by this bound in `Weighted::<ReadArc<T>>::reaching`
+
+error[E0277]: only an arc that takes has a reach
+  --> tests/ui/fail_reach_where_no_take.rs:13:40
+   |
+13 |     let _ = InhibitorArc::new(garages).reaching(["Bay"]);
+   |                                        ^^^^^^^^ this arc does not take
+   |
+   = help: the trait `petritype::sealed::ReachOnTake` is not implemented for `InhibitorArc<petritype::Net>`
+   = note: a reach names the ports a body writes at in the nets of the tokens it took: `TakeArc::new(p).reaching([..])` or `ResetArc::new(p).reaching([..])`; a body that reads a token only reads the net it carries, and an inhibitor arc hands it nothing
+   = note: to work on a carried net where its token stands, take the token with the reach and pass it on to its own place, `(token.pass_on(),)`: it keeps its id and its position
+note: required by a bound in `InhibitorArc::<T>::reaching`
+  --> src/arc.rs
+   |
+   |         impl<$t> $name<$t> {
+   |             pub fn reaching<P>(self, _ports: P) -> Self
+   |             where
+   |                 Self: ReachOnTake,
+   |                       ^^^^^^^^^^^ required by this bound in `InhibitorArc::<T>::reaching`
+...
+   | no_reaching!(ReadArc<T>, SurveyArc<T>, InhibitorArc<T>);
+   | ------------------------------------------------------- in this macro invocation
+   = note: this error originates in the macro `no_reaching` (in Nightly builds, run with -Z macro-backtrace for more info)

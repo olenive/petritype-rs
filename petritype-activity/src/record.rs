@@ -66,7 +66,7 @@ fn union(a: Option<(u64, u64)>, b: Option<(u64, u64)>) -> Option<(u64, u64)> {
 /// ```
 /// use std::time::Duration;
 ///
-/// use petritype::{NetBuilder, TakeEdge};
+/// use petritype::{Launch, Lent, NetBuilder, TakeArc};
 /// use petritype_activity::{Activity, ActivitySettings, Grid, Recorder};
 /// use petritype_layout::Layout;
 ///
@@ -74,8 +74,9 @@ fn union(a: Option<(u64, u64)>, b: Option<(u64, u64)>) -> Option<(u64, u64)> {
 /// let inbox = b.place::<u32>("Inbox");
 /// let out = b.place::<u32>("Out");
 /// b.seed(inbox, [1]);
-/// b.transition("Go", (TakeEdge(inbox),), (out,), |n: u32| (n,));
+/// b.transition("Go", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (n.pass_on(),));
 /// let mut net = b.build()?;
+/// net.record_events(true);
 /// let mut layout = Layout::default();
 /// layout.compute(&net);
 /// let grid = Grid::from_layout(&layout, &net.topology());
@@ -84,7 +85,7 @@ fn union(a: Option<(u64, u64)>, b: Option<(u64, u64)>) -> Option<(u64, u64)> {
 /// let mut recorder = Recorder::new(Duration::from_millis(100), None, None);
 /// let frame = Duration::from_millis(50);
 /// for _ in 0..4 {
-///     net.step()?;
+///     net.step_with(Launch::WAIT)?;
 ///     for event in net.drain_events() {
 ///         activity.apply(&event);
 ///     }
@@ -548,7 +549,7 @@ impl Record {
                     LayoutNode::Transition(id) => {
                         if let Some(e) = bin.delta.transitions.get(&id) {
                             pixel[0] = e.fires as f32;
-                            pixel[1] = e.distributes as f32;
+                            pixel[1] = e.landings as f32;
                             pixel[2] = e.failures as f32;
                             pixel[3] = (e.in_flight_ms / width) as f32;
                         }
@@ -831,7 +832,7 @@ impl Player {
 /// The channels, in order ([`CHANNELS`](Tensor::CHANNELS)):
 ///
 /// 0. `fires`: a transition's fires and launches in the bin.
-/// 1. `distributes`: its distributes.
+/// 1. `landings`: its landings.
 /// 2. `failures`: its failures.
 /// 3. `in_flight`: the fraction of the bin it spent in flight, as the
 ///    model's ticks counted it. A frame longer than a bin puts all its time
@@ -862,7 +863,7 @@ impl Tensor {
     /// The channels' names, in order.
     pub const CHANNELS: [&'static str; 8] = [
         "fires",
-        "distributes",
+        "landings",
         "failures",
         "in_flight",
         "pulse_hits",
@@ -952,7 +953,9 @@ impl Tensor {
 
 #[cfg(test)]
 mod tests {
-    use petritype::{Event, Net, NetBuilder, PlaceId, TakeEdge, TransitionId};
+    use petritype::{
+        Event, Launch, Lent, Net, NetBuilder, Outcome, PlaceId, TakeArc, TransitionId,
+    };
     use petritype_layout::Layout;
 
     use super::*;
@@ -962,6 +965,26 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    /// Fires the net's choice and waits for it to land: the transition
+    /// that fired, `None` when nothing could.
+    ///
+    /// # Panics
+    ///
+    /// When the net refuses, or the body fails.
+    fn fire_and_wait(net: &mut Net) -> Option<TransitionId> {
+        let firing = net
+            .fire_with(None, Launch::WAIT)
+            .expect("the net can fire")?;
+        assert!(firing.outcome().is_some_and(Outcome::landed), "{firing:?}");
+        Some(firing.transition())
+    }
+
+    /// Waits for `firing` to land.
+    fn land(net: &mut Net, firing: petritype::Firing) {
+        let outcomes = net.wait(&[firing]).expect("a firing of this net");
+        assert!(outcomes[0].landed(), "it lands: {outcomes:?}");
     }
 
     fn drain(net: &mut Net, activity: &mut Activity) {
@@ -1005,6 +1028,7 @@ mod tests {
     /// frame. The live model after each frame, and the record.
     fn traffic(settings: &ActivitySettings, frames: usize) -> (Vec<Activity>, Record) {
         let mut light = build_traffic_light().expect("it builds");
+        light.net.record_events(true);
         let grid = grid_of(&light.net, Layout::default());
         let mut live = Activity::from_net(&light.net, settings.clone());
         let mut recorder = Recorder::new(ms(100), None, None);
@@ -1014,7 +1038,7 @@ mod tests {
             if frame % 3 == 2 {
                 light.net.put(light.waiting, format!("Car {frame}"));
             } else {
-                light.net.step().expect("a step");
+                fire_and_wait(&mut light.net);
             }
             drain(&mut light.net, &mut live);
             recorder.observe(live.take_delta(), ms(100));
@@ -1058,9 +1082,10 @@ mod tests {
         }
         assert_eq!((k, replay.folded()), (30, 30));
 
-        // The firings clock: each bin holds one firing or one car, so every
-        // level is the live one exactly; only the staleness dim, on the wall
-        // clock, is within a bin's fade.
+        // The firings clock: each bin holds one firing or one car, every hit
+        // at or after the firing's launch, so every level is the live one
+        // exactly; only the staleness dim, on the wall clock, is within a
+        // bin's fade.
         let settings = on(Clock::Firings);
         let (lives, record) = traffic(&settings, 30);
         let fade = settings
@@ -1240,6 +1265,7 @@ mod tests {
             change,
             ..
         } = build_traffic_light().expect("it builds");
+        net.record_events(true);
         let grid = grid_of(&net, Layout::default());
         let mut live = Activity::from_net(&net, settings.clone());
         let mut recorder = Recorder::new(ms(100), None, None);
@@ -1247,7 +1273,7 @@ mod tests {
         for frame in 0..9 {
             live.tick(ms(100));
             if frame % 3 == 0 {
-                changed = net.step().expect("a step") == Some(change);
+                changed = fire_and_wait(&mut net) == Some(change);
             } else if frame % 3 == 1 && changed {
                 net.put(waiting, format!("Car {frame}"));
             }
@@ -1324,13 +1350,14 @@ mod tests {
     #[test]
     fn a_player_follows_a_recorder_as_it_records_and_drops() {
         let mut light = build_traffic_light().expect("it builds");
+        light.net.record_events(true);
         let grid = grid_of(&light.net, Layout::default());
         let settings = ActivitySettings::default();
         let mut live = Activity::from_net(&light.net, settings.clone());
         let mut recorder = Recorder::new(ms(100), Some(8), None);
         let frame = |light: &mut TrafficLight, live: &mut Activity, recorder: &mut Recorder| {
             live.tick(ms(100));
-            light.net.step().expect("a step");
+            fire_and_wait(&mut light.net);
             drain(&mut light.net, live);
             recorder.observe(live.take_delta(), ms(100));
         };
@@ -1387,20 +1414,31 @@ mod tests {
         b.seed(hub, [3, 4]);
         b.transition(
             "Go A",
-            (TakeEdge(a_in), TakeEdge(hub)),
-            (a_out,),
-            |n: u32, _: u32| (n,),
+            (
+                TakeArc::new(a_in).named("a_in"),
+                TakeArc::new(hub).named("hub"),
+            ),
+            (a_out.named("a_out"),),
+            |n: Lent<u32>, _: Lent<u32>| (n.pass_on(),),
         )
         .group(a);
         b.transition(
             "Go B",
-            (TakeEdge(b_in), TakeEdge(hub)),
-            (b_mid,),
-            |n: u32, _: u32| (n,),
+            (
+                TakeArc::new(b_in).named("b_in"),
+                TakeArc::new(hub).named("hub"),
+            ),
+            (b_mid.named("b_mid"),),
+            |n: Lent<u32>, _: Lent<u32>| (n.pass_on(),),
         )
         .group(group_b);
-        b.transition("Next B", (TakeEdge(b_mid),), (b_out,), |n: u32| (n,))
-            .group(group_b);
+        b.transition(
+            "Next B",
+            (TakeArc::new(b_mid).named("b_mid"),),
+            (b_out.named("b_out"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        )
+        .group(group_b);
         b.build().expect("the net builds")
     }
 
@@ -1410,6 +1448,7 @@ mod tests {
         use petritype_layout::Ghosting;
 
         let mut net = grouped();
+        net.record_events(true);
         let grid = grid_of(
             &net,
             Layout::default().with_ghosting(Ghosting::named(["Hub"])),
@@ -1421,15 +1460,17 @@ mod tests {
         let next = net.transition_named("Next B").unwrap();
         for frame in 0..6 {
             if frame == 0 {
-                // A staged firing, in flight over a frame and a third.
+                // A firing launched and landed in separate calls, in flight
+                // over a frame and a third.
                 let firing = net
-                    .launch(net.transition_named("Go B").unwrap())
-                    .expect("Go B launches");
+                    .fire(net.transition_named("Go B").unwrap())
+                    .expect("Go B launches")
+                    .expect("named, so launched");
                 drain(&mut net, &mut live);
                 live.tick(ms(130));
-                net.distribute(firing.run()).expect("it lands");
+                land(&mut net, firing);
             } else {
-                let _ = net.step().expect("a step");
+                fire_and_wait(&mut net);
             }
             drain(&mut net, &mut live);
             live.tick(ms(70));
@@ -1487,25 +1528,33 @@ mod tests {
         let join = b
             .transition(
                 "Join",
-                (TakeEdge(left), TakeEdge(right)),
-                (out,),
-                |a: u32, _: u32| (a,),
+                (
+                    TakeArc::new(left).named("left"),
+                    TakeArc::new(right).named("right"),
+                ),
+                (out.named("out"),),
+                |a: Lent<u32>, _: Lent<u32>| (a.pass_on(),),
             )
             .id();
         let mut net = b.build().expect("the net builds");
+        net.record_events(true);
         let grid = grid_of(&net, Layout::default());
         assert_eq!((grid.columns(), grid.rows()), (2, 3));
         let mut live = Activity::from_net(&net, ActivitySettings::default());
         let mut recorder = Recorder::new(ms(100), None, None);
-        // A fire; a launch in flight over the bin; its distribute; nothing.
-        net.step().expect("Join fires");
+        // A step, launched and landed in one bin; a launch in flight over
+        // the bin; its landing; nothing.
+        assert_eq!(fire_and_wait(&mut net), Some(join), "Join fires");
         drain(&mut net, &mut live);
         recorder.observe(live.take_delta(), ms(100));
-        let firing = net.launch(join).expect("Join launches");
+        let firing = net
+            .fire(join)
+            .expect("Join launches")
+            .expect("named, so launched");
         drain(&mut net, &mut live);
         live.tick(ms(50));
         recorder.observe(live.take_delta(), ms(100));
-        net.distribute(firing.run()).expect("it lands");
+        land(&mut net, firing);
         drain(&mut net, &mut live);
         recorder.observe(live.take_delta(), ms(100));
         recorder.observe(Delta::default(), ms(100));
@@ -1527,7 +1576,7 @@ mod tests {
             at(LayoutNode::Place(left.id())),
             at(LayoutNode::Place(out.id())),
         );
-        assert_eq!(channels(0, j), [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(channels(0, j), [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         assert_eq!(channels(0, l), [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, -1.0, 1.0]);
         assert_eq!(channels(0, o), [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
         assert_eq!(

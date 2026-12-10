@@ -57,6 +57,7 @@ definitions behave identically.
 | `exposed` | Anyone outside may write any place | Encapsulated: written only at its ports |
 | `parameters` | Named values the net carries, each with a type | None |
 | `selector`, `tie_break` | How a conflict is settled: a registered name, or a built-in rule | The built-in default |
+| `real_time_limit` | Seconds of real time a firing of any of its transitions may take, unless the transition says | 300 |
 | `places`, `transitions` | Below | Required |
 | `controls` | Buttons a viewer shows; a press runs registered code | None |
 | `templates` | Definitions this document carries for its subnets and for nets in tokens | None |
@@ -78,9 +79,10 @@ definitions behave identically.
 
 A key is `{"name", "field"}`, a field of the token's data, or `{"name",
 "function"}`, a registered function. In a place that holds nets, a key's
-function may read the net the token carries. It says which of four it is: a
-string, a whole number, true or false, or a number with a fraction; where
-the token's type says, it is read from there.
+function may read the net the token carries. It says which of four it is, as `kind`:
+`"string"`, `"whole"`, `"boolean"` or `"real"` (a number with a fraction),
+and whether it may be absent; where the token's type says, both are read from
+there.
 
 A runner's description adds, for each place, whether its type travels and,
 if it does, the JSON Schema of its tokens. A caller does not send these.
@@ -92,7 +94,9 @@ if it does, the JSON Schema of its tokens. A caller does not send these.
 | `name` | Unique in the net | Required |
 | `body` | A registered body | Required, unless the transition only moves amounts |
 | `guard`, `priority` | Registered names; a priority may also be a number | No guard; priority 0 |
-| `auto_concurrency` | A number, or `"unlimited"` | 1 |
+| `auto_concurrency` | A number, at least 1 | 1 |
+| `real_time_limit` | Seconds of real time one of its firings may take, more than 0; a firing that runs out fails with `timed_out` | The net's |
+| `inline` | `true`: the body runs on the engine's own thread, and its limit is checked only when it returns | `false`: on another thread |
 | `amounts` | The amounts function, with its arguments, that gives every named amount on the transition's arcs | Needed only if an arc names an amount |
 | `timing` | A timing function with its arguments: `{"function": "every", "seconds": 300}`; standard ones are `after`, `every` and `daily_at` | Firable as soon as enabled |
 | `switched_on` | Its switch when the net is built | `true` |
@@ -111,6 +115,7 @@ if it does, the JSON Schema of its tokens. A caller does not send these.
 | `reaches` | For a token that carries a net: the ports the body may write | None |
 | `parameter` | In place of `place`: the body is handed this net parameter | Not a parameter |
 | `clock` | In place of `place`, `true`: the body is handed the instant of its launch on the net's clock | Not the clock |
+| `firing` | In place of `place`, `true`: the body is handed its firing, read-only: its id, the time left and whether it has been abandoned | Not the firing |
 
 The four names follow from two fields: take a number is an **arc**, take all
 a **reset arc**, read a number a **read arc**, read all a **survey arc**. An
@@ -121,7 +126,11 @@ A filter is a registered function. On an arc with a number as its `count`
 it is asked of one token; on an arc whose `count` is `"all"` it may instead
 be given all the tokens and return the subset to use. The standard ones,
 which every runner has, compare a key with a fixed value or a net
-parameter: equal, not equal, less than, at most, greater than, at least. A
+parameter: equal, not equal, less than, at most, greater than, at least;
+`one_of` takes a set of values; `all_of` joins several filters, or several
+guards; `absent` and `present` ask whether a token has a key at all. A key
+that may be absent is equal to nothing and has no order when it is
+missing, so only "not equal" and `absent` accept such a token. A
 key that is a number with a fraction is compared by order only, and takes
 no part in pairing, which is the standard "same key" guard across two
 inputs.

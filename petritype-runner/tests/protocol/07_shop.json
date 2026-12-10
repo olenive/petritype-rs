@@ -1,0 +1,979 @@
+{
+ "net": "shop",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "describe"
+   },
+   "expect": [
+    {
+     "id": "1",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "runtime_version": "<label>",
+      "nets": [
+       {
+        "name": "shop",
+        "description": "Price orders with whatever promotions are running",
+        "mode": "24/7",
+        "params": []
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "shop",
+     "threads": 4
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "2",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "3",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "shop",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Orders",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Promotions",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Priced",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Savings",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Price Order",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        }
+       ],
+       "arcs": [
+        {
+         "name": "order",
+         "place": "Orders",
+         "transition": "Price Order",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "promotions",
+         "place": "Promotions",
+         "transition": "Price Order",
+         "direction": "in",
+         "does": "read",
+         "count": "all",
+         "at_least": 0
+        },
+        {
+         "name": "priced",
+         "place": "Priced",
+         "transition": "Price Order",
+         "direction": "out"
+        },
+        {
+         "name": "savings",
+         "place": "Savings",
+         "transition": "Price Order",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Price Order": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Orders": {
+         "count": 0,
+         "tokens": []
+        },
+        "Promotions": {
+         "count": 0,
+         "tokens": []
+        },
+        "Priced": {
+         "count": 0,
+         "tokens": []
+        },
+        "Savings": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Orders",
+     "token": {
+      "number": 1,
+      "basket": "Tea for two",
+      "subtotal": 1200,
+      "shipping": 450
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Orders",
+      "id": "<id:order_1>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Price Order": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "4",
+     "result": {
+      "status": "injected",
+      "id": "<id:order_1>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "Price Order",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "order",
+        "place": "Orders",
+        "id": "<id:order_1>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Price Order": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Price Order",
+      "produced": [
+       {
+        "arc": "priced",
+        "place": "Priced",
+        "id": "<id:receipt_1>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "5",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Price Order",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "priced",
+          "place": "Priced",
+          "id": "<id:receipt_1>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Promotions",
+     "token": {
+      "name": "10% off",
+      "percent_off": 10
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Promotions",
+      "id": "<id:10_off>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "6",
+     "result": {
+      "status": "injected",
+      "id": "<id:10_off>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Promotions",
+     "token": {
+      "name": "\u00a35 off orders over \u00a330",
+      "amount_off": 500,
+      "minimum": 3000
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Promotions",
+      "id": "<id:5_off_orders_over>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "status": "injected",
+      "id": "<id:5_off_orders_over>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Promotions",
+     "token": {
+      "name": "Free shipping",
+      "free_shipping": true
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Promotions",
+      "id": "<id:free_shipping>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "8",
+     "result": {
+      "status": "injected",
+      "id": "<id:free_shipping>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start"
+   },
+   "expect": [
+    {
+     "id": "9",
+     "result": {
+      "status": "started",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "idle",
+     "params": {
+      "idle_since": "<time>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Orders",
+     "token": {
+      "number": 2,
+      "basket": "Teapot",
+      "subtotal": 2800,
+      "shipping": 450
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Orders",
+      "id": "<id:order_2>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Price Order": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "id": "10",
+     "result": {
+      "status": "injected",
+      "id": "<id:order_2>",
+      "marking_version": "<version>"
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "Price Order",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "order",
+        "place": "Orders",
+        "id": "<id:order_2>",
+        "does": "take"
+       },
+       {
+        "arc": "promotions",
+        "place": "Promotions",
+        "id": "<id:10_off>",
+        "does": "read"
+       },
+       {
+        "arc": "promotions",
+        "place": "Promotions",
+        "id": "<id:5_off_orders_over>",
+        "does": "read"
+       },
+       {
+        "arc": "promotions",
+        "place": "Promotions",
+        "id": "<id:free_shipping>",
+        "does": "read"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Price Order": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "Price Order",
+      "produced": [
+       {
+        "arc": "priced",
+        "place": "Priced",
+        "id": "<id:receipt_2>",
+        "label": "<label>"
+       },
+       {
+        "arc": "savings",
+        "place": "Savings",
+        "id": "<id:saving_10_off>",
+        "label": "<label>"
+       },
+       {
+        "arc": "savings",
+        "place": "Savings",
+        "id": "<id:saving_free_shipping>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "idle",
+     "params": {
+      "idle_since": "<time>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "stop"
+   },
+   "expect": [
+    {
+     "id": "11",
+     "result": {
+      "status": "stopped",
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "id": "12",
+     "result": {
+      "firings": [],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "13",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "shop",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Orders",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Promotions",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Priced",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Savings",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Price Order",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        }
+       ],
+       "arcs": [
+        {
+         "name": "order",
+         "place": "Orders",
+         "transition": "Price Order",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "promotions",
+         "place": "Promotions",
+         "transition": "Price Order",
+         "direction": "in",
+         "does": "read",
+         "count": "all",
+         "at_least": 0
+        },
+        {
+         "name": "priced",
+         "place": "Priced",
+         "transition": "Price Order",
+         "direction": "out"
+        },
+        {
+         "name": "savings",
+         "place": "Savings",
+         "transition": "Price Order",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Price Order": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Orders": {
+         "count": 0,
+         "tokens": []
+        },
+        "Promotions": {
+         "count": 3,
+         "tokens": [
+          {
+           "id": "<id:10_off>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:5_off_orders_over>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:free_shipping>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Priced": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:receipt_1>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:receipt_2>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Savings": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:saving_10_off>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:saving_free_shipping>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 2,
+        "landed": 2,
+        "failed": 0
+       },
+       "last_landed": "Price Order",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:receipt_1>"
+    }
+   },
+   "expect": [
+    {
+     "id": "14",
+     "result": {
+      "id": "<id:receipt_1>",
+      "place": "Priced",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": {
+       "order": {
+        "number": 1,
+        "basket": "Tea for two",
+        "subtotal": 1200,
+        "shipping": 450
+       },
+       "savings": [],
+       "total": 1650
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:receipt_2>"
+    }
+   },
+   "expect": [
+    {
+     "id": "15",
+     "result": {
+      "id": "<id:receipt_2>",
+      "place": "Priced",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": {
+       "order": {
+        "number": 2,
+        "basket": "Teapot",
+        "subtotal": 2800,
+        "shipping": 450
+       },
+       "savings": [
+        {
+         "order": 2,
+         "promotion": "10% off",
+         "amount": 280
+        },
+        {
+         "order": 2,
+         "promotion": "Free shipping",
+         "amount": 450
+        }
+       ],
+       "total": 2520
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:saving_10_off>"
+    }
+   },
+   "expect": [
+    {
+     "id": "16",
+     "result": {
+      "id": "<id:saving_10_off>",
+      "place": "Savings",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": {
+       "order": 2,
+       "promotion": "10% off",
+       "amount": 280
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:saving_free_shipping>"
+    }
+   },
+   "expect": [
+    {
+     "id": "17",
+     "result": {
+      "id": "<id:saving_free_shipping>",
+      "place": "Savings",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": {
+       "order": 2,
+       "promotion": "Free shipping",
+       "amount": 450
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:10_off>"
+    }
+   },
+   "expect": [
+    {
+     "id": "18",
+     "result": {
+      "id": "<id:10_off>",
+      "place": "Promotions",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": {
+       "name": "10% off",
+       "percent_off": 10,
+       "amount_off": 0,
+       "minimum": 0,
+       "free_shipping": false
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

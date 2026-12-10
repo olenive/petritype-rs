@@ -14,73 +14,77 @@
 
 use std::any::TypeId;
 use std::fmt;
+use std::sync::Arc;
 
 use crate::ids::{NetId, PlaceId};
+use crate::lent::{Out, Ticket};
 use crate::place::ErasedToken;
 
 /// One argument to a body, as the engine hands it over.
 ///
-/// Which variant an input edge gets is fixed by its
-/// [`EdgeKind`](crate::EdgeKind), so the extractors in [`crate::edge`] may
+/// Which variant an input arc gets is fixed by its
+/// [`ArcKind`](crate::ArcKind), so the extractors in [`crate::arc`] may
 /// treat any other variant as a bug rather than a runtime error.
 ///
-/// Three of the six variants own their tokens, which is what lets a
-/// [`Firing`](crate::Firing) be `Send` and outlive the call that launched it:
-/// the arguments of a detachable transition are all `ErasedInput<'static>`.
-/// [`Borrowed`](ErasedInput::Borrowed), [`Lent`](ErasedInput::Lent) and
-/// [`LentAll`](ErasedInput::LentAll) tie a firing to the net, and they are
-/// filled in, after the other places have been drained, for inline firings
-/// alone.
+/// [`Token`](ErasedInput::Token) owns its value. [`Taken`](ErasedInput::Taken) and
+/// [`TakenMany`](ErasedInput::TakenMany) borrow the tokens a firing took from
+/// the firing itself, which keeps them for the length of the call.
+/// [`Lent`](ErasedInput::Lent) and [`LentMany`](ErasedInput::LentMany) borrow
+/// the firing's shares of the tokens it reads, which stay in their places.
 ///
 /// Crate-private: an input position takes its arguments through an
 /// [`ErasedCursor`], which hands these out to the extractors in this crate
 /// and to nobody else.
 pub(crate) enum ErasedInput<'a> {
-    /// One owned token: a [`TakeEdge`](crate::TakeEdge) or
-    /// [`TakeWhereEdge`](crate::TakeWhereEdge), or the clone a
-    /// [`SnapshotEdge`](crate::SnapshotEdge) took of the front token.
+    /// One owned value: a parameter's clone.
     Token(ErasedToken),
-    /// Every token of a place, oldest first: a
-    /// [`TakeAllEdge`](crate::TakeAllEdge) or a
-    /// [`DrainEdge`](crate::DrainEdge), whose list may be empty, or the
-    /// clones a [`SurveyEdge`](crate::SurveyEdge) took of them, likewise.
-    Tokens(Vec<ErasedToken>),
-    /// A token of a place, borrowed where it lies: the front one for a
-    /// [`MutateEdge`](crate::MutateEdge), the one its filter chose for a
-    /// [`MutateWhereEdge`](crate::MutateWhereEdge). The borrow is why a
-    /// transition with such an edge runs inline instead of being handed to
-    /// a worker.
-    Borrowed(&'a mut ErasedToken),
-    /// A token of a place, lent to look at where it lies: the front one for
-    /// a [`ReadEdge`](crate::ReadEdge), the one its filter chose for a
-    /// [`ReadWhereEdge`](crate::ReadWhereEdge). Shared, so the body cannot
-    /// change it; still a borrow, so the firing runs inline.
+    /// A token a [`TakeArc`](crate::TakeArc) took, lent from its firing.
+    Taken(TakenToken<'a>),
+    /// The tokens a [`ResetArc`](crate::ResetArc) or a weighted take took,
+    /// oldest first, lent from their firing; a reset arc's list may be
+    /// empty.
+    TakenMany(Vec<TakenToken<'a>>),
+    /// A token of a place, lent to look at from the firing's share while it
+    /// stays in its place: the oldest, or the oldest its filter accepts,
+    /// for a [`ReadArc`](crate::ReadArc). Shared, so the body cannot change
+    /// it.
     Lent(&'a ErasedToken),
     /// Every token of a place, oldest first, lent to look at: a
-    /// [`ReadAllEdge`](crate::ReadAllEdge), possibly none.
-    LentAll(Vec<&'a ErasedToken>),
-    /// What an extractor leaves behind when it has moved the value out. An
+    /// [`SurveyArc`](crate::SurveyArc)'s, possibly none.
+    LentMany(Vec<&'a ErasedToken>),
+    /// What an extractor leaves behind when it has taken the argument. An
     /// input is extracted exactly once, so this is never seen by a body.
-    Taken,
+    Extracted,
+}
+
+/// A token a firing took, as its body is lent it: the firing's share of
+/// it, and the ticket that names it for [`PassOn`](crate::PassOn).
+pub(crate) struct TakenToken<'a> {
+    /// The firing's share of a token its place keeps too.
+    pub(crate) value: &'a ErasedToken,
+    /// Whether the token carries nets the engine lends with it.
+    pub(crate) carried: bool,
+    /// Which token of which firing it is.
+    pub(crate) ticket: Ticket,
 }
 
 impl fmt::Debug for ErasedInput<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ErasedInput::Token(_) => f.write_str("Token(..)"),
-            ErasedInput::Tokens(tokens) => write!(f, "Tokens(x{})", tokens.len()),
-            ErasedInput::Borrowed(_) => f.write_str("Borrowed(..)"),
+            ErasedInput::Taken(_) => f.write_str("Taken(..)"),
+            ErasedInput::TakenMany(tokens) => write!(f, "TakenMany(x{})", tokens.len()),
             ErasedInput::Lent(_) => f.write_str("Lent(..)"),
-            ErasedInput::LentAll(tokens) => write!(f, "LentAll(x{})", tokens.len()),
-            ErasedInput::Taken => f.write_str("Taken"),
+            ErasedInput::LentMany(tokens) => write!(f, "LentMany(x{})", tokens.len()),
+            ErasedInput::Extracted => f.write_str("Extracted"),
         }
     }
 }
 
-/// One argument per input edge, in declaration order.
+/// One argument per input arc, in declaration order.
 ///
-/// Flat: an input position that binds several edges (a struct of edges,
-/// DESIGN §4.4) has one argument per edge here, in the order it described
+/// Flat: an input position that wires several arcs (a struct of arcs,
+/// DESIGN §4.4) has one argument per arc here, in the order it described
 /// them, and takes them back through an [`ErasedCursor`].
 #[derive(Debug)]
 pub struct ErasedInputs<'a>(Vec<ErasedInput<'a>>);
@@ -105,9 +109,9 @@ impl<'a> ErasedInputs<'a> {
 /// A cursor over one firing's `ErasedInputs`: what an input position takes
 /// its arguments from.
 ///
-/// A position takes exactly as many arguments as it described edges, in the
-/// same order: one for an edge or a [`Param<T>`](crate::Param), one per
-/// field for a struct of edges. The wrapper hands the same cursor to every
+/// A position takes exactly as many arguments as it described arcs, in the
+/// same order: one for an arc or a [`Param<T>`](crate::Param), one per
+/// field for a struct of arcs. The wrapper hands the same cursor to every
 /// position of the tuple, so where one position stops the next begins, and
 /// the flat list the builder recorded is consumed in declaration order.
 ///
@@ -121,15 +125,15 @@ pub struct ErasedCursor<'s, 'a> {
 }
 
 impl<'s, 'a> ErasedCursor<'s, 'a> {
-    /// The next argument, for the next edge in declaration order.
+    /// The next argument, for the next arc in declaration order.
     ///
-    /// Panics if there is none: the builder recorded one argument per edge
+    /// Panics if there is none: the builder recorded one argument per arc
     /// the positions described, so a position that takes more than it
     /// described is a bug in that position's two halves.
     pub(crate) fn next(&mut self) -> &'s mut ErasedInput<'a> {
         self.inputs
             .next()
-            .expect("an input position takes one argument per edge it described")
+            .expect("an input position takes one argument per arc it described")
     }
 
     /// Checks that every argument was taken, once the body has been called.
@@ -141,7 +145,7 @@ impl<'s, 'a> ErasedCursor<'s, 'a> {
         assert_eq!(
             self.inputs.len(),
             0,
-            "an input position took fewer arguments than it described edges"
+            "an input position took fewer arguments than it described arcs"
         );
     }
 }
@@ -155,41 +159,79 @@ impl fmt::Debug for ErasedCursor<'_, '_> {
 /// Where one produced token is addressed, in the two ways an output form can
 /// say it.
 ///
-/// Both are resolved to a [`PlaceId`] by stage three; the difference is how
-/// much was known before the body ran, and therefore how much stage three has
-/// to check.
+/// Both are resolved to a [`PlaceId`] at landing; the difference is how much
+/// was known before the body ran, and therefore how much landing has to
+/// check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputTarget {
     /// The *i*th of the transition's declared output places: what the
-    /// positional form knows from the slot's position and the routed form
+    /// positional form knows from the element's position and the routed form
     /// from the table it resolved when the transition was declared. Both were
-    /// checked before the net ran, so stage three only indexes.
+    /// checked before the net ran, so landing only indexes.
     Index(usize),
     /// A place the author named, with the [`NetId`] its handle carried: the
     /// [`Distribution`](crate::Distribution) form, whose targets no static
-    /// check could have seen. Stage three resolves it against the
+    /// check could have seen. Landing resolves it against the
     /// transition's declared outputs, and fails the firing if it is not one
     /// of them.
     Place(PlaceId, NetId),
 }
 
+/// One token a body produced, with its type erased: a new one, or one it
+/// was lent and passed on, named by its ticket.
+pub enum ErasedOutput {
+    /// A token the body made.
+    New(ErasedToken),
+    /// A token the firing took, passed on: the landing moves it, or, for
+    /// one carried on ([`Lent::carry_on`](crate::Lent::carry_on)), lands
+    /// the new token with its nets.
+    PassedOn(Ticket, Option<ErasedToken>),
+}
+
+impl fmt::Debug for ErasedOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ErasedOutput::New(_) => f.write_str("New(..)"),
+            ErasedOutput::PassedOn(ticket, carried_on) => f
+                .debug_tuple("PassedOn")
+                .field(ticket)
+                .field(&carried_on.is_some())
+                .finish(),
+        }
+    }
+}
+
+impl<T: Send + Sync + 'static> From<Out<T>> for ErasedOutput {
+    fn from(token: Out<T>) -> Self {
+        match token {
+            Out::New(token) => ErasedOutput::New(Arc::new(token)),
+            Out::PassedOn(token) => {
+                let (ticket, carried_on) = token.into_parts();
+                ErasedOutput::PassedOn(ticket, carried_on)
+            }
+        }
+    }
+}
+
+/// What a body produced, each token with the output it is addressed to, in
+/// the order they land.
+pub(crate) type Produced = Vec<(OutputTarget, ErasedOutput)>;
+
 /// What a body produced: tokens for its output places, or a failure.
 ///
 /// The `Ok` form is one list of `(target, token)` pairs rather than a list per
 /// place, because that single shape carries every output form: positional
-/// (slot *i* to output *i*), routed (index resolved from the payload type when
+/// (element *i* to output *i*), routed (index resolved from the payload type when
 /// the transition was declared) and [`Distribution`](crate::Distribution) (the
 /// place named outright, checked when the tokens land).
 pub enum ErasedOutcome {
-    /// Tokens to distribute, each tagged with the output place it is
+    /// Tokens to land, each tagged with the output place it is
     /// addressed to. Order is the order they will be pushed.
-    Ok(Vec<(OutputTarget, ErasedToken)>),
+    Ok(Produced),
     /// The body returned `Err`, or panicked: a caught panic is a
     /// [`BodyPanicked`](crate::BodyPanicked) in this box, and nothing
-    /// downstream tells the two apart. The net is not written to; whether the
-    /// consumed tokens come back is the transition's
-    /// [`restore_tokens_on_failure`](crate::TransitionBuilder::restore_tokens_on_failure)
-    /// flag's business.
+    /// downstream tells the two apart. The net is not written to, and the
+    /// tokens the firing took go back to their places.
     Err(Box<dyn std::error::Error + Send + Sync>),
 }
 
@@ -204,12 +246,13 @@ impl fmt::Debug for ErasedOutcome {
 
 /// A transition body with its types erased, as the net stores it.
 ///
-/// `FnMut`, so a body may keep private state between firings; `Send + Sync`,
-/// so it may run on another thread and so the net stays `Send + Sync`;
-/// `for<'a>`, so one body can be called with borrows of whatever tokens this
-/// firing found in the places.
-pub(crate) type ErasedBody =
-    Box<dyn for<'a> FnMut(ErasedInputs<'a>) -> ErasedOutcome + Send + Sync>;
+/// `Fn`, so a body keeps no state between firings: what must be remembered
+/// is a token. Shared by an `Arc`, so the body stays in its transition's
+/// slot while a firing carries a share of it to wherever it runs.
+/// `Send + Sync`, so it may run on another thread and so the net stays
+/// `Send + Sync`; `for<'a>`, so one body can be called with borrows of
+/// whatever tokens this firing found in the places.
+pub(crate) type ErasedBody = Arc<dyn for<'a> Fn(ErasedInputs<'a>) -> ErasedOutcome + Send + Sync>;
 
 /// Where each routed payload type goes: the `TypeId -> output index` table a
 /// transition with a routed body resolves when it is declared.
@@ -266,7 +309,7 @@ impl RouteTable {
         }
 
         // Every output place has to be reachable by something, or the
-        // diagram draws an edge no token can travel.
+        // diagram draws an arc no token can travel.
         for (index, (output, _)) in outputs.iter().enumerate() {
             if !entries.iter().any(|(payload, _)| payload == output) {
                 return Err(RoutingProblem::Unreachable { output: index });

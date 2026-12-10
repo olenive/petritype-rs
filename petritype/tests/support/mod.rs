@@ -1,0 +1,112 @@
+//! What the tests share: one firing launched and waited for, its failure
+//! the error, built on `fire` and `wait`; events with their launch times
+//! masked, to compare whole; and a gate that holds a body, with the returns
+//! of bodies heard ([`gate`]).
+
+#![allow(dead_code, reason = "each test binary uses the helpers it needs")]
+
+pub mod gate;
+
+use std::time::SystemTime;
+
+use petritype::{Event, Firing, Launch, Net, NetError, Outcome, TransitionId};
+
+/// The time a launch reads as once [`timeless`] has masked it.
+pub const UNTIMED: SystemTime = SystemTime::UNIX_EPOCH;
+
+/// `events` with the time of every launch, at any depth, masked as
+/// [`UNTIMED`]: for a test that compares whole events, since the time is the
+/// wall clock's. The tests of that time read it as it is.
+pub fn timeless(events: impl IntoIterator<Item = Event>) -> Vec<Event> {
+    events.into_iter().map(untimed).collect()
+}
+
+fn untimed(event: Event) -> Event {
+    match event {
+        Event::Launched {
+            firing,
+            transition,
+            tokens,
+            ..
+        } => Event::Launched {
+            firing,
+            transition,
+            launched_at: UNTIMED,
+            tokens,
+        },
+        Event::Nested {
+            place,
+            token,
+            net,
+            nested_id,
+            event,
+        } => Event::Nested {
+            place,
+            token,
+            net,
+            nested_id,
+            event: Box::new(untimed(*event)),
+        },
+        Event::Subnet {
+            place,
+            nested_id,
+            event,
+        } => Event::Subnet {
+            place,
+            nested_id,
+            event: Box::new(untimed(*event)),
+        },
+        other => other,
+    }
+}
+
+/// One firing launched and waited for, its failure the error.
+pub trait Waiting {
+    /// Fires `transition` and waits for it to land, its failure the error:
+    /// what `Net::fire` did until step 7 of stage 3.
+    fn fire_and_wait(&mut self, transition: TransitionId) -> Result<(), NetError>;
+
+    /// Fires the net's choice, here or in a net inside it, and waits for
+    /// it, its failure the error: what `Net::step_deep` did until step 7 of
+    /// stage 3, and `Net::step` for a net with nothing to fire inside.
+    /// `None` when nothing could fire.
+    fn fire_choice_and_wait(&mut self) -> Result<Option<Firing>, NetError>;
+
+    /// The transition [`fire_choice_and_wait`](Waiting::fire_choice_and_wait)
+    /// fired: what `Net::step` returned until step 7 of stage 3.
+    fn step_one(&mut self) -> Result<Option<TransitionId>, NetError> {
+        Ok(self
+            .fire_choice_and_wait()?
+            .map(|firing| firing.transition()))
+    }
+}
+
+impl Waiting for Net {
+    fn fire_and_wait(&mut self, transition: TransitionId) -> Result<(), NetError> {
+        let firing = self
+            .fire_with(transition, Launch::WAIT)?
+            .expect("a named fire launches or is refused");
+        ended(&firing)
+    }
+
+    fn fire_choice_and_wait(&mut self) -> Result<Option<Firing>, NetError> {
+        let Some(firing) = self.fire_with(None, Launch::WAIT)? else {
+            return Ok(None);
+        };
+        ended(&firing)?;
+        Ok(Some(firing))
+    }
+}
+
+/// `Ok` for a firing that landed, its failure for one that failed.
+///
+/// # Panics
+///
+/// For a firing that has not ended.
+pub fn ended(firing: &Firing) -> Result<(), NetError> {
+    match firing.outcome() {
+        Some(Outcome::Failed(failed)) => Err(NetError::FiringFailed(failed.clone())),
+        Some(_) => Ok(()),
+        None => panic!("{firing:?} has not ended"),
+    }
+}

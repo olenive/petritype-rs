@@ -1,46 +1,27 @@
-//! Which transitions could fire, and which one does: fireability, the
-//! selector, the tie-break and the choice a step makes.
+//! Which transitions could fire, and which one does: the enabling check,
+//! priority and firable, the selector, the tie-break and the choice a step
+//! makes.
 
-use crate::closed::{CHOOSE, CLEAR_SELECTOR, SET_SELECTOR, SET_TIE_BREAK};
-use crate::deep::Busy;
-use crate::error::{NetError, SelectionFailed, SelectionFault, StepError};
-use crate::ids::TransitionId;
-use crate::index::first_free_match;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use crate::deep::{Busy, InFlightInside};
+use crate::error::{
+    NetError, NotEnabledReason, Outranked, PathStep, SelectionFailed, SelectionFault,
+};
+use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
+use crate::kept::{Answer, Part};
 use crate::net::{Net, slot_of};
-use crate::pairing::pair;
-use crate::sharing::share;
-use crate::transition::TransitionSlot;
+use crate::param::param_slot;
+use crate::place::is_read;
+use crate::priority::Offered;
+use crate::sealed::GuardInput;
+use crate::search::Found;
 
-/// How a fireability check of the concurrent driver takes the busy tokens
-/// of a place that a take-all or a drain takes every token of.
-#[derive(Debug, Clone, Copy)]
-enum Every {
-    /// The transition is not fireable while one of them is busy.
-    Waits,
-    /// As if none of them were busy: whether the transition would be
-    /// fireable but for them.
-    Overlooked,
-}
+use super::in_flight::Outranker;
 
-/// How a net picks which of its fireable transitions fires next.
-///
-/// The slice is the fireable transitions in declaration order, exactly what
-/// [`Net::fireable`] returns, and the answer is one of them, or `None` for
-/// "fire nothing this step". Any other answer is an error, the
-/// [`SelectionFailed`] of [`SelectionFault::NotOffered`], for whatever
-/// asked: the step, [`Net::select`] or [`Net::choose`] (since 2026-11-28;
-/// until then nothing fired). Installed with [`Net::set_selector`]; a net
-/// without one uses the default, highest priority first and ties to the
-/// transition declared first.
-///
-/// A selector is given `&Net`, so it may look at the marking, and it is `Fn`
-/// rather than `FnMut` because choosing must not change the net. State of its
-/// own goes in a captured `Arc`, `Mutex` or atomic. (Turn order needs none:
-/// it is the default selector's [`TieBreak::RoundRobin`].)
-pub type Selector = Box<dyn Fn(&Net, &[TransitionId]) -> Option<TransitionId> + Send + Sync>;
-
-/// How the default selector breaks a tie between fireable transitions of
-/// equal [`priority`](crate::TransitionBuilder::priority).
+/// How a net breaks a tie among the transitions it would offer a selector,
+/// when it has none: the firable transitions that can launch now, which
+/// share one [priority](crate::priority).
 ///
 /// The choice shapes how a pipeline drains, and neither shape is more
 /// correct than the other. Places are FIFO, so in a chain
@@ -56,13 +37,21 @@ pub type Selector = Box<dyn Fn(&Net, &[TransitionId]) -> Option<TransitionId> + 
 ///   the stages **alternate**, `First`, `Second`, `First`, `Second`, for as
 ///   long as both can fire.
 ///
-/// It is a setting rather than a rule for that reason, set with
-/// [`NetBuilder::tie_break`](crate::NetBuilder::tie_break) or
-/// [`Net::set_tie_break`]. The default is `FirstDeclared`, which is the
-/// Python library's definition-order rule and what every net built before
-/// this setting existed already did. A custom selector installed with
-/// [`Net::set_selector`] makes its own choice and ignores it.
+/// It is a setting rather than a rule for that reason, part of the net's
+/// definition and fixed when the net is built, as its selector is
+/// ([`NetBuilder::tie_break`](crate::NetBuilder::tie_break); since
+/// 2026-12-07, when `Net::set_tie_break` went, so that what a topology
+/// sends and a drawing shows stays true). The default is `FirstDeclared`,
+/// which is the Python library's definition-order rule. A net's
+/// [selector](crate::NetBuilder::selector) makes its own choice and ignores
+/// it. With `serde` it is written in snake case, `"first_declared"`,
+/// `"last_declared"` or `"round_robin"`, as a topology carries it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "snake_case")
+)]
 #[non_exhaustive]
 pub enum TieBreak {
     /// Ties go to the transition declared first: batch order.
@@ -70,511 +59,863 @@ pub enum TieBreak {
     FirstDeclared,
     /// Ties go to the transition declared last: flow order.
     LastDeclared,
-    /// Ties go to the first transition declared *after* the one the default
-    /// selector chose last, wrapping round to the first declared when none
+    /// Ties go to the first transition declared *after* the one the tie-break
+    /// chose last, wrapping round to the first declared when none
     /// follows: turn order. Python petritype's
     /// `tie_break="round_robin"`.
     ///
     /// That last choice is the *cursor*, one per net, inner nets included.
-    /// It moves whenever a choice of the default selector is taken to be
-    /// fired (by [`Net::step`] and [`Net::choose`], and so by
-    /// [`Net::step_deep`], the drivers and the protocol runner) under any
-    /// tie-break, though only this one reads it. Each launch of a
-    /// concurrent sweep is such a choice (since 2026-11-28; until then a
-    /// sweep neither read nor moved it). [`Net::select`] reads it without
-    /// moving it, and a custom selector and [`Net::fire`] neither read nor
+    /// It moves whenever a choice of the tie-break is taken to be fired (by
+    /// an unnamed [`fire`](Net::fire), each launch of a [`step`](Net::step),
+    /// the drivers and the protocol runner) under any tie-break, though only
+    /// this one reads it. A selector and a named `fire` neither read nor
     /// move it. With no cursor yet the
-    /// first declared wins: in a fresh net, and in one restored from JSON or
-    /// forked (`Net::fork`, with the `serde` feature), since the cursor is
-    /// kept in memory only and a restored net starts its round afresh. A
-    /// switched-off transition is not fireable, so it is never a
+    /// first declared wins: in a fresh net, and in one restored from JSON
+    /// or duplicated (`Net::duplicate`, with the `serde` feature), since the
+    /// cursor is kept in memory only and a restored net starts its round
+    /// afresh. A switched-off transition is not enabled, so it is never a
     /// candidate.
     RoundRobin,
 }
 
+/// Where one transition stands for its net's choice (since 2026-12-07), as
+/// [`Net::standing`] tells it to a reader.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct Standing {
+    /// The priority of the binding a launch would take, the oldest, or of
+    /// a transition that waits for a free token the oldest counting the
+    /// tokens in use; `None` for a transition with no binding, and in this
+    /// reading for one whose priority or guard failed.
+    pub priority: Option<f64>,
+    /// Whether it is firable: enabled, and no transition of higher priority
+    /// in its net firable or with a firing in flight.
+    pub firable: bool,
+    /// What holds it back by priority, for a transition that is enabled
+    /// and not firable ([`Net::outranked_by`]).
+    pub outranked_by: Option<Outranker>,
+    /// Whether its priority function failed ([`Net::priority_failed`]).
+    pub priority_failed: bool,
+}
+
+/// One transition as the choice sees it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Ranked {
+    /// The priority of its binding, for a transition that is enabled.
+    pub(crate) priority: Option<f64>,
+    /// Whether it can launch now.
+    pub(crate) launch: bool,
+}
+
+impl Ranked {
+    /// A transition with no binding.
+    const NONE: Ranked = Ranked {
+        priority: None,
+        launch: false,
+    };
+}
+
+/// Every transition of a net as its choice sees it, and the highest
+/// priority there is among them and its firings in flight.
+#[derive(Debug)]
+pub(crate) struct Ranking {
+    /// By declaration index.
+    pub(crate) each: Vec<Ranked>,
+    /// The highest priority of an enabled transition or a firing in flight,
+    /// `None` with neither.
+    pub(crate) top: Option<f64>,
+}
+
+impl Ranking {
+    /// Whether the transition at `index` is firable: enabled, at the top.
+    pub(crate) fn is_firable(&self, index: usize) -> bool {
+        self.each[index].priority.is_some() && self.each[index].priority == self.top
+    }
+
+    /// The firable transitions, in declaration order.
+    pub(crate) fn firable(&self) -> Vec<TransitionId> {
+        (0..self.each.len())
+            .filter(|&index| self.is_firable(index))
+            .map(|index| TransitionId(index as u32))
+            .collect()
+    }
+
+    /// What a selector is offered: the firable transitions that can launch
+    /// now, in declaration order.
+    pub(crate) fn offer(&self) -> Vec<TransitionId> {
+        (0..self.each.len())
+            .filter(|&index| self.is_firable(index) && self.each[index].launch)
+            .map(|index| TransitionId(index as u32))
+            .collect()
+    }
+}
+
+/// A choice made: the transition, and the priority its firing keeps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Choice {
+    pub(crate) transition: TransitionId,
+    pub(crate) priority: f64,
+}
 impl Net {
-    // ----- fireability ----------------------------------------------------
+    // ----- the enabling check ---------------------------------------------
 
     /// Every transition that could fire right now, in declaration order.
     ///
-    /// A transition is fireable when all four of these hold:
+    /// A transition is enabled when it is switched on (see
+    /// [`switch_on`](Net::switch_on) / [`switch_off`](Net::switch_off)), has
+    /// fewer firings in flight than its
+    /// [auto-concurrency](crate::TransitionBuilder::auto_concurrency), and
+    /// has a binding: a choice of tokens for every input arc that the arcs'
+    /// filters and its [guard](crate::Guard) accept.
     ///
-    /// - it is switched on (see
-    ///   [`enable`](Net::enable) / [`disable`](Net::disable));
-    /// - its body is in its slot, i.e. it is not in flight;
-    /// - every one of its input places holds at least one token, whatever the
-    ///   edge kind: [`SnapshotEdge`](crate::SnapshotEdge),
-    ///   [`MutateEdge`](crate::MutateEdge) and [`ReadEdge`](crate::ReadEdge)
-    ///   consume nothing but still need something to read; and a keyed edge
-    ///   ([`TakeWhereEdge`](crate::TakeWhereEdge),
-    ///   [`MutateWhereEdge`](crate::MutateWhereEdge),
-    ///   [`ReadWhereEdge`](crate::ReadWhereEdge)) needs a token its
-    ///   filter accepts, asked of the key index, a
-    ///   [`Clause::IsParam`](crate::Clause::IsParam) reading the parameter as
-    ///   it is now. A keyed edge bound to another input by a
-    ///   [`Clause::IsInput`](crate::Clause::IsInput) needs, with that input,
-    ///   a pair: a token of the input that has a match, the oldest such
-    ///   token tried first, one index lookup per token tried. Two or more
-    ///   take edges on one place (since 0.4.0) need a token each, all
-    ///   different: the edges choose in declaration order, each the first
-    ///   token no edge before it chose, a [`TakeEdge`](crate::TakeEdge) the
-    ///   front one left and a [`TakeWhereEdge`](crate::TakeWhereEdge) the
-    ///   first left that its filter accepts, and none gives its token up for
-    ///   a later one. The exceptions
-    ///   are the edges that do not
-    ///   [require presence](crate::EdgeKind::requires_presence),
-    ///   [`DrainEdge`](crate::DrainEdge), [`SurveyEdge`](crate::SurveyEdge)
-    ///   and [`ReadAllEdge`](crate::ReadAllEdge), which take, copy or lend
-    ///   every token there is, zero or more, and are not asked at all;
-    /// - its guard, if it has one, returns true. It is asked last, so a guard
-    ///   on a keyed transition knows a token is there to be had.
+    /// - Every [`InhibitorArc`](crate::InhibitorArc) finds its place holding
+    ///   fewer than its count of tokens its filter accepts, every token in
+    ///   the place counted, one that another arc of this transition would
+    ///   take included.
+    /// - Every other arc has its tokens: one, or its
+    ///   [count](crate::TakeArc::count), that its filter accepts, or for an
+    ///   arc of all ([`ResetArc`](crate::ResetArc),
+    ///   [`SurveyArc`](crate::SurveyArc)) every such token, at least its
+    ///   [least](crate::ResetArc::at_least), none included when it has
+    ///   none. A [`ReadArc`](crate::ReadArc) consumes nothing but still
+    ///   needs its token. Arcs that share a place never choose one token twice.
+    /// - The guard, if there is one, says yes to the choice.
+    ///
+    /// A token a firing in flight reads, or one whose carried net has a
+    /// firing in flight, is in its place and counts here, though a launch
+    /// passes it over: a transition that fits only such tokens is enabled
+    /// with an [enabling degree](Net::enabling_degree) of 0 and cannot
+    /// launch, and [`waiting`](Net::waiting) says why. One that can launch
+    /// is enabled, also where only the tokens free to it let its guard
+    /// pass.
+    ///
+    /// Of several bindings the first is chosen, arcs in declaration order,
+    /// each arc's tokens oldest first, so that runs repeat; a launch fires
+    /// that one. Arcs that share no place and are
+    /// paired with no other choose through the key index alone when the
+    /// transition has no designer's guard, as cheaply as one lookup.
     ///
     /// The list is recomputed by a linear scan over the transitions each time
     /// it is asked for, so it is always current and never has to be
-    /// invalidated. Guards run during the scan.
+    /// invalidated. Filters and guards run during the scan.
     ///
     /// ```
-    /// # use petritype::{NetBuilder, TakeEdge};
+    /// # use petritype::{Lent, NetBuilder, TakeArc};
     /// # let mut b = NetBuilder::new();
     /// # let inbox = b.place::<u32>("Inbox");
     /// # b.port(inbox);
     /// # let out = b.place::<u32>("Out");
     /// let double = b
-    ///     .transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,))
+    ///     .transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,))
     ///     .id();
     /// let mut net = b.build()?;
     ///
-    /// assert!(net.fireable().is_empty(), "Inbox is empty");
+    /// assert!(net.enabled().is_empty(), "Inbox is empty");
     /// net.put(inbox, 21);
-    /// assert_eq!(net.fireable(), [double]);
+    /// assert_eq!(net.enabled(), [double]);
     /// # Ok::<(), petritype::BuildError>(())
     /// ```
-    pub fn fireable(&self) -> Vec<TransitionId> {
-        self.transitions
-            .iter()
-            .enumerate()
-            .filter(|(_, slot)| self.slot_is_fireable(slot))
-            .map(|(index, _)| TransitionId(index as u32))
+    pub fn enabled(&self) -> Vec<TransitionId> {
+        self.begin_need();
+        (0..self.transitions.len())
+            .filter(|&index| self.kept_enabled(index))
+            .map(|index| TransitionId(index as u32))
             .collect()
     }
 
     /// Whether this one transition could fire right now, by the rules in
-    /// [`fireable`](Net::fireable). An unknown id is not fireable.
+    /// [`enabled`](Net::enabled). An unknown id is not enabled.
     ///
-    /// Not to be confused with [`is_enabled`](Net::is_enabled), which is the
+    /// Not to be confused with [`is_switched_on`](Net::is_switched_on), which is the
     /// on/off switch alone.
-    pub fn is_fireable(&self, transition: TransitionId) -> bool {
-        self.transitions
-            .get(transition.0 as usize)
-            .is_some_and(|slot| self.slot_is_fireable(slot))
+    pub fn is_enabled(&self, transition: TransitionId) -> bool {
+        if transition.0 as usize >= self.transitions.len() {
+            return false;
+        }
+        self.begin_need();
+        self.kept_enabled(transition.0 as usize)
     }
 
-    /// Every transition whose body is out of its slot, in declaration order.
+    /// Every transition with a firing in flight, in declaration order, once
+    /// however many of its firings are.
     ///
-    /// A transition is in flight from [`launch`](Net::launch) until the
-    /// [`Completed`](crate::Completed) it produced comes back to
-    /// [`distribute`](Net::distribute). The list is what a visualiser
-    /// highlights, and what a driver waits on before it decides that a net is
-    /// quiescent: nothing is fireable and nothing is airborne.
-    ///
-    /// [`step`](Net::step) and [`fire`](Net::fire) never leave anything in
-    /// flight (they take all three stages in one call), so this is empty
-    /// unless `launch` was used.
+    /// A firing is in flight from its launch until a call of the net lands
+    /// it or fails it ([`wait`](Net::wait), [`catch_up`](Net::catch_up),
+    /// the next [`fire`](Net::fire) or [`step`](Net::step), or a run): this
+    /// read, like every read, still lists a firing whose body has returned
+    /// or whose time is up. A transition is in flight until its last firing
+    /// in flight lands or fails. The list is what a visualiser highlights,
+    /// and what a driver waits on before it decides that a net is
+    /// quiescent: nothing is enabled and nothing is airborne.
     pub fn in_flight(&self) -> Vec<TransitionId> {
         self.transitions
             .iter()
             .enumerate()
-            .filter(|(_, slot)| slot.body.is_none())
+            .filter(|(_, slot)| slot.in_flight())
             .map(|(index, _)| TransitionId(index as u32))
             .collect()
     }
 
-    /// Whether this one transition's body is out of its slot. An unknown id
+    /// Whether a firing of this one transition is in flight. An unknown id
     /// is not in flight.
     ///
-    /// An in-flight transition is never [fireable](Net::fireable), whatever
-    /// its places hold and whatever its switch says, which is what stops one
-    /// transition being launched twice.
+    /// A transition with as many firings in flight as its
+    /// [auto-concurrency](crate::TransitionBuilder::auto_concurrency) is
+    /// never [enabled](Net::enabled), whatever its places hold and whatever
+    /// its switch says; how many it has is its
+    /// [counts](Net::transition_counts)' [`in_flight`](crate::Counts::in_flight).
     pub fn is_in_flight(&self, transition: TransitionId) -> bool {
         self.transitions
             .get(transition.0 as usize)
-            .is_some_and(|slot| slot.body.is_none())
+            .is_some_and(|slot| slot.in_flight())
     }
 
-    /// The scan, written once. Takes the slot rather than the id because
-    /// [`fireable`](Net::fireable) is already walking the vector.
-    pub(super) fn slot_is_fireable(&self, slot: &TransitionSlot) -> bool {
-        self.slot_is_fireable_with(slot, None)
-    }
-
-    /// [`fireable`](Net::fireable) for the concurrent driver, which minds
-    /// the tokens `busy` holds in every edge that takes or changes a token
-    /// (DESIGN §13, since 0.4.0): a take or a mutating edge passes them
-    /// over, so a transition that could only use busy tokens is not fireable
-    /// for now, and a take-all or a drain takes every token of its place, so
-    /// its transition is not fireable while any of them is busy. With `None`
-    /// it is `fireable`.
-    pub(crate) fn fireable_with(&self, busy: Option<Busy<'_>>) -> Vec<TransitionId> {
-        self.transitions
-            .iter()
-            .enumerate()
-            .filter(|(_, slot)| self.slot_is_fireable_with(slot, busy))
-            .map(|(index, _)| TransitionId(index as u32))
-            .collect()
-    }
-
-    /// The transitions that wait for the busy tokens of a place they take
-    /// every token of (DESIGN §13, since 0.4.0): each has a take-all or a
-    /// drain edge on a place where `busy` holds a token, and would be
-    /// fireable but for those tokens, every other condition met: its switch,
-    /// its guard and its other inputs, which pass over their busy tokens as
-    /// [`fireable_with`](Net::fireable_with) has them do. What the
-    /// concurrent driver holds a place still for.
-    pub(crate) fn waiting_with(&self, busy: Busy<'_>) -> Vec<TransitionId> {
-        let blocked = |slot: &TransitionSlot| {
-            slot.inputs.iter().any(|&(place, kind)| {
-                kind.takes_every()
-                    && slot_of(&self.places, place)
-                        .is_some_and(|held| Busy::any_in(Busy::for_edge(Some(busy), kind), held))
-            })
-        };
-        self.transitions
-            .iter()
-            .enumerate()
-            .filter(|(_, slot)| {
-                blocked(slot) && self.slot_is_fireable_as(slot, Some(busy), Every::Overlooked)
-            })
-            .map(|(index, _)| TransitionId(index as u32))
-            .collect()
-    }
-
-    /// [`slot_is_fireable`](Net::slot_is_fireable), passing over the tokens
-    /// `busy` holds as [`fireable_with`](Net::fireable_with) says.
-    pub(super) fn slot_is_fireable_with(
-        &self,
-        slot: &TransitionSlot,
-        busy: Option<Busy<'_>>,
-    ) -> bool {
-        self.slot_is_fireable_as(slot, busy, Every::Waits)
-    }
-
-    /// [`slot_is_fireable_with`](Net::slot_is_fireable_with), with `every`
-    /// saying whether a take-all or a drain waits for the busy tokens of its
-    /// place, or overlooks them, as [`waiting_with`](Net::waiting_with)
-    /// asks.
-    fn slot_is_fireable_as(
-        &self,
-        slot: &TransitionSlot,
-        busy: Option<Busy<'_>>,
-        every: Every,
-    ) -> bool {
-        slot.enabled
-            && slot.body.is_some()
-            && slot.inputs.iter().zip(&slot.filters).enumerate().all(
-                |(edge, (&(place, kind), filter))| {
-                    let busy = match every {
-                        Every::Overlooked if kind.takes_every() => None,
-                        _ => Busy::for_edge(busy, kind),
-                    };
-                    match filter {
-                        // A take-all or a drain takes every token there is,
-                        // so it waits while one of them is busy.
-                        _ if kind.takes_every()
-                            && slot_of(&self.places, place)
-                                .is_some_and(|held| Busy::any_in(busy, held)) =>
-                        {
-                            false
-                        }
-                        // A drain or a survey takes whatever is there,
-                        // nothing included: its place cannot hold the
-                        // transition back.
-                        _ if !kind.requires_presence() => true,
-                        // A source or a bound edge is asked with its pair,
-                        // and the takes on a shared place together, below.
-                        _ if slot.is_paired(edge) => true,
-                        _ if slot.is_shared(edge) => true,
-                        None if busy.is_none() => self.count(place) > 0,
-                        None => slot_of(&self.places, place)
-                            .and_then(|held| Busy::first_free(busy, held))
-                            .is_some(),
-                        Some(filter) => first_free_match(
-                            &self.places,
-                            &self.params,
-                            &self.index,
-                            place,
-                            filter,
-                            busy,
-                        )
-                        .is_some(),
-                    }
-                },
-            )
-            && slot.bindings.iter().all(|binding| {
-                pair(&self.places, &self.params, &self.index, slot, binding, busy).is_some()
-            })
-            && (slot.shared.is_empty()
-                || share(&self.places, &self.params, &self.index, slot, busy).is_some())
-            && match &slot.guard {
-                Some(guard) => guard(self),
-                None => true,
-            }
-    }
-
-    /// This transition's priority right now: its priority closure called on
-    /// the net, `0.0` if it has none and `0.0` for an unknown id. An
-    /// infinity is a priority like any other and ranks as itself.
+    /// The enabling degree of this transition: how many more of its
+    /// firings could start now (since 2026-12-07). 0 for a transition that
+    /// is not [enabled](Net::enabled), and for an unknown id.
     ///
-    /// Public so that a custom selector can rank by priority the way the
-    /// default one does, and so that a diagram can show it.
+    /// It counts what launches would start: the search for a binding that
+    /// a launch makes, oldest tokens first, made again with the tokens each
+    /// binding found would take set aside, until no binding is left or the
+    /// [auto-concurrency](crate::TransitionBuilder::auto_concurrency) less
+    /// the firings in flight is reached. Only tokens free now count: a
+    /// token a firing in flight reads, or that an abandoned function was
+    /// handed and still holds, is passed over by an arc that takes, and one
+    /// whose carried net has a firing in flight by an arc that takes or
+    /// reads. So a transition whose arcs only such tokens satisfy is
+    /// enabled with degree 0
+    /// ([`is_waiting_for_free_token`](Net::is_waiting_for_free_token)).
+    /// At an auto-concurrency of 1 the degree is one search, the one
+    /// whether it can launch.
     ///
     /// ```
-    /// use petritype::{NetBuilder, SelectionFault, TakeEdge};
-    ///
+    /// # use petritype::{Lent, NetBuilder, TakeArc};
     /// let mut b = NetBuilder::new();
-    /// let inbox = b.place::<u32>("Inbox");
-    /// let out = b.place::<u32>("Out");
-    /// let urgent = b
-    ///     .transition("Urgent", (TakeEdge(inbox),), (out,), |n: u32| (n,))
-    ///     .priority(|_| f64::INFINITY)
-    ///     .id();
-    /// let broken = b
-    ///     .transition("Broken", (TakeEdge(inbox),), (out,), |n: u32| (n,))
-    ///     .priority(|_| f64::NAN)
+    /// let pairs = b.place::<u32>("Socks");
+    /// let washed = b.place::<(u32, u32)>("Washed");
+    /// b.seed(pairs, [1, 2, 3, 4, 5]);
+    /// let wash = b
+    ///     .transition("Wash", (TakeArc::new(pairs).count(2).named("pair"),), (washed.named("washed"),), |pair: Vec<Lent<u32>>| ((*pair[0], *pair[1]),))
+    ///     .auto_concurrency(3)
     ///     .id();
     /// let net = b.build()?;
+    /// assert_eq!(net.enabling_degree(wash), 2, "five socks make two pairs");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn enabling_degree(&self, transition: TransitionId) -> u32 {
+        if transition.0 as usize >= self.transitions.len() {
+            return 0;
+        }
+        self.begin_need();
+        self.kept_degree(transition.0 as usize)
+    }
+
+    /// Whether this transition is enabled with an
+    /// [enabling degree](Net::enabling_degree) of 0 (since 2026-12-07),
+    /// waiting for a free token: every binding it has fits only tokens in
+    /// use, one that an arc of it would take while a firing in flight reads
+    /// it or an abandoned function still holds it, or one whose carried net
+    /// has a firing in flight. It can launch once such a firing lands or
+    /// such a function returns. False for an unknown id.
     ///
-    /// assert_eq!(net.priority_of(urgent)?, f64::INFINITY);
-    /// let failed = net.priority_of(broken).unwrap_err();
-    /// let SelectionFault::NanPriority { transition, .. } = failed.why else {
-    ///     panic!("a NaN priority");
-    /// };
-    /// assert_eq!(transition, broken);
+    /// ```
+    /// use petritype::{Lent, NetBuilder, ReadArc, TakeArc};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let light = b.place::<u32>("Light");
+    /// let looks = b.place::<()>("Looks");
+    /// b.seed(light, [1]);
+    /// b.seed(looks, [()]);
+    /// let look = b.transition("Look", (TakeArc::new(looks).named("look"), ReadArc::new(light).named("light")), (), |_: Lent<()>, _: &u32| {}).id();
+    /// let change = b.transition("Change", (TakeArc::new(light).named("light"),), (), |_: Lent<u32>| {}).id();
+    /// let mut net = b.build()?;
+    ///
+    /// let reading = net.fire(look)?.expect("named");
+    /// assert!(net.is_enabled(change) && net.is_waiting_for_free_token(change));
+    /// assert_eq!(net.enabling_degree(change), 0);
+    /// net.wait(&[reading])?;
+    /// assert!(!net.is_waiting_for_free_token(change));
+    /// assert_eq!(net.enabling_degree(change), 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn is_waiting_for_free_token(&self, transition: TransitionId) -> bool {
+        let index = transition.0 as usize;
+        if index >= self.transitions.len() {
+            return false;
+        }
+        self.begin_need();
+        self.kept_degree(index) == 0 && self.kept_enabled(index)
+    }
+
+    /// Whether the transition at `index` is enabled, from what the net
+    /// keeps.
+    ///
+    /// A transition that can launch is enabled too. Passing over the tokens
+    /// in use only takes candidates away, so that follows from the first
+    /// search, but for a survey arc, whose list leaves out a token whose
+    /// nets have a firing in flight, and a filter over all, handed the
+    /// tokens free to its arc: a designer's guard or such a filter may pass
+    /// the shorter list and not the whole. So a transition that can launch
+    /// is enabled, and only one that cannot is searched for with every token
+    /// counted.
+    pub(crate) fn kept_enabled(&self, index: usize) -> bool {
+        self.answer(index, Part::Bindings, Answer::enabled)
+            .expect("the bindings ask no priority")
+    }
+
+    /// Whether the transition at `index` can launch now, as
+    /// [`launchable`](Net::launchable) says, from what the net keeps.
+    pub(crate) fn kept_can_launch(&self, index: usize) -> bool {
+        self.answer(index, Part::Bindings, |answer| answer.launch.is_some())
+            .expect("the bindings ask no priority")
+    }
+
+    /// The binding a launch of the transition at `index` would take now, if
+    /// it can launch, from what the net keeps.
+    pub(crate) fn kept_launch(&self, index: usize) -> Option<Found> {
+        self.answer(index, Part::Bindings, |answer| answer.launch.clone())
+            .expect("the bindings ask no priority")
+    }
+
+    /// The binding that makes the transition at `index` enabled, every token
+    /// counted whether busy or not, from what the net keeps.
+    pub(crate) fn kept_enabling(&self, index: usize) -> Option<Found> {
+        self.answer(index, Part::Enabling, |answer| {
+            answer.enabling.clone().flatten()
+        })
+        .expect("the enabling binding asks no priority")
+    }
+
+    /// The enabling degree of the transition at `index`, from what the net
+    /// keeps.
+    pub(crate) fn kept_degree(&self, index: usize) -> u32 {
+        self.answer(index, Part::Degree, |answer| {
+            answer.degree.expect("the degree was worked out")
+        })
+        .expect("the degree asks no priority")
+    }
+
+    /// Every transition that can launch now, in declaration order: what
+    /// each choice of the net's own offers the selector, in an unnamed
+    /// `fire`, a `step` and a run alike.
+    ///
+    /// A transition can launch now when it is [enabled](Net::enabled) and
+    /// has a binding of tokens no firing in flight needs alone ([`Busy`]):
+    /// every arc that takes passes over the tokens firings are reading,
+    /// choosing the oldest free ones; every arc that takes or reads passes
+    /// over a token whose carried net has a firing in flight, whoever
+    /// launched it; and a reset arc has none of the tokens it would take so
+    /// held. One that is enabled and cannot launch only waits for those
+    /// firings to land ([`waiting`](Net::waiting) says which); nothing
+    /// holds them back for it, and who goes first among those that can
+    /// launch is the selector's choice.
+    pub(crate) fn launchable(&self) -> Vec<TransitionId> {
+        (0..self.transitions.len())
+            .filter(|&index| self.kept_can_launch(index))
+            .map(|index| TransitionId(index as u32))
+            .collect()
+    }
+
+    // ----- priority and firable --------------------------------------------
+
+    /// The priority of this transition now: that of the binding a launch
+    /// would take, the oldest, or, for a transition that
+    /// [waits for a free token](Net::is_waiting_for_free_token), of the
+    /// oldest binding counting the tokens in use, the one that makes it
+    /// enabled (since 2026-12-07; until then a closure of the net, asked of
+    /// any transition). `Ok(None)` for a transition with no binding, one
+    /// that is not [enabled](Net::enabled), and for an unknown id: it has
+    /// no priority and holds nothing back.
+    ///
+    /// ```
+    /// use petritype::{Launch, Lent, NetBuilder, Priority, TakeArc};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let jobs = b.place::<u32>("Jobs");
+    /// let done = b.place::<u32>("Done");
+    /// b.seed(jobs, [3, 8]);
+    /// let work = b
+    ///     .transition("Work", (TakeArc::new(jobs).named("job"),), (done.named("done"),), |n: Lent<u32>| (n.pass_on(),))
+    ///     .priority(Priority::function("size", ("job",), |job: &u32| f64::from(*job)))
+    ///     .id();
+    /// let mut net = b.build()?;
+    ///
+    /// assert_eq!(net.priority_of(work)?, Some(3.0), "the oldest job");
+    /// net.fire_with(None, Launch::WAIT)?;
+    /// net.fire_with(None, Launch::WAIT)?;
+    /// assert_eq!(net.priority_of(work)?, None, "no binding, no priority");
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
     /// # Errors
     ///
-    /// [`SelectionFailed`] with [`SelectionFault::NanPriority`] when the
-    /// closure returns `NaN` (since 2026-11-28; until then it counted as
-    /// `0.0`): a `NaN` ranks neither above nor below any other priority,
-    /// so the default selector fails with the same error when it meets one.
-    pub fn priority_of(&self, transition: TransitionId) -> Result<f64, SelectionFailed> {
-        let Some(slot) = self.transitions.get(transition.0 as usize) else {
-            return Ok(0.0);
-        };
-        let Some(priority) = &slot.priority else {
-            return Ok(0.0);
-        };
-        let score = priority(self);
-        if score.is_nan() {
-            return Err(SelectionFailed::new(SelectionFault::NanPriority {
-                transition,
-                name: slot.name.clone(),
-            }));
+    /// [`SelectionFailed`] when its priority function answers `NaN`
+    /// ([`SelectionFault::NanPriority`]) or an infinity
+    /// ([`SelectionFault::InfinitePriority`]).
+    pub fn priority_of(&self, transition: TransitionId) -> Result<Option<f64>, SelectionFailed> {
+        if transition.0 as usize >= self.transitions.len() {
+            return Ok(None);
         }
-        Ok(score)
+        self.begin_need();
+        Ok(self.kept_ranked(transition.0 as usize)?.priority)
+    }
+
+    /// Whether this transition is firable (since 2026-12-07): it is
+    /// [enabled](Net::enabled), and no transition of higher
+    /// [priority](crate::priority) in this net is firable or has a firing
+    /// in flight, whose priority is the one worked out at its launch. A
+    /// transition that waits for a free token is firable too, and holds
+    /// lower ones back, though it cannot launch until a token is free.
+    /// False for an unknown id.
+    ///
+    /// # Errors
+    ///
+    /// [`SelectionFailed`] for the first enabled transition, in declaration
+    /// order, whose priority function answers what is not a finite number:
+    /// which transitions are firable needs every priority.
+    pub fn is_firable(&self, transition: TransitionId) -> Result<bool, SelectionFailed> {
+        if transition.0 as usize >= self.transitions.len() {
+            return Ok(false);
+        }
+        self.begin_need();
+        Ok(self.ranking()?.is_firable(transition.0 as usize))
+    }
+
+    /// Every firable transition, in declaration order, as
+    /// [`is_firable`](Net::is_firable) says. They share one priority.
+    ///
+    /// # Errors
+    ///
+    /// As [`is_firable`](Net::is_firable).
+    pub fn firable(&self) -> Result<Vec<TransitionId>, SelectionFailed> {
+        self.begin_need();
+        Ok(self.ranking()?.firable())
+    }
+
+    /// Where every transition stands, in declaration order, as a reader
+    /// such as a viewer or a runner tells it (since 2026-12-07): its
+    /// priority and whether it is firable.
+    ///
+    /// Where [`is_firable`](Net::is_firable) fails, this reads on: a
+    /// transition whose priority function answers what is not a finite
+    /// number, or whose guard, filters or priority function panic, is told
+    /// with no priority and not firable, and holds nothing back in this
+    /// reading, as a guard that says no would. The panic is caught here
+    /// and goes no further.
+    ///
+    /// Each also says what outranks it ([`Net::outranked_by`]) and whether
+    /// its priority function failed ([`Net::priority_failed`]), from the
+    /// same answers.
+    pub fn standing(&self) -> Vec<Standing> {
+        self.begin_need();
+        let (each, failed): (Vec<Ranked>, Vec<bool>) = (0..self.transitions.len())
+            .map(|index| self.stands(index))
+            .unzip();
+        let ranking = self.ranked_all(each);
+        let outranker = self.outranker(&ranking);
+        (0..ranking.each.len())
+            .map(|index| {
+                let outranked =
+                    ranking.each[index].priority.is_some() && !ranking.is_firable(index);
+                Standing {
+                    priority: ranking.each[index].priority,
+                    firable: ranking.is_firable(index),
+                    outranked_by: outranker.filter(|_| outranked),
+                    priority_failed: failed[index],
+                }
+            })
+            .collect()
+    }
+
+    /// The transition at `index` as the choice sees it, from what the net
+    /// keeps, and whether its priority function failed: a guard, filter or
+    /// key function that panics leaves it with no binding, and a priority
+    /// function that answers what is not a finite number, or panics, with
+    /// no priority, the panic caught here.
+    fn stands(&self, index: usize) -> (Ranked, bool) {
+        let enabled = catch_unwind(AssertUnwindSafe(|| {
+            self.answer(index, Part::Bindings, crate::kept::Answer::enabled)
+        }));
+        if !matches!(enabled, Ok(Ok(true))) {
+            return (Ranked::NONE, false);
+        }
+        match catch_unwind(AssertUnwindSafe(|| self.kept_ranked(index))) {
+            Ok(Ok(ranked)) => (ranked, false),
+            _ => (Ranked::NONE, true),
+        }
+    }
+
+    /// The one priority every transition of this net has, a number, when
+    /// they all have the same: then every enabled transition is firable,
+    /// and none outranks another, so the choice needs no priority asked.
+    pub(crate) fn uniform_priority(&self) -> Option<f64> {
+        let mut numbers = self.transitions.iter().map(|slot| slot.priority.number());
+        let first = numbers.next().unwrap_or(Some(0.0))?;
+        numbers.all(|number| number == Some(first)).then_some(first)
+    }
+
+    /// Every transition as the choice sees it, each priority asked of its
+    /// binding, and the top among them and the firings in flight.
+    ///
+    /// # Errors
+    ///
+    /// The first priority, in declaration order, that is not finite.
+    pub(crate) fn ranking(&self) -> Result<Ranking, SelectionFailed> {
+        let each = (0..self.transitions.len())
+            .map(|index| self.kept_ranked(index))
+            .collect::<Result<Vec<Ranked>, SelectionFailed>>()?;
+        Ok(self.ranked_all(each))
+    }
+
+    /// `each` with the top priority found among them and the firings in
+    /// flight.
+    fn ranked_all(&self, each: Vec<Ranked>) -> Ranking {
+        let flights = self
+            .transitions
+            .iter()
+            .flat_map(|slot| slot.flights.iter().map(|flight| flight.priority));
+        let top = each
+            .iter()
+            .filter_map(|ranked| ranked.priority)
+            .chain(flights)
+            .reduce(f64::max);
+        Ranking { each, top }
+    }
+
+    /// The transition at `index` as the choice sees it, from what the net
+    /// keeps: the priority of the binding a launch would take, else of the
+    /// one that makes it enabled, and whether it can launch.
+    pub(crate) fn kept_ranked(&self, index: usize) -> Result<Ranked, SelectionFailed> {
+        self.answer(index, Part::Priority, |answer| Ranked {
+            priority: answer.priority.expect("the priority was worked out"),
+            launch: answer.launch.is_some(),
+        })
+    }
+
+    /// Whether `transition` may launch now when it is named, in
+    /// [`launch`](Net::launch), [`fire`](Net::fire) and a press: the
+    /// priority its firing keeps, or the refusal. Not enabled, then
+    /// [outranked](Outranked), then unable to launch for tokens in use.
+    pub(crate) fn may_launch(&self, transition: TransitionId) -> Result<f64, NetError> {
+        let index = transition.0 as usize;
+        if index >= self.transitions.len() {
+            return Err(NetError::UnknownTransition { transition });
+        }
+        self.begin_need();
+        let not_enabled = || self.not_enabled(transition);
+        if let Some(priority) = self.uniform_priority() {
+            if !self.kept_enabled(index) {
+                return Err(not_enabled());
+            }
+            if !self.kept_can_launch(index) {
+                return Err(self.cannot_launch(transition));
+            }
+            return Ok(priority);
+        }
+        let ranking = self.ranking()?;
+        let ranked = ranking.each[index];
+        let Some(priority) = ranked.priority else {
+            return Err(not_enabled());
+        };
+        if !ranking.is_firable(index) {
+            return Err(NetError::Outranked(self.outranked(transition, &ranking)));
+        }
+        if !ranked.launch {
+            return Err(self.cannot_launch(transition));
+        }
+        Ok(priority)
+    }
+
+    /// Why an enabled `transition` is not firable, as the Python library
+    /// names it (since 2026-12-07): the first firable transition in
+    /// declaration order, at the top of `ranking`; where none is firable,
+    /// the transition of the earliest launched firing in flight there.
+    fn outranked(&self, transition: TransitionId, ranking: &Ranking) -> Outranked {
+        let by = self
+            .outranker(ranking)
+            .expect("an enabled transition that is not firable is below the top");
+        Outranked {
+            transition,
+            name: self.transitions[transition.0 as usize].name.clone(),
+            by: by.transition,
+            by_name: self.transitions[by.transition.0 as usize].name.clone(),
+            by_priority: by.priority,
+            in_flight: by.firing.is_some(),
+        }
+    }
+
+    /// What holds back every enabled transition of `ranking` below its top,
+    /// the same for each: the first firable transition in declaration
+    /// order; where none is firable, the earliest launched firing in flight
+    /// at the top. `None` with nothing enabled and nothing in flight.
+    fn outranker(&self, ranking: &Ranking) -> Option<Outranker> {
+        let top = ranking.top?;
+        let firable = (0..self.transitions.len()).find(|&index| ranking.is_firable(index));
+        if let Some(index) = firable {
+            return Some(Outranker {
+                transition: TransitionId(index as u32),
+                priority: top,
+                firing: None,
+            });
+        }
+        self.transitions
+            .iter()
+            .enumerate()
+            .flat_map(|(index, slot)| {
+                slot.flights
+                    .iter()
+                    .filter(|flight| flight.priority == top)
+                    .map(move |flight| (flight.id, index))
+            })
+            .min_by_key(|&(id, _)| id.0)
+            .map(|(firing, index)| Outranker {
+                transition: TransitionId(index as u32),
+                priority: top,
+                firing: Some(firing),
+            })
+    }
+
+    /// The nets of tokens this net holds still now (since 2026-12-07, a
+    /// place of nets for a reset arc until then): while a firable
+    /// transition waits for a token an input arc of it needs free, a take,
+    /// a reset, a read or a survey alike, whose nets have a firing in
+    /// flight, at any depth, the nets of every token its oldest binding
+    /// counting tokens in use would take or read (for a survey, every token
+    /// it would read). The concurrent driver launches nothing new in them,
+    /// at any depth, until the transition has been offered to the selector
+    /// or stops being firable; an outranked transition holds nothing. So a
+    /// firable transition for which `still` is true, one that held before
+    /// and waits for a thread now, unoffered, holds the nets of its binding's
+    /// tokens though they are free (since 2026-12-07). Nothing is held where
+    /// the choice could not be made. Each net comes with the transition that
+    /// holds it.
+    pub(crate) fn holding(
+        &self,
+        still: impl Fn(TransitionId) -> bool,
+    ) -> Vec<(TransitionId, NetId)> {
+        let mut held = Vec::new();
+        if !self.holds_nets {
+            return held;
+        }
+        let Ok(ranking) = self.ranking() else {
+            return held;
+        };
+        for (index, slot) in self.transitions.iter().enumerate() {
+            let transition = TransitionId(index as u32);
+            if !ranking.is_firable(index) {
+                continue;
+            }
+            // Its tokens free: it holds only while it waits for a thread,
+            // having held before.
+            let free = ranking.each[index].launch;
+            if free && !still(transition) {
+                continue;
+            }
+            let Some(binding) = self.kept_enabling(index) else {
+                continue;
+            };
+            let chosen = || {
+                slot.inputs
+                    .iter()
+                    .zip(&binding)
+                    .filter(|((_, kind), _)| !kind.inhibits())
+                    .filter_map(|(&(place, _), chosen)| {
+                        let holder = slot_of(&self.places, place)?;
+                        holder.meta.nested?;
+                        Some((holder, chosen.positions()))
+                    })
+            };
+            let waits = free
+                || chosen().any(|(holder, positions)| {
+                    positions
+                        .into_iter()
+                        .any(|at| Busy::nets().holds(holder, at))
+                });
+            if !waits {
+                continue;
+            }
+            for (holder, positions) in chosen() {
+                let nested = holder.meta.nested.expect("a place of nets");
+                for at in positions {
+                    let Some((_, value)) = holder.tokens.get(at) else {
+                        continue;
+                    };
+                    for (_, net) in (nested.nets)(&**value) {
+                        if !held.contains(&(transition, net.id)) {
+                            held.push((transition, net.id));
+                        }
+                    }
+                }
+            }
+        }
+        held
+    }
+
+    /// Why a transition that is enabled cannot launch now, naming the first
+    /// firing in flight that holds a token of its binding, arcs in
+    /// declaration order: one that reads a token an arc of it would take
+    /// ([`NetError::TokensBeingRead`]), or one in the net a token it would
+    /// take or read carries ([`NetError::CarrierBusy`]).
+    pub(crate) fn cannot_launch(&self, transition: TransitionId) -> NetError {
+        let slot = &self.transitions[transition.0 as usize];
+        let name = slot.name.clone();
+        let found = self.kept_enabling(transition.0 as usize);
+        let held = found.and_then(|found| {
+            slot.inputs
+                .iter()
+                .zip(&found)
+                .filter(|((_, kind), _)| !kind.inhibits())
+                .find_map(|(&(place, kind), chosen)| {
+                    let holder = slot_of(&self.places, place)?;
+                    chosen
+                        .positions()
+                        .into_iter()
+                        .filter_map(|at| holder.tokens.get(at))
+                        .find_map(|(token, value)| {
+                            if kind.consumes() && is_read(value) {
+                                return Some(Held::Read(place, *token));
+                            }
+                            let nested = holder.meta.nested?;
+                            (nested.nets)(&**value)
+                                .into_iter()
+                                .find_map(|(net, inner)| {
+                                    let mut found = inner.first_in_flight_deep()?;
+                                    let step = PathStep::Token {
+                                        place,
+                                        token: *token,
+                                        net: net.to_owned(),
+                                    };
+                                    found.path.insert(0, step);
+                                    Some(Held::Inside(found))
+                                })
+                        })
+                })
+        });
+        match held {
+            Some(Held::Read(place, token)) => {
+                let (reader, path) = self.reader_of(place, token);
+                NetError::TokensBeingRead {
+                    transition,
+                    name,
+                    reader,
+                    path,
+                }
+            }
+            Some(Held::Inside(inside)) => NetError::CarrierBusy {
+                transition,
+                name,
+                net: inside.net,
+                busy: inside.transition,
+                busy_name: inside.name,
+                path: inside.path,
+            },
+            // Nothing of its binding is held, so a guard answered otherwise
+            // when it was asked again.
+            None => self.not_enabled(transition),
+        }
+    }
+
+    /// The refusal of `transition`, which is not enabled, with why: the
+    /// first of switched off, its auto-concurrency reached, and no binding.
+    pub(crate) fn not_enabled(&self, transition: TransitionId) -> NetError {
+        let slot = &self.transitions[transition.0 as usize];
+        let reason = if !slot.switched_on {
+            NotEnabledReason::SwitchedOff
+        } else if slot.room() == 0 {
+            NotEnabledReason::AutoConcurrencyReached {
+                auto_concurrency: slot.auto_concurrency,
+            }
+        } else {
+            NotEnabledReason::NoBinding
+        };
+        NetError::NotEnabled {
+            transition,
+            name: slot.name.clone(),
+            reason,
+        }
     }
 
     // ----- selection ------------------------------------------------------
 
-    /// Replaces how [`step`](Net::step) chooses among the fireable
-    /// transitions.
-    ///
-    /// The default is highest [`priority`](crate::TransitionBuilder::priority)
-    /// first, ties to the transition declared first. That is deterministic,
-    /// which is what makes a sequential run replayable. A custom selector
-    /// sees the same list, in the same order, and may return `None` to fire
-    /// nothing.
-    ///
-    /// ```
-    /// # use petritype::{NetBuilder, TakeEdge};
-    /// # let mut b = NetBuilder::new();
-    /// # let inbox = b.place::<u32>("Inbox");
-    /// # b.port(inbox);
-    /// # let out = b.place::<u32>("Out");
-    /// # b.transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,));
-    /// # let mut net = b.build()?;
-    /// # net.put(inbox, 21);
-    /// // Nothing fires while this selector is installed.
-    /// net.set_selector(|_net, _fireable| None);
-    /// assert_eq!(net.step()?, None);
-    /// assert_eq!(net.fireable().len(), 1, "fireable, but not chosen");
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// When a body of the net around this one holds it: its selector is the
-    /// program's, and the body's firing fails with [`NetError::HeldByBody`].
-    /// [`try_set_selector`](Net::try_set_selector) returns the error
-    /// instead.
-    pub fn set_selector<F>(&mut self, selector: F)
-    where
-        F: Fn(&Net, &[TransitionId]) -> Option<TransitionId> + Send + Sync + 'static,
-    {
-        self.admit_knob_or_panic(SET_SELECTOR);
-        self.selector = Some(Box::new(selector));
-    }
-
-    /// [`set_selector`](Net::set_selector) for a caller that handles a
-    /// refusal (since 0.4.0), as [`try_put`](Net::try_put) is
-    /// [`put`](Net::put)'s: the selector installed, or the error, the net
-    /// unchanged.
-    ///
-    /// ```
-    /// use petritype::NetBuilder;
-    ///
-    /// let mut net = NetBuilder::new().build()?;
-    /// net.try_set_selector(|_net, _fireable| None)?;
-    /// net.try_clear_selector()?;
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
+    /// The net's own choice of one firing, taken to be fired: among the
+    /// firable transitions that can launch now and whose body `can_start`,
+    /// which share one priority, the selector's answer, or the tie-break's,
+    /// which moves the [round robin](TieBreak::RoundRobin)'s cursor. With
+    /// the choice, what was offered, in declaration order, for the hold
+    /// ([`set_holds`](Net::set_holds)). `Ok(None)` when nothing is offered,
+    /// with what was, none.
     ///
     /// # Errors
     ///
-    /// [`NetError::HeldByBody`] when a body of the net around this one
-    /// holds it, the selector being the program's; the body's firing fails
-    /// with it too, whether or not the body passes it on.
-    pub fn try_set_selector<F>(&mut self, selector: F) -> Result<(), NetError>
-    where
-        F: Fn(&Net, &[TransitionId]) -> Option<TransitionId> + Send + Sync + 'static,
-    {
-        self.admit_knob(SET_SELECTOR)?;
-        self.selector = Some(Box::new(selector));
-        Ok(())
-    }
-
-    /// Puts the default selector back: highest
-    /// [`priority`](crate::TransitionBuilder::priority) first, ties broken by
-    /// the net's [`TieBreak`] (the transition declared first, unless set
-    /// otherwise).
-    ///
-    /// The undo of [`set_selector`](Net::set_selector), and the way back to a
-    /// deterministic sequential run after a phase that wanted a different
-    /// choice (a rule of the caller's own for a demo, a selector that
-    /// declines while a user is dragging something). A net that never had one
-    /// is unchanged, and the [round robin](TieBreak::RoundRobin)'s cursor
-    /// is where the default selector last left it.
-    ///
-    /// ```
-    /// # use petritype::{NetBuilder, TakeEdge};
-    /// # let mut b = NetBuilder::new();
-    /// # let inbox = b.place::<u32>("Inbox");
-    /// # b.port(inbox);
-    /// # let out = b.place::<u32>("Out");
-    /// let double = b
-    ///     .transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,))
-    ///     .id();
-    /// let mut net = b.build()?;
-    /// net.put(inbox, 21);
-    ///
-    /// net.set_selector(|_net, _fireable| None);
-    /// assert_eq!(net.step()?, None, "fireable, but the selector declined");
-    ///
-    /// net.clear_selector();
-    /// assert_eq!(net.step()?, Some(double), "the default is back");
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// As [`set_selector`](Net::set_selector), for a body that holds the
-    /// net. [`try_clear_selector`](Net::try_clear_selector) returns the
-    /// error instead.
-    pub fn clear_selector(&mut self) {
-        self.admit_knob_or_panic(CLEAR_SELECTOR);
-        self.selector = None;
-    }
-
-    /// [`clear_selector`](Net::clear_selector) for a caller that handles a
-    /// refusal (since 0.4.0): the default selector back, or the error, the
-    /// net unchanged.
-    ///
-    /// # Errors
-    ///
-    /// [`NetError::HeldByBody`] when a body of the net around this one
-    /// holds it, as for [`try_set_selector`](Net::try_set_selector).
-    pub fn try_clear_selector(&mut self) -> Result<(), NetError> {
-        self.admit_knob(CLEAR_SELECTOR)?;
-        self.selector = None;
-        Ok(())
-    }
-
-    /// The transition [`step`](Net::step) would fire right now, chosen for a
-    /// firing the caller makes itself: [`select`](Net::select), and the
-    /// choice counts.
-    ///
-    /// It counts for the [round robin](TieBreak::RoundRobin): when the
-    /// default selector made the choice, its cursor moves to it, as `step`
-    /// would move it, so the next choice is the next in turn. `select` reads
-    /// the cursor and never moves it, which is why a driver that fires this
-    /// net's own transitions in stages (the choice made here, then
-    /// [`launch`](Net::launch), the body on a thread of its own, then
-    /// [`distribute`](Net::distribute)) asks here and not there. A custom
-    /// selector is asked exactly as `select` asks it, and nothing moves.
-    /// `Ok(None)` when nothing is fireable or when the selector declines.
-    ///
-    /// ```
-    /// # use petritype::{NetBuilder, TakeEdge, TieBreak};
-    /// # let mut b = NetBuilder::new();
-    /// # let inbox = b.place::<u32>("Inbox");
-    /// # let out = b.place::<u32>("Out");
-    /// b.seed(inbox, [1, 2, 3, 4]);
-    /// let first = b.transition("First", (TakeEdge(inbox),), (out,), |n: u32| (n,)).id();
-    /// let second = b.transition("Second", (TakeEdge(inbox),), (out,), |n: u32| (n,)).id();
-    /// b.tie_break(TieBreak::RoundRobin);
-    /// let mut net = b.build()?;
-    ///
-    /// assert_eq!(net.select()?, Some(first), "no cursor yet: the first declared");
-    /// assert_eq!(net.select()?, Some(first), "and asking moves nothing");
-    /// let chosen = net.choose()?.expect("both are fireable");
-    /// assert_eq!(chosen, first);
-    /// let firing = net.launch(chosen)?;
-    /// net.distribute(firing.run())?;
-    /// assert_eq!(net.select()?, Some(second), "the next in turn");
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// [`StepError::SelectionFailed`] when the choice cannot be made (since
-    /// 0.4.0): the default selector met a fireable transition whose
-    /// priority is `NaN` ([`SelectionFault::NanPriority`]), or the custom
-    /// selector answered with a transition it was not offered
-    /// ([`SelectionFault::NotOffered`]). Nothing moves, the cursor
-    /// included. Until then a `NaN` counted as `0.0` and such an answer was
-    /// `None`.
-    ///
-    /// [`StepError::HeldByBody`] when a body of the net around this one
-    /// holds it (since 0.4.0; until then a body could choose): the cursor
-    /// would move with no firing, and the tie-break is the program's.
-    /// Nothing moves, and the body's firing fails with
-    /// [`NetError::HeldByBody`] when it returns, whether or not the body
-    /// passed this on, as for a staged step. A step the body makes still
-    /// moves the cursor, and [`select`](Net::select), which moves nothing,
-    /// reads it.
-    pub fn choose(&mut self) -> Result<Option<TransitionId>, StepError> {
-        self.admit_step(CHOOSE)?;
-        Ok(self.choose_now()?)
-    }
-
-    /// [`choose`](Net::choose) without the check: the choice of a step and
-    /// of a deep step, which a body may make on a net it holds.
-    pub(crate) fn choose_now(&mut self) -> Result<Option<TransitionId>, SelectionFailed> {
+    /// A choice that cannot be made: a priority that is not a finite
+    /// number, or a selector that declined or answered with a transition it
+    /// was not offered. Nothing moves, the cursor included.
+    pub(crate) fn choose_within(
+        &mut self,
+        can_start: &dyn Fn(&Net, TransitionId) -> bool,
+    ) -> Result<(Option<Choice>, Vec<TransitionId>), SelectionFailed> {
         // Selection reads the net and nothing more, so it ends before the
         // cursor is written, and a failed one writes nothing.
-        let Some(chosen) = self.select_from(&self.fireable())? else {
-            return Ok(None);
+        let (offered, priority) = self.offer(can_start)?;
+        let Some(transition) = self.select_from(&offered)? else {
+            return Ok((None, offered));
         };
-        self.count_choice(chosen);
-        Ok(Some(chosen))
+        self.count_choice(transition);
+        Ok((
+            Some(Choice {
+                transition,
+                priority,
+            }),
+            offered,
+        ))
     }
 
-    /// The choice of one launch of a concurrent sweep: the installed
-    /// selector's, or the default rule's, among `offered`, the transitions
-    /// fireable now that the sweep has not launched yet, in declaration
-    /// order. Nothing moves; [`count_choice`](Net::count_choice) moves the
-    /// cursor once the choice is launched.
+    /// What a step launching several firings together may launch, fixed as
+    /// it starts: the firable transitions, which share one priority, in
+    /// declaration order, and that priority. `None` when none is firable.
+    pub(crate) fn step_members(&self) -> Result<Option<(Vec<TransitionId>, f64)>, SelectionFailed> {
+        self.begin_need();
+        if let Some(priority) = self.uniform_priority() {
+            let members = self.launchable();
+            return Ok((!members.is_empty()).then_some((members, priority)));
+        }
+        let ranking = self.ranking()?;
+        let members = ranking.firable();
+        Ok(ranking
+            .top
+            .filter(|_| !members.is_empty())
+            .map(|top| (members, top)))
+    }
+
+    /// Of a step's `members`, those that can launch now at the step's
+    /// `level`, in declaration order: what the selector is offered after
+    /// each launch of the step.
+    pub(crate) fn step_offer(
+        &self,
+        members: &[TransitionId],
+        level: f64,
+    ) -> Result<Vec<TransitionId>, SelectionFailed> {
+        let uniform = self.uniform_priority().is_some();
+        let mut offered = Vec::new();
+        for &transition in members {
+            let index = transition.0 as usize;
+            let can = if uniform {
+                self.kept_can_launch(index)
+            } else {
+                let ranked = self.kept_ranked(index)?;
+                ranked.launch && ranked.priority == Some(level)
+            };
+            if can {
+                offered.push(transition);
+            }
+        }
+        Ok(offered)
+    }
+
+    /// The choice of one launch of a step that launches several, among
+    /// `offered` ([`step_offer`](Net::step_offer)): the selector's, or the
+    /// tie-break's. Nothing moves; [`count_choice`](Net::count_choice)
+    /// moves the cursor once the choice is launched.
     pub(crate) fn select_among(
         &self,
         offered: &[TransitionId],
@@ -583,218 +924,156 @@ impl Net {
     }
 
     /// A choice taken to be fired: the [round robin](TieBreak::RoundRobin)'s
-    /// cursor moves to it when the default selector made it, under any
-    /// tie-break. A custom selector's choice moves nothing.
+    /// cursor moves to it when the tie-break made it, under any tie-break. A
+    /// selector's choice moves nothing.
     pub(crate) fn count_choice(&mut self, chosen: TransitionId) {
         if self.selector.is_none() {
             self.last_pick = Some(chosen);
         }
     }
 
-    /// Changes how the default selector breaks ties between transitions of
-    /// equal priority; see [`TieBreak`] for what each choice does to a
-    /// pipeline. Takes effect from the next choice, and leaves the
-    /// [round robin](TieBreak::RoundRobin)'s cursor where it is. A custom
-    /// selector installed with [`set_selector`](Net::set_selector) ignores
-    /// it.
-    ///
-    /// # Panics
-    ///
-    /// When a body of the net around this one holds it: its tie-break is
-    /// the program's, and the body's firing fails with
-    /// [`NetError::HeldByBody`]. [`try_set_tie_break`](Net::try_set_tie_break)
-    /// returns the error instead.
-    pub fn set_tie_break(&mut self, tie_break: TieBreak) {
-        self.admit_knob_or_panic(SET_TIE_BREAK);
-        self.tie_break = tie_break;
-    }
-
-    /// [`set_tie_break`](Net::set_tie_break) for a caller that handles a
-    /// refusal (since 0.4.0): the tie-break set, or the error, the net
-    /// unchanged.
-    ///
-    /// ```
-    /// use petritype::{NetBuilder, TieBreak};
-    ///
-    /// let mut net = NetBuilder::new().build()?;
-    /// net.try_set_tie_break(TieBreak::RoundRobin)?;
-    /// assert_eq!(net.tie_break(), TieBreak::RoundRobin);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// [`NetError::HeldByBody`] when a body of the net around this one
-    /// holds it, the tie-break being the program's; the body's firing fails
-    /// with it too, whether or not the body passes it on.
-    pub fn try_set_tie_break(&mut self, tie_break: TieBreak) -> Result<(), NetError> {
-        self.admit_knob(SET_TIE_BREAK)?;
-        self.tie_break = tie_break;
-        Ok(())
-    }
-
-    /// How the default selector breaks ties: as built, or as last set with
-    /// [`set_tie_break`](Net::set_tie_break).
+    /// How the net breaks ties, as it was built
+    /// ([`NetBuilder::tie_break`](crate::NetBuilder::tie_break)). A net with
+    /// a [selector](crate::NetBuilder::selector) does not use it.
     pub fn tie_break(&self) -> TieBreak {
         self.tie_break
     }
 
-    /// The transition [`step`](Net::step) would fire right now, without
-    /// firing it: the installed selector's choice from
-    /// [`fireable`](Net::fireable), or the default rule's if none is
-    /// installed.
-    ///
-    /// This is the net's own choice, offered to whoever needs it before the
-    /// firing rather than after: a visualiser that highlights the next
-    /// transition, or a driver that stages the firing itself so that its
-    /// body can run elsewhere. Either would otherwise have to re-implement
-    /// the rule, and a custom selector, being a closure inside the net,
-    /// cannot be re-implemented at all.
-    ///
-    /// `Ok(None)` when nothing is fireable, or when the selector declines.
-    /// Guards and the selector run, exactly as for `step`; nothing in the
-    /// net is changed, not even the [round robin](TieBreak::RoundRobin)'s
-    /// cursor, so a driver that fires the choice in stages asks
-    /// [`choose`](Net::choose) instead. A custom selector that keeps state
-    /// of its own counts every call as a choice, so ask it once per firing.
-    ///
-    /// ```
-    /// # use petritype::{NetBuilder, TakeEdge};
-    /// # let mut b = NetBuilder::new();
-    /// # let inbox = b.place::<u32>("Inbox");
-    /// # b.port(inbox);
-    /// # let out = b.place::<u32>("Out");
-    /// let double = b
-    ///     .transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,))
-    ///     .id();
-    /// let mut net = b.build()?;
-    /// assert_eq!(net.select()?, None, "nothing to fire");
-    ///
-    /// net.put(inbox, 21);
-    /// let chosen = net.select()?.expect("Double is fireable");
-    /// assert_eq!(chosen, double);
-    /// assert_eq!(net.fired_count(), 0, "choosing fires nothing");
-    ///
-    /// let firing = net.launch(chosen)?;
-    /// net.distribute(firing.run())?;
-    /// assert_eq!(net.fired_count(), 1);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// As [`choose`](Net::choose) (since 2026-11-28): [`SelectionFailed`]
-    /// for a `NaN` priority the default selector met, or a custom
-    /// selector's answer that is not among the fireable transitions.
-    pub fn select(&self) -> Result<Option<TransitionId>, SelectionFailed> {
-        self.select_from(&self.fireable())
+    /// The name of the net's selector, as it was built
+    /// ([`NetBuilder::selector`](crate::NetBuilder::selector)), `None` for a
+    /// net without one, which breaks ties by its [`tie_break`](Net::tie_break)
+    /// (since 2026-12-07).
+    pub fn selector_name(&self) -> Option<&str> {
+        self.selector.as_ref().map(crate::priority::Selector::name)
     }
 
-    /// The choice itself, written once: the installed selector, or the
-    /// default rule, over a fireable list the caller already has, and the
-    /// check that the answer is one of them.
+    /// The net's own choice now, without taking it: what an unnamed
+    /// [`fire`](Net::fire) would launch here, with the capacity left out.
+    /// Nothing moves, not even the round robin's cursor.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the library's own tests ask it")
+    )]
+    pub(crate) fn select(&self) -> Result<Option<TransitionId>, SelectionFailed> {
+        let (offered, _) = self.offer(&|_, _| true)?;
+        self.select_from(&offered)
+    }
+
+    /// What the choice is offered now: the firable transitions that can
+    /// launch and whose body `can_start`, in declaration order, and the
+    /// priority they share.
+    fn offer(
+        &self,
+        can_start: &dyn Fn(&Net, TransitionId) -> bool,
+    ) -> Result<(Vec<TransitionId>, f64), SelectionFailed> {
+        self.begin_need();
+        let (offered, priority) = match self.uniform_priority() {
+            Some(priority) => (self.launchable(), priority),
+            None => {
+                let ranking = self.ranking()?;
+                let Some(top) = ranking.top else {
+                    return Ok((Vec::new(), 0.0));
+                };
+                (ranking.offer(), top)
+            }
+        };
+        let offered = offered
+            .into_iter()
+            .filter(|&transition| can_start(self, transition))
+            .collect();
+        Ok((offered, priority))
+    }
+
+    /// The choice itself, written once: the selector, or the tie-break,
+    /// over the transitions offered, and the check that the answer is one
+    /// of them.
     fn select_from(
         &self,
-        fireable: &[TransitionId],
+        offered: &[TransitionId],
     ) -> Result<Option<TransitionId>, SelectionFailed> {
-        if fireable.is_empty() {
+        let Some(&first) = offered.first() else {
             return Ok(None);
-        }
+        };
         let Some(selector) = &self.selector else {
-            return default_selector(self, fireable);
+            return Ok(Some(tie_broken(self, first, offered)));
         };
-        let Some(chosen) = selector(self, fireable) else {
-            return Ok(None);
-        };
-        if fireable.contains(&chosen) {
-            return Ok(Some(chosen));
-        }
-        Err(SelectionFailed::new(SelectionFault::NotOffered {
-            chosen,
-            name: self
-                .transitions
-                .get(chosen.0 as usize)
-                .map(|slot| slot.name.clone()),
-            offered: fireable
+        let listed: Vec<Offered<'_>> = offered
+            .iter()
+            .map(|&transition| Offered {
+                transition,
+                name: &self.transitions[transition.0 as usize].name,
+            })
+            .collect();
+        let inputs: Vec<GuardInput<'_>> = selector
+            .asks()
+            .iter()
+            .map(|name| {
+                GuardInput::One(
+                    &*param_slot(&self.params, name)
+                        .expect("the build checked the net has the parameter")
+                        .value,
+                )
+            })
+            .collect();
+        let named = || {
+            offered
                 .iter()
                 .map(|&transition| (transition, self.transition_name(transition)))
-                .collect(),
-        }))
-    }
-}
-
-/// The selector a net uses until [`Net::set_selector`] replaces it: highest
-/// priority wins, ties go by the net's [`TieBreak`].
-///
-/// `fireable` is in declaration order. A strict comparison keeps the first
-/// transition with the top score in the order it is read, so the first two
-/// tie-breaks are nothing more than which way the list is read, as in the
-/// Python library; the third is [`round_robin`].
-///
-/// Every priority is asked, in the order the list is read, and the first
-/// `NaN` fails the choice: it ranks neither above nor below any other. No
-/// priority is `NaN` past that point, so the comparisons are total, an
-/// infinity ranking as itself.
-pub(crate) fn default_selector(
-    net: &Net,
-    fireable: &[TransitionId],
-) -> Result<Option<TransitionId>, SelectionFailed> {
-    if net.tie_break == TieBreak::RoundRobin {
-        return round_robin(net, fireable);
-    }
-    let mut best: Option<(TransitionId, f64)> = None;
-    let mut read = |transition: TransitionId| -> Result<(), SelectionFailed> {
-        let score = net.priority_of(transition)?;
-        if best.is_none_or(|(_, top)| score > top) {
-            best = Some((transition, score));
+                .collect()
+        };
+        match selector.choose(&listed, &inputs) {
+            Some(chosen) if offered.contains(&chosen) => Ok(Some(chosen)),
+            Some(chosen) => Err(SelectionFailed::new(SelectionFault::NotOffered {
+                chosen,
+                name: self
+                    .transitions
+                    .get(chosen.0 as usize)
+                    .map(|slot| slot.name.clone()),
+                offered: named(),
+            })),
+            None => Err(SelectionFailed::new(SelectionFault::Declined {
+                offered: named(),
+            })),
         }
-        Ok(())
-    };
-    if net.tie_break == TieBreak::LastDeclared {
-        fireable
-            .iter()
-            .rev()
-            .try_for_each(|&transition| read(transition))?;
-    } else {
-        fireable
-            .iter()
-            .try_for_each(|&transition| read(transition))?;
     }
-    Ok(best.map(|(transition, _)| transition))
 }
 
-/// [`TieBreak::RoundRobin`]: of the fireable transitions with the top score,
-/// in declaration order, the first declared after the cursor, else the first.
+/// What holds a token of a binding: a firing that reads it, or a firing in
+/// flight in a net it carries.
+enum Held {
+    Read(PlaceId, TokenId),
+    Inside(InFlightInside),
+}
+
+/// The tie-break's choice among `offered`, in declaration order, `first`
+/// its first: the first declared, the last declared, or the first declared
+/// after the [round robin](TieBreak::RoundRobin)'s cursor, else the first.
 ///
 /// A [`TransitionId`] is a declaration index, so "declared after" is a
 /// comparison of ids.
-fn round_robin(
-    net: &Net,
-    fireable: &[TransitionId],
-) -> Result<Option<TransitionId>, SelectionFailed> {
-    let scored = fireable
-        .iter()
-        .map(|&transition| Ok((transition, net.priority_of(transition)?)))
-        .collect::<Result<Vec<(TransitionId, f64)>, SelectionFailed>>()?;
-    let top = scored
-        .iter()
-        .map(|&(_, score)| score)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let mut tied = scored
-        .iter()
-        .filter(|&&(_, score)| score == top)
-        .map(|&(transition, _)| transition);
-    let after = net
-        .last_pick
-        .and_then(|cursor| tied.clone().find(|transition| transition.0 > cursor.0));
-    Ok(after.or_else(|| tied.next()))
+fn tie_broken(net: &Net, first: TransitionId, offered: &[TransitionId]) -> TransitionId {
+    match net.tie_break {
+        TieBreak::FirstDeclared => first,
+        TieBreak::LastDeclared => offered.last().copied().unwrap_or(first),
+        TieBreak::RoundRobin => net
+            .last_pick
+            .and_then(|cursor| {
+                offered
+                    .iter()
+                    .copied()
+                    .find(|transition| transition.0 > cursor.0)
+            })
+            .unwrap_or(first),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::NetBuilder;
-    use crate::edge::TakeEdge;
+    use crate::arc::TakeArc;
+    use crate::priority::Selector;
+    use crate::test_support::Waiting;
+    use crate::{Lent, NetBuilder};
 
     /// A chain `A -> First -> B -> Second -> C` holding three tokens, with
     /// both transitions at the default priority.
@@ -805,10 +1084,20 @@ mod tests {
         let c = b.place::<u32>("C");
         b.seed(a, [1, 2, 3]);
         let first = b
-            .transition("First", (TakeEdge(a),), (mid,), |n: u32| (n,))
+            .transition(
+                "First",
+                (TakeArc::new(a).named("a"),),
+                (mid.named("mid"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
             .id();
         let second = b
-            .transition("Second", (TakeEdge(mid),), (c,), |n: u32| (n,))
+            .transition(
+                "Second",
+                (TakeArc::new(mid).named("mid"),),
+                (c.named("c"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
             .id();
         if let Some(tie_break) = tie_break {
             b.tie_break(tie_break);
@@ -818,7 +1107,7 @@ mod tests {
 
     /// Every firing `step` makes until the net is quiescent, in order.
     fn run_order(net: &mut Net) -> Vec<TransitionId> {
-        std::iter::from_fn(|| net.step().expect("nothing fails")).collect()
+        std::iter::from_fn(|| net.step_one().expect("nothing fails")).collect()
     }
 
     #[test]
@@ -842,19 +1131,21 @@ mod tests {
             "one token all the way through before the next enters"
         );
 
-        // Set on the net, it takes effect from the next choice; and a tie is
-        // only a tie between equal priorities.
-        let (mut net, first, _) = pipeline(None);
-        net.step().expect("First fires");
-        net.set_tie_break(TieBreak::LastDeclared);
-        assert_ne!(
-            net.select().unwrap(),
-            Some(first),
-            "Second is now preferred"
-        );
+        // Fixed when the net is built: with the same marking, the net built
+        // with it prefers Second where the default prefers First; and a tie
+        // is only a tie between equal priorities.
+        let (mut batch, first, _) = pipeline(None);
+        let (mut flow, _, second) = pipeline(Some(TieBreak::LastDeclared));
+        batch.step_one().expect("First fires");
+        flow.step_one().expect("First fires");
+        assert_eq!(batch.select().unwrap(), Some(first));
+        assert_eq!(flow.select().unwrap(), Some(second));
+        assert_eq!(flow.topology().tie_break, TieBreak::LastDeclared);
         let (mut net, first, _) = pipeline(Some(TieBreak::LastDeclared));
-        net.step().expect("First fires");
-        net.transitions[first.0 as usize].priority = Some(Box::new(|_: &Net| 1.0));
+        net.step_one().expect("First fires");
+        net.transitions[first.0 as usize].priority = crate::PriorityInfo::Number(1.0);
+        // Written behind the net's back, as no program can: marked by hand.
+        net.mark_transition(first);
         assert_eq!(
             net.select().unwrap(),
             Some(first),
@@ -863,10 +1154,31 @@ mod tests {
     }
 
     #[test]
-    fn a_custom_selector_ignores_the_tie_break() {
-        let (mut net, first, _) = pipeline(Some(TieBreak::LastDeclared));
-        net.step().expect("First fires, B now has a token");
-        net.set_selector(|_net, fireable| fireable.first().copied());
+    fn a_selector_ignores_the_tie_break() {
+        let mut b = NetBuilder::new();
+        let a = b.place::<u32>("A");
+        let out = b.place::<u32>("Out");
+        b.seed(a, [1]);
+        let take = |n: Lent<u32>| (n.pass_on(),);
+        let first = b
+            .transition(
+                "First",
+                (TakeArc::new(a).named("a"),),
+                (out.named("out"),),
+                take,
+            )
+            .id();
+        b.transition(
+            "Second",
+            (TakeArc::new(a).named("a"),),
+            (out.named("out"),),
+            take,
+        );
+        b.tie_break(TieBreak::LastDeclared);
+        b.selector(Selector::function("first", (), |offered: &[Offered]| {
+            offered.first().map(|offered| offered.transition)
+        }));
+        let net = b.build().expect("a net with a selector");
         assert_eq!(
             net.select().unwrap(),
             Some(first),
@@ -874,38 +1186,169 @@ mod tests {
         );
     }
 
-    /// [`Net::select`] asks the *installed* selector, so a custom rule that
-    /// no caller could copy (here a round-robin with state of its own) is
-    /// what it reports, one choice per firing.
+    /// The nets of a firable transition's tokens it waits for are held
+    /// still, whatever its arc does with the token, a take, a read or a
+    /// survey (since 2026-12-07, for a take alone before); an outranked
+    /// transition holds nothing.
     #[test]
-    fn select_honours_a_custom_selector_and_is_none_when_quiescent() {
+    fn a_firable_transition_holds_the_nets_of_the_tokens_it_waits_for_still() {
+        use crate::arc::{ReadArc, SurveyArc};
+
+        let a_ship = || {
+            let mut inner = NetBuilder::new();
+            let sea = inner.place::<u32>("Sea");
+            inner.seed(sea, [1]);
+            let sail = inner
+                .transition(
+                    "Sail",
+                    (TakeArc::new(sea).named("sea"),),
+                    (sea.named("sea"),),
+                    |n: Lent<u32>| (n.pass_on(),),
+                )
+                .id();
+            (inner.build().expect("a ship"), sail)
+        };
+        let (mut ship, sail) = a_ship();
+        let ship_id = ship.id();
+        let _sailing = ship.launch(sail).expect("under way");
+        let (moored, _) = a_ship();
+        let moored_id = moored.id();
+
+        let mut b = NetBuilder::new();
+        let harbour = b.place_nested::<Net>("Harbour");
+        let alarms = b.place::<u32>("Alarms");
+        b.seed(harbour, [ship]);
+        b.seed(alarms, [1]);
+        let unload = b
+            .transition(
+                "Unload",
+                (TakeArc::new(harbour).named("ship"),),
+                (),
+                |_: Lent<Net>| (),
+            )
+            .id();
+        let watch = b
+            .transition(
+                "Watch",
+                (ReadArc::new(harbour).named("ship"),),
+                (),
+                |_: &Net| (),
+            )
+            .id();
+        let count = b
+            .transition(
+                "Count",
+                (SurveyArc::new(harbour).at_least(1).named("ships"),),
+                (),
+                |_: Vec<&Net>| (),
+            )
+            .id();
+        let alarm = b
+            .transition(
+                "Alarm",
+                (TakeArc::new(alarms).named("alarm"),),
+                (),
+                |_: Lent<u32>| (),
+            )
+            .priority(1.0)
+            .id();
+        let mut net = b.build().expect("a harbour");
+        let none = |_: TransitionId| false;
+
+        assert!(net.is_waiting_for_free_token(unload));
+        assert_eq!(net.holding(none), [], "Unload is outranked by Alarm");
+        net.switch_off(alarm).unwrap();
+        net.switch_off(watch).unwrap();
+        net.switch_off(count).unwrap();
+        assert_eq!(
+            net.holding(none),
+            [(unload, ship_id)],
+            "firable, a taker holds its ship"
+        );
+        net.switch_off(unload).unwrap();
+        net.switch_on(watch).unwrap();
+        assert!(net.is_waiting_for_free_token(watch));
+        assert_eq!(
+            net.holding(none),
+            [(watch, ship_id)],
+            "a reader holds it as well"
+        );
+        net.switch_off(watch).unwrap();
+        net.switch_on(count).unwrap();
+        assert!(net.is_waiting_for_free_token(count));
+        assert_eq!(
+            net.holding(none),
+            [(count, ship_id)],
+            "and a survey of the place"
+        );
+        net.switch_off(count).unwrap();
+        assert_eq!(net.holding(none), [], "nothing waits, nothing is held");
+
+        // Its token free, a transition holds only while the driver says it
+        // holds still: one that held and waits for a thread.
+        let mut b = NetBuilder::new();
+        let harbour = b.place_nested::<Net>("Harbour");
+        b.seed(harbour, [moored]);
+        let unload = b
+            .transition(
+                "Unload",
+                (TakeArc::new(harbour).named("ship"),),
+                (),
+                |_: Lent<Net>| (),
+            )
+            .id();
+        let net = b.build().expect("a harbour at rest");
+        assert!(!net.is_waiting_for_free_token(unload));
+        assert_eq!(net.holding(none), [], "free, it waits for nothing");
+        assert_eq!(
+            net.holding(|transition| transition == unload),
+            [(unload, moored_id)],
+            "held on"
+        );
+    }
+
+    /// [`Net::select`] asks the net's selector, so a rule that no caller
+    /// could copy (here a round-robin with state of its own, and a parameter
+    /// it reads) is what it reports, one choice per firing.
+    #[test]
+    fn select_honours_the_selector_and_is_none_when_quiescent() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
+        let turn = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&turn);
         let mut b = NetBuilder::new();
         let inbox = b.place::<u32>("Inbox");
         let out = b.place::<u32>("Out");
         b.seed(inbox, [1, 2, 3, 4]);
+        b.param("stride", 1_usize);
         let first = b
-            .transition("First", (TakeEdge(inbox),), (out,), |n: u32| (n,))
+            .transition(
+                "First",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
             .id();
         let second = b
-            .transition("Second", (TakeEdge(inbox),), (out,), |n: u32| (n,))
+            .transition(
+                "Second",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
             .id();
+        b.selector(Selector::function(
+            "in_turn",
+            ("stride",),
+            move |offered: &[Offered], stride: &usize| {
+                let i = counter.load(Ordering::SeqCst) * stride;
+                offered
+                    .get(i % offered.len())
+                    .map(|offered| offered.transition)
+            },
+        ));
         let mut net = b.build().expect("a two-transition net");
-
-        assert_eq!(
-            net.select().unwrap(),
-            Some(first),
-            "the default: declared first"
-        );
-
-        let turn = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&turn);
-        net.set_selector(move |_net, fireable| {
-            let i = counter.load(Ordering::SeqCst);
-            fireable.get(i % fireable.len()).copied()
-        });
 
         let mut chosen = Vec::new();
         while let Some(next) = net.select().unwrap() {
@@ -914,7 +1357,8 @@ mod tests {
                 Some(next),
                 "asking twice changes nothing"
             );
-            net.fire(next).expect("the selector chose a fireable one");
+            net.fire_and_wait(next)
+                .expect("the selector chose a firable one");
             turn.fetch_add(1, Ordering::SeqCst);
             chosen.push(next);
         }

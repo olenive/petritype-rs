@@ -1,79 +1,198 @@
 //! The shop net: orders priced with whatever promotions are running.
 //!
 //! This is the conformance net `shop` of the shared protocol
-//! (`../petritype/PROTOCOL.md` §11), the survey half of the
-//! edges-on-empty-places proposal's example (`dev-docs/EDGES_ON_EMPTY_PLACES.md`
-//! §2): places, transitions, edges and outputs exactly as the two runtimes
-//! agreed them, so that a transcript recorded against the Python runner can
-//! replay against this one. It depends on `petritype` only, so that a
-//! runner's example binary can include this file as it is.
+//! (`../petritype/PROTOCOL.md` §11), hosted 24/7: its places, transitions,
+//! arcs, outputs and token types match its Python twin's,
+//! `../petritype/examples/arcs_on_empty_places/shop.py`, so that both
+//! runners replay the transcript over it. It depends on `petritype` and `serde` only, so that a runner's
+//! example binary can include this file as it is.
 //!
-//! Every place holds strings and starts empty; every place is serializable.
-//! What happens is what is put in, at the two ports, `Orders` and
-//! `Promotions`: the net is closed, as every net not declared open is, so
-//! from outside it takes tokens only there. `Price Order` takes the
-//! front of `Orders` and *surveys* `Promotions` (every promotion running,
-//! zero or more, none consumed) and writes the order to `Priced` and one
-//! `"{promotion} on {order}"` per promotion to `Discounts Applied`.
+//! An [`Order`] is a basket with a subtotal and a shipping charge; a
+//! [`Promotion`] takes a percentage off, takes an amount off orders over a
+//! minimum, or makes shipping free. Amounts are whole pence. Every place is
+//! serializable and starts empty; orders and promotions come in from
+//! outside, at the net's two ports, `Orders` and `Promotions`: the net is
+//! encapsulated, as every net not declared exposed is.
 //!
-//! A shop with no promotion running still sells things: the survey does not
-//! hold `Price Order` back on an empty `Promotions` ([`SurveyEdge`] does not
-//! require presence), and without it the transition would need an "empty
-//! twin", guarded on the place being empty. `Price Order` waits only for
-//! what it takes, an order. The drain edge, which takes every token rather
-//! than reading it, has an example of its own: the traffic light
-//! (`examples/traffic_light/net.rs`).
+//! `Price Order` takes the front order and *surveys* `Promotions`: it is
+//! handed every promotion running, oldest first, zero or more, and they keep
+//! running. An empty `Promotions` does not hold it back ([`SurveyArc`] with
+//! no least does not require presence), since a shop with no promotion
+//! running still sells things. It gives a [`Receipt`] to `Priced` and one
+//! [`Saving`] per promotion that applies to `Savings`, so none when nothing
+//! applies.
+//!
+//! The body is a library function, [`price_order`], that names no place and
+//! no kind of arc: it takes a [`Pricing`] and returns a [`Priced`], and
+//! `#[derive(Inputs)]` and `#[derive(Outputs)]` generate `PricingArcs` and
+//! `PricedArcs`, the same fields as structs of arcs, which [`build_shop`]
+//! fills. Each field names its arc: `order` and `promotions` in, `priced`
+//! and `savings` out.
 
-use petritype::{BuildError, Net, NetBuilder, PlaceRef, SurveyEdge, TakeEdge, TransitionId};
+use petritype::{
+    BuildError, Inputs, Lent, Net, NetBuilder, Outputs, PlaceRef, SurveyArc, TakeArc, TransitionId,
+};
+use serde::{Deserialize, Serialize};
+
+/// An order: a basket, its subtotal and its shipping charge, in pence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Order {
+    /// The order's number, which its savings name.
+    pub number: u32,
+    /// What was bought.
+    pub basket: String,
+    /// The price of the basket, in pence.
+    pub subtotal: u64,
+    /// The shipping charge, in pence.
+    pub shipping: u64,
+}
+
+/// A promotion: a percentage off, an amount off, or free shipping, for
+/// orders whose subtotal reaches its minimum. A field left out of its JSON
+/// form takes its default, 0 or `false`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Promotion {
+    /// What the shop calls it.
+    pub name: String,
+    /// The percentage taken off the subtotal.
+    #[serde(default)]
+    pub percent_off: u64,
+    /// The amount taken off, in pence.
+    #[serde(default)]
+    pub amount_off: u64,
+    /// The subtotal an order needs before the promotion applies, in pence.
+    #[serde(default)]
+    pub minimum: u64,
+    /// Whether it takes the shipping charge off.
+    #[serde(default)]
+    pub free_shipping: bool,
+}
+
+impl Promotion {
+    /// What this promotion takes off `order`, in pence: nothing below its
+    /// minimum; the shipping for free shipping; otherwise its percentage of
+    /// the subtotal, rounded down, and its amount.
+    pub fn saving(&self, order: &Order) -> u64 {
+        if order.subtotal < self.minimum {
+            0
+        } else if self.free_shipping {
+            order.shipping
+        } else {
+            (order.subtotal.saturating_mul(self.percent_off) / 100).saturating_add(self.amount_off)
+        }
+    }
+}
+
+/// What one promotion took off one order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saving {
+    /// The order's number.
+    pub order: u32,
+    /// The promotion's name.
+    pub promotion: String,
+    /// How much it took off, in pence.
+    pub amount: u64,
+}
+
+/// An order priced: the order, what each promotion that applied took off,
+/// oldest promotion first, and what is left to pay, in pence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Receipt {
+    pub order: Order,
+    pub savings: Vec<Saving>,
+    pub total: u64,
+}
+
+/// What pricing an order is handed.
+#[derive(Inputs)]
+pub struct Pricing<'a> {
+    /// The order to price, taken.
+    pub order: Lent<'a, Order>,
+    /// Every promotion running, oldest first, possibly none: read where
+    /// they lie, and left running.
+    pub promotions: Vec<&'a Promotion>,
+}
+
+/// What pricing an order gives.
+#[derive(Outputs)]
+pub struct Priced {
+    /// The order's receipt: one token.
+    pub priced: Receipt,
+    /// One saving per promotion that applied, oldest promotion first:
+    /// possibly none.
+    pub savings: Vec<Saving>,
+}
+
+/// `Price Order`'s body: each promotion's saving worked out on the order as
+/// it stands, independently of the others, and kept where it is above
+/// nothing; the receipt's total never comes to less than nothing. The order
+/// goes into its receipt, a new token.
+pub fn price_order(p: Pricing<'_>) -> Priced {
+    let order: Order = (*p.order).clone();
+    let savings: Vec<Saving> = p
+        .promotions
+        .iter()
+        .filter_map(|promotion| {
+            let amount = promotion.saving(&order);
+            (amount > 0).then(|| Saving {
+                order: order.number,
+                promotion: promotion.name.clone(),
+                amount,
+            })
+        })
+        .collect();
+    let saved = savings.iter().map(|saving| saving.amount).sum::<u64>();
+    let total = (order.subtotal + order.shipping).saturating_sub(saved);
+    Priced {
+        priced: Receipt {
+            order,
+            savings: savings.clone(),
+            total,
+        },
+        savings,
+    }
+}
 
 /// The net, its places and its transition.
 pub struct Shop {
     pub net: Net,
-    /// Orders waiting to be priced.
-    pub orders: PlaceRef<String>,
-    /// Promotions running right now, usually none.
-    pub promotions: PlaceRef<String>,
-    /// One per order priced.
-    pub priced: PlaceRef<String>,
+    /// Orders waiting to be priced: a port.
+    pub orders: PlaceRef<Order>,
+    /// Promotions running right now, usually none: a port.
+    pub promotions: PlaceRef<Promotion>,
+    /// One receipt per order priced.
+    pub priced: PlaceRef<Receipt>,
     /// One per promotion applied to an order.
-    pub discounts_applied: PlaceRef<String>,
-    /// `Price Order`: the front order, priced with every promotion running.
+    pub savings: PlaceRef<Saving>,
+    /// `Price Order`.
     pub price_order: TransitionId,
 }
 
-/// `Price Order`'s body: the order, for `Priced`, and one discount per
-/// promotion running, for `Discounts Applied` (none when none is running).
-pub fn apply_promotions(order: String, promotions: Vec<String>) -> (String, Vec<String>) {
-    let applied = promotions
-        .iter()
-        .map(|promotion| format!("{promotion} on {order}"))
-        .collect();
-    (order, applied)
-}
-
-/// The shop as §11 seeds it: empty everywhere, its transition switched on,
+/// The shop: empty everywhere, its transition switched on,
 /// no parameters, `Orders` and `Promotions` its ports.
 pub fn build_shop() -> Result<Shop, BuildError> {
     let mut b = NetBuilder::new();
-    let orders = b.place::<String>("Orders");
-    let promotions = b.place::<String>("Promotions");
-    let priced = b.place::<String>("Priced");
-    let discounts_applied = b.place::<String>("Discounts Applied");
-    // Every place's tokens go over the wire as JSON: the two the
-    // transition reads, and the two it writes.
-    for place in [orders, promotions, priced, discounts_applied] {
-        b.serializable(place);
-    }
-    // Orders and promotions come in from outside.
+    let orders = b.place::<Order>("Orders");
+    let promotions = b.place::<Promotion>("Promotions");
+    let priced = b.place::<Receipt>("Priced");
+    let savings = b.place::<Saving>("Savings");
+    // Every place's tokens go over the wire as JSON.
+    b.serializable(orders);
+    b.serializable(promotions);
+    b.serializable(priced);
+    b.serializable(savings);
     b.port(orders);
     b.port(promotions);
 
     let price_order = b
         .transition(
             "Price Order",
-            (TakeEdge(orders), SurveyEdge(promotions)),
-            (priced, discounts_applied),
-            apply_promotions,
+            (PricingArcs {
+                order: TakeArc::new(orders),
+                promotions: SurveyArc::new(promotions),
+            },),
+            PricedArcs { priced, savings },
+            price_order,
         )
         .id();
 
@@ -82,7 +201,7 @@ pub fn build_shop() -> Result<Shop, BuildError> {
         orders,
         promotions,
         priced,
-        discounts_applied,
+        savings,
         price_order,
     })
 }

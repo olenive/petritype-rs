@@ -14,8 +14,15 @@ repository.workspace = true
 [dependencies]
 petritype-derive = { path = "../petritype-derive", version = "0.4.0" }
 thiserror = "2"
+# The logging facade alone: a program picks the logger, or none.
+log = "0.4"
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
+
+# A browser has no clock std can read: there the real-time limits read the
+# page's clock through `web-time`, and std's clock everywhere else.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-time = "1.1"
 
 [dev-dependencies]
 trybuild = "1"
@@ -25,7 +32,15 @@ trybuild = "1"
 petritype-dot = { path = "../petritype-dot" }
 
 [features]
-serde = ["dep:serde", "dep:serde_json"]
+serde = ["dep:serde", "dep:serde_json", "web-time/serde"]
+# For the library's own tests: every net built checks what it keeps, as
+# `Net::check_kept_answers` asks, so that the whole suite can run under the check.
+check-kept-answers = []
+
+# Set for every build inside this workspace by `.cargo/config.toml`, and for none
+# outside it: what the library keeps for its own tests.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(petritype_workspace)"] }
 
 # The first eight examples port the Python acceptance set (DESIGN §14). Each one is
 # a program that runs its net and a test module that asserts what the Python
@@ -34,20 +49,16 @@ serde = ["dep:serde", "dep:serde_json"]
 name = "quickstart"
 test = true
 
+# The net itself is `examples/parcel_distribution/net.rs`, the protocol's
+# conformance net `parcel-distribution`, every place of which is
+# serializable: hence the feature.
 [[example]]
 name = "parcel_distribution"
 test = true
-
-[[example]]
-name = "caching"
-test = true
+required-features = ["serde"]
 
 [[example]]
 name = "match_up_tokens"
-test = true
-
-[[example]]
-name = "coloured_balls"
 test = true
 
 [[example]]
@@ -58,12 +69,8 @@ test = true
 name = "execution_modes"
 test = true
 
-[[example]]
-name = "read_edge_scaler"
-test = true
-
 # Nets as tokens (DESIGN §6.6): vehicles carrying nets of their own, a city
-# that runs their journey under plain `step_deep`. The net itself is
+# that runs their journey one unnamed `fire` at a time. The net itself is
 # `examples/transit/net.rs`, the protocol's conformance net `transit`, which
 # saves its vehicles' cabins as JSON: hence the feature.
 [[example]]
@@ -80,16 +87,18 @@ name = "wildlife"
 test = true
 required-features = ["serde"]
 
-# Input edges that accept an empty place (DESIGN §4.4), the survey: a shop
-# pricing orders with whatever promotions are running. The net itself is
-# `examples/shop/net.rs`, the protocol's conformance net `shop`, every place
-# of which a host may inject into: hence the feature.
+# Input arcs that accept an empty place (DESIGN §4.4), the survey, and
+# wiring by name (DESIGN §4.5): a shop pricing orders with whatever
+# promotions are running, its body a library function taking a struct of
+# inputs. The net itself is `examples/shop/net.rs`, the protocol's
+# conformance net `shop`, whose tokens go over the wire as JSON: hence the
+# feature.
 [[example]]
 name = "shop"
 test = true
 required-features = ["serde"]
 
-# Input edges that accept an empty place (DESIGN §4.4), the drain: cars
+# Input arcs that accept an empty place (DESIGN §4.4), the reset arc: cars
 # waiting at a light that cycles red, green and amber, all going when it
 # turns green. The net itself is `examples/traffic_light/net.rs`, the
 # protocol's conformance net `traffic-light`, every place of which a host may
@@ -99,18 +108,11 @@ name = "traffic_light"
 test = true
 required-features = ["serde"]
 
-# Binding by name (DESIGN §4.4): a pricing library whose function takes a
-# struct of inputs naming no place and no edge kind, wired into a shop by
-# field name. The library is `examples/pricing/library.rs`, the net
-# `examples/pricing/nets.rs`.
-[[example]]
-name = "pricing"
-test = true
-
 # Subnet places (DESIGN §6.7): a world of two levels built from one template,
 # heroes entering each level through one port and leaving through another.
-# The world is saved part of the way and restored with its levels inside it,
-# as JSON: hence the feature.
+# The net itself is `examples/levels/net.rs`, the protocol's conformance net
+# `levels`; its levels are built by a template and saved inside the world, as
+# JSON: hence the feature.
 [[example]]
 name = "levels"
 test = true

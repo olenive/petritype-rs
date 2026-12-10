@@ -1,8 +1,8 @@
-//! Integration tests for saving, restoring and forking nets with subnet
+//! Integration tests for saving, restoring and duplicating nets with subnet
 //! places, behind the `serde` feature.
 //!
 //! A subnet built through a template is stamped, and is saved, restored and
-//! forked with the net around it: in a saved marking a subnet place's entry
+//! duplicated with the net around it: in a saved marking a subnet place's entry
 //! is a list of one, the subnet in its saved form, and a port's tokens are
 //! written once, in the subnet's marking. Restoring rebuilds the subnets as
 //! the outer template builds them and fills each from its entry, checked
@@ -11,7 +11,7 @@
 //!
 //! These tests are the saved form, a save and a restore that steps as the
 //! original would, the checks a restore makes, the unstamped refusal, a
-//! fork at every level, a tree of subnets three deep, nets carried by
+//! duplicate at every level, a tree of subnets three deep, nets carried by
 //! tokens through a port and subnets inside a token's net, the events of an
 //! import, and the saved bytes of a net without subnet places, which this
 //! change leaves as they were.
@@ -22,10 +22,13 @@ use std::error::Error;
 
 use petritype::serde_json::{self, Value, json};
 use petritype::{
-    BuildError, CommandError, DeepStep, Event, Marking, Net, NetBuilder, NetError, Param, Params,
-    PlaceId, Stepping, TakeEdge, Templates, TieBreak, TokenId,
+    BuildError, CommandError, Counts, Event, Firing, Lent, Marking, Net, NetBuilder, NetError,
+    Param, Params, PathStep, PlaceId, Stepping, TakeArc, Templates, TieBreak, TokenId,
 };
 use serde::{Deserialize, Serialize};
+
+mod support;
+use support::Waiting;
 
 type BoxedError = Box<dyn Error + Send + Sync>;
 
@@ -44,18 +47,18 @@ fn hero(name: &str) -> Hero {
     }
 }
 
-/// A level's depth: what a hero earns for leaving it. A wire parameter,
-/// `"depth"`, which the level's factory reads from its params.
+/// A level's depth: what a hero earns for leaving it. A parameter that
+/// crosses a wire, `"depth"`, which the level's factory reads from its params.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Depth(u64);
 
-/// A toll, a parameter with no wire name: a save does not carry it, a fork
-/// does.
+/// A toll, `"toll"`, a parameter that does not cross a wire: a save does not
+/// carry it, a duplicate does.
 #[derive(Debug, Clone, PartialEq)]
 struct Toll(u64);
 
-/// How many levels a world has: its wire parameter `"levels"`, which its
-/// factory reads to build that many subnet places.
+/// How many levels a world has: its parameter `"levels"`, which crosses a
+/// wire and which its factory reads to build that many subnet places.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Levels(u64);
 
@@ -70,20 +73,28 @@ fn level(params: &Params) -> Result<Net, BuildError> {
     for place in [lobby, arena, hall] {
         b.serializable(place);
     }
-    b.keys(lobby, ["name"], |h: &Hero| [h.name.as_str().into()]);
+    b.key(lobby, "name", |h: &Hero| h.name.clone());
     b.port(lobby);
     b.port(hall);
-    b.param(Depth(depth));
-    b.serializable_param::<Depth>("depth");
-    b.param(Toll(0));
-    b.transition("Walk", (TakeEdge(lobby),), (arena,), |h: Hero| (h,));
+    b.serializable_param("depth", Depth(depth));
+    b.param("toll", Toll(0));
+    b.transition(
+        "Walk",
+        (TakeArc::new(lobby).named("lobby"),),
+        (arena.named("arena"),),
+        |h: Lent<Hero>| (h.pass_on(),),
+    );
     b.transition(
         "Out",
-        (TakeEdge(arena), Param::<Depth>::new()),
-        (hall,),
-        |mut h: Hero, depth: Depth| {
-            h.xp += depth.0;
-            (h,)
+        (
+            TakeArc::new(arena).named("arena"),
+            Param::<Depth>::named("depth"),
+        ),
+        (hall.named("hall"),),
+        |h: Lent<Hero>, depth: Depth| {
+            let mut hero = (*h).clone();
+            hero.xp += depth.0;
+            (hero,)
         },
     );
     b.build()
@@ -93,9 +104,9 @@ fn level(params: &Params) -> Result<Net, BuildError> {
 /// levels as its `"levels"` parameter says (two by default), `Level 1` to
 /// `Level n`, each built by the `Level` template with its number as its
 /// depth, heroes passing from the door through each level in turn and out.
-/// The `Open World` template is the same world declared open, so that the
+/// The `Exposed World` template is the same world declared exposed, so that the
 /// program may put a hero at a level's lobby from out here.
-fn world_net(levels: &Templates, params: &Params, open: bool) -> Result<Net, BoxedError> {
+fn world_net(levels: &Templates, params: &Params, exposed: bool) -> Result<Net, BoxedError> {
     let count = params.get("levels").and_then(Value::as_u64).unwrap_or(2);
     let mut b = NetBuilder::new();
     let door = b.place::<Hero>("Door");
@@ -103,11 +114,10 @@ fn world_net(levels: &Templates, params: &Params, open: bool) -> Result<Net, Box
     b.serializable(door);
     b.serializable(outside);
     b.port(door);
-    if open {
-        b.open();
+    if exposed {
+        b.exposed();
     }
-    b.param(Levels(count));
-    b.serializable_param::<Levels>("levels");
+    b.serializable_param("levels", Levels(count));
     let mut from = door;
     for n in 1..=count {
         let mut given = Params::new();
@@ -117,26 +127,31 @@ fn world_net(levels: &Templates, params: &Params, open: bool) -> Result<Net, Box
         let hall = b.port_of::<Hero>(place, "Exit Hall");
         b.transition(
             format!("Into Level {n}"),
-            (TakeEdge(from),),
-            (lobby,),
-            |h: Hero| (h,),
+            (TakeArc::new(from).named("from"),),
+            (lobby.named("lobby"),),
+            |h: Lent<Hero>| (h.pass_on(),),
         );
         from = hall;
     }
-    b.transition("Leave", (TakeEdge(from),), (outside,), |h: Hero| (h,));
+    b.transition(
+        "Leave",
+        (TakeArc::new(from).named("from"),),
+        (outside.named("outside"),),
+        |h: Lent<Hero>| (h.pass_on(),),
+    );
     Ok(b.build()?)
 }
 
-/// A registry with `Level`, `World` and `Open World`.
+/// A registry with `Level`, `World` and `Exposed World`.
 fn templates() -> Templates {
     let mut levels = Templates::new();
     levels.register("Level", level);
     let mut templates = levels.clone();
-    let closed = levels.clone();
+    let encapsulated = levels.clone();
     templates.register("World", move |params: &Params| {
-        world_net(&closed, params, false)
+        world_net(&encapsulated, params, false)
     });
-    templates.register("Open World", move |params: &Params| {
+    templates.register("Exposed World", move |params: &Params| {
         world_net(&levels, params, true)
     });
     templates
@@ -176,10 +191,10 @@ fn ids(net: &Net, place: PlaceId) -> Vec<TokenId> {
     net.tokens(place).map(|(id, _)| id).collect()
 }
 
-/// A deep step as the names of the places it went through and the
-/// transition that fired: `"Level 1 / Walk"`. Token ids are left out, since
-/// a restored net numbers its tokens afresh.
-fn describe(net: &Net, step: &DeepStep) -> String {
+/// A firing of the net's choice as the names of the places on its way down
+/// and the transition that fired: `"Level 1 / Walk"`. Token ids are left
+/// out, since a restored net numbers its tokens afresh.
+fn describe(net: &Net, firing: &Firing) -> String {
     let name_of = |net: &Net, place: PlaceId| {
         net.places()
             .find(|(id, _)| *id == place)
@@ -188,27 +203,32 @@ fn describe(net: &Net, step: &DeepStep) -> String {
             .name
             .to_owned()
     };
-    match step {
-        DeepStep::Here { transition } => net
-            .transitions()
-            .find(|(id, _)| id == transition)
+    let mut names = Vec::new();
+    let mut at = net;
+    for (step, &id) in firing.path().iter().zip(firing.nested_ids()) {
+        names.push(name_of(at, step.place()));
+        at = match step {
+            PathStep::Subnet { place } => at.subnet(*place).expect("a subnet"),
+            PathStep::Token { place, token, .. } => {
+                at.nested(*place, *token)
+                    .expect("a nested token")
+                    .into_iter()
+                    .find(|(_, inner)| inner.id() == id)
+                    .expect("the net it fired in")
+                    .1
+            }
+            other => unreachable!("a way down these tests do not know: {other:?}"),
+        };
+    }
+    names.push(
+        at.transitions()
+            .find(|(id, _)| *id == firing.transition())
             .expect("a transition")
             .1
             .name
             .to_owned(),
-        DeepStep::Subnet { place, step, .. } => format!(
-            "{} / {}",
-            name_of(net, *place),
-            describe(net.subnet(*place).expect("a subnet"), step)
-        ),
-        DeepStep::Inside {
-            place, token, step, ..
-        } => {
-            let nets = net.nested(*place, *token).expect("a nested token");
-            format!("{} / {}", name_of(net, *place), describe(nets[0].1, step))
-        }
-        other => unreachable!("a deep step these tests do not know: {other:?}"),
-    }
+    );
+    names.join(" / ")
 }
 
 /// Steps two nets side by side until both are at rest, checking at every
@@ -216,7 +236,10 @@ fn describe(net: &Net, step: &DeepStep) -> String {
 fn in_lockstep(a: &mut Net, b: &mut Net) -> usize {
     let mut steps = 0;
     loop {
-        let (left, right) = (a.step_deep().expect("a"), b.step_deep().expect("b"));
+        let (left, right) = (
+            a.fire_choice_and_wait().expect("a"),
+            b.fire_choice_and_wait().expect("b"),
+        );
         match (&left, &right) {
             (None, None) => return steps,
             (Some(left), Some(right)) => {
@@ -240,7 +263,7 @@ fn a_subnet_place_is_saved_as_a_list_of_one_and_a_port_once() {
     let templates = templates();
     let mut net = world(&templates, 2, &["Ada"]);
     // Nothing to do inside, so the world's own turn: Ada enters level 1.
-    let step = net.step_deep().unwrap().unwrap();
+    let step = net.fire_choice_and_wait().unwrap().unwrap();
     assert_eq!(describe(&net, &step), "Into Level 1");
 
     let level = |lobby: Value, depth: u64| {
@@ -248,7 +271,8 @@ fn a_subnet_place_is_saved_as_a_list_of_one_and_a_port_once() {
             "template": "Level",
             "marking": {"Arena": [], "Exit Hall": [], "Lobby": lobby},
             "params": {"depth": depth},
-            "enabled": {"Out": true, "Walk": true},
+            "switched_on": {"Out": true, "Walk": true},
+            "counts": {},
         }])
     };
     let marking = serde_json::to_value(net.export_marking().unwrap()).unwrap();
@@ -269,8 +293,10 @@ fn a_subnet_place_is_saved_as_a_list_of_one_and_a_port_once() {
             "template": "World",
             "marking": marking,
             "params": {"levels": 2},
-            "enabled": {"Into Level 1": true, "Into Level 2": true, "Leave": true},
-        })
+            "switched_on": {"Into Level 1": true, "Into Level 2": true, "Leave": true},
+            "counts": {"Into Level 1": {"landed": 1, "failed": 0}},
+        }),
+        "the net's own counts; its subnets' are in their entries"
     );
 }
 
@@ -279,17 +305,20 @@ fn a_subnet_place_is_saved_as_a_list_of_one_and_a_port_once() {
 #[test]
 fn a_restored_net_steps_as_the_original_would_at_every_level() {
     let templates = templates();
-    // Open, for the puts at a level's lobby at the end.
-    let mut original = world_of(&templates, "Open World", 2, &["Ada", "Bram", "Cato"]);
+    // Exposed, for the puts at a level's lobby at the end.
+    let mut original = world_of(&templates, "Exposed World", 2, &["Ada", "Bram", "Cato"]);
     // Part of the way, so that both levels and their ports hold someone.
     for _ in 0..6 {
-        original.step_deep().unwrap().expect("something to do");
+        original
+            .fire_choice_and_wait()
+            .unwrap()
+            .expect("something to do");
     }
-    // A change of a subnet's wire parameter at run time, which the save
+    // A change at run time of a subnet's parameter that crosses a wire, which the save
     // carries, and of a switch.
     let level_2 = place(&original, "Level 2");
     original
-        .subnet_scope(level_2, |level| level.set_param(Depth(10)))
+        .subnet_scope(level_2, |level| level.set_param("depth", Depth(10)))
         .unwrap()
         .unwrap();
     assert_eq!(heroes(&original, place(&original, "Door")).len(), 1);
@@ -303,13 +332,14 @@ fn a_restored_net_steps_as_the_original_would_at_every_level() {
         original.export_marking().unwrap()
     );
     assert_eq!(
-        subnet(&restored, "Level 2").param::<Depth>(),
+        subnet(&restored, "Level 2").param::<Depth>("depth"),
         Some(&Depth(10)),
         "the saved parameter, set over what the factory built"
     );
-    // Restoring is setup, at every level.
+    // Restoring is setup, at every level. Asked as soon as it exists, the
+    // record holds every change from then on, and none of the restore.
     assert_eq!(restored.state_counter(), 0);
-    assert_eq!(restored.drain_events().count(), 0);
+    restored.record_events(true);
     for name in ["Level 1", "Level 2"] {
         assert_eq!(subnet(&restored, name).state_counter(), 0);
         assert_ne!(
@@ -333,6 +363,11 @@ fn a_restored_net_steps_as_the_original_would_at_every_level() {
 
     let steps = in_lockstep(&mut original, &mut restored);
     assert!(steps > 5, "{steps} steps to the end");
+    assert_eq!(
+        restored.drain_events().count() as u64,
+        restored.state_counter(),
+        "one event kept per change since the restore"
+    );
     let outside = place(&restored, "Outside");
     assert_eq!(heroes(&restored, outside), heroes(&original, outside));
     assert!(
@@ -367,7 +402,7 @@ fn a_restored_net_steps_as_the_original_would_at_every_level() {
 fn a_world_built_from_params_is_rebuilt_from_them() {
     let templates = templates();
     let mut original = world(&templates, 3, &["Ada"]);
-    original.step_deep().unwrap();
+    original.fire_choice_and_wait().unwrap();
     let restored = templates.restore(original.to_json().unwrap()).unwrap();
     let names: Vec<&str> = restored
         .places()
@@ -376,7 +411,7 @@ fn a_world_built_from_params_is_rebuilt_from_them() {
         .collect();
     assert_eq!(names, ["Level 1", "Level 2", "Level 3"]);
     assert_eq!(
-        subnet(&restored, "Level 3").param::<Depth>(),
+        subnet(&restored, "Level 3").param::<Depth>("depth"),
         Some(&Depth(3))
     );
     let mut original = original;
@@ -388,7 +423,8 @@ fn a_world_built_from_params_is_rebuilt_from_them() {
 fn restoring_checks_each_saved_subnet_against_the_template_that_built_it() {
     let templates = templates();
     let mut net = world(&templates, 2, &["Ada"]);
-    net.step_deep().unwrap();
+    net.record_events(true);
+    net.fire_choice_and_wait().unwrap();
     let saved = net.to_json().unwrap();
 
     // Saved from another template.
@@ -444,8 +480,16 @@ fn restoring_checks_each_saved_subnet_against_the_template_that_built_it() {
         "no parameter named \"speed\""
     );
     assert_eq!(
-        source(&|m| m["Level 1"][0]["enabled"]["Fly"] = json!(true)),
+        source(&|m| m["Level 1"][0]["switched_on"]["Fly"] = json!(true)),
         "no transition named \"Fly\""
+    );
+    assert_eq!(
+        source(&|m| m["Level 1"][0]["counts"]["Fly"] = json!({"landed": 1, "failed": 0})),
+        "no transition named \"Fly\""
+    );
+    assert!(
+        source(&|m| m["Level 1"][0]["counts"]["Walk"] = json!({"landed": 1}))
+            .contains("missing field `failed`")
     );
     assert!(
         source(&|m| m["Level 1"][0]["marking"]["Lobby"] = json!(["Ada"]))
@@ -454,7 +498,7 @@ fn restoring_checks_each_saved_subnet_against_the_template_that_built_it() {
 }
 
 #[test]
-fn a_subnet_no_template_built_runs_and_its_net_cannot_be_saved_or_forked() {
+fn a_subnet_no_template_built_runs_and_its_net_cannot_be_saved_or_duplicated() {
     let mut templates = Templates::new();
     templates.register("Plain World", |_: &Params| -> Result<Net, BoxedError> {
         let mut b = NetBuilder::new();
@@ -463,12 +507,17 @@ fn a_subnet_no_template_built_runs_and_its_net_cannot_be_saved_or_forked() {
         b.seed(door, [hero("Ada")]);
         let level_3 = b.subnet_place("Level 3", level(&Params::new())?);
         let lobby = b.port_of::<Hero>(level_3, "Lobby");
-        b.transition("Enter", (TakeEdge(door),), (lobby,), |h: Hero| (h,));
+        b.transition(
+            "Enter",
+            (TakeArc::new(door).named("door"),),
+            (lobby.named("lobby"),),
+            |h: Lent<Hero>| (h.pass_on(),),
+        );
         Ok(b.build()?)
     });
     let mut net = templates.build("Plain World", &Params::new()).unwrap();
     let level_3 = place(&net, "Level 3");
-    while net.step_deep().expect("it runs").is_some() {}
+    while net.fire_choice_and_wait().expect("it runs").is_some() {}
     assert_eq!(heroes(subnet(&net, "Level 3"), PlaceId::new(2)).len(), 1);
     assert!(net.snapshot().is_ok(), "a snapshot needs no template");
 
@@ -491,7 +540,7 @@ fn a_subnet_no_template_built_runs_and_its_net_cannot_be_saved_or_forked() {
             .contains("\"Level 3\"")
     );
     assert!(matches!(
-        net.fork(),
+        net.duplicate(),
         Err(NetError::CannotSaveSubnet { place, .. }) if place == level_3
     ));
     assert!(matches!(
@@ -501,53 +550,55 @@ fn a_subnet_no_template_built_runs_and_its_net_cannot_be_saved_or_forked() {
     ));
 }
 
-// ----- forking --------------------------------------------------------------------
+// ----- duplicating --------------------------------------------------------------------
 
 #[test]
-fn a_fork_copies_every_level_and_is_independent_of_the_original() {
+fn a_duplicate_copies_every_level_and_is_independent_of_the_original() {
     let templates = templates();
     let mut net = world(&templates, 2, &["Ada", "Bram"]);
-    net.step_deep().unwrap();
+    net.record_events(true);
+    net.fire_choice_and_wait().unwrap();
     let level_1 = place(&net, "Level 1");
     let level_2 = place(&net, "Level 2");
-    // What a save does not carry and a fork does: a parameter with no wire
-    // name, the tie-break, the stepping rule out here; and a switch.
+    // What a save does not carry and a duplicate does: a parameter that does
+    // not cross a wire, the stepping rule out here; and a switch. The
+    // tie-break is the definition's, fixed when the net is built.
     net.subnet_scope(level_1, |level| {
-        level.set_param(Toll(5)).unwrap();
-        level.set_tie_break(TieBreak::RoundRobin);
+        level.set_param("toll", Toll(5)).unwrap();
         let out = level.transition_named("Out").unwrap();
-        level.disable(out).unwrap();
+        level.switch_off(out).unwrap();
     })
     .unwrap();
     net.set_stepping(level_2, Stepping::TakeTurns).unwrap();
     net.drain_events().for_each(drop);
 
-    let mut fork = net.fork().expect("forks");
+    let mut duplicate = net.duplicate().expect("duplicates");
     assert_eq!(
-        fork.export_marking().unwrap(),
+        duplicate.export_marking().unwrap(),
         net.export_marking().unwrap()
     );
-    let copy = subnet(&fork, "Level 1");
-    assert_eq!(copy.param::<Toll>(), Some(&Toll(5)));
-    assert_eq!(copy.tie_break(), TieBreak::RoundRobin);
-    assert!(!copy.is_enabled(copy.transition_named("Out").unwrap()));
-    assert_eq!(fork.stepping(level_2), Some(Stepping::TakeTurns));
+    let copy = subnet(&duplicate, "Level 1");
+    assert_eq!(copy.param::<Toll>("toll"), Some(&Toll(5)));
+    assert_eq!(copy.tie_break(), subnet(&net, "Level 1").tie_break());
+    assert_eq!(copy.tie_break(), TieBreak::FirstDeclared);
+    assert!(!copy.is_switched_on(copy.transition_named("Out").unwrap()));
+    assert_eq!(duplicate.stepping(level_2), Some(Stepping::TakeTurns));
     assert_ne!(copy.id(), subnet(&net, "Level 1").id());
-    assert_eq!(fork.state_counter(), 0);
+    assert_eq!(duplicate.state_counter(), 0);
     assert_eq!(copy.state_counter(), 0);
 
-    // Firing in the fork's subnet changes nothing in the original's.
-    let lobby = fork.port_ref::<Hero>(level_1, "Lobby").unwrap();
-    assert_eq!(fork.count(lobby.id()), 1);
-    let step = fork.step_deep().unwrap().unwrap();
-    assert_eq!(describe(&fork, &step), "Level 1 / Walk");
-    assert_eq!(fork.count(lobby.id()), 0);
+    // Firing in the duplicate's subnet changes nothing in the original's.
+    let lobby = duplicate.port_ref::<Hero>(level_1, "Lobby").unwrap();
+    assert_eq!(duplicate.count(lobby.id()), 1);
+    let step = duplicate.fire_choice_and_wait().unwrap().unwrap();
+    assert_eq!(describe(&duplicate, &step), "Level 1 / Walk");
+    assert_eq!(duplicate.count(lobby.id()), 0);
     assert_eq!(
         net.count(lobby.id()),
         1,
         "the original's Ada is still there"
     );
-    assert_eq!(subnet(&net, "Level 1").fired_count(), 0);
+    assert_eq!(subnet(&net, "Level 1").counts().landed, 0);
     assert_eq!(net.drain_events().count(), 0);
 }
 
@@ -565,7 +616,12 @@ fn tower_templates() -> Templates {
         b.serializable(den);
         b.serializable(seat);
         b.port(den);
-        b.transition("Sit", (TakeEdge(den),), (seat,), |h: Hero| (h,));
+        b.transition(
+            "Sit",
+            (TakeArc::new(den).named("den"),),
+            (seat.named("seat"),),
+            |h: Lent<Hero>| (h.pass_on(),),
+        );
         b.build()
     }
     fn floor(room: Net) -> Result<Net, BuildError> {
@@ -575,7 +631,12 @@ fn tower_templates() -> Templates {
         b.port(stairs);
         let room = b.subnet_place("Room", room);
         let den = b.port_of::<Hero>(room, "Den");
-        b.transition("Up", (TakeEdge(stairs),), (den,), |h: Hero| (h,));
+        b.transition(
+            "Up",
+            (TakeArc::new(stairs).named("stairs"),),
+            (den.named("den"),),
+            |h: Lent<Hero>| (h.pass_on(),),
+        );
         b.build()
     }
     fn tower(floor: Net) -> Result<Net, BuildError> {
@@ -585,7 +646,12 @@ fn tower_templates() -> Templates {
         b.port(gate);
         let floor = b.subnet_place("Floor", floor);
         let stairs = b.port_of::<Hero>(floor, "Stairs");
-        b.transition("In", (TakeEdge(gate),), (stairs,), |h: Hero| (h,));
+        b.transition(
+            "In",
+            (TakeArc::new(gate).named("gate"),),
+            (stairs.named("stairs"),),
+            |h: Lent<Hero>| (h.pass_on(),),
+        );
         b.build()
     }
     let mut rooms = Templates::new();
@@ -614,14 +680,14 @@ fn tower_templates() -> Templates {
 }
 
 #[test]
-fn a_tree_of_subnets_saves_restores_forks_and_snapshots_at_every_depth() {
+fn a_tree_of_subnets_saves_restores_duplicates_and_snapshots_at_every_depth() {
     let templates = tower_templates();
     let mut tower = templates.build("Tower", &Params::new()).unwrap();
     let gate = tower.place_ref::<Hero>("Gate").unwrap();
     tower.extend(gate, [hero("Ada"), hero("Bram")]);
     let steps: Vec<String> = (0..3)
         .map(|_| {
-            let step = tower.step_deep().unwrap().unwrap();
+            let step = tower.fire_choice_and_wait().unwrap().unwrap();
             describe(&tower, &step)
         })
         .collect();
@@ -631,10 +697,12 @@ fn a_tree_of_subnets_saves_restores_forks_and_snapshots_at_every_depth() {
     assert_eq!(
         saved["marking"]["Floor"][0]["marking"]["Room"][0],
         json!({"template": "Room", "marking": {"Den": [], "Seat": [{"name": "Ada", "xp": 0}]},
-               "params": {}, "enabled": {"Sit": true}})
+               "params": {}, "switched_on": {"Sit": true},
+               "counts": {"Sit": {"landed": 1, "failed": 0}}}),
+        "a subnet's own firing, counted in the subnet"
     );
     let mut restored = templates.restore(saved).unwrap();
-    let mut fork = tower.fork().unwrap();
+    let mut duplicate = tower.duplicate().unwrap();
     let taken = tower.snapshot().unwrap();
     let floor = place(&tower, "Floor");
     let room = subnet(&tower, "Floor").place_named("Room").unwrap();
@@ -647,14 +715,23 @@ fn a_tree_of_subnets_saves_restores_forks_and_snapshots_at_every_depth() {
         Some(1),
         "a snapshot three levels down"
     );
-    for copy in [&restored, &fork] {
+    for copy in [&restored, &duplicate] {
         let room = subnet(copy, "Floor").subnet(room).expect("two levels down");
         assert_eq!(heroes(room, seat), [hero("Ada")]);
         assert_eq!(room.state_counter(), 0);
+        assert_eq!(
+            room.counts(),
+            Counts {
+                launched: 1,
+                landed: 1,
+                failed: 0
+            },
+            "a subnet's counts come back with it, two levels down"
+        );
     }
-    let mut also = tower.fork().unwrap();
+    let mut also = tower.duplicate().unwrap();
     in_lockstep(&mut tower, &mut restored);
-    in_lockstep(&mut fork, &mut also);
+    in_lockstep(&mut duplicate, &mut also);
     assert_eq!(
         taken
             .subnet(floor)
@@ -669,7 +746,7 @@ fn a_tree_of_subnets_saves_restores_forks_and_snapshots_at_every_depth() {
     // A room no template built, two levels down: the message names both.
     let mut bare = templates.build("Bare Tower", &Params::new()).unwrap();
     assert!(
-        bare.step_deep().unwrap().is_none(),
+        bare.fire_choice_and_wait().unwrap().is_none(),
         "it runs, with nothing to do"
     );
     assert_eq!(
@@ -683,7 +760,7 @@ fn a_tree_of_subnets_saves_restores_forks_and_snapshots_at_every_depth() {
 // ----- nets carried by tokens, and subnets inside them -----------------------------
 
 #[test]
-fn a_port_holding_nets_and_a_tokens_net_holding_a_subnet_are_saved_and_forked() {
+fn a_port_holding_nets_and_a_tokens_net_holding_a_subnet_are_saved_and_duplicated() {
     // A worker, a bare net with one job, by template.
     fn worker() -> Result<Net, BuildError> {
         let mut b = NetBuilder::new();
@@ -692,7 +769,12 @@ fn a_port_holding_nets_and_a_tokens_net_holding_a_subnet_are_saved_and_forked() 
         b.serializable(todo);
         b.serializable(done);
         b.seed(todo, [1]);
-        b.transition("Work", (TakeEdge(todo),), (done,), |n: u64| (n,));
+        b.transition(
+            "Work",
+            (TakeArc::new(todo).named("todo"),),
+            (done.named("done"),),
+            |n: Lent<u64>| (n.pass_on(),),
+        );
         b.build()
     }
     let mut workers = Templates::new();
@@ -717,12 +799,17 @@ fn a_port_holding_nets_and_a_tokens_net_holding_a_subnet_are_saved_and_forked() 
         b.stepping(yard, Stepping::Passive);
         let shop = b.subnet_place("Workshop", inner.build("Workshop", &Params::new())?);
         let bench = b.port_of::<Net>(shop, "Bench");
-        b.transition("Hire", (TakeEdge(yard),), (bench,), |n: Net| (n,));
+        b.transition(
+            "Hire",
+            (TakeArc::new(yard).named("yard"),),
+            (bench.named("bench"),),
+            |n: Lent<Net>| (n.pass_on(),),
+        );
         b.templates(&inner);
         Ok(b.build()?)
     });
     let mut net = templates.build("Yard", &Params::new()).unwrap();
-    let step = net.step_deep().unwrap().unwrap();
+    let step = net.fire_choice_and_wait().unwrap().unwrap();
     assert_eq!(describe(&net, &step), "Hire");
     let saved = net.to_json().unwrap();
     assert_eq!(
@@ -730,10 +817,10 @@ fn a_port_holding_nets_and_a_tokens_net_holding_a_subnet_are_saved_and_forked() 
         "a worker in the port, saved once, in the workshop's marking"
     );
     let mut restored = templates.restore(saved).unwrap();
-    let mut fork = net.fork().unwrap();
-    let mut also = net.fork().unwrap();
+    let mut duplicate = net.duplicate().unwrap();
+    let mut also = net.duplicate().unwrap();
     assert_eq!(in_lockstep(&mut net, &mut restored), 1, "the worker works");
-    in_lockstep(&mut fork, &mut also);
+    in_lockstep(&mut duplicate, &mut also);
 
     // A house, a token's net, with a room in a subnet place; a street of
     // houses.
@@ -746,7 +833,12 @@ fn a_port_holding_nets_and_a_tokens_net_holding_a_subnet_are_saved_and_forked() 
         b.serializable(seat);
         b.port(den);
         b.seed(den, [hero("Ada")]);
-        b.transition("Sit", (TakeEdge(den),), (seat,), |h: Hero| (h,));
+        b.transition(
+            "Sit",
+            (TakeArc::new(den).named("den"),),
+            (seat.named("seat"),),
+            |h: Lent<Hero>| (h.pass_on(),),
+        );
         b.build()
     });
     let mut houses = rooms.clone();
@@ -773,7 +865,7 @@ fn a_port_holding_nets_and_a_tokens_net_holding_a_subnet_are_saved_and_forked() 
         json!([{"name": "Ada", "xp": 0}])
     );
     let street = place(&town, "Street");
-    let taken = town.snapshot().expect("its house forks");
+    let taken = town.snapshot().expect("its house duplicates");
     let (house, _) = taken.tokens(street).next().unwrap();
     let nets = taken.nested(street, house).unwrap();
     assert_eq!(
@@ -782,14 +874,14 @@ fn a_port_holding_nets_and_a_tokens_net_holding_a_subnet_are_saved_and_forked() 
             .subnet(PlaceId::new(0))
             .map(|room| room.count(PlaceId::new(0))),
         Some(1),
-        "the forked house in the snapshot holds its room"
+        "the duplicated house in the snapshot holds its room"
     );
     let mut town = town;
     let mut restored = towns.restore(saved).unwrap();
-    let mut fork = town.fork().unwrap();
+    let mut duplicate = town.duplicate().unwrap();
     assert_eq!(in_lockstep(&mut town, &mut restored), 1, "Ada sits");
-    let step = fork.step_deep().unwrap().unwrap();
-    assert!(describe(&fork, &step).ends_with("/ Room / Sit"));
+    let step = duplicate.fire_choice_and_wait().unwrap().unwrap();
+    assert!(describe(&duplicate, &step).ends_with("/ Room / Sit"));
 }
 
 // ----- the events of an import ---------------------------------------------------
@@ -798,7 +890,8 @@ fn a_port_holding_nets_and_a_tokens_net_holding_a_subnet_are_saved_and_forked() 
 fn an_import_tells_each_subnets_resync_and_then_its_own() {
     let templates = templates();
     let mut net = world(&templates, 2, &["Ada"]);
-    net.step_deep().unwrap();
+    net.record_events(true);
+    net.fire_choice_and_wait().unwrap();
     let marking = net.export_marking().unwrap();
     let ids_before: Vec<_> = ["Level 1", "Level 2"]
         .map(|name| subnet(&net, name).id())
@@ -838,7 +931,7 @@ fn an_import_tells_each_subnets_resync_and_then_its_own() {
     // its parameters and switches as they were.
     net.subnet_scope(level_1, |level| {
         let walk = level.transition_named("Walk").unwrap();
-        level.disable(walk).unwrap();
+        level.switch_off(walk).unwrap();
     })
     .unwrap();
     let mut only_the_door = Marking::new();
@@ -846,15 +939,15 @@ fn an_import_tells_each_subnets_resync_and_then_its_own() {
     net.import_marking(&only_the_door).unwrap();
     let inside = subnet(&net, "Level 1");
     assert!(inside.places().all(|(_, info)| info.count == 0));
-    assert!(!inside.is_enabled(inside.transition_named("Walk").unwrap()));
-    assert_eq!(inside.param::<Depth>(), Some(&Depth(1)));
+    assert!(!inside.is_switched_on(inside.transition_named("Walk").unwrap()));
+    assert_eq!(inside.param::<Depth>("depth"), Some(&Depth(1)));
     assert_eq!(heroes(&net, place(&net, "Door")), [hero("Bram")]);
 }
 
 // ----- nets without subnet places --------------------------------------------------
 
 /// A net of the kind saved before subnet places existed: a nested place of
-/// cabins, a plain place, a wire parameter and switches. Its saved text is
+/// cabins, a plain place, a parameter that crosses a wire and switches. Its saved text is
 /// the bytes the commit before subnet places wrote for the same net.
 #[test]
 fn a_net_without_subnet_places_saves_to_the_bytes_it_always_did() {
@@ -869,9 +962,13 @@ fn a_net_without_subnet_places_saves_to_the_bytes_it_always_did() {
         b.serializable(seats);
         b.serializable(door);
         b.seed(seats, ["Ada".to_owned()]);
-        b.param(Stopped(true));
-        b.serializable_param::<Stopped>("stopped");
-        b.transition("Stand", (TakeEdge(seats),), (door,), |p: String| (p,));
+        b.serializable_param("stopped", Stopped(true));
+        b.transition(
+            "Stand",
+            (TakeArc::new(seats).named("seats"),),
+            (door.named("door"),),
+            |p: Lent<String>| (p.pass_on(),),
+        );
         b.build()
     });
     let mut templates = cabins.clone();
@@ -885,26 +982,33 @@ fn a_net_without_subnet_places_saves_to_the_bytes_it_always_did() {
         b.seed(depot, [inner.build("Cabin", &Params::new())?]);
         b.seed(queue, [1, 2]);
         b.stepping(depot, Stepping::Passive);
-        b.transition("Serve", (TakeEdge(queue),), (queue,), |n: u32| (n,));
+        b.transition(
+            "Serve",
+            (TakeArc::new(queue).named("queue"),),
+            (queue.named("queue"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
         b.templates(&inner);
         Ok(b.build()?)
     });
     let mut net = templates.build("Depot", &Params::new()).unwrap();
     let serve = net.transition_named("Serve").unwrap();
-    net.disable(serve).unwrap();
+    net.switch_off(serve).unwrap();
     assert_eq!(
         serde_json::to_string(&net).unwrap(),
         concat!(
-            r#"{"template":"Depot","marking":{"Depot":[{"enabled":{"Stand":true},"#,
-            r#""marking":{"Door":[],"Seats":["Ada"]},"params":{"stopped":true},"template":"Cabin"}],"#,
-            r#""Queue":[1,2]},"params":{},"enabled":{"Serve":false}}"#
+            r#"{"template":"Depot","marking":{"Depot":[{"counts":{},"#,
+            r#""marking":{"Door":[],"Seats":["Ada"]},"#,
+            r#""params":{"stopped":true},"switched_on":{"Stand":true},"template":"Cabin"}],"#,
+            r#""Queue":[1,2]},"params":{},"switched_on":{"Serve":false},"counts":{}}"#
         )
     );
     assert_eq!(
         serde_json::to_string(&net.export_marking().unwrap()).unwrap(),
         concat!(
-            r#"{"Depot":[{"enabled":{"Stand":true},"marking":{"Door":[],"Seats":["Ada"]},"#,
-            r#""params":{"stopped":true},"template":"Cabin"}],"Queue":[1,2]}"#
+            r#"{"Depot":[{"counts":{},"marking":{"Door":[],"Seats":["Ada"]},"#,
+            r#""params":{"stopped":true},"switched_on":{"Stand":true},"template":"Cabin"}],"#,
+            r#""Queue":[1,2]}"#
         )
     );
     let topology = serde_json::to_string(&net.topology()).unwrap();

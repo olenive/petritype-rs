@@ -4,13 +4,15 @@
 default:
     @{{just_executable()}} --list
 
-# Every gate before a hand-over, in order: test, lint, docs
-check: test lint docs
+# Every gate before a hand-over, in order: test, lint, docs, wasm
+check: test lint docs wasm
 
-# The workspace suite with the serde feature, then the core crate alone without it
+# The workspace suite with the serde feature, then the core crate alone without it, then the
+# workspace again with every net checking what it keeps against answers worked out afresh
 test:
     cargo test --workspace --features serde
     cargo test -p petritype
+    cargo test --workspace --features serde,petritype/check-kept-answers
 
 # Without serde, each crate that has the feature is checked in a run of its own, so that no
 # other crate turns it on. petritype-activity's tests turn on the core's, for the example
@@ -34,6 +36,13 @@ docs:
     RUSTDOCFLAGS="-D warnings" cargo doc -p petritype --no-deps --no-default-features
     RUSTDOCFLAGS="-D warnings" cargo doc -p petritype-layout --no-deps --no-default-features
     RUSTDOCFLAGS="-D warnings" cargo doc -p petritype-activity --no-deps --no-default-features
+
+# The runner, and the library with serde under it, as a browser build has them
+# (`wasm32-unknown-unknown`, added once by `rustup target add`), clippy with warnings denied.
+# The runner has no features of its own, and `check-kept-answers` changes no code that
+# compiles, so one run covers them all.
+wasm:
+    cargo clippy -p petritype-runner --target wasm32-unknown-unknown -- -D warnings
 
 # Report on free space, build output and dependencies; deletes nothing
 housekeeping *FLAGS:

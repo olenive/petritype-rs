@@ -295,7 +295,7 @@ impl TryFrom<GridData> for Grid {
 mod tests {
     use std::collections::HashSet;
 
-    use petritype::{Net, NetBuilder, PlaceId, TakeEdge, TransitionId};
+    use petritype::{Lent, Net, NetBuilder, PlaceId, TakeArc, TransitionId};
     use petritype_layout::Ghosting;
 
     use super::*;
@@ -321,20 +321,31 @@ mod tests {
         }
         b.transition(
             "Go A",
-            (TakeEdge(a_in), TakeEdge(hub)),
-            (a_out,),
-            |n: u32, _: u32| (n,),
+            (
+                TakeArc::new(a_in).named("a_in"),
+                TakeArc::new(hub).named("hub"),
+            ),
+            (a_out.named("a_out"),),
+            |n: Lent<u32>, _: Lent<u32>| (n.pass_on(),),
         )
         .group(a);
         b.transition(
             "Go B",
-            (TakeEdge(b_in), TakeEdge(hub)),
-            (b_mid,),
-            |n: u32, _: u32| (n,),
+            (
+                TakeArc::new(b_in).named("b_in"),
+                TakeArc::new(hub).named("hub"),
+            ),
+            (b_mid.named("b_mid"),),
+            |n: Lent<u32>, _: Lent<u32>| (n.pass_on(),),
         )
         .group(group_b);
-        b.transition("Next B", (TakeEdge(b_mid),), (b_out,), |n: u32| (n,))
-            .group(group_b);
+        b.transition(
+            "Next B",
+            (TakeArc::new(b_mid).named("b_mid"),),
+            (b_out.named("b_out"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        )
+        .group(group_b);
         b.build().expect("the net builds")
     }
 
@@ -469,8 +480,18 @@ mod tests {
         let p0 = b.place::<u32>("P0");
         let p1 = b.place::<u32>("P1");
         let p2 = b.place::<u32>("P2");
-        b.transition("T0", (TakeEdge(p0),), (p1,), |n: u32| (n,));
-        b.transition("T1", (TakeEdge(p1),), (p2,), |n: u32| (n,));
+        b.transition(
+            "T0",
+            (TakeArc::new(p0).named("p0"),),
+            (p1.named("p1"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
+        b.transition(
+            "T1",
+            (TakeArc::new(p1).named("p1"),),
+            (p2.named("p2"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
         b.build().expect("the net builds")
     }
 
@@ -509,9 +530,12 @@ mod tests {
         let out = b.place::<u32>("Out");
         b.transition(
             "Join",
-            (TakeEdge(left), TakeEdge(right)),
-            (out,),
-            |a: u32, _: u32| (a,),
+            (
+                TakeArc::new(left).named("left"),
+                TakeArc::new(right).named("right"),
+            ),
+            (out.named("out"),),
+            |a: Lent<u32>, _: Lent<u32>| (a.pass_on(),),
         );
         let net = b.build().expect("the net builds");
         let down = grid(&net, Layout::default());
@@ -536,22 +560,37 @@ mod tests {
             let out = b.place::<u32>(&format!("Out{j}"));
             let name = format!("Join{j}");
             let join = match group {
-                [a] => b.transition(&name, (TakeEdge(*a),), (out,), |n: u32| (n,)),
-                [a, c] => b.transition(
-                    &name,
-                    (TakeEdge(*a), TakeEdge(*c)),
-                    (out,),
-                    |n: u32, _: u32| (n,),
-                ),
-                [a, c, d] => b.transition(
-                    &name,
-                    (TakeEdge(*a), TakeEdge(*c), TakeEdge(*d)),
-                    (out,),
-                    |n: u32, _: u32, _: u32| (n,),
-                ),
+                [a] => b
+                    .transition(
+                        &name,
+                        (TakeArc::new(*a).named("a"),),
+                        (out.named("out"),),
+                        |n: Lent<u32>| (n.pass_on(),),
+                    )
+                    .id(),
+                [a, c] => b
+                    .transition(
+                        &name,
+                        (TakeArc::new(*a).named("a"), TakeArc::new(*c).named("c")),
+                        (out.named("out"),),
+                        |n: Lent<u32>, _: Lent<u32>| (n.pass_on(),),
+                    )
+                    .id(),
+                [a, c, d] => b
+                    .transition(
+                        &name,
+                        (
+                            TakeArc::new(*a).named("a"),
+                            TakeArc::new(*c).named("c"),
+                            TakeArc::new(*d).named("d"),
+                        ),
+                        (out.named("out"),),
+                        |n: Lent<u32>, _: Lent<u32>, _: Lent<u32>| (n.pass_on(),),
+                    )
+                    .id(),
                 _ => unreachable!("one to three inputs"),
             };
-            joins.push(join.id());
+            joins.push(join);
         }
         (b.build().expect("the net builds"), joins)
     }

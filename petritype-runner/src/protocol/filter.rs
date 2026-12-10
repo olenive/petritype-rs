@@ -1,99 +1,86 @@
-//! Filters: which tokens a query, a projection or a keyed edge keeps.
+//! Filters on the wire: which tokens a query, a projection or an arc keeps.
 
-use petritype::KeyValue;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use petritype::{Comparison, KeyValue, Operand};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
 
-use super::PlaceName;
-
-/// A filter on the wire (PROTOCOL.md §13.2): every clause must pass (AND
-/// across clauses), and the token must lie in a place `places` names, if
-/// given, whose name begins with `prefix`, if given. Places by name, a port
-/// place of one of the net's subnet places by `{"place", "port"}`
-/// ([`PlaceName`]); `prefix` is tested against a port's own name.
+/// A filter on the wire (PROTOCOL.md §13.2): one object with `"function"`
+/// first. The standard ones, `{"function": "greater_than", "key": "weight",
+/// "value": 20.0}` with `"parameter": name` in place of `value`, `one_of`
+/// with `"values"`, `all_of` with `"filters"`, and `absent` and `present`
+/// with the key alone; a designer's filter by its name alone, with
+/// `"over": "all"` for a filter over all.
 ///
-/// Read off a request with [`Filter::parse`], which is as strict as the
-/// Python runner; the derived `Deserialize` is the lenient reading of a
-/// line this runner wrote.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Filter {
-    /// Every one must pass.
-    #[serde(default)]
-    pub clauses: Vec<Clause>,
-    /// The places to look in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub places: Option<Vec<PlaceName>>,
-    /// The start of the name of every place to look in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefix: Option<String>,
-}
-
-/// One clause of a [`Filter`]: `{key, values}`, `{key, param}` or, in a
-/// keyed edge's filter in a topology only, `{key, input}`; and, read
-/// tolerantly from a topology, any other shape, as [`Clause::Other`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Clause {
-    /// The token's `key` is one of `values` (OR within the clause),
-    /// compared by JSON type and value.
-    In {
+/// Read with [`Filter::parse`], which a topology's arcs are read with too
+/// (its `Deserialize`): a filter with no `function`, or whose members do
+/// not fit its function, is refused. Whether a request may carry it (a
+/// designer's, which the runner does not have, may not) is the
+/// translation's to say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Filter {
+    /// `equal` and the five other comparisons.
+    Compare {
+        /// How.
+        comparison: Comparison,
         /// The key's name.
         key: String,
-        /// The values accepted.
+        /// A fixed value or a net parameter by name.
+        operand: Operand,
+    },
+    /// `one_of`.
+    OneOf {
+        /// The key's name.
+        key: String,
+        /// The values, at least one.
         values: Vec<KeyValue>,
     },
-    /// The token's `key` equals the current value of the net parameter
-    /// `param` (keyed edges, §13.5). `IsParam`, as the core's, and not
-    /// `Param`, which is the core's parameter input.
-    IsParam {
+    /// `all_of`.
+    AllOf {
+        /// The filters, at least one.
+        filters: Vec<Filter>,
+    },
+    /// `absent`.
+    Absent {
         /// The key's name.
         key: String,
-        /// The net parameter's wire name.
-        param: String,
     },
-    /// The token's `key` equals the key `input.key` of the token the same
-    /// firing gets from the input place `input` names (keyed edges, §13.5,
-    /// since 2026-11-23). It has a meaning only within a firing, so it is
-    /// found only in a keyed edge's filter in a topology; in a request's
-    /// filter it is `invalid_params` ([`Filter::parse`]).
-    IsInput {
-        /// The key's name, on the edge's place.
+    /// `present`.
+    Present {
+        /// The key's name.
         key: String,
-        /// The source place and its key.
-        input: InputKey,
     },
-    /// A clause of a shape this version does not know, kept as it was
-    /// written and written back unchanged (since 2026-11-23), so that a
-    /// topology holding one is read whole (PROTOCOL.md §13.2). A request's
-    /// filter never holds one: [`Filter::parse`] refuses an unknown shape.
-    Other(Value),
+    /// A designer's filter, by its name: of one token, or over all the
+    /// tokens of an arc whose count is all.
+    Function {
+        /// Its name.
+        name: String,
+        /// Whether it is over all the tokens (`"over": "all"`).
+        over_all: bool,
+    },
 }
 
-/// The source of a [`Clause::IsInput`]: `{place, port?, key}`, the place
-/// named as an edge names it (a port by its subnet place and `port`), and
-/// the key of that place whose value is accepted.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InputKey {
-    /// The source place, or the subnet place of a port.
-    pub place: String,
-    /// The port of the subnet place `place`, for a source on a port place.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub port: Option<String>,
-    /// The key of the source place.
-    pub key: String,
+/// The members each standard function has beside `function`.
+fn members(function: &str) -> Option<&'static [&'static str]> {
+    Some(match function {
+        "one_of" => &["key", "values"],
+        "all_of" => &["filters"],
+        "absent" | "present" => &["key"],
+        _ if Comparison::named(function).is_some() => &["key", "value", "parameter"],
+        _ => return None,
+    })
 }
 
 impl Filter {
-    /// Reads a request's filter (PROTOCOL.md §13.2), as strictly as the
-    /// Python runner reads one: an object with no fields but `clauses`,
-    /// `places` and `prefix`; `clauses` a list (or `null`) of objects with a
-    /// string `key` and either a non-empty list `values` of strings,
-    /// integers and booleans or a string `param`, never both; `places` a
-    /// list of place names and `{"place", "port"}` objects
-    /// ([`PlaceName::parse`]); `prefix` a string. Whether the places exist
-    /// is the net's to say. A clause with `input`, which only a keyed edge's
-    /// filter in a topology carries, has no meaning outside a firing and is
-    /// refused (§13.2, since 2026-11-23).
+    /// Reads a filter (PROTOCOL.md §13.2): an object whose `function` is a
+    /// string, with the members its function has and no other, a member
+    /// given as `null` being absent (§2). A
+    /// comparison has a string `key` and exactly one of `value`, a string,
+    /// a whole number, true or false, or a finite number with a fraction,
+    /// and `parameter`, a string; `one_of` a `key` and a non-empty list
+    /// `values` of such values; `all_of` a non-empty list `filters` of
+    /// filters; `absent` and `present` a `key`. Any other
+    /// function is a designer's, with nothing beside its name but, for a
+    /// filter over all, `"over": "all"`.
     ///
     /// # Errors
     ///
@@ -102,87 +89,169 @@ impl Filter {
         let Value::Object(object) = value else {
             return Err("a filter is an object".into());
         };
+        // A member given as `null` is absent, everywhere on the wire.
+        let object: Map<String, Value> = object
+            .iter()
+            .filter(|(_, member)| !member.is_null())
+            .map(|(name, member)| (name.clone(), member.clone()))
+            .collect();
+        let Some(function) = object.get("function") else {
+            return Err("a filter has a \"function\"".into());
+        };
+        let Value::String(function) = function else {
+            return Err("a filter's \"function\" is a string".into());
+        };
+        let allowed = members(function).unwrap_or(&["over"]);
         if let Some(unknown) = object
             .keys()
-            .find(|key| !["clauses", "places", "prefix"].contains(&key.as_str()))
+            .find(|member| *member != "function" && !allowed.contains(&member.as_str()))
         {
-            return Err(format!("a filter has no {unknown:?}"));
+            return Err(format!("filter {function:?} has no {unknown:?}"));
         }
-        let clauses = match object.get("clauses") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(clauses)) => clauses
-                .iter()
-                .map(Clause::parse)
-                .collect::<Result<_, _>>()?,
-            Some(_) => return Err("a filter's \"clauses\" is a list".into()),
+        let key = || match object.get("key") {
+            Some(Value::String(key)) => Ok(key.clone()),
+            _ => Err(format!("filter {function:?} needs a string \"key\"")),
         };
-        let places = match object.get("places") {
-            None | Some(Value::Null) => None,
-            Some(Value::Array(places)) => Some(
-                places
-                    .iter()
-                    .map(PlaceName::parse)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|why| format!("in \"places\", {why}"))?,
-            ),
-            Some(_) => return Err("\"places\" is a list of places".into()),
-        };
-        let prefix = match object.get("prefix") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(prefix)) => Some(prefix.clone()),
-            Some(_) => return Err("\"prefix\" is a string".into()),
-        };
-        Ok(Filter {
-            clauses,
-            places,
-            prefix,
-        })
-    }
-}
-
-impl Clause {
-    fn parse(value: &Value) -> Result<Clause, String> {
-        const SHAPE: &str = "a clause is {\"key\", \"values\"} or {\"key\", \"param\"}";
-        let Some(Value::String(key)) = value.get("key") else {
-            return Err(SHAPE.into());
-        };
-        if value.get("input").is_some() {
-            return Err(
-                "a clause with \"input\" chooses by another input of a firing, so it \
-                        has no meaning in a request"
-                    .into(),
-            );
+        if let Some(comparison) = Comparison::named(function) {
+            let operand = match (object.get("value"), object.get("parameter")) {
+                (Some(value), None) => Operand::Value(key_value(value).ok_or_else(|| {
+                    format!(
+                        "filter {function:?} has a \"value\" that is not a string, a number or \
+                         true or false"
+                    )
+                })?),
+                (None, Some(Value::String(parameter))) => Operand::Parameter(parameter.clone()),
+                (None, Some(_)) => {
+                    return Err(format!(
+                        "filter {function:?} has a \"parameter\" that is not a string"
+                    ));
+                }
+                (Some(_), Some(_)) => {
+                    return Err(format!(
+                        "filter {function:?} has a \"value\" or a \"parameter\", not both"
+                    ));
+                }
+                (None, None) => {
+                    return Err(format!(
+                        "filter {function:?} needs a \"value\" or a \"parameter\""
+                    ));
+                }
+            };
+            return Ok(Filter::Compare {
+                comparison,
+                key: key()?,
+                operand,
+            });
         }
-        let key = key.clone();
-        match (value.get("values"), value.get("param")) {
-            (None, Some(Value::String(param))) => Ok(Clause::IsParam {
-                key,
-                param: param.clone(),
-            }),
-            (None, None) => Err(SHAPE.into()),
-            (Some(_), Some(_)) | (None, Some(_)) => {
-                Err("a clause has \"values\" or a string \"param\"".into())
-            }
-            (Some(values), None) => {
-                let values = values
-                    .as_array()
+        match function.as_str() {
+            "one_of" => {
+                let values = object
+                    .get("values")
+                    .and_then(Value::as_array)
                     .filter(|values| !values.is_empty())
                     .and_then(|values| values.iter().map(key_value).collect::<Option<Vec<_>>>())
                     .ok_or(
-                        "a clause's \"values\" is a non-empty list of strings, integers or booleans",
+                        "filter \"one_of\" needs a non-empty list \"values\" of strings, numbers \
+                         and true or false",
                     )?;
-                Ok(Clause::In { key, values })
+                Ok(Filter::OneOf {
+                    key: key()?,
+                    values,
+                })
             }
+            "all_of" => {
+                let filters = object
+                    .get("filters")
+                    .and_then(Value::as_array)
+                    .filter(|filters| !filters.is_empty())
+                    .ok_or("filter \"all_of\" needs a non-empty list \"filters\"")?;
+                Ok(Filter::AllOf {
+                    filters: filters
+                        .iter()
+                        .map(Filter::parse)
+                        .collect::<Result<_, _>>()?,
+                })
+            }
+            "absent" => Ok(Filter::Absent { key: key()? }),
+            "present" => Ok(Filter::Present { key: key()? }),
+            name => {
+                let over_all = match object.get("over") {
+                    None => false,
+                    Some(Value::String(over)) if over == "all" => true,
+                    Some(_) => return Err(format!("filter {name:?}'s \"over\" is \"all\"")),
+                };
+                Ok(Filter::Function {
+                    name: name.to_owned(),
+                    over_all,
+                })
+            }
+        }
+    }
+
+    /// The function's name, as it is written first.
+    pub fn function(&self) -> &str {
+        match self {
+            Filter::Compare { comparison, .. } => comparison.name(),
+            Filter::OneOf { .. } => "one_of",
+            Filter::AllOf { .. } => "all_of",
+            Filter::Absent { .. } => "absent",
+            Filter::Present { .. } => "present",
+            Filter::Function { name, .. } => name,
         }
     }
 }
 
-/// A JSON value as a key value: a string, an integer that fits an `i64`, or
-/// a boolean (PROTOCOL.md §13.1); `None` for anything else.
+impl Serialize for Filter {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("function", self.function())?;
+        match self {
+            Filter::Compare { key, operand, .. } => {
+                map.serialize_entry("key", key)?;
+                match operand {
+                    Operand::Value(value) => map.serialize_entry("value", value)?,
+                    Operand::Parameter(name) => map.serialize_entry("parameter", name)?,
+                }
+            }
+            Filter::OneOf { key, values } => {
+                map.serialize_entry("key", key)?;
+                map.serialize_entry("values", values)?;
+            }
+            Filter::AllOf { filters } => map.serialize_entry("filters", filters)?,
+            Filter::Absent { key } | Filter::Present { key } => map.serialize_entry("key", key)?,
+            Filter::Function { over_all, .. } => {
+                if *over_all {
+                    map.serialize_entry("over", "all")?;
+                }
+            }
+        }
+        map.end()
+    }
+}
+
+/// Read as [`Filter::parse`] reads one: a topology's filter of a shape
+/// that does not fit its function is refused, as a request's is.
+impl<'de> Deserialize<'de> for Filter {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::Object(Map::deserialize(deserializer)?);
+        Filter::parse(&value).map_err(serde::de::Error::custom)
+    }
+}
+
+/// A JSON value as a key value: a string, an integer that fits an `i64`, a
+/// boolean, or a finite number with a fraction (PROTOCOL.md §13.1); `None`
+/// for anything else.
 pub(crate) fn key_value(value: &Value) -> Option<KeyValue> {
     match value {
         Value::String(value) => Some(KeyValue::Str(value.clone())),
-        Value::Number(number) => number.as_i64().map(KeyValue::Int),
+        Value::Number(number) => match number.as_i64() {
+            Some(whole) => Some(KeyValue::Int(whole)),
+            None => number
+                .as_f64()
+                .filter(|fraction| fraction.is_finite())
+                .map(KeyValue::Float),
+        },
         Value::Bool(value) => Some(KeyValue::Bool(*value)),
         _ => None,
     }
@@ -193,142 +262,123 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    use crate::protocol::{EdgeKind, Topology, to_value};
+    use crate::protocol::{Count, Does, Topology, to_value};
 
+    /// Every shape of the brief's, read and written back as it was, with
+    /// `function` first.
     #[test]
     fn a_filter_reads_strictly_and_writes_what_it_has() {
-        let filter = Filter::parse(&json!({
-            "clauses": [{"key": "class", "values": ["Bird", 2, true]},
-                        {"key": "class", "param": "season"}],
-            "places": ["Forest"], "prefix": "F"}))
-        .unwrap();
+        let shapes = [
+            json!({"function": "greater_than", "key": "weight", "value": 20.5}),
+            json!({"function": "greater_than", "key": "weight", "parameter": "limit"}),
+            json!({"function": "one_of", "key": "zone", "values": [7, 9]}),
+            json!({"function": "all_of", "filters": [
+                {"function": "present", "key": "courier"},
+                {"function": "at_most", "key": "weight", "parameter": "limit"}]}),
+            json!({"function": "absent", "key": "courier"}),
+            json!({"function": "two_heaviest", "over": "all"}),
+            json!({"function": "even_zone"}),
+        ];
+        for shape in shapes {
+            let filter = Filter::parse(&shape).unwrap();
+            assert_eq!(to_value(&filter), shape);
+            let text = serde_json::to_string(&filter).unwrap();
+            assert!(text.starts_with("{\"function\":"), "{text}");
+        }
         assert_eq!(
-            filter.clauses,
-            [
-                Clause::In {
-                    key: "class".into(),
-                    values: vec!["Bird".into(), KeyValue::Int(2), KeyValue::Bool(true)]
-                },
-                Clause::IsParam {
-                    key: "class".into(),
-                    param: "season".into()
-                }
-            ]
+            Filter::parse(
+                &json!({"function": "absent", "key": "courier", "value": null,
+                                  "over": null})
+            )
+            .unwrap(),
+            Filter::Absent {
+                key: "courier".into()
+            },
+            "a member given as null is absent"
+        );
+        assert!(
+            Filter::parse(&json!({"function": "equal", "key": "zone", "value": null})).is_err(),
+            "and so a comparison with a null value has none"
         );
         assert_eq!(
-            to_value(&filter),
-            json!({"clauses": [{"key": "class", "values": ["Bird", 2, true]},
-                               {"key": "class", "param": "season"}],
-                   "places": ["Forest"], "prefix": "F"})
+            Filter::parse(&json!({"function": "greater_than", "key": "weight", "value": 20}))
+                .unwrap(),
+            Filter::Compare {
+                comparison: Comparison::GreaterThan,
+                key: "weight".into(),
+                operand: Operand::Value(KeyValue::Int(20)),
+            }
         );
-        assert_eq!(
-            Filter::parse(&json!({})).unwrap(),
-            Filter::default(),
-            "everything is optional"
-        );
-        assert_eq!(
-            Filter::parse(&json!({"clauses": null, "places": null, "prefix": null})).unwrap(),
-            Filter::default()
-        );
-        assert_eq!(to_value(Filter::default()), json!({"clauses": []}));
         for bad in [
             json!(null),
-            json!({"clauses": [{"key": "class"}]}),
-            json!({"clauses": [{"key": "class", "values": [null]}]}),
-            json!({"clauses": [{"key": "class", "values": "Bird"}]}),
-            json!({"clauses": [{"key": "class", "param": 3}]}),
-            json!({"clauses": [{"key": 3, "values": [1]}]}),
-            json!({"places": [1]}),
-            json!({"limit": 3}),
-            json!({"clauses": [{"key": "name", "input": {"place": "Orders", "key": "unit"}}]}),
+            json!({}),
+            json!({"key": "zone", "values": [7]}),
+            json!({"function": 3}),
+            json!({"function": "equal", "key": "zone"}),
+            json!({"function": "equal", "value": 7}),
+            json!({"function": "equal", "key": "zone", "value": 7, "parameter": "home"}),
+            json!({"function": "equal", "key": "zone", "value": [7]}),
+            json!({"function": "equal", "key": "zone", "parameter": 7}),
+            json!({"function": "equal", "key": "zone", "value": 7, "values": [7]}),
+            json!({"function": "one_of", "key": "zone", "values": []}),
+            json!({"function": "one_of", "key": "zone", "values": [null]}),
+            json!({"function": "one_of", "key": "zone", "value": 7}),
+            json!({"function": "all_of", "filters": []}),
+            json!({"function": "all_of", "filters": [{"key": "zone"}]}),
+            json!({"function": "absent"}),
+            json!({"function": "present", "key": "courier", "value": 1}),
+            json!({"function": "equal_to_input", "key": "name", "input": "Orders",
+                   "input_key": "courier"}),
+            json!({"function": "even_zone", "key": "zone"}),
+            json!({"function": "two_heaviest", "over": "some"}),
         ] {
             assert!(Filter::parse(&bad).is_err(), "{bad}");
         }
     }
 
-    /// A topology holding an edge kind and a clause shape this version does
-    /// not know is read whole: the kind and the clause are kept as written
-    /// and written back unchanged, and the rest is read as usual.
+    /// A topology is read with the same reading: what an arc does that
+    /// this version does not know is kept, and a filter that does not fit
+    /// its function is refused.
     #[test]
-    fn an_unknown_kind_and_an_unknown_clause_are_kept() {
-        let value = json!({
-            "places": [{"name": "Shelf", "type_name": "Book", "serializable": true}],
-            "transitions": [{"name": "Glance", "detail": {"params": [], "detachable": false}}],
-            "edges": [
-                {"place": "Shelf", "transition": "Glance", "direction": "in", "kind": "glance",
-                 "filter": {"clauses": [{"key": "title", "near": {"place": "Desk", "by": 2}},
-                                        {"key": "shelf", "values": ["A"]}]}},
-                {"place": "Shelf", "transition": "Glance", "direction": "in", "kind": "read_all"}
-            ]
-        });
-        let topology: Topology = serde_json::from_value(value.clone()).unwrap();
-        let edge = &topology.edges[0];
-        assert_eq!(edge.kind, Some(EdgeKind::Other("glance".into())));
-        let clauses = &edge.filter.as_ref().unwrap().clauses;
-        assert_eq!(
-            clauses[0],
-            Clause::Other(json!({"key": "title", "near": {"place": "Desk", "by": 2}}))
-        );
-        assert_eq!(
-            clauses[1],
-            Clause::In {
-                key: "shelf".into(),
-                values: vec!["A".into()]
-            }
-        );
-        assert_eq!(topology.edges[1].kind, Some(EdgeKind::ReadAll));
-        assert_eq!(
-            to_value(&topology.edges[0])["kind"],
-            json!("glance"),
-            "written back as it was"
-        );
-        assert_eq!(
-            to_value(&topology.edges[0])["filter"]["clauses"][0],
-            json!({"key": "title", "near": {"place": "Desk", "by": 2}})
-        );
-        assert!(
-            Filter::parse(&json!({"clauses": [{"key": "title", "near": {}}]})).is_err(),
-            "a request's filter is still read strictly"
-        );
-    }
-
-    /// A clause that chooses by another input is written in a topology,
-    /// its source named as an edge names its place, and read back by the
-    /// lenient reading; a request's filter may not hold one.
-    #[test]
-    fn an_input_clause_is_written_and_read_back_but_refused_in_a_request() {
-        let filter = Filter {
-            clauses: vec![
-                Clause::IsInput {
-                    key: "name".into(),
-                    input: InputKey {
-                        place: "Orders".into(),
-                        port: None,
-                        key: "unit".into(),
-                    },
-                },
-                Clause::IsInput {
-                    key: "kind".into(),
-                    input: InputKey {
-                        place: "Yard".into(),
-                        port: Some("Bay".into()),
-                        key: "kind".into(),
-                    },
-                },
-            ],
-            places: None,
-            prefix: None,
+    fn a_topology_keeps_an_unknown_word_and_refuses_a_filter_of_no_shape() {
+        let arcs = |filter: Value| {
+            json!({
+                "places": [{"name": "Shelf", "type_name": "Book", "serializable": true}],
+                "transitions": [{"name": "Glance", "detail": {"params": []}, "auto_concurrency": 1,
+                                 "per_thread": 1, "priority": 0.0, "inline": false,
+                                 "real_time_limit": 300.0}],
+                "tie_break": "first_declared",
+                "arcs": [
+                    {"name": "book", "place": "Shelf", "transition": "Glance", "direction": "in",
+                     "does": "glance", "count": 1, "filter": filter},
+                    {"name": "books", "place": "Shelf", "transition": "Glance", "direction": "in",
+                     "does": "read", "count": "all", "at_least": 0}
+                ]
+            })
         };
-        let value = to_value(&filter);
+        let topology: Topology =
+            serde_json::from_value(arcs(json!({"function": "shelved_lately"}))).unwrap();
+        let arc = &topology.arcs[0];
+        assert_eq!(arc.does, Some(Does::Other("glance".into())));
         assert_eq!(
-            value,
-            json!({"clauses": [
-                {"key": "name", "input": {"place": "Orders", "key": "unit"}},
-                {"key": "kind", "input": {"place": "Yard", "port": "Bay", "key": "kind"}}]})
+            arc.filter,
+            Some(Filter::Function {
+                name: "shelved_lately".into(),
+                over_all: false
+            })
         );
-        let back: Filter = serde_json::from_value(value.clone()).unwrap();
-        assert_eq!(back, filter);
-        let refused = Filter::parse(&value).unwrap_err();
-        assert!(refused.contains("\"input\""), "{refused}");
+        assert_eq!(
+            (
+                &topology.arcs[1].does,
+                topology.arcs[1].count,
+                topology.arcs[1].at_least
+            ),
+            (&Some(Does::Read), Some(Count::All), Some(0))
+        );
+        assert_eq!(to_value(&topology.arcs[0])["does"], json!("glance"));
+        assert!(
+            serde_json::from_value::<Topology>(arcs(json!({"key": "title", "near": 2}))).is_err(),
+            "a filter with no function"
+        );
     }
 }

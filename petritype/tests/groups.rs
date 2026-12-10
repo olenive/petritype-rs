@@ -9,13 +9,16 @@
 //! These tests are declaring and reading, the order of groups, a subnet's
 //! and a token's net's own groups, the topology and a snapshot, the build
 //! errors and the panics, the same net run with and without groups under
-//! each tie-break, and, with the `serde` feature, a fork, a template, a
+//! each tie-break, and, with the `serde` feature, a duplicate, a template, a
 //! save and a restore, and the topology's JSON with and without groups.
 
 use petritype::{
-    BuildError, Event, GroupRef, MutateEdge, Net, NetBuilder, PlaceHandle, PlaceId, TakeEdge,
+    BuildError, Event, Filter, GroupRef, Lent, Net, NetBuilder, PlaceHandle, PlaceId, TakeArc,
     TieBreak, TransitionBuilder,
 };
+
+mod support;
+use support::Waiting;
 
 // ----- a level and a world --------------------------------------------------------
 
@@ -53,27 +56,30 @@ fn level(grouped: bool, tie_break: TieBreak) -> Result<Net, BuildError> {
     join(&mut b, inside, lobby);
     join(&mut b, inside, arena);
     put(
-        &mut b.transition("Fight", (TakeEdge(lobby),), (arena,), |n: u32| (n,)),
+        &mut b.transition(
+            "Fight",
+            (TakeArc::new(lobby).named("lobby"),),
+            (arena.named("arena"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        ),
         inside,
     );
     put(
-        &mut b.transition("Win", (TakeEdge(arena),), (exit,), |n: u32| (n + 10,)),
+        &mut b.transition(
+            "Win",
+            (TakeArc::new(arena).named("arena"),),
+            (exit.named("exit"),),
+            |n: Lent<u32>| (*n + 10,),
+        ),
         inside,
     );
     b.build()
 }
 
-/// The energy left: the one token in `place`.
-fn energy(net: &Net, place: PlaceId) -> u32 {
-    net.tokens(place)
-        .find_map(|(_, value)| value.downcast_ref::<u32>())
-        .copied()
-        .unwrap_or(0)
-}
-
 /// The world around a level: walkers at the `Door` pay one `Energy` each to
 /// `Enter` the level's lobby, `Eat` tops the energy up from the `Pack` once
 /// it is spent, and walkers `Leave` the level's exit hall for `Outside`.
+/// `Enter` and `Eat` each take the energy and put back a new token.
 /// Grouped, `Walk` holds the door, the subnet place, outside, `Enter` and
 /// `Leave`, and `Food` holds the pack and `Eat`; `Energy`, which both
 /// change, is in none.
@@ -102,26 +108,36 @@ fn world(grouped: bool, tie_break: TieBreak, level: Net) -> Result<Net, BuildErr
     b.seed(pack, [3, 3]);
     let mut enter = b.transition(
         "Enter",
-        (TakeEdge(door), MutateEdge(fuel)),
-        (lobby,),
-        |walker: u32, fuel: &mut u32| {
-            *fuel -= 1;
-            (walker,)
-        },
+        (
+            TakeArc::new(door).named("door"),
+            TakeArc::new(fuel)
+                .filter(Filter::function("has_energy", |fuel: &u32| *fuel >= 1))
+                .named("fuel"),
+        ),
+        (lobby.named("lobby"), fuel.named("fuel")),
+        |walker: Lent<u32>, fuel: Lent<u32>| (walker.pass_on(), *fuel - 1),
     );
-    enter.guard(move |net| energy(net, fuel.id()) >= 1);
     put(&mut enter, walk);
     put(
-        &mut b.transition("Leave", (TakeEdge(exit),), (outside,), |n: u32| (n,)),
+        &mut b.transition(
+            "Leave",
+            (TakeArc::new(exit).named("exit"),),
+            (outside.named("outside"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        ),
         walk,
     );
     let mut eat = b.transition(
         "Eat",
-        (TakeEdge(pack), MutateEdge(fuel)),
-        (),
-        |meal: u32, fuel: &mut u32| *fuel += meal,
+        (
+            TakeArc::new(pack).named("pack"),
+            TakeArc::new(fuel)
+                .filter(Filter::function("out_of_energy", |fuel: &u32| *fuel == 0))
+                .named("fuel"),
+        ),
+        (fuel.named("fuel"),),
+        |meal: Lent<u32>, fuel: Lent<u32>| (*fuel + *meal,),
     );
-    eat.guard(move |net| energy(net, fuel.id()) == 0);
     put(&mut eat, food);
     b.build()
 }
@@ -130,7 +146,7 @@ fn world(grouped: bool, tie_break: TieBreak, level: Net) -> Result<Net, BuildErr
 type BoxedError = Box<dyn std::error::Error + Send + Sync>;
 
 /// A registry with the `Level` and `World` templates, grouped or not, so
-/// that a world can be saved, restored and forked.
+/// that a world can be saved, restored and duplicated.
 #[cfg(feature = "serde")]
 fn templates(grouped: bool, tie_break: TieBreak) -> petritype::Templates {
     use petritype::{Params, Templates};
@@ -213,12 +229,13 @@ fn renumber(text: &str) -> String {
     out
 }
 
-/// Deep steps to the end, at most a hundred: one line each, the step and
-/// the events it logged, with the net ids renumbered.
+/// The net's choice, here or in a net inside, fired to the end, at most a
+/// hundred times: one line each, the firing and the events it logged, with
+/// the net ids renumbered.
 fn journey(net: &mut Net) -> Vec<String> {
     let mut lines = Vec::new();
     while lines.len() < 100 {
-        let Some(step) = net.step_deep().expect("nothing fails") else {
+        let Some(step) = net.fire_choice_and_wait().expect("nothing fails") else {
             break;
         };
         let events: Vec<Event> = net.drain_events().collect();
@@ -328,8 +345,13 @@ fn groups_keep_the_order_they_were_declared_in() {
     let second = b.place::<u32>("Second");
     b.in_group(apple, first);
     b.in_group(zebra, second);
-    b.transition("Move", (TakeEdge(first),), (second,), |n: u32| (n,))
-        .group(apple);
+    b.transition(
+        "Move",
+        (TakeArc::new(first).named("first"),),
+        (second.named("second"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    )
+    .group(apple);
     let net = b.build().expect("the net builds");
 
     assert_eq!(
@@ -350,9 +372,14 @@ fn the_same_group_again_changes_nothing() {
     let trail = b.place::<u32>("Trail");
     b.in_group(walk, trail);
     b.in_group(walk, trail);
-    b.transition("Walk", (TakeEdge(trail),), (), |_: u32| {})
-        .group(walk)
-        .group(walk);
+    b.transition(
+        "Walk",
+        (TakeArc::new(trail).named("trail"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .group(walk)
+    .group(walk);
     let net = b.build().expect("one group, twice");
     assert_eq!(net.places().next().unwrap().1.group, Some("Walk"));
     assert_eq!(net.transitions().next().unwrap().1.group, Some("Walk"));
@@ -367,8 +394,13 @@ fn a_group_name_may_hold_any_characters_and_any_node_s_name() {
     // A group may share its name with a place and with a transition.
     let walk = b.place::<u32>("Walk");
     b.in_group(groups[1], walk);
-    b.transition("Walk", (TakeEdge(walk),), (), |_: u32| {})
-        .group(groups[0]);
+    b.transition(
+        "Walk",
+        (TakeArc::new(walk).named("walk"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .group(groups[0]);
     let net = b.build().expect("no character means anything");
     assert_eq!(net.groups().collect::<Vec<_>>(), names);
     assert_eq!(net.places().next().unwrap().1.group, Some("Walk / Eat"));
@@ -477,7 +509,7 @@ fn a_net_steps_the_same_with_and_without_groups_under_each_tie_break() {
         assert!(grouped.is_quiescent_deep(), "{tie_break:?}");
         assert_eq!(steps, journey(&mut plain), "{tie_break:?}");
         assert_eq!(marking(&grouped), marking(&plain), "{tie_break:?}");
-        assert_eq!(grouped.fired_count(), plain.fired_count());
+        assert_eq!(grouped.counts().landed, plain.counts().landed);
         assert_eq!(grouped.state_counter(), plain.state_counter());
         let outside = grouped.place_named("Outside").unwrap();
         assert_eq!(
@@ -502,8 +534,8 @@ fn a_net_saves_the_same_with_and_without_groups_under_each_tie_break() {
             "{tie_break:?}, at the start"
         );
         for _ in 0..7 {
-            grouped.step_deep().unwrap();
-            plain.step_deep().unwrap();
+            grouped.fire_choice_and_wait().unwrap();
+            plain.fire_choice_and_wait().unwrap();
         }
         assert_eq!(
             saved(&grouped),
@@ -520,7 +552,7 @@ fn a_net_saves_the_same_with_and_without_groups_under_each_tie_break() {
     }
 }
 
-// ----- a fork, a template, a save -------------------------------------------------
+// ----- a duplicate, a template, a save -------------------------------------------------
 
 #[cfg(feature = "serde")]
 #[test]
@@ -530,7 +562,7 @@ fn a_saved_net_names_no_group_and_a_restore_has_them_from_its_template() {
     let mut net = templates
         .build("World", &petritype::Params::new())
         .expect("a world");
-    net.step_deep().unwrap();
+    net.fire_choice_and_wait().unwrap();
     let saved = serde_json::to_string(&net).unwrap();
     for group in ["Walk", "Food", "Inside"] {
         assert!(!saved.contains(group), "{group} in {saved}");
@@ -553,18 +585,18 @@ fn a_saved_net_names_no_group_and_a_restore_has_them_from_its_template() {
 
 #[cfg(feature = "serde")]
 #[test]
-fn a_fork_and_every_build_of_a_template_carry_the_groups() {
+fn a_duplicate_and_every_build_of_a_template_carry_the_groups() {
     let templates = templates(true, TieBreak::FirstDeclared);
     let mut net = templates
         .build("World", &petritype::Params::new())
         .expect("a world");
-    net.step_deep().unwrap();
-    let fork = net.fork().expect("a stamped world forks");
+    net.fire_choice_and_wait().unwrap();
+    let duplicate = net.duplicate().expect("a stamped world duplicates");
     let again = templates
         .build("World", &petritype::Params::new())
         .expect("and builds again");
     let level = net.place_named("Level").unwrap();
-    for copy in [&fork, &again] {
+    for copy in [&duplicate, &again] {
         assert_eq!(copy.topology(), net.topology());
         assert_eq!(
             copy.subnet(level).unwrap().topology(),
@@ -572,9 +604,9 @@ fn a_fork_and_every_build_of_a_template_carry_the_groups() {
         );
     }
     assert_eq!(
-        fork.export_marking().unwrap(),
+        duplicate.export_marking().unwrap(),
         net.export_marking().unwrap(),
-        "the fork has the marking too, under ids of its own"
+        "the duplicate has the marking too, under ids of its own"
     );
 }
 
@@ -610,9 +642,16 @@ fn the_topology_writes_the_groups_only_when_there_are_some() {
     );
 }
 
-/// A world with no groups writes its topology, and saves, to the bytes the
-/// commit before groups wrote for the same net. The grouped world saves to
-/// the same bytes as this one (above), so to these too.
+/// A world with no groups writes its topology with no group in it, and
+/// saves to the bytes the commit before groups wrote for the same net (its
+/// topology's arcs carry their names and kinds as declared since
+/// 2026-12-02, its arcs on `Energy` the filters that replaced their
+/// transitions' guards since 2026-12-03, and those arcs take the energy
+/// and an output puts it back since 2026-12-05, and each transition says
+/// whether it is inline and its real-time limit since 2026-12-06, and its
+/// priority, auto-concurrency and `per_thread`, and the net its tie-break,
+/// since 2026-12-07). The grouped world saves
+/// to the same bytes as this one (above), so to these too.
 #[cfg(feature = "serde")]
 #[test]
 fn a_net_with_no_groups_writes_and_saves_as_it_did_before_them() {
@@ -629,30 +668,43 @@ fn a_net_with_no_groups_writes_and_saves_as_it_did_before_them() {
             r#"{"id":4,"name":"Exit Hall","type_name":"u32","serializable":true,"port_of":2},"#,
             r#"{"id":5,"name":"Outside","type_name":"u32","serializable":true},"#,
             r#"{"id":6,"name":"Pack","type_name":"u32","serializable":true}],"#,
-            r#""transitions":[{"id":0,"name":"Enter","inputs":[[1,"take"],[0,"mutate"]],"#,
-            r#""params":[],"outputs":[3],"detachable":false},"#,
-            r#"{"id":1,"name":"Leave","inputs":[[4,"take"]],"params":[],"outputs":[5],"#,
-            r#""detachable":true},"#,
-            r#"{"id":2,"name":"Eat","inputs":[[6,"take"],[0,"mutate"]],"params":[],"#,
-            r#""outputs":[],"detachable":false}],"#,
-            r#""edges":[{"edge":"input","place":1,"transition":0,"kind":"take"},"#,
-            r#"{"edge":"input","place":0,"transition":0,"kind":"mutate"},"#,
-            r#"{"edge":"output","transition":0,"place":3,"slot":0},"#,
-            r#"{"edge":"input","place":4,"transition":1,"kind":"take"},"#,
-            r#"{"edge":"output","transition":1,"place":5,"slot":0},"#,
-            r#"{"edge":"input","place":6,"transition":2,"kind":"take"},"#,
-            r#"{"edge":"input","place":0,"transition":2,"kind":"mutate"}],"#,
-            r#""topology_counter":0}"#,
+            r#""transitions":[{"id":0,"name":"Enter","#,
+            r#""inputs":[[1,{"does":"take","count":1}],[0,{"does":"take","count":1}]],"#,
+            r#""input_names":["door","fuel"],"filters":[null,{"function":"has_energy"}],"#,
+            r#""params":[],"outputs":[3,0],"#,
+            r#""output_names":["lobby","fuel"],"priority":0.0,"auto_concurrency":1,"per_thread":1,"inline":false,"#,
+            r#""real_time_limit":300.0},"#,
+            r#"{"id":1,"name":"Leave","inputs":[[4,{"does":"take","count":1}]],"#,
+            r#""input_names":["exit"],"params":[],"outputs":[5],"output_names":["outside"],"#,
+            r#""priority":0.0,"auto_concurrency":1,"per_thread":1,"inline":false,"real_time_limit":300.0},"#,
+            r#"{"id":2,"name":"Eat","#,
+            r#""inputs":[[6,{"does":"take","count":1}],[0,{"does":"take","count":1}]],"#,
+            r#""input_names":["pack","fuel"],"filters":[null,{"function":"out_of_energy"}],"#,
+            r#""params":[],"outputs":[0],"output_names":["fuel"],"priority":0.0,"#,
+            r#""auto_concurrency":1,"per_thread":1,"inline":false,"real_time_limit":300.0}],"#,
+            r#""arcs":[{"arc":"input","name":"door","place":1,"transition":0,"does":"take","#,
+            r#""count":1},"#,
+            r#"{"arc":"input","name":"fuel","place":0,"transition":0,"does":"take","count":1,"#,
+            r#""filter":{"function":"has_energy"}},"#,
+            r#"{"arc":"output","name":"lobby","transition":0,"place":3},"#,
+            r#"{"arc":"output","name":"fuel","transition":0,"place":0},"#,
+            r#"{"arc":"input","name":"exit","place":4,"transition":1,"does":"take","count":1},"#,
+            r#"{"arc":"output","name":"outside","transition":1,"place":5},"#,
+            r#"{"arc":"input","name":"pack","place":6,"transition":2,"does":"take","count":1},"#,
+            r#"{"arc":"input","name":"fuel","place":0,"transition":2,"does":"take","count":1,"#,
+            r#""filter":{"function":"out_of_energy"}},"#,
+            r#"{"arc":"output","name":"fuel","transition":2,"place":0}],"#,
+            r#""tie_break":"first_declared","topology_counter":0}"#,
         )
     );
     assert_eq!(
         serde_json::to_string(&net).unwrap(),
         concat!(
             r#"{"template":"World","marking":{"Door":[1,2,3,4],"Energy":[2],"#,
-            r#""Level":[{"enabled":{"Fight":true,"Win":true},"#,
-            r#""marking":{"Arena":[],"Exit Hall":[],"Lobby":[]},"params":{},"template":"Level"}],"#,
+            r#""Level":[{"counts":{},"marking":{"Arena":[],"Exit Hall":[],"Lobby":[]},"#,
+            r#""params":{},"switched_on":{"Fight":true,"Win":true},"template":"Level"}],"#,
             r#""Outside":[],"Pack":[3,3]},"params":{},"#,
-            r#""enabled":{"Eat":true,"Enter":true,"Leave":true}}"#,
+            r#""switched_on":{"Eat":true,"Enter":true,"Leave":true},"counts":{}}"#,
         )
     );
 }
@@ -714,9 +766,14 @@ fn a_transition_in_two_groups_is_refused() {
     let walk = b.group("Walk");
     let eat = b.group("Eat");
     let trail = b.place::<u32>("Trail");
-    b.transition("Fund Walk", (TakeEdge(trail),), (), |_: u32| {})
-        .group(walk)
-        .group(eat);
+    b.transition(
+        "Fund Walk",
+        (TakeArc::new(trail).named("trail"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .group(walk)
+    .group(eat);
     let error = b.build().expect_err("one transition, two groups");
     assert!(
         matches!(&error, BuildError::TransitionInTwoGroups { transition, first, second }
@@ -755,9 +812,14 @@ fn the_first_group_mistake_is_the_one_reported_after_the_names() {
     let walk = b.group("Walk");
     let eat = b.group("Eat");
     let trail = b.place::<u32>("Trail");
-    b.transition("Go", (TakeEdge(trail),), (), |_: u32| {})
-        .group(walk)
-        .group(eat);
+    b.transition(
+        "Go",
+        (TakeArc::new(trail).named("trail"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .group(walk)
+    .group(eat);
     b.in_group(walk, trail);
     b.in_group(eat, trail);
     let error = b.build().expect_err("two mistakes");
@@ -797,8 +859,13 @@ fn a_group_from_another_builder_panics_for_a_transition() {
     let foreign = other.group("Elsewhere");
     let mut b = NetBuilder::new();
     let here = b.place::<u32>("Here");
-    b.transition("Go", (TakeEdge(here),), (), |_: u32| {})
-        .group(foreign);
+    b.transition(
+        "Go",
+        (TakeArc::new(here).named("here"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .group(foreign);
 }
 
 #[test]

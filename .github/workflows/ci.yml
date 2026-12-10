@@ -1,8 +1,9 @@
 # The gate, as `just check` runs it locally: the workspace suite with serde,
 # the core crate alone, clippy with warnings denied, the formatting check and
 # the docs with warnings denied, clippy and the docs also for each crate with
-# a `serde` feature built without it. One recipe here and there, so the two
-# never drift apart.
+# a `serde` feature built without it, and clippy on the runner built for a
+# browser, `wasm32-unknown-unknown`, a target the toolchain step adds. One
+# recipe here and there, so the two never drift apart.
 #
 # The Python repository is checked out beside this one, as the two sit on a
 # developer's disk, so that the runner's tests replay the protocol
@@ -38,6 +39,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: petritype-rs

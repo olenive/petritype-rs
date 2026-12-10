@@ -1,18 +1,18 @@
 //! The engine half of the public traits.
 //!
-//! Each public trait in [`crate::edge`] and [`crate::body`] (`InputEdge`,
-//! `InputEdges`, `OutputPlaces`, `PositionalOutputs`, `IntoOutcome`,
-//! `TransitionBody`) has a supertrait here, named after it with a `Sealed`
-//! suffix, which is also what a reader of the public documentation sees in
-//! the trait's header. The split does two jobs at once:
+//! Each public trait in [`crate::arc`], [`crate::body`] and [`crate::guard`]
+//! (`InputArc`, `InputArcs`, `OutputPlaces`, `PositionalOutputs`,
+//! `IntoOutcome`, `TransitionBody`, `GuardFn`) has a supertrait here, named
+//! after it with a `Sealed` suffix, which is also what a reader of the
+//! public documentation sees in the trait's header. The split does two jobs at once:
 //!
 //! - **Sealing.** These traits are not nameable outside the crate, so no
 //!   outside type can implement the public ones. Slices to come add impls
 //!   here; nobody else can add impls that would collide with them. The one
-//!   opening is [`crate::binding`], a hidden module through which the code
+//!   opening is [`crate::wiring`], a hidden module through which the code
 //!   `#[derive(Inputs)]` and `#[derive(Outputs)]` generate in another crate
-//!   implements [`EdgeSealed`] and [`PlaceTupleSealed`] for the structs of
-//!   edges they declare.
+//!   implements [`ArcSealed`] and [`PlaceTupleSealed`] for the structs of
+//!   arcs they declare.
 //! - **Hiding the erased plumbing.** A public trait may not mention
 //!   [`ErasedInput`](crate::erased::ErasedInput) and friends in its method
 //!   signatures, but these traits may, so the engine's calling convention
@@ -21,74 +21,134 @@
 //! Every impl here is written next to the impl of its public partner, by the
 //! same macro, so the two halves cannot drift apart.
 
-use std::any::TypeId;
+use std::any::{Any, TypeId};
+use std::sync::Arc;
 
-use crate::edge::InputSpec;
+use crate::arc::{InputSpec, OutputSpec};
 use crate::erased::{
-    ErasedBody, ErasedCursor, ErasedOutcome, OutputTarget, RouteTable, RoutingProblem,
+    ErasedBody, ErasedCursor, ErasedOutcome, Produced, RouteTable, RoutingProblem,
 };
 use crate::ids::{NetId, PlaceId};
-use crate::place::ErasedToken;
 
-/// The engine half of [`InputEdge`](crate::InputEdge): what the body
+/// The engine half of [`InputArc`](crate::InputArc): what the body
 /// parameter for this input position is, how to take it out of the erased
-/// inputs, and which edges the position says it is.
+/// inputs, and which arcs the position says it is.
 ///
-/// One position may bind several edges: it describes as many as it has and
-/// takes the same number of erased inputs back, in the same order. The eleven
-/// edge kinds and [`Param<T>`](crate::Param) describe one each; a struct of
-/// edges describes one per field. Everything downstream of the builder sees
+/// One position may wire several arcs: it describes as many as it has and
+/// takes the same number of erased inputs back, in the same order. The arcs
+/// and [`Param<T>`](crate::Param) describe one each; a struct of
+/// arcs describes one per field. Everything downstream of the builder sees
 /// only the flat list, so no other part of the engine knows that positions
-/// and edges can differ in number.
+/// and arcs can differ in number.
 ///
-/// No `Copy` bound: a keyed edge
-/// ([`TakeWhereEdge`](crate::TakeWhereEdge),
-/// [`MutateWhereEdge`](crate::MutateWhereEdge),
-/// [`ReadWhereEdge`](crate::ReadWhereEdge)) holds a
+/// No `Copy` bound: an arc holds its name, and may hold a
 /// [`Filter`](crate::Filter), and describes itself by reference.
-pub trait EdgeSealed {
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no input of the body",
+    label = "not an input the body is handed",
+    note = "an `InhibitorArc` hands the body nothing, so it is no input: add it on the \
+            transition, `.inhibitor(InhibitorArc::new(p).named(\"none_waiting\"))`"
+)]
+pub trait ArcSealed {
     /// The body parameter this input produces, for a body called with tokens
     /// that live for `'a`.
     ///
-    /// A generic associated type, because the kinds that lend a token where
-    /// it lies borrow it for the duration of one call: the mutating kinds
-    /// produce `&'a mut T`, the read kinds `&'a T` or `Vec<&'a T>`. The
-    /// other kinds, and [`Param<T>`](crate::Param), hand over owned values
-    /// and ignore `'a`.
+    /// A generic associated type, because the arcs that lend tokens lend
+    /// them for the duration of one call: the read arcs produce `&'a T` or
+    /// `Vec<&'a T>`, the take arcs `Lent<'a, T>` or a list of them.
+    /// [`Param<T>`](crate::Param) hands over an owned value and ignores
+    /// `'a`.
     type Arg<'a>;
 
     /// Takes this position's argument out of the inputs the engine
-    /// prepared: one erased input per edge it described, from the cursor.
+    /// prepared: one erased input per arc it described, from the cursor.
     ///
-    /// Panics if the variant does not match the edge kind, which the engine
+    /// Panics if the variant does not match the arc kind, which the engine
     /// chooses, and `expect`s the downcast, which the typed handle in the
-    /// edge has already guaranteed.
+    /// arc has already guaranteed.
     fn extract<'a>(inputs: &mut ErasedCursor<'a, '_>) -> Self::Arg<'a>;
 
-    /// Appends what this position is, one `InputSpec` per edge it binds:
-    /// a place edge with its kind, the net its handle carried and a keyed
-    /// edge's filter, or a parameter with its type (DESIGN §10).
+    /// Appends what this position is, one `InputSpec` per arc it wires:
+    /// a place arc with its name, its kind, the net its handle carried and
+    /// its filter, or a parameter with its type (DESIGN §10).
     ///
-    /// Takes `self` rather than being static because an edge's answer
-    /// depends on the handle (and the filter) inside it.
+    /// Takes `self` rather than being static because an arc's answer
+    /// depends on what is inside it.
     fn describe(&self, out: &mut Vec<InputSpec>);
 }
 
-/// The engine half of [`InputEdges`](crate::InputEdges): the erased
+/// The engine half of [`KeyType`](crate::KeyType): the kind a key type's
+/// values are, and how one becomes a key value.
+pub trait KeyTypeSealed {
+    /// The kind of every value of this type.
+    const KIND: crate::KeyKind;
+
+    /// Whether a value of this type may be no value: an `Option` of a key
+    /// type.
+    const OPTIONAL: bool;
+
+    /// This value as a key value, of [`KIND`](KeyTypeSealed::KIND), or
+    /// `None` for a key that is absent.
+    fn into_key(self) -> Option<crate::KeyValue>;
+}
+
+/// What no type is: the bound on the methods a [`NamedArc`](crate::NamedArc)
+/// answers only to say that a name is written last, so that
+/// `.named(..).filter(..)` is refused with that sentence rather than with
+/// a guess at another trait's `filter`.
+#[diagnostic::on_unimplemented(
+    message = "an arc's name is written last",
+    label = "this comes after `.named(..)`",
+    note = "write the arc's other methods before its name: \
+            `TakeArc::new(p).filter(f).named(\"order\")`"
+)]
+pub trait NameWrittenLast {}
+
+#[diagnostic::on_unimplemented(
+    message = "only a take or a read arc has a count",
+    label = "this arc has no count",
+    note = "a count is the arc weight of a `TakeArc` or a `ReadArc`, and hands the body a \
+            list; a `ResetArc` or a `SurveyArc` takes or reads every token, and says how many \
+            must be there with `.at_least(n)`"
+)]
+pub trait CountOnTakeOrRead {}
+
+#[diagnostic::on_unimplemented(
+    message = "only an arc that takes has a reach",
+    label = "this arc does not take",
+    note = "a reach names the ports a body writes at in the nets of the tokens it took: \
+            `TakeArc::new(p).reaching([..])` or `ResetArc::new(p).reaching([..])`; a body that \
+            reads a token only reads the net it carries, and an inhibitor arc hands it nothing",
+    note = "to work on a carried net where its token stands, take the token with the reach and \
+            pass it on to its own place, `(token.pass_on(),)`: it keeps its id and its position"
+)]
+pub trait ReachOnTake {}
+
+#[diagnostic::on_unimplemented(
+    message = "only a reset or a survey arc has a filter over all",
+    label = "this arc does not take or read all",
+    note = "a filter over all is handed every token and returns the ones to use, which \
+            only an arc whose count is all can do: `ResetArc::new(p).filter_all(..)` or \
+            `SurveyArc::new(p).filter_all(..)`; an arc of one token, or of a number, takes \
+            a filter of one token, `.filter(Filter::function(\"name\", |t: &T| ..))`"
+)]
+pub trait FilterAllOnAll {}
+
+/// The engine half of [`InputArcs`](crate::InputArcs): the erased
 /// description of a tuple of inputs, in declaration order.
-pub trait EdgeTupleSealed {
-    /// Appends one [`InputSpec`] per edge of every input position, in tuple
+pub trait ArcTupleSealed {
+    /// Appends one [`InputSpec`] per arc of every input position, in tuple
     /// order, so the builder can check the stamps, record the wiring, and
     /// keep the order the body's arguments are taken in.
     fn describe(&self, out: &mut Vec<InputSpec>);
 }
 
 /// The engine half of [`OutputPlaces`](crate::OutputPlaces): the erased
-/// description of a tuple of place handles, or of the struct of them that
-/// `#[derive(Outputs)]` generates, in declaration order.
+/// description of a tuple of output arcs, or of the struct of place handles
+/// that `#[derive(Outputs)]` generates, in declaration order.
 pub trait PlaceTupleSealed {
-    /// Appends `(place, net)` for each output place.
-    fn describe(&self, out: &mut Vec<(PlaceId, NetId)>);
+    /// Appends the place, its net and the arc's name for each output arc.
+    fn describe(&self, out: &mut Vec<OutputSpec>);
 
     /// Appends `(type id, type name)` for the token type of each output
     /// place.
@@ -121,21 +181,21 @@ pub trait AcceptsSealed<V> {
 
     /// Appends `(target, token)` for every token `value` is worth, each
     /// addressed to output `index`.
-    fn push(value: V, index: usize, out: &mut Vec<(OutputTarget, ErasedToken)>);
+    fn push(value: V, index: usize, out: &mut Produced);
 }
 
 /// The engine half of [`PositionalOutputs`](crate::PositionalOutputs):
 /// turning a returned tuple into tokens tagged with their output index.
 pub trait PositionalSealed<Out> {
     /// Appends `(target, token)` for every token this return value produced,
-    /// slot by slot. The target is always an
-    /// [`Index`](OutputTarget::Index): a slot's position *is* its output
-    /// place's index.
-    fn push_erased(self, out: &mut Vec<(OutputTarget, ErasedToken)>);
+    /// element by element. The target is always an
+    /// [`Index`](OutputTarget::Index): an element's position *is* its output
+    /// arc's index.
+    fn push_erased(self, out: &mut Produced);
 }
 
 /// The engine half of [`IntoOutcome`](crate::IntoOutcome): turning whatever
-/// the body returned into the one shape the engine distributes.
+/// the body returned into the one shape the engine lands.
 pub trait OutcomeSealed<Out, M> {
     /// Resolves this output form against those output places, once, when the
     /// transition is declared.
@@ -148,10 +208,6 @@ pub trait OutcomeSealed<Out, M> {
     /// name.
     fn routing() -> Result<RouteTable, RoutingProblem>;
 
-    /// Whether this is the positional form, for the read API
-    /// ([`TransitionInfo::positional`](crate::TransitionInfo::positional)).
-    fn positional() -> bool;
-
     /// Consumes the body's return value, sending each token to the output
     /// place the form says it belongs to.
     fn into_outcome(self, routes: &RouteTable) -> ErasedOutcome;
@@ -162,7 +218,7 @@ pub trait OutcomeSealed<Out, M> {
 pub trait BodySealed<E, O, M> {
     /// Wraps this body, once, at declaration time. The wrapper extracts one
     /// argument per input position, each from as many erased inputs as the
-    /// position described edges, calls the body, and converts what it
+    /// position described arcs, calls the body, and converts what it
     /// returns.
     ///
     /// The routing table is resolved here too, where the return type and the
@@ -171,11 +227,6 @@ pub trait BodySealed<E, O, M> {
     /// be resolved comes back as the second half of the pair, for
     /// [`build`](crate::NetBuilder::build) to refuse the net with.
     fn into_erased(self) -> (ErasedBody, Option<RoutingProblem>);
-
-    /// Whether what the body returns (what its output distribution
-    /// function returns, for a wrapped body) is the positional form, read
-    /// where the return type is still known, so that the net can report it.
-    fn positional() -> bool;
 }
 
 /// The engine half of [`PlaceHandle`](crate::PlaceHandle): which place of
@@ -183,4 +234,140 @@ pub trait BodySealed<E, O, M> {
 pub trait PlaceHandleSealed {
     /// `(place, net)` of the place this handle names.
     fn handle(&self) -> (PlaceId, NetId);
+}
+
+/// The engine half of [`GuardFn`](crate::GuardFn): the function erased.
+pub trait GuardFnSealed<Names, Args> {
+    /// Wraps the function, once, when the guard is made: the wrapper takes
+    /// each argument from the inputs, in the order of the names, and calls
+    /// it.
+    fn erase(self, names: Names) -> ErasedGuard;
+}
+
+/// The erased form of a designer's guard, asked of what it names, in the
+/// order of its names.
+pub(crate) type ErasedGuardFn = dyn Fn(&[GuardInput<'_>]) -> bool + Send + Sync;
+
+/// A designer's guard erased: the names it asks for, what each argument
+/// is, and the wrapper.
+pub struct ErasedGuard {
+    pub(crate) asks: Vec<String>,
+    pub(crate) handed: Vec<Handed>,
+    pub(crate) call: Arc<ErasedGuardFn>,
+}
+
+impl std::fmt::Debug for ErasedGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ErasedGuard")
+            .field("asks", &self.asks)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The engine half of [`PriorityFn`](crate::priority::PriorityFn): the
+/// function erased, as a guard's is.
+pub trait PriorityFnSealed<Names, Args> {
+    /// Wraps the function, once, when the priority is made.
+    fn erase(self, names: Names) -> ErasedPriority;
+}
+
+/// The erased form of a priority function, asked of what it names, in the
+/// order of its names.
+pub(crate) type ErasedPriorityFn = dyn Fn(&[GuardInput<'_>]) -> f64 + Send + Sync;
+
+/// A priority function erased: the names it asks for, what each argument
+/// is, and the wrapper.
+pub struct ErasedPriority {
+    pub(crate) asks: Vec<String>,
+    pub(crate) handed: Vec<Handed>,
+    pub(crate) call: Arc<ErasedPriorityFn>,
+}
+
+impl std::fmt::Debug for ErasedPriority {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ErasedPriority")
+            .field("asks", &self.asks)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The engine half of [`SelectorFn`](crate::priority::SelectorFn): the
+/// function erased, as a guard's is, the transitions offered handed first.
+pub trait SelectorFnSealed<Names, Args> {
+    /// Wraps the function, once, when the selector is made.
+    fn erase(self, names: Names) -> ErasedSelector;
+}
+
+/// The erased form of a selector: handed the transitions offered and the
+/// parameters it names, in the order of its names.
+pub(crate) type ErasedSelectorFn = dyn Fn(&[crate::priority::Offered<'_>], &[GuardInput<'_>]) -> Option<crate::ids::TransitionId>
+    + Send
+    + Sync;
+
+/// A selector erased: the parameters it asks for, what each argument is,
+/// and the wrapper.
+pub struct ErasedSelector {
+    pub(crate) asks: Vec<String>,
+    pub(crate) handed: Vec<Handed>,
+    pub(crate) call: Arc<ErasedSelectorFn>,
+}
+
+impl std::fmt::Debug for ErasedSelector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ErasedSelector")
+            .field("asks", &self.asks)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What one argument of a designer's guard is, or what one input hands a
+/// guard: one value or a list, of one type.
+#[derive(Clone, Copy, Debug)]
+pub struct Handed {
+    /// A list of tokens, `&[&T]`, rather than one value, `&T`.
+    pub(crate) list: bool,
+    /// `TypeId::of::<T>()`.
+    pub(crate) type_id: TypeId,
+    /// `std::any::type_name::<T>()`, for a refusal's message.
+    pub(crate) type_name: &'static str,
+}
+
+/// One input a guard asks for, erased: one token or a parameter's value, or
+/// a list of tokens, oldest first.
+#[derive(Debug)]
+pub enum GuardInput<'a> {
+    /// One token, or a parameter's value.
+    One(&'a dyn Any),
+    /// A list of tokens, oldest first.
+    Many(Vec<&'a dyn Any>),
+}
+
+/// What one argument of a designer's guard may be: `&T`, handed one token
+/// or a parameter's value, or `&[&T]`, handed a list of tokens. Implemented
+/// beside [`GuardFn`](crate::GuardFn), in `guard.rs`.
+#[diagnostic::on_unimplemented(
+    message = "a guard, a priority or a selector is handed `&T` or `&[&T]`, not `{Self}`",
+    label = "a guard, a priority or a selector cannot take `{Self}`",
+    note = "a guard or a priority is handed by reference what it names: `&T` for an arc of one \
+            token and for a parameter, `&[&T]` for an arc of a count or of all, oldest first; \
+            a selector names parameters alone"
+)]
+pub trait GuardArg {
+    /// The argument as the guard is handed it, borrowed for `'v`.
+    type Of<'v>;
+
+    /// What is gathered for this argument before the guard is called, that
+    /// it borrows: a list's tokens are gathered into a `Vec` whose slice
+    /// the guard is handed.
+    type Gathered<'a>;
+
+    /// What it is, for the build to check against what its input hands.
+    fn handed() -> Handed;
+
+    /// Takes the argument out of its input. The `expect`s cannot fire: the
+    /// build checked the input against [`handed`](GuardArg::handed).
+    fn gather<'a>(input: &GuardInput<'a>) -> Self::Gathered<'a>;
+
+    /// The argument, borrowing what was gathered.
+    fn view<'v>(gathered: &'v Self::Gathered<'_>) -> Self::Of<'v>;
 }

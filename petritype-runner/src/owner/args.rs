@@ -81,3 +81,49 @@ pub(super) fn page_limit(args: &Args, key: &str) -> Result<usize, RpcError> {
         .unwrap_or(DEFAULT_TOKEN_LIMIT)
         .clamp(1, MAX_TOKEN_LIMIT) as usize)
 }
+
+/// A request's optional boolean `key`: false when absent or `null`, and
+/// `invalid_params` when it is not a boolean (`wait`, PROTOCOL.md §6.3).
+pub(super) fn flag(args: &Args, key: &str) -> Result<bool, RpcError> {
+    match optional(args, key) {
+        None => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(RpcError::new(
+            ErrorCode::InvalidParams,
+            format!("{key:?} must be true or false"),
+        )),
+    }
+}
+
+/// A request's optional string `key`: `None` when absent or `null`, and
+/// `invalid_params` when it is not a string.
+pub(super) fn optional_string<'a>(args: &'a Args, key: &str) -> Result<Option<&'a str>, RpcError> {
+    match optional(args, key) {
+        None => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value)),
+        Some(_) => Err(RpcError::new(
+            ErrorCode::InvalidParams,
+            format!("{key:?} must be a string"),
+        )),
+    }
+}
+
+/// `load`'s `threads` (PROTOCOL.md §6.2): a whole number of 1 or more, or
+/// `None` when absent or `null`, which is the default; anything else is
+/// `invalid_params`.
+pub(super) fn threads_arg(args: &Args) -> Result<Option<std::num::NonZeroUsize>, RpcError> {
+    match optional(args, "threads") {
+        None => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .and_then(std::num::NonZeroUsize::new)
+            .map(Some)
+            .ok_or_else(|| {
+                RpcError::new(
+                    ErrorCode::InvalidParams,
+                    format!("\"threads\" is a whole number of threads, 1 or more, not {value}"),
+                )
+            }),
+    }
+}

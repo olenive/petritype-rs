@@ -1,17 +1,17 @@
-//! A body with fewer parameters than the transition has input edges.
+//! A body with fewer parameters than the transition has input arcs.
 
-use petritype::{NetBuilder, TakeEdge};
+use petritype::{Lent, NetBuilder, TakeArc};
 
 fn main() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
 
-    // Two edges, one parameter.
+    // Two arcs, one parameter.
     b.transition(
         "Wrong arity",
-        (TakeEdge(inbox), TakeEdge(inbox)),
-        (out,),
-        |n: u32| (n,),
+        (TakeArc::new(inbox).named("inbox"), TakeArc::new(inbox).named("inbox_2")),
+        (out.named("out"),),
+        |n: Lent<u32>| (*n,),
     );
 }

@@ -1,21 +1,23 @@
 //! Pair strings with the numbers that are their lengths.
 //!
-//! A port of the Python `examples/toy/match_up_tokens/01_match_lengths.py`.
+//! A port of the Python library's example that matches strings to their
+//! lengths.
 //!
-//! What it demonstrates: a transition that reads *every* token of two places
-//! at once ([`TakeAllEdge`]), decides one match, and returns the rest of both
-//! lists to where they came from through positional outputs, one slot per
-//! place, with a `Vec` slot meaning "as many tokens as it holds" and an
-//! `Option` slot meaning "maybe nothing came of it".
+//! What it demonstrates: a transition that takes *every* token of two places
+//! at once ([`ResetArc`] with `at_least(1)`), decides one match, and returns the rest of both
+//! lists to where they came from through positional outputs, one element per
+//! output arc, with a `Vec` meaning "as many tokens as it holds" and an
+//! `Option` meaning "maybe nothing came of it".
 //!
 //! Without a [guard](petritype::TransitionBuilder::guard) that would be a
-//! futile cycle: the transition is always fireable while either place holds
+//! futile cycle: the transition is always enabled while both places hold
 //! anything, so it would keep taking the leftovers out and putting them back.
-//! The guard asks whether a match is still possible, so the run ends by
-//! itself with the unmatched tokens still visible in their places.
+//! The guard, asking for every string and every length the arcs would
+//! take, says whether a match is still possible, so the run ends by itself with
+//! the unmatched tokens still visible in their places.
 
-use petritype::drivers::{self, Limits, Mode, OnFailure};
-use petritype::{BuildError, Net, NetBuilder, PlaceRef, TakeAllEdge};
+use petritype::drivers::{self, Limits, Mode};
+use petritype::{BuildError, Guard, Lent, Net, NetBuilder, PassOn, PlaceRef, ResetArc};
 
 /// The net and the handles the example reads back.
 struct Matching {
@@ -25,28 +27,56 @@ struct Matching {
     matched: PlaceRef<(String, usize)>,
 }
 
-/// Pulls one matching pair out of the two lists, or neither if there is none.
+/// Which string matches which length, by their positions, or neither if
+/// none does.
 ///
-/// The domain function, and it knows nothing about places: it takes what it
-/// was given and hands back what is left.
+/// The domain function, and it knows nothing about places: it looks at what
+/// it was given.
 fn match_one_string_to_one_length(
-    mut strings: Vec<String>,
-    mut lengths: Vec<usize>,
-) -> (Vec<String>, Vec<usize>, Option<(String, usize)>) {
-    let found = strings.iter().enumerate().find_map(|(i, s)| {
+    strings: &[&String],
+    lengths: &[&usize],
+) -> Option<(usize, usize)> {
+    strings.iter().enumerate().find_map(|(i, s)| {
         lengths
             .iter()
-            .position(|length| s.chars().count() == *length)
+            .position(|length| s.chars().count() == **length)
             .map(|j| (i, j))
+    })
+}
+
+/// What `Match Lengths` gives its outputs: the strings and the lengths
+/// passed on, and the pair it matched, if any.
+type Matched = (
+    Vec<PassOn<String>>,
+    Vec<PassOn<usize>>,
+    Option<(String, usize)>,
+);
+
+/// `Match Lengths`'s body: the pair the domain function found, a new token
+/// built from a copy of the string, and everything else passed on to where
+/// it came from.
+fn match_lengths(mut strings: Vec<Lent<'_, String>>, mut lengths: Vec<Lent<'_, usize>>) -> Matched {
+    let found = {
+        let looked: Vec<&String> = strings.iter().map(|s| &**s).collect();
+        let measured: Vec<&usize> = lengths.iter().map(|n| &**n).collect();
+        match_one_string_to_one_length(&looked, &measured)
+    };
+    let pair = found.map(|(i, j)| {
+        let s = strings.remove(i);
+        let length = lengths.remove(j);
+        ((*s).clone(), *length)
     });
-    match found {
-        Some((i, j)) => {
-            let s = strings.remove(i);
-            let length = lengths.remove(j);
-            (strings, lengths, Some((s, length)))
-        }
-        None => (strings, lengths, None),
-    }
+    let strings = strings.into_iter().map(Lent::pass_on).collect();
+    let lengths = lengths.into_iter().map(Lent::pass_on).collect();
+    (strings, lengths, pair)
+}
+
+/// The guard of `Match Lengths`, asking for every string and every length
+/// its arcs would take: whether some string and some length still match.
+fn a_match_is_possible(strings: &[&String], lengths: &[&usize]) -> bool {
+    strings
+        .iter()
+        .any(|s| lengths.iter().any(|length| s.chars().count() == **length))
 }
 
 /// `Some Strings` and `Some Lengths` feeding one transition that writes back
@@ -61,20 +91,22 @@ fn build() -> Result<Matching, BuildError> {
 
     b.transition(
         "Match Lengths",
-        (TakeAllEdge(strings), TakeAllEdge(lengths)),
-        (strings, lengths, matched),
-        match_one_string_to_one_length,
+        (
+            ResetArc::new(strings).at_least(1).named("strings"),
+            ResetArc::new(lengths).at_least(1).named("lengths"),
+        ),
+        (
+            strings.named("strings"),
+            lengths.named("lengths"),
+            matched.named("matched"),
+        ),
+        match_lengths,
     )
-    .guard(move |net: &Net| {
-        let sizes: Vec<usize> = net
-            .tokens(strings.id())
-            .filter_map(|(_, value)| value.downcast_ref::<String>())
-            .map(|s| s.chars().count())
-            .collect();
-        net.tokens(lengths.id())
-            .filter_map(|(_, value)| value.downcast_ref::<usize>())
-            .any(|length| sizes.contains(length))
-    });
+    .guard(Guard::function(
+        "a_match_is_possible",
+        ("strings", "lengths"),
+        a_match_is_possible,
+    ));
 
     Ok(Matching {
         net: b.build()?,
@@ -94,12 +126,7 @@ fn values<T: Clone + Send + Sync + 'static>(net: &Net, place: PlaceRef<T>) -> Ve
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut matching = build()?;
-    let summary = drivers::run(
-        &mut matching.net,
-        Mode::Sequential,
-        Limits::default(),
-        OnFailure::Stop,
-    )?;
+    let summary = drivers::run(&mut matching.net, Mode::Sequential, Limits::default())?;
 
     println!("matched:   {:?}", values(&matching.net, matching.matched));
     println!(
@@ -110,7 +137,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "leftover lengths: {:?}",
         values(&matching.net, matching.lengths)
     );
-    println!("{} matches made", summary.fired_count);
+    println!("{} matches made", summary.counts.landed);
     println!("{}", petritype_dot::dot(&matching.net));
     Ok(())
 }
@@ -118,20 +145,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::{build, match_one_string_to_one_length, values};
-    use petritype::drivers::{self, Limits, Mode, OnFailure};
+    use petritype::drivers::{self, Limits, Mode};
 
     /// Builds the net and runs it until no match is possible.
     fn run() -> super::Matching {
         let mut matching = build().expect("the net builds");
-        let summary = drivers::run(
-            &mut matching.net,
-            Mode::Sequential,
-            Limits::default(),
-            OnFailure::Stop,
-        )
-        .expect("nothing fails");
+        let summary = drivers::run(&mut matching.net, Mode::Sequential, Limits::default())
+            .expect("nothing fails");
         assert!(summary.quiesced, "the guard stops the futile cycle");
-        assert_eq!(summary.fired_count, 3);
+        assert_eq!(summary.counts.landed, 3);
         matching
     }
 
@@ -158,24 +180,34 @@ mod tests {
     }
 
     #[test]
-    fn the_domain_function_leaves_the_lists_alone_when_nothing_matches() {
-        let (strings, lengths, pair) =
-            match_one_string_to_one_length(vec![String::from("a")], vec![5, 99]);
-
-        assert_eq!(strings, [String::from("a")]);
-        assert_eq!(lengths, [5, 99]);
-        assert_eq!(pair, None);
+    fn the_domain_function_finds_nothing_when_nothing_matches() {
+        let a = String::from("a");
+        assert_eq!(match_one_string_to_one_length(&[&a], &[&5, &99]), None);
+        let ab = String::from("ab");
+        assert_eq!(
+            match_one_string_to_one_length(&[&a, &ab], &[&5, &2]),
+            Some((1, 1))
+        );
     }
 
     #[test]
-    fn both_inputs_are_drawn_as_batch_edges() {
+    fn both_inputs_are_drawn_as_reset_arcs() {
         let matching = build().expect("the net builds");
         let text = petritype_dot::dot(&matching.net);
 
-        assert_eq!(text.matches(r#"label="*""#).count(), 2);
-        // Three outputs, so each one carries the slot it is written from.
-        for slot in ["0", "1", "2"] {
-            assert!(text.contains(&format!(r#"label="{slot}""#)));
-        }
+        assert_eq!(text.matches("dir=both, arrowtail=box").count(), 2);
+        // Three outputs, each drawn plain: the body's result is given per
+        // output arc by name, which the inspector shows, not the drawing.
+        let outputs: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("  t") && line.contains(" -> p"))
+            .collect();
+        assert_eq!(outputs.len(), 3);
+        assert!(
+            outputs
+                .iter()
+                .all(|line| line.ends_with(" [color=black, penwidth=1];")),
+            "{outputs:?}"
+        );
     }
 }

@@ -1,0 +1,1000 @@
+//! Observation (since 2026-12-07): the observers a net calls at every
+//! change, and the record of [`Event`]s it keeps when asked.
+//!
+//! A net is *observed* while it has an observer ([`Net::observe`]), while it
+//! is inside a net that has one with [`Inside::Yes`] and that net reaches
+//! into it, or while it keeps its record ([`Net::record_events`]), or a net
+//! around it does. A net that nothing observes builds no event and makes no
+//! text for one: what every change still moves is its
+//! [`state_counter`](Net::state_counter) and its counts of firings.
+//!
+//! A net inside another is reached only through the net around it: a deep
+//! step, a run, a scope, a landing. While it is reached, the net around
+//! *lends* it what it has to observe it with ([`Above`]): its observers with
+//! [`Inside::Yes`] and those it was lent itself, each with the way down, and
+//! whether a record around wants its events, which it keeps for the net
+//! around to *lift* into its record once the reach is over. A net lent
+//! nothing pays nothing. Nothing is lent between calls, so nothing global or
+//! static is kept for this.
+//!
+//! What a net that arrives inside an observed net has to tell is decided by
+//! one number it keeps: the version up to which the nets around were told
+//! of it. Below its version, it is told as it is now
+//! ([`Net::tell_as_it_is`]).
+
+use std::any::Any;
+use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use crate::error::PathStep;
+use crate::event::Event;
+use crate::ids::{NetId, PlaceId, TokenId};
+use crate::net::{Logged, Net};
+use crate::place::exclusive;
+
+/// What [`Net::observe`] and [`Net::observe_with`] hand back: the observer,
+/// for [`Net::unobserve`] to take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ObserverId {
+    /// The net it observes: another net's `unobserve` takes nothing for it.
+    net: NetId,
+    /// Its number among that net's observers, never reused.
+    number: u64,
+}
+
+/// Whether an observer of a net is called for the events of the nets inside
+/// it as well ([`Net::observe_with`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Inside {
+    /// For the events of every net inside it too, at any depth, a token's
+    /// nets and a subnet place's subnet alike, those that arrive after it
+    /// was attached included. The default, what [`Net::observe`] attaches.
+    #[default]
+    Yes,
+    /// For the net's own events alone.
+    No,
+}
+
+/// How an observer is attached ([`Net::observe_with`]): whether it is called
+/// for the events of the nets inside its net, and whether its failure goes
+/// on to the caller (since 2026-12-07). `Observing::default()` is what
+/// [`Net::observe`] attaches: inside too, and the net carries on.
+///
+/// An [`Inside`] converts into one, the net carrying on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Observing {
+    /// Whether it is called for the events of the nets inside its net.
+    pub inside: Inside,
+    /// Whether its failure, a panic, goes on to the caller of the call that
+    /// made the change, once the change is whole; a run lands what is in
+    /// flight and ends with it. Otherwise the net carries on, and counts the
+    /// failure ([`Net::observer_failures`]).
+    pub stop_on_failure: bool,
+}
+
+impl From<Inside> for Observing {
+    fn from(inside: Inside) -> Observing {
+        Observing {
+            inside,
+            stop_on_failure: false,
+        }
+    }
+}
+
+/// An observer's function, shared with the nets inside its net while they
+/// are reached.
+type Call = Arc<Mutex<dyn FnMut(&Event, &[PathStep], &Net) + Send>>;
+
+/// An observer as it is called: its function, whether its failure goes on
+/// to the caller, and the failures of the net it is attached to, with that
+/// net's id and its number there, which a failure's words name.
+#[derive(Clone)]
+struct Watcher {
+    call: Call,
+    stop: bool,
+    failures: Arc<Failures>,
+    net: NetId,
+    number: u64,
+}
+
+/// The failures of a net's observers (since 2026-12-07): how many, and the
+/// words of the last. Kept always, and shared with the nets inside it
+/// while they are reached, whose events its observers are told of.
+#[derive(Debug, Default)]
+pub(crate) struct Failures {
+    count: std::sync::atomic::AtomicU64,
+    last: Mutex<Option<String>>,
+}
+
+impl Failures {
+    fn failed(&self, words: String) {
+        self.count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(words);
+    }
+}
+
+/// A panic, kept to go on later.
+pub(crate) type Panic = Box<dyn Any + Send + 'static>;
+
+/// One observer attached to a net.
+struct Observer {
+    inside: bool,
+    watcher: Watcher,
+}
+
+/// What the nets around a net lend it while they reach into it.
+pub(crate) struct Above {
+    /// Each observer with [`Inside::Yes`] of a net around, outermost first,
+    /// with the way down from its net to this one.
+    observers: Vec<(Vec<PathStep>, Watcher)>,
+    /// Whether a net around keeps its record: this net keeps its events
+    /// for the net around to lift.
+    keep: bool,
+    /// Whether this net's events wait to be told to the nets around until
+    /// they are lifted: the writes a body made into a net its firing
+    /// carries, applied as the firing lands, before the token has the place
+    /// and the id the way down to the net names.
+    defer: bool,
+}
+
+/// What a net keeps for observation: its observers, its record, what the
+/// nets around lend it, and what it keeps for them.
+#[derive(Default)]
+pub(crate) struct Observation {
+    observers: Vec<Observer>,
+    /// The number the next observer gets.
+    next: u64,
+    /// Whether the net keeps its record ([`Net::record_events`]).
+    recording: bool,
+    /// The record: the events kept while recording, until read.
+    pub(crate) events: Vec<Event>,
+    /// Beside `events`, one entry each: what the error a firing failed with
+    /// said, beside its [`Failed`](Event::Failed), when it is the library's.
+    pub(crate) said: Vec<Option<Box<crate::said::Said>>>,
+    /// What the nets around lend this one while they reach into it.
+    above: Option<Box<Above>>,
+    /// The events kept for the net around to lift, each with whether the
+    /// observers around have been told it.
+    pending: Vec<(Logged, bool)>,
+    /// The changes since the net around last lifted: what it adds to its
+    /// own count of changes, observed or not.
+    unlifted: u64,
+    /// The version up to which the nets around have been told of this net:
+    /// by its events told while they reached into it, by a lift while they
+    /// did, or as it was when it came to be inside an observed net. Below
+    /// the version, the net holds changes they were never told.
+    told: u64,
+    /// While above zero, an observer's panic is kept rather than let go
+    /// ([`Net::keeping_panics`]).
+    holding: u32,
+    /// The first observer's panic kept.
+    kept: Mutex<Option<Panic>>,
+    /// The failures of this net's own observers.
+    failures: Arc<Failures>,
+}
+
+/// What a net one step inside another has to tell it: how many changes it
+/// made since it last told, and the events it kept for the nets around.
+#[derive(Default)]
+pub(crate) struct Lifted {
+    count: u64,
+    events: Vec<(Logged, bool)>,
+}
+
+impl Lifted {
+    /// Whether the net inside changed at all.
+    pub(crate) fn changed(&self) -> bool {
+        self.count > 0
+    }
+
+    /// The events that wait to be told to the observers around.
+    pub(crate) fn untold(&self) -> impl Iterator<Item = Event> + '_ {
+        self.events
+            .iter()
+            .filter(|(_, told)| !told)
+            .map(|((event, _), _)| event.clone())
+    }
+}
+
+impl fmt::Debug for Observation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Observation")
+            .field("observers", &self.observers.len())
+            .field("recording", &self.recording)
+            .field("recorded", &self.events.len())
+            .field("lent", &self.above.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Lets go of a panic kept by [`Net::keeping_panics`], if there is one.
+pub(crate) fn resume(kept: Option<Panic>) {
+    if let Some(panic) = kept {
+        resume_unwind(panic);
+    }
+}
+
+/// Calls an observer, whether or not it failed before: one that failed is
+/// called again at the next change. Its failure, a panic, disturbs nothing:
+/// it is logged at error level, counted on its net with its words, and
+/// kept in `first`, unless one is there already, only when the observer was
+/// attached to stop.
+fn call(first: &mut Option<Panic>, watcher: &Watcher, event: &Event, way: &[PathStep], net: &Net) {
+    let called = catch_unwind(AssertUnwindSafe(|| {
+        let mut observer = watcher.call.lock().unwrap_or_else(PoisonError::into_inner);
+        (*observer)(event, way, net);
+    }));
+    let Err(panic) = called else {
+        return;
+    };
+    let words = failure_words(watcher, event, net, &*panic);
+    log::error!("{words}");
+    watcher.failures.failed(words);
+    if watcher.stop {
+        first.get_or_insert(panic);
+    }
+}
+
+/// The words of an observer's failure: the net it is attached to, the
+/// event and the net it happened in, the panic's message, and that what the
+/// observer shows may be wrong.
+fn failure_words(watcher: &Watcher, event: &Event, net: &Net, panic: &(dyn Any + Send)) -> String {
+    let message = panic
+        .downcast_ref::<&'static str>()
+        .map(|message| (*message).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| String::from("a panic payload of unknown type"));
+    let at = if net.id == watcher.net {
+        String::new()
+    } else {
+        format!(" in the net {} inside it", net.display_name())
+    };
+    format!(
+        "observer {} of the net {:?} failed when told of {event:?}{at}: it panicked: {message}; \
+         the net carried on, and what that observer shows may be wrong",
+        watcher.number, watcher.net
+    )
+}
+
+impl Observation {
+    /// Whether anything observes the net: an event it would make is built.
+    pub(crate) fn is_observed(&self) -> bool {
+        !self.observers.is_empty() || self.recording || self.above.is_some()
+    }
+
+    /// Whether the net has an observer with [`Inside::Yes`].
+    pub(crate) fn has_inside(&self) -> bool {
+        self.observers.iter().any(|observer| observer.inside)
+    }
+
+    /// Whether the net has anything to lend a net inside it.
+    pub(crate) fn lends(&self) -> bool {
+        self.recording
+            || self.above.is_some()
+            || self.observers.iter().any(|observer| observer.inside)
+    }
+
+    /// What this net lends a net one step inside it, `step` the way to it,
+    /// while it reaches in: its observers with [`Inside::Yes`] and those it
+    /// was lent itself, each with the way down, and whether to keep the
+    /// events for a record around. `None` when it has nothing to lend, and
+    /// then the net inside pays nothing.
+    pub(crate) fn lend(&self, step: impl FnOnce() -> PathStep) -> Option<Box<Above>> {
+        if !self.lends() {
+            return None;
+        }
+        let step = step();
+        let above = self.above.as_deref();
+        let mut observers = Vec::new();
+        if let Some(above) = above {
+            for (way, observer) in &above.observers {
+                let mut way = way.clone();
+                way.push(step.clone());
+                observers.push((way, observer.clone()));
+            }
+        }
+        for observer in self.observers.iter().filter(|observer| observer.inside) {
+            observers.push((vec![step.clone()], observer.watcher.clone()));
+        }
+        Some(Box::new(Above {
+            observers,
+            keep: self.recording || above.is_some_and(|above| above.keep),
+            defer: above.is_some_and(|above| above.defer),
+        }))
+    }
+
+    /// Adds to what is lent through a window the observers with
+    /// [`Inside::Yes`] of the subnet that holds the token, `step` the way
+    /// to the token's net from that subnet.
+    pub(crate) fn lend_also(&self, lent: &mut Option<Box<Above>>, step: impl FnOnce() -> PathStep) {
+        if !self.observers.iter().any(|observer| observer.inside) {
+            return;
+        }
+        let step = step();
+        let lent = lent.get_or_insert_with(|| {
+            Box::new(Above {
+                observers: Vec::new(),
+                keep: false,
+                defer: false,
+            })
+        });
+        for observer in self.observers.iter().filter(|observer| observer.inside) {
+            lent.observers
+                .push((vec![step.clone()], observer.watcher.clone()));
+        }
+    }
+
+    /// What a net lends a net its firing carries while it applies the writes
+    /// the firing's body made into it: nothing to call yet, the events kept
+    /// untold for the landing to tell once the token has its place.
+    pub(crate) fn lend_deferred(&self) -> Option<Box<Above>> {
+        self.lends().then(|| {
+            Box::new(Above {
+                observers: Vec::new(),
+                keep: true,
+                defer: true,
+            })
+        })
+    }
+
+    /// Calls every observer of this net that hears an event of its own: its
+    /// own, and those the nets around lent it unless the event waits to be
+    /// told as it is lifted. A failure is counted, and the first of an
+    /// observer attached to stop handed back once each has been called.
+    fn tell_own(&self, event: &Event, net: &Net) -> Option<Panic> {
+        let mut first = None;
+        for observer in &self.observers {
+            call(&mut first, &observer.watcher, event, &[], net);
+        }
+        if let Some(above) = self.above.as_deref()
+            && !above.defer
+        {
+            for (way, observer) in &above.observers {
+                call(&mut first, observer, event, way, net);
+            }
+        }
+        first
+    }
+
+    /// Calls the observers that hear an event of a net inside this one, at
+    /// the end of `way` from this net, `net` that net: those of this net's
+    /// own with [`Inside::Yes`], and, unless this net's own events wait to
+    /// be told, those lent to it, the way down from each.
+    fn tell_inside(&self, event: &Event, way: &[PathStep], net: &Net) -> Option<Panic> {
+        let mut first = None;
+        for observer in self.observers.iter().filter(|observer| observer.inside) {
+            call(&mut first, &observer.watcher, event, way, net);
+        }
+        if let Some(above) = self.above.as_deref()
+            && !above.defer
+        {
+            for (prefix, observer) in &above.observers {
+                let whole: Vec<PathStep> = prefix.iter().chain(way).cloned().collect();
+                call(&mut first, observer, event, &whole, net);
+            }
+        }
+        first
+    }
+
+    /// Whether this net's own events wait to be told until they are lifted.
+    fn defers(&self) -> bool {
+        self.above.as_deref().is_some_and(|above| above.defer)
+    }
+
+    /// Whether this net keeps an event for the nets around: a record around
+    /// wants it, or it waits to be told.
+    fn keeps_for_around(&self) -> bool {
+        self.above
+            .as_deref()
+            .is_some_and(|above| above.keep || above.defer)
+    }
+}
+
+/// The event `event` names, as a net `net` logged it, followed down its
+/// [`Nested`](Event::Nested) and [`Subnet`](Event::Subnet) wrappers to the
+/// net it happened in: that event, the way down to that net, and the net.
+/// `None` when a net on the way is no longer where the wrapper says.
+fn locate<'n>(
+    net: &'n Net,
+    event: &'n Event,
+    way: &mut Vec<PathStep>,
+) -> Option<(&'n Event, &'n Net)> {
+    match event {
+        Event::Nested {
+            place,
+            token,
+            net: name,
+            nested_id,
+            event,
+        } => {
+            let inner = net
+                .nested(*place, *token)?
+                .into_iter()
+                .find(|(_, inner)| inner.id() == *nested_id)?
+                .1;
+            way.push(PathStep::Token {
+                place: *place,
+                token: *token,
+                net: name.clone(),
+            });
+            locate(inner, event, way)
+        }
+        Event::Subnet {
+            place,
+            nested_id,
+            event,
+        } => {
+            let subnet = net
+                .subnet(*place)
+                .filter(|subnet| subnet.id() == *nested_id)?;
+            way.push(PathStep::Subnet { place: *place });
+            locate(subnet, event, way)
+        }
+        _ => Some((event, net)),
+    }
+}
+
+impl Net {
+    /// Attaches an observer to this net, called at every change of it and,
+    /// with [`Inside::Yes`], of every net inside it:
+    /// [`observe_with`](Net::observe_with) with [`Inside::Yes`].
+    ///
+    /// ```
+    /// use std::sync::{Arc, Mutex};
+    ///
+    /// use petritype::{Event, Launch, Lent, NetBuilder, TakeArc};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let inbox = b.place::<u32>("Inbox");
+    /// let out = b.place::<u32>("Out");
+    /// b.port(inbox);
+    /// b.transition("Double", (TakeArc::new(inbox).named("n"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,));
+    /// let mut net = b.build()?;
+    ///
+    /// // What the observer saw, and how the net stood as each event left it.
+    /// let seen = Arc::new(Mutex::new(Vec::new()));
+    /// let log = Arc::clone(&seen);
+    /// let observer = net.observe(move |event, way, net| {
+    ///     assert!(way.is_empty(), "the net's own events");
+    ///     log.lock().unwrap().push((event.clone(), net.in_flight().len()));
+    /// });
+    /// net.put(inbox, 4);
+    /// net.fire_with(None, Launch::WAIT)?;
+    /// let seen = seen.lock().unwrap().clone();
+    /// assert!(matches!(seen[0], (Event::Added { .. }, 0)));
+    /// assert!(matches!(seen[1], (Event::Launched { .. }, 1)), "in flight at its launch");
+    /// assert!(matches!(seen[2], (Event::Landed { .. }, 0)));
+    /// assert!(net.unobserve(observer));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn observe<F>(&mut self, observer: F) -> ObserverId
+    where
+        F: FnMut(&Event, &[PathStep], &Net) + Send + 'static,
+    {
+        self.observe_with(observer, Inside::Yes)
+    }
+
+    /// Attaches an observer to this net, at any time, a run's `each_round`
+    /// included; [`unobserve`](Net::unobserve) takes it off again.
+    ///
+    /// The net calls it once for each [`Event`] of the net, in the order
+    /// the events happen, within the call that makes the change and on the
+    /// thread that makes it, a run's included; never on a body's thread,
+    /// and never later in a batch. Each call carries the event; the way
+    /// down from this net to the net it happened in, empty for this net's
+    /// own; and that net, as the event left it, to read. With
+    /// [`Inside::Yes`] it is called for the events of every net inside this
+    /// one as well, at any depth, the nets that arrive later included; with
+    /// [`Inside::No`] for this net's own alone. The writes a body made into
+    /// a net its firing carries are applied as the firing lands, and told
+    /// once the token that carries the net has its place, before the
+    /// firing's [`Landed`](Event::Landed): each with the net as all of them
+    /// left it.
+    ///
+    /// It only reads: it is handed `&Net`. It must be `Send`, since a net
+    /// moves between threads, and its own state is its to share, behind a
+    /// channel or a lock.
+    ///
+    /// An observer's failure, a panic, never disturbs the change it was told
+    /// of: the change is made whole, the record holds the event, and every
+    /// other observer is still called for it. By default the net then
+    /// carries on (since 2026-12-07; until then the panic always went on to
+    /// the caller): it writes the failure's words to the
+    /// [`log`](https://docs.rs/log) facade at error level, every time, words
+    /// that name the net, the event and the panic and say that what the
+    /// observer shows may be wrong; it counts the failure
+    /// ([`observer_failures`](Net::observer_failures)); and it keeps the
+    /// last words ([`last_observer_failure`](Net::last_observer_failure)).
+    /// A program that installs no logger sees them through those two.
+    /// Attached with
+    /// [`stop_on_failure`](Observing::stop_on_failure), its panic goes on to
+    /// the caller of the call that made the change, once the change is
+    /// whole: a [`fire`](Net::fire), a [`step`](Net::step) or a
+    /// [`press`](Net::press) panics once its firings are in flight and an
+    /// inline one has landed, an unnamed `fire` that fired inside once that
+    /// firing has landed, and a run once every firing it has in flight has
+    /// landed, as for a panic of the net's own code. Either way a failing
+    /// observer stays attached and is called again at the next change.
+    ///
+    /// ```
+    /// use petritype::{Inside, NetBuilder, Observing};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let inbox = b.place::<u32>("Inbox");
+    /// b.port(inbox);
+    /// let mut net = b.build()?;
+    ///
+    /// net.observe(|_, _, _| panic!("a viewer's own mistake"));
+    /// net.put(inbox, 1);
+    /// net.put(inbox, 2);
+    /// assert_eq!(net.count(inbox.id()), 2, "the net carried on");
+    /// assert_eq!(net.observer_failures(), 2, "and counted each failure");
+    /// assert!(net.last_observer_failure().unwrap().contains("a viewer's own mistake"));
+    ///
+    /// let stopping = Observing { inside: Inside::No, stop_on_failure: true };
+    /// net.observe_with(|_, _, _| panic!("stop here"), stopping);
+    /// let put = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.put(inbox, 3)));
+    /// assert!(put.is_err(), "its panic went on, the change made");
+    /// assert_eq!(net.count(inbox.id()), 3);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// An observer is not saved or duplicated, and a net built again from
+    /// its template has none. An [`Inside`] alone is an [`Observing`] that
+    /// carries on.
+    pub fn observe_with<F>(&mut self, observer: F, how: impl Into<Observing>) -> ObserverId
+    where
+        F: FnMut(&Event, &[PathStep], &Net) + Send + 'static,
+    {
+        let how = how.into();
+        let inside = how.inside == Inside::Yes;
+        if inside && !self.observation.lends() {
+            self.told_inside();
+        }
+        let net = self.id;
+        let observation = &mut self.observation;
+        let number = observation.next;
+        observation.next += 1;
+        observation.observers.push(Observer {
+            inside,
+            watcher: Watcher {
+                call: Arc::new(Mutex::new(observer)),
+                stop: how.stop_on_failure,
+                failures: Arc::clone(&observation.failures),
+                net,
+                number,
+            },
+        });
+        ObserverId {
+            net: self.id,
+            number,
+        }
+    }
+
+    /// Takes an observer off this net: true if it was attached here, false
+    /// for one taken off already or attached to another net. It is called
+    /// no more, from the next change on.
+    pub fn unobserve(&mut self, id: ObserverId) -> bool {
+        if id.net != self.id {
+            return false;
+        }
+        let observers = &mut self.observation.observers;
+        let before = observers.len();
+        observers.retain(|observer| observer.watcher.number != id.number);
+        observers.len() < before
+    }
+
+    /// How many times this net's observers have failed, a panic each, since
+    /// it was built (since 2026-12-07): kept always, so that a program can
+    /// show that an observer is not working. A failure of an observer of
+    /// this net told of an event of a net inside it counts here.
+    pub fn observer_failures(&self) -> u64 {
+        self.observation
+            .failures
+            .count
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The words of this net's observers' last failure, `None` before the
+    /// first (since 2026-12-07): the net, the event and the panic's message,
+    /// and that what that observer shows may be wrong.
+    pub fn last_observer_failure(&self) -> Option<String> {
+        self.observation
+            .failures
+            .last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Asks this net to keep its record of events, or to stop: off unless
+    /// asked, and switched at any time.
+    ///
+    /// While it is on the net keeps every [`Event`] of its own, and those
+    /// of the nets inside it, each wrapped in an [`Event::Nested`] or an
+    /// [`Event::Subnet`] that says where, until
+    /// [`drain_events`](Net::drain_events) reads them. What it kept stays
+    /// until read when it is switched off; it keeps nothing new. A net that
+    /// was never asked keeps nothing, and `drain_events` hands back
+    /// nothing. The record is not saved or duplicated, and a net built
+    /// again from its template does not keep one until asked.
+    ///
+    /// ```
+    /// use petritype::{Event, NetBuilder};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let inbox = b.place::<u32>("Inbox");
+    /// b.port(inbox);
+    /// let mut net = b.build()?;
+    ///
+    /// net.put(inbox, 1);
+    /// assert_eq!(net.drain_events().count(), 0, "not asked");
+    /// net.record_events(true);
+    /// let token = net.put(inbox, 2);
+    /// assert_eq!(net.drain_events().collect::<Vec<_>>(), [Event::Added { place: inbox.id(), token, firing: None }]);
+    /// assert_eq!(net.state_counter(), 2, "every change counts, observed or not");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn record_events(&mut self, on: bool) {
+        if on && !self.observation.lends() {
+            self.told_inside();
+        }
+        self.observation.recording = on;
+    }
+
+    /// Whether this net keeps its record of events
+    /// ([`record_events`](Net::record_events)).
+    pub fn records_events(&self) -> bool {
+        self.observation.recording
+    }
+
+    /// Whether anything observes this net, so that an event it would make
+    /// is built.
+    pub(crate) fn observed(&self) -> bool {
+        self.observation.is_observed()
+    }
+
+    /// Counts a change, and, if anything observes this net, builds its
+    /// event with `make`, keeps it where it is wanted and tells the
+    /// observers. Every change the net makes goes through here, which is
+    /// what makes [`state_counter`](Net::state_counter) a count of changes:
+    /// one firing moves it twice, at its [`Launched`](Event::Launched) and
+    /// at the [`Landed`](Event::Landed) or [`Failed`](Event::Failed) that
+    /// ends it.
+    pub(crate) fn emit(&mut self, make: impl FnOnce() -> Event) {
+        self.emit_said(|| (make(), None));
+    }
+
+    /// [`emit`](Net::emit), with what a failure's error said beside its
+    /// event.
+    pub(crate) fn emit_said(&mut self, make: impl FnOnce() -> Logged) {
+        self.state_counter += 1;
+        self.observation.unlifted += 1;
+        if self.observation.is_observed() {
+            let logged = make();
+            self.tell(logged);
+        }
+    }
+
+    /// An event built: kept in the record and for the nets around, as each
+    /// wants it, and then told, so that an observer that panics loses no
+    /// event for the others.
+    fn tell(&mut self, (event, said): Logged) {
+        enum At {
+            Record,
+            Pending,
+            Here(Event),
+        }
+        let observation = &mut self.observation;
+        if observation.above.is_some() {
+            observation.told = self.state_counter;
+        }
+        let for_around = observation.keeps_for_around();
+        let told = !observation.defers();
+        let at = if observation.recording {
+            if for_around {
+                observation
+                    .pending
+                    .push(((event.clone(), said.clone()), told));
+            }
+            observation.events.push(event);
+            observation.said.push(said);
+            At::Record
+        } else if for_around {
+            observation.pending.push(((event, said), told));
+            At::Pending
+        } else {
+            At::Here(event)
+        };
+        let this: &Net = self;
+        let event = match &at {
+            At::Record => this.observation.events.last(),
+            At::Pending => this.observation.pending.last().map(|((event, _), _)| event),
+            At::Here(event) => Some(event),
+        }
+        .expect("the event was kept just now");
+        let panicked = this.observation.tell_own(event, this);
+        if let Some(panic) = panicked {
+            self.observer_panicked(panic);
+        }
+    }
+
+    /// An observer's panic: kept while
+    /// [`keeping_panics`](Net::keeping_panics) runs, else let go now.
+    fn observer_panicked(&mut self, panic: Panic) {
+        if self.observation.holding > 0 {
+            self.observation
+                .kept
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert(panic);
+        } else {
+            resume_unwind(panic);
+        }
+    }
+
+    /// Runs `f` with this net's observers' panics kept rather than let go,
+    /// and hands back the first with what `f` returned, for the caller to
+    /// let go once it has done what it must: land the firing it launched.
+    /// A panic of `f` itself goes on at once.
+    pub(crate) fn keeping_panics<R>(
+        &mut self,
+        f: impl FnOnce(&mut Net) -> R,
+    ) -> (R, Option<Panic>) {
+        self.observation.holding += 1;
+        let result = catch_unwind(AssertUnwindSafe(|| f(&mut *self)));
+        self.observation.holding -= 1;
+        let kept = if self.observation.holding == 0 {
+            self.observation
+                .kept
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+        } else {
+            None
+        };
+        match result {
+            Ok(result) => (result, kept),
+            Err(panic) => resume_unwind(panic),
+        }
+    }
+
+    /// Sets what the nets around lend this one, for as long as they reach
+    /// into it; `None` once they are done.
+    pub(crate) fn set_lent(&mut self, above: Option<Box<Above>>) {
+        self.observation.above = above;
+    }
+
+    /// What this net has to tell the net around it, taken: its changes
+    /// since it last told, and the events it kept for the nets around.
+    pub(crate) fn take_lifted(&mut self) -> Lifted {
+        Lifted {
+            count: std::mem::take(&mut self.observation.unlifted),
+            events: std::mem::take(&mut self.observation.pending),
+        }
+    }
+
+    /// Lifts what a net one step inside this one had to tell: its changes
+    /// counted here, each one a change; each event it kept wrapped by `wrap`
+    /// into this net's terms, told to the observers that have not heard it
+    /// yet, found down the wrappers, and kept in this net's record and for
+    /// the nets around, as each wants it. An observer's panic goes on once
+    /// every event is kept, or is kept while
+    /// [`keeping_panics`](Net::keeping_panics) runs.
+    pub(crate) fn lift_in(&mut self, lifted: Lifted, wrap: impl Fn(Event) -> Event) {
+        self.state_counter += lifted.count;
+        self.observation.unlifted += lifted.count;
+        let mut first = None;
+        for ((event, said), told) in lifted.events {
+            let event = wrap(event);
+            if !told && let Some(panic) = self.tell_lifted(&event) {
+                first.get_or_insert(panic);
+            }
+            let observation = &mut self.observation;
+            let told = told || !observation.defers();
+            let for_around = observation.above.as_deref().is_some_and(|above| above.keep) || !told;
+            match (observation.recording, for_around) {
+                (true, true) => {
+                    observation
+                        .pending
+                        .push(((event.clone(), said.clone()), told));
+                    observation.events.push(event);
+                    observation.said.push(said);
+                }
+                (true, false) => {
+                    observation.events.push(event);
+                    observation.said.push(said);
+                }
+                (false, true) => observation.pending.push(((event, said), told)),
+                (false, false) => {}
+            }
+        }
+        if self.observation.above.is_some() {
+            self.observation.told = self.state_counter;
+        }
+        if let Some(panic) = first {
+            self.observer_panicked(panic);
+        }
+    }
+
+    /// Tells the observers of this net that hear the nets inside it of
+    /// `event`, an event of a net inside wrapped in this net's terms, found
+    /// down its wrappers: the first panic handed back.
+    pub(crate) fn tell_lifted(&self, event: &Event) -> Option<Panic> {
+        let mut way = Vec::new();
+        let (inner, net) = locate(self, event, &mut way)?;
+        self.observation.tell_inside(inner, &way, net)
+    }
+
+    /// Takes the events this net recorded, each beside what its failure
+    /// said.
+    pub(crate) fn take_record(&mut self) -> impl Iterator<Item = Logged> + '_ {
+        let observation = &mut self.observation;
+        debug_assert_eq!(observation.events.len(), observation.said.len());
+        observation.events.drain(..).zip(observation.said.drain(..))
+    }
+
+    /// Forgets what this net has to tell and what it recorded: what its
+    /// setup did is no change.
+    pub(crate) fn forget_events(&mut self) {
+        let observation = &mut self.observation;
+        observation.events.clear();
+        observation.said.clear();
+        observation.pending.clear();
+        observation.unlifted = 0;
+        observation.told = self.state_counter;
+    }
+
+    /// Tells the nets around, which lend this net what they observe it
+    /// with, what it holds now, if it holds changes they were never told:
+    /// for a net that comes to be inside an observed net. A net none of
+    /// whose events were ever told is told as it is, one
+    /// [`Added`](Event::Added) per token it holds, at every depth, in the
+    /// order the tokens stand ([`tell_contents`](Net::tell_contents)). A net
+    /// told up to some version and changed since is told
+    /// [`Resynced`](Event::Resynced): its marking is to be read again. Either
+    /// way, as its own events, which move no version: nothing changed.
+    pub(crate) fn tell_as_it_is(&mut self) {
+        let told = self.observation.told;
+        if told == self.state_counter {
+            return;
+        }
+        if told == 0 {
+            self.tell_contents();
+        } else if self.observed() {
+            self.tell((Event::Resynced, None));
+        }
+        self.observation.told = self.state_counter;
+    }
+
+    /// What this net holds now, told as its own events: one
+    /// [`Added`](Event::Added) per token of each of its places, in place
+    /// order and oldest first, and after a token that carries nets, what
+    /// each of them holds, the same way; a subnet's at its subnet place. A
+    /// port's tokens are its subnet's, told there. Every net told so is told
+    /// up to its version.
+    pub(crate) fn tell_contents(&mut self) {
+        for index in 0..self.places.len() {
+            let place = PlaceId(index as u32);
+            let slot = &self.places[index];
+            if slot.meta.window.is_some() {
+                continue;
+            }
+            if slot.subnet.is_some() {
+                let lent = self.observation.lend(|| PathStep::Subnet { place });
+                let subnet = &mut self.places[index]
+                    .subnet
+                    .as_deref_mut()
+                    .expect("a subnet place holds its subnet")
+                    .net;
+                subnet.set_lent(lent);
+                subnet.tell_contents();
+                subnet.set_lent(None);
+                let nested_id = subnet.id;
+                let lifted = subnet.take_lifted();
+                self.lift_subnet(place, nested_id, lifted);
+                continue;
+            }
+            let nested = slot.meta.nested;
+            let tokens: Vec<TokenId> = slot.tokens.iter().map(|(token, _)| *token).collect();
+            for token in tokens {
+                if self.observed() {
+                    self.tell((
+                        Event::Added {
+                            place,
+                            token,
+                            firing: None,
+                        },
+                        None,
+                    ));
+                }
+                let Some(nested) = nested else {
+                    continue;
+                };
+                let mut lent = self.lend_token_nets(place, token);
+                let slot = &mut self.places[index];
+                let Some(at) = slot.position(token) else {
+                    continue;
+                };
+                let lifted: Vec<(String, NetId, Lifted)> =
+                    match exclusive(slot.tokens.value_mut(at)) {
+                        Some(value) => (nested.nets_mut)(value)
+                            .into_iter()
+                            .map(|(name, inner)| {
+                                let id = inner.id;
+                                let above = lent
+                                    .iter_mut()
+                                    .find(|(at, _)| *at == id)
+                                    .and_then(|(_, above)| above.take());
+                                inner.set_lent(above);
+                                inner.tell_contents();
+                                inner.set_lent(None);
+                                (name.to_owned(), id, inner.take_lifted())
+                            })
+                            .collect(),
+                        // A token a firing reads cannot be reached: its nets
+                        // are not told.
+                        None => Vec::new(),
+                    };
+                for (name, nested_id, lifted) in lifted {
+                    self.lift_in(
+                        lifted,
+                        crate::nested::wrap_token(place, token, &name, nested_id),
+                    );
+                }
+            }
+        }
+        self.observation.told = self.state_counter;
+    }
+
+    /// What this net lends each net of the token `token` in its own place
+    /// `place`, by the net's id.
+    fn lend_token_nets(&self, place: PlaceId, token: TokenId) -> Vec<(NetId, Option<Box<Above>>)> {
+        if !self.observation.lends() {
+            return Vec::new();
+        }
+        self.nested(place, token)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, inner)| {
+                let lent = self.observation.lend(|| PathStep::Token {
+                    place,
+                    token,
+                    net: name.to_owned(),
+                });
+                (inner.id, lent)
+            })
+            .collect()
+    }
+
+    /// Takes every net inside this one as told up to its version, at any
+    /// depth: an observer or a record that starts here reads the net as it
+    /// is, so what the nets inside held before is not told again when they
+    /// move.
+    fn told_inside(&mut self) {
+        for slot in &mut self.places {
+            if let Some(subnet) = slot.subnet.as_deref_mut() {
+                subnet.net.observation.told = subnet.net.state_counter;
+                subnet.net.told_inside();
+                continue;
+            }
+            let Some(nested) = slot.meta.nested else {
+                continue;
+            };
+            if slot.meta.window.is_some() {
+                continue;
+            }
+            for at in 0..slot.tokens.len() {
+                let Some(value) = exclusive(slot.tokens.value_mut(at)) else {
+                    continue;
+                };
+                for (_, inner) in (nested.nets_mut)(value) {
+                    inner.observation.told = inner.state_counter;
+                    inner.told_inside();
+                }
+            }
+        }
+    }
+}

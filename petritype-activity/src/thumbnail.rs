@@ -13,7 +13,7 @@ use crate::settings::HueMode;
 ///
 /// [`LIGHT`](Palette::LIGHT) and [`DARK`](Palette::DARK) mirror the Bevy
 /// viewer's two themes: places in its place blues, transitions in its
-/// fireable greens, its running and failed colours and its page.
+/// enabled greens, its running and failed colours and its page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Palette {
     /// An empty cell, and the page behind the thumbnail.
@@ -194,7 +194,7 @@ impl Thumbnail {
 mod tests {
     use std::time::Duration;
 
-    use petritype::{Net, NetBuilder, TakeEdge};
+    use petritype::{Launch, Lent, Net, NetBuilder, Outcome, TakeArc};
     use petritype_layout::Layout;
 
     use super::*;
@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     fn the_two_themes_mirror_the_viewer() {
-        // The viewer's place fill and outline, fireable greens, running,
+        // The viewer's place fill and outline, enabled greens, running,
         // failed and page colours, light and dark.
         assert_eq!(Palette::LIGHT.page, Rgb(250, 250, 250));
         assert_eq!(Palette::LIGHT.place_dim, Rgb(214, 236, 255));
@@ -255,13 +255,19 @@ mod tests {
         let input = b.place::<u32>("In");
         let out = b.place::<u32>("Out");
         b.seed(input, [1]);
-        b.transition("Go", (TakeEdge(input),), (out,), |n: u32| (n,));
+        b.transition(
+            "Go",
+            (TakeArc::new(input).named("input"),),
+            (out.named("out"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
         b.build().expect("the net builds")
     }
 
     #[test]
     fn a_step_lights_its_cells_and_they_fade_back_toward_the_icon() {
         let mut net = net();
+        net.record_events(true);
         let mut layout = Layout::default();
         layout.compute(&net);
         let grid = Grid::from_layout(&layout, &net.topology());
@@ -276,7 +282,11 @@ mod tests {
         assert_eq!(still.colour_at(0, 1), Some(p.transition_dim));
         assert_eq!(still.colour_at(0, 2), Some(p.place_dim));
 
-        net.step().expect("Go fires");
+        let firing = net
+            .fire_with(None, Launch::WAIT)
+            .expect("the net can fire")
+            .expect("Go fires");
+        assert!(firing.outcome().is_some_and(Outcome::landed));
         for event in net.drain_events() {
             activity.apply(&event);
         }
@@ -310,9 +320,12 @@ mod tests {
         let out = b.place::<u32>("Out");
         b.transition(
             "Join",
-            (TakeEdge(left), TakeEdge(right)),
-            (out,),
-            |a: u32, _: u32| (a,),
+            (
+                TakeArc::new(left).named("left"),
+                TakeArc::new(right).named("right"),
+            ),
+            (out.named("out"),),
+            |a: Lent<u32>, _: Lent<u32>| (a.pass_on(),),
         );
         let net = b.build().expect("the net builds");
         let mut layout = Layout::default();

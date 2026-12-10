@@ -11,17 +11,17 @@ use std::error::Error;
 use std::fmt;
 
 use petritype::{
-    DrainEdge, Event, Filter, MutateEdge, MutateWhereEdge, Net, NetBuilder, Param, PlaceRef,
-    ReadAllEdge, ReadEdge, ReadWhereEdge, SnapshotEdge, SurveyEdge, TakeAllEdge, TakeEdge,
-    TakeWhereEdge, TransitionId,
+    Event, Filter, FiringFailed, Guard, InhibitorArc, Launch, Lent, Net, NetBuilder, Param,
+    Parameter, PassOnAll, PlaceRef, ReadArc, ResetArc, SurveyArc, TakeArc, TransitionId,
 };
 use petritype_dot::{Highlight, RankDir, Style, dot, dot_with};
 
-/// A configuration token, read through a snapshot edge.
+/// A configuration token, chosen by its factor through a read arc with a
+/// filter.
 #[derive(Debug, Clone, PartialEq)]
 struct Cfg(u32);
 
-/// A running total, borrowed through a mutating edge.
+/// A running total, lent to look at through a read arc.
 #[derive(Debug, Clone, PartialEq)]
 struct Tally(u32);
 
@@ -50,18 +50,28 @@ fn chain() -> (Net, TransitionId) {
     let out = b.place::<u32>("Out");
     b.seed(inbox, [1, 2]);
     let double = b
-        .transition("Double", (TakeEdge(inbox),), (middle,), |n: u32| (n * 2,))
+        .transition(
+            "Double",
+            (TakeArc::new(inbox).named("inbox"),),
+            (middle.named("middle"),),
+            |n: Lent<u32>| (*n * 2,),
+        )
         .id();
-    b.transition("Halve", (TakeEdge(middle),), (out,), |n: u32| (n / 2,));
+    b.transition(
+        "Halve",
+        (TakeArc::new(middle).named("middle"),),
+        (out.named("out"),),
+        |n: Lent<u32>| (*n / 2,),
+    );
     (b.build().expect("the net builds"), double)
 }
 
-/// One transition reading four places four different ways and writing two,
-/// which is every edge attribute this crate knows how to draw. The two
-/// consuming places start with `in_inbox` and `in_batch`, and `Inbox` comes
-/// back. The net marks no port, so it takes nothing from outside: what a
-/// test wants in it is in it from the start.
-fn every_edge_kind(in_inbox: &[u32], in_batch: &[u32]) -> (Net, PlaceRef<u32>) {
+/// One transition reading four places four different ways, a take, a reset
+/// arc with a least, a read arc with a filter and a plain read arc, and
+/// writing two. The two consuming places start with `in_inbox` and
+/// `in_batch`, and `Inbox` comes back. The net marks no port, so it takes
+/// nothing from outside: what a test wants in it is in it from the start.
+fn every_arc_kind(in_inbox: &[u32], in_batch: &[u32]) -> (Net, PlaceRef<u32>) {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let batch = b.place::<u32>("Batch");
@@ -69,6 +79,7 @@ fn every_edge_kind(in_inbox: &[u32], in_batch: &[u32]) -> (Net, PlaceRef<u32>) {
     let tally = b.place::<Tally>("Tally");
     let out = b.place::<u32>("Out");
     let spare = b.place::<u32>("Spare");
+    b.key(config, "factor", |cfg: &Cfg| i64::from(cfg.0));
     b.seed(inbox, in_inbox.to_vec());
     b.seed(batch, in_batch.to_vec());
     b.seed(config, [Cfg(2)]);
@@ -76,18 +87,40 @@ fn every_edge_kind(in_inbox: &[u32], in_batch: &[u32]) -> (Net, PlaceRef<u32>) {
     b.transition(
         "Scale",
         (
-            TakeEdge(inbox),
-            TakeAllEdge(batch),
-            SnapshotEdge(config),
-            MutateEdge(tally),
+            TakeArc::new(inbox).named("inbox"),
+            ResetArc::new(batch).at_least(1).named("batch"),
+            ReadArc::new(config)
+                .filter(Filter::greater_than("factor", 0_i64))
+                .named("config"),
+            ReadArc::new(tally).named("tally"),
         ),
-        (out, spare),
-        |n: u32, rest: Vec<u32>, cfg: Cfg, tally: &mut Tally| {
-            tally.0 += 1;
-            (n * cfg.0, rest)
+        (out.named("out"), spare.named("spare")),
+        |n: Lent<u32>, rest: Vec<Lent<u32>>, cfg: &Cfg, tally: &Tally| {
+            (
+                *n * cfg.0 + tally.0,
+                rest.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),
+            )
         },
     );
     (b.build().expect("the net builds"), inbox)
+}
+
+/// Fires `transition`, or the net's own choice for `None`, and waits for it
+/// to end: its transition when it lands, its failure when it fails.
+///
+/// # Panics
+///
+/// When the net refuses, or nothing can fire.
+fn fire_and_wait(
+    net: &mut Net,
+    transition: impl Into<Option<TransitionId>>,
+) -> Result<TransitionId, FiringFailed> {
+    let firing = net
+        .fire_with(transition, Launch::WAIT)
+        .expect("the net can fire")
+        .expect("something can fire");
+    let outcome = firing.outcome().cloned().expect("it has ended");
+    outcome.into_result().map(|_| firing.transition())
 }
 
 /// The lines of a rendered graph that mention one node id, so that a test can
@@ -113,8 +146,8 @@ fn a_small_net_renders_exactly_this() {
             "  p0 [shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1, label=\"Inbox\\n1\\n2\"];\n",
             "  p1 [shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1, label=\"Middle\"];\n",
             "  p2 [shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1, label=\"Out\"];\n",
-            "  t0 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Double\"];\n",
-            "  t1 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Halve\"];\n",
+            "  t0 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Double\", tooltip=\"Double: the transition's name\"];\n",
+            "  t1 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Halve\", tooltip=\"Halve: the transition's name\"];\n",
             "  p0 -> t0 [color=black, penwidth=1];\n",
             "  t0 -> p1 [color=black, penwidth=1];\n",
             "  p1 -> t1 [color=black, penwidth=1];\n",
@@ -128,8 +161,8 @@ fn a_small_net_renders_exactly_this() {
 fn a_snapshot_renders_the_same_text_as_its_net() {
     // Something in every place, and a firing behind us, so that the two
     // renders have a marking and a history to disagree about.
-    let (mut net, inbox) = every_edge_kind(&[7, 8], &[9]);
-    net.step().expect("the transition fires");
+    let (mut net, inbox) = every_arc_kind(&[7, 8], &[9]);
+    fire_and_wait(&mut net, None).expect("the transition fires");
 
     let snapshot = net.snapshot().expect("every place clones");
     assert_eq!(dot(&net), dot(&snapshot));
@@ -155,7 +188,12 @@ fn tokens_can_be_hidden_or_cut_short() {
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
     b.seed(inbox, [1, 2, 3, 4, 5]);
-    b.transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,));
+    b.transition(
+        "Double",
+        (TakeArc::new(inbox).named("inbox"),),
+        (out.named("out"),),
+        |n: Lent<u32>| (*n * 2,),
+    );
     let net = b.build().expect("the net builds");
 
     let bare = Style {
@@ -190,7 +228,12 @@ fn a_token_label_is_escaped_for_dot() {
     let notes = b.place::<String>("Notes");
     let out = b.place::<String>("Out");
     b.seed(notes, [String::from("say \"hi\"\\ok\nnext")]);
-    b.transition("Copy", (TakeEdge(notes),), (out,), |s: String| (s,));
+    b.transition(
+        "Copy",
+        (TakeArc::new(notes).named("notes"),),
+        (out.named("out"),),
+        |s: Lent<String>| (s.pass_on(),),
+    );
     let net = b.build().expect("the net builds");
 
     // `Debug` escapes the value once, and the renderer escapes that again, so
@@ -209,39 +252,63 @@ fn a_token_label_is_escaped_for_dot() {
 // ----- what just happened --------------------------------------------------
 
 #[test]
-fn a_fired_event_outlines_its_transition_places_and_edges() {
+fn a_firing_s_two_events_outline_its_transition_places_and_arcs() {
     let (mut net, double) = chain();
-    net.step().expect("Double fires");
-    let fired = net.drain_events().next_back().expect("one Fired event");
-    assert!(matches!(fired, Event::Fired { .. }));
-
-    let style = Style {
-        highlight: Highlight::from_event(&fired),
-        ..Style::default()
+    net.record_events(true);
+    fire_and_wait(&mut net, None).expect("Double fires");
+    let events: Vec<Event> = net.drain_events().collect();
+    let [launched, landed] = &events[..] else {
+        panic!("a firing logs two events: {events:?}")
     };
-    let text = dot_with(&net, &style);
+    assert!(matches!(launched, Event::Launched { .. }));
+    assert!(matches!(landed, Event::Landed { .. }));
+    let outlined = |event: &Event| {
+        let style = Style {
+            highlight: Highlight::from_event(event),
+            ..Style::default()
+        };
+        dot_with(&net, &style)
+    };
 
+    // The launch: the place taken from, and its arc.
     assert_eq!(
-        Highlight::from_event(&fired).expect("a firing"),
+        Highlight::from_event(launched).expect("a firing"),
         Highlight {
             transition: double,
-            places: vec![
-                net.place_named("Inbox").expect("the place"),
-                net.place_named("Middle").expect("the place"),
-            ],
+            places: vec![net.place_named("Inbox").expect("the place")],
             failed: false,
         },
     );
+    let text = outlined(launched);
     assert!(lines_for(&text, "t0")[0].contains("color=magenta, penwidth=3"));
     assert!(lines_for(&text, "p0")[0].contains("color=magenta, penwidth=2"));
-    assert!(lines_for(&text, "p1")[0].contains("color=magenta, penwidth=2"));
     assert!(text.contains("  p0 -> t0 [color=magenta, penwidth=2];"));
-    assert!(text.contains("  t0 -> p1 [color=magenta, penwidth=2];"));
+    assert!(lines_for(&text, "p1")[0].contains("color=black, penwidth=1"));
+    assert!(text.contains("  t0 -> p1 [color=black, penwidth=1];"));
 
-    // The other half of the net is untouched.
-    assert!(lines_for(&text, "t1")[0].contains("color=black, penwidth=1"));
-    assert!(lines_for(&text, "p2")[0].contains("color=black, penwidth=1"));
-    assert!(text.contains("  p1 -> t1 [color=black, penwidth=1];"));
+    // The landing: the place produced into, and its arc.
+    assert_eq!(
+        Highlight::from_event(landed).expect("a firing"),
+        Highlight {
+            transition: double,
+            places: vec![net.place_named("Middle").expect("the place")],
+            failed: false,
+        },
+    );
+    let text = outlined(landed);
+    assert!(lines_for(&text, "t0")[0].contains("color=magenta, penwidth=3"));
+    assert!(lines_for(&text, "p1")[0].contains("color=magenta, penwidth=2"));
+    assert!(text.contains("  t0 -> p1 [color=magenta, penwidth=2];"));
+    assert!(lines_for(&text, "p0")[0].contains("color=black, penwidth=1"));
+    assert!(text.contains("  p0 -> t0 [color=black, penwidth=1];"));
+
+    // The other half of the net is untouched by either.
+    for event in [launched, landed] {
+        let text = outlined(event);
+        assert!(lines_for(&text, "t1")[0].contains("color=black, penwidth=1"));
+        assert!(lines_for(&text, "p2")[0].contains("color=black, penwidth=1"));
+        assert!(text.contains("  p1 -> t1 [color=black, penwidth=1];"));
+    }
 }
 
 #[test]
@@ -252,13 +319,14 @@ fn a_failed_event_outlines_in_red() {
     b.seed(inbox, [1]);
     b.transition(
         "Refuse",
-        (TakeEdge(inbox),),
-        (out,),
-        |_: u32| -> Result<(u32,), Refused> { Err(Refused) },
+        (TakeArc::new(inbox).named("inbox"),),
+        (out.named("out"),),
+        |_: Lent<u32>| -> Result<(u32,), Refused> { Err(Refused) },
     );
     let mut net = b.build().expect("the net builds");
+    net.record_events(true);
 
-    net.step().expect_err("the body refuses");
+    fire_and_wait(&mut net, None).expect_err("the body refuses");
     let failed = net.drain_events().next_back().expect("one Failed event");
     let highlight = Highlight::from_event(&failed).expect("a firing");
     assert!(highlight.failed);
@@ -273,21 +341,25 @@ fn a_failed_event_outlines_in_red() {
     assert!(lines_for(&text, "t0")[0].contains("color=red, penwidth=3"));
     assert!(lines_for(&text, "p0")[0].contains("color=red, penwidth=2"));
     assert!(text.contains("  p0 -> t0 [color=red, penwidth=2];"));
-    // Nothing was produced, so the output edge and place stay at rest.
+    // Nothing was produced, so the output arc and place stay at rest.
     assert!(text.contains("  t0 -> p1 [color=black, penwidth=1];"));
 }
 
 #[test]
 fn an_in_flight_transition_is_gold_and_stays_gold_when_highlighted() {
     let (mut net, double) = chain();
-    let firing = net.launch(double).expect("Double launches");
+    net.record_events(true);
+    let firing = net
+        .fire(double)
+        .expect("Double launches")
+        .expect("named, so launched");
     let launched = net.drain_events().next_back().expect("one Launched event");
 
     let resting = dot(&net);
     assert!(
         lines_for(&resting, "t0")[0]
             .contains("style=filled, fillcolor=gold, color=darkorange, penwidth=2"),
-        "the body is out: {}",
+        "a firing is in flight: {}",
         lines_for(&resting, "t0")[0],
     );
 
@@ -305,84 +377,90 @@ fn an_in_flight_transition_is_gold_and_stays_gold_when_highlighted() {
     // The place it took from is outlined all the same.
     assert!(lines_for(&lit, "p0")[0].contains("color=magenta, penwidth=2"));
 
-    net.distribute(firing.run()).expect("the firing lands");
+    let outcomes = net.wait(&[firing]).expect("a firing of this net");
+    assert!(outcomes[0].landed(), "the firing lands: {outcomes:?}");
 }
 
 #[test]
-fn a_disabled_transition_is_grey_and_dashed() {
+fn a_switched_off_transition_is_grey_and_dashed() {
     let (mut net, double) = chain();
-    net.disable(double).expect("the transition is this net's");
+    net.switch_off(double)
+        .expect("the transition is this net's");
 
     let line = lines_for(&dot(&net), "t0")[0].to_owned();
     assert_eq!(
         line,
         "  t0 [shape=box, style=\"filled,dashed\", fillcolor=lightgray, \
-         color=black, penwidth=1, label=\"Double\"];",
+         color=black, penwidth=1, label=\"Double\", \
+         tooltip=\"Double: the transition's name\"];",
     );
     // Its neighbour is unaffected.
     assert!(lines_for(&dot(&net), "t1")[0].contains("style=filled, fillcolor=lightgreen"));
 }
 
-// ----- edges, parameters, and the header -----------------------------------
+// ----- arcs, parameters, and the header -----------------------------------
 
 #[test]
-fn every_edge_kind_has_its_own_attributes() {
-    let (net, _inbox) = every_edge_kind(&[], &[]);
+fn every_arc_kind_has_its_own_attributes() {
+    let (net, _inbox) = every_arc_kind(&[], &[]);
     let text = dot(&net);
 
     assert!(
         text.contains("  p0 -> t0 [color=black, penwidth=1];\n"),
-        "TakeEdge"
+        "TakeArc"
     );
     assert!(
-        text.contains("  p1 -> t0 [color=black, penwidth=1, label=\"*\"];\n"),
-        "TakeAllEdge takes the lot, and says so",
+        text.contains("  p1 -> t0 [color=black, penwidth=1, dir=both, arrowtail=box];\n"),
+        "a reset arc at least 1 takes the lot: a filled square at its tail",
     );
     assert!(
         text.contains("  p2 -> t0 [style=dashed, color=dimgray, arrowhead=normal, penwidth=1];\n"),
-        "SnapshotEdge reads without consuming",
+        "a read arc with a filter is dashed in the read's grey",
     );
     assert!(
-        text.contains(
-            "  p3 -> t0 [dir=both, arrowhead=dot, arrowtail=dot, color=dimgray, penwidth=2];\n"
-        ),
-        "MutateEdge reads and writes",
+        text.contains("  p3 -> t0 [style=dotted, color=dimgray, arrowhead=normal, penwidth=1];\n"),
+        "a read arc lends without consuming",
     );
-    // Two outputs, so the slot each one is written from is worth spelling out.
-    assert!(text.contains("  t0 -> p4 [color=black, penwidth=1, label=\"0\"];\n"));
-    assert!(text.contains("  t0 -> p5 [color=black, penwidth=1, label=\"1\"];\n"));
+    // Two outputs of a body that returns a tuple, and still no words on
+    // either: a body's result is given per output arc by name, which the
+    // inspector shows.
+    assert!(text.contains("  t0 -> p4 [color=black, penwidth=1];\n"));
+    assert!(text.contains("  t0 -> p5 [color=black, penwidth=1];\n"));
 
-    // One output needs no number: there is nothing to tell it apart from.
+    // One output is drawn the same.
     let (single, _double) = chain();
     assert!(dot(&single).contains("  t0 -> p1 [color=black, penwidth=1];\n"));
 }
 
-/// The two edges an empty place satisfies are drawn as their all-at-once
-/// counterparts, `TakeAllEdge` and `SnapshotEdge`, with a hollow arrowhead,
-/// and both say `*`: every token, possibly none. The survey is the shop's,
-/// the drain the traffic light's.
+/// The arcs an empty place satisfies say so: a reset or a survey arc with
+/// no least has a hollow square at its tail, every token, possibly none.
+/// The survey is the shop's, the reset arc the traffic light's.
 #[test]
-fn drain_and_survey_edges_have_a_hollow_arrowhead() {
+fn reset_and_survey_arcs_say_every_token_possibly_none() {
     let mut b = NetBuilder::new();
     let orders = b.place::<String>("Orders");
     let promotions = b.place::<String>("Promotions");
     let priced = b.place::<String>("Priced");
     b.transition(
         "Price Order",
-        (TakeEdge(orders), SurveyEdge(promotions)),
-        (priced,),
-        |order: String, _: Vec<String>| (order,),
+        (
+            TakeArc::new(orders).named("orders"),
+            SurveyArc::new(promotions).named("promotions"),
+        ),
+        (priced.named("priced"),),
+        |order: Lent<String>, _: Vec<&String>| (order.pass_on(),),
     );
     let shop = dot(&b.build().expect("the shop builds"));
     assert!(
         shop.contains(
-            "  p1 -> t0 [style=dashed, color=dimgray, arrowhead=empty, penwidth=1, label=\"*\"];\n"
+            "  p1 -> t0 [style=dotted, color=dimgray, arrowhead=normal, penwidth=1, dir=both, \
+             arrowtail=obox];\n"
         ),
-        "SurveyEdge reads every token, possibly none",
+        "SurveyArc reads every token, possibly none",
     );
     assert!(shop.contains("  p0 -> t0 [color=black, penwidth=1];\n"));
 
-    // The light is one place, its token the colour: `Go` drains the cars
+    // The light is one place, its token the colour: `Go` takes every car
     // and reads the light, and `Change` takes it and writes the next colour
     // back. (The example's guard on `Go`, its controls and its style change
     // nothing in the drawing.)
@@ -397,98 +475,109 @@ fn drain_and_survey_edges_have_a_hollow_arrowhead() {
     b.seed(colour, [Colour::Red]);
     b.transition(
         "Go",
-        (DrainEdge(waiting), SnapshotEdge(colour)),
-        (passed,),
-        |cars: Vec<String>, _: Colour| (cars,),
+        (
+            ResetArc::new(waiting).named("waiting"),
+            ReadArc::new(colour).named("colour"),
+        ),
+        (passed.named("passed"),),
+        |cars: Vec<Lent<String>>, _: &Colour| {
+            (cars.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),)
+        },
     );
-    b.transition("Change", (TakeEdge(colour),), (colour,), |light: Colour| {
-        (light,)
-    });
+    b.transition(
+        "Change",
+        (TakeArc::new(colour).named("colour"),),
+        (colour.named("colour"),),
+        |light: Lent<Colour>| (light.pass_on(),),
+    );
     let light = dot(&b.build().expect("the light builds"));
     assert!(
-        light.contains("  p1 -> t0 [color=black, arrowhead=empty, penwidth=1, label=\"*\"];\n"),
-        "DrainEdge takes every token, possibly none",
+        light.contains("  p1 -> t0 [color=black, penwidth=1, dir=both, arrowtail=obox];\n"),
+        "a reset arc takes every token, possibly none",
     );
     assert!(
-        light.contains("  p0 -> t0 [style=dashed, color=dimgray, arrowhead=normal, penwidth=1];\n"),
-        "a SnapshotEdge keeps its plain arrowhead: it needs a token",
+        light.contains("  p0 -> t0 [style=dotted, color=dimgray, arrowhead=normal, penwidth=1];\n"),
+        "a read arc keeps its plain arrowhead: it needs a token",
     );
     assert!(light.contains("  t0 -> p2 [color=black, penwidth=1];\n"));
     assert!(light.contains("  p0 -> t1 [color=black, penwidth=1];\n"));
     assert!(
         light.contains("  t1 -> p0 [color=black, penwidth=1];\n"),
-        "taken from `Light` and written back: two edges, one each way",
+        "taken from `Light` and written back: two arcs, one each way",
     );
 }
 
-/// A keyed edge is drawn as its plain counterpart, labelled with its filter:
-/// clauses joined by `and`, a parameter clause as `$name`, and `any` for no
-/// clauses at all.
+/// An arc with a filter is drawn dashed, with no words on it, whatever the
+/// filter asks: a take arc in black, a read arc in the read's grey. What
+/// the filter is, an inspector says.
 #[test]
-fn a_keyed_edge_is_labelled_with_its_filter() {
+fn a_keyed_arc_is_dashed_with_no_words_on_it() {
     let mut b = NetBuilder::new();
     let birds = b.place::<(String, i64)>("Birds");
     let nests = b.place::<(String, i64)>("Nests");
     let out = b.place::<(String, i64)>("Out");
     for place in [birds, nests] {
-        b.keys(place, ["class", "legs"], |(class, legs): &(String, i64)| {
-            [class.as_str().into(), (*legs).into()]
-        });
+        b.key(place, "class", |(class, _): &(String, i64)| class.clone());
+        b.key(place, "legs", |(_, legs): &(String, i64)| *legs);
     }
+    b.param("legs", 2_i64);
+    let flier = || {
+        Filter::all_of([
+            Filter::one_of("class", ["Bird", "Bat"]),
+            Filter::equal("legs", Parameter::named("legs")),
+        ])
+    };
     b.transition(
         "Fly",
         (
-            TakeWhereEdge(
-                birds,
-                Filter::new()
-                    .key_in("class", ["Bird", "Bat"])
-                    .key_is_param("legs", "legs"),
-            ),
-            MutateWhereEdge(nests, Filter::new()),
+            TakeArc::new(birds).filter(flier()).named("birds"),
+            ReadArc::new(nests).filter(flier()).named("nests"),
         ),
-        (out,),
-        |bird: (String, i64), _: &mut (String, i64)| (bird,),
+        (out.named("out"),),
+        |bird: Lent<(String, i64)>, _: &(String, i64)| (bird.pass_on(),),
     );
     let text = dot(&b.build().unwrap());
 
     assert!(
-        text.contains(
-            "  p0 -> t0 [color=black, penwidth=1, label=\"class in {Bird, Bat} and legs = $legs\"];\n"
-        ),
+        text.contains("  p0 -> t0 [style=dashed, color=black, penwidth=1];\n"),
         "{text}"
     );
     assert!(
-        text.contains(
-            "  p1 -> t0 [dir=both, arrowhead=dot, arrowtail=dot, color=dimgray, penwidth=2, \
-             label=\"any\"];\n"
-        ),
+        text.contains("  p1 -> t0 [style=dashed, color=dimgray, arrowhead=normal, penwidth=1];\n"),
         "{text}"
+    );
+    assert!(
+        !text.contains("label=\"class"),
+        "no words on an arc: {text}"
     );
 }
 
-/// Two take edges of one transition on one place (since 0.4.0) are two
-/// arrows, each drawn as itself: a take-where with its own filter, and both
+/// Two take arcs of one transition on one place (since 0.4.0) are two
+/// arrows, each drawn as itself: a take arc with its own filter, and both
 /// outlined by a firing that took a token through each.
 #[test]
-fn two_edges_on_one_place_are_two_arrows() {
+fn two_arcs_on_one_place_are_two_arrows() {
     let mut b = NetBuilder::new();
     let hall = b.place::<(String, String)>("Ballroom");
     let floor = b.place::<Vec<(String, String)>>("Floor");
-    b.keys(hall, ["role"], |(_, role): &(String, String)| {
-        [role.as_str().into()]
-    });
+    b.key(hall, "role", |(_, role): &(String, String)| role.clone());
     let dancer = |name: &str, role: &str| (name.to_owned(), role.to_owned());
     b.seed(hall, [dancer("Ada", "lady"), dancer("Ben", "gentleman")]);
     b.transition(
         "Dance",
         (
-            TakeWhereEdge(hall, Filter::new().key_in("role", ["lady"])),
-            TakeWhereEdge(hall, Filter::new().key_in("role", ["gentleman"])),
+            TakeArc::new(hall)
+                .filter(Filter::equal("role", "lady"))
+                .named("hall"),
+            TakeArc::new(hall)
+                .filter(Filter::equal("role", "gentleman"))
+                .named("hall_2"),
         ),
-        (floor,),
-        |a: (String, String), c: (String, String)| (vec![a, c],),
+        (floor.named("floor"),),
+        |a: Lent<(String, String)>, c: Lent<(String, String)>| (vec![(*a).clone(), (*c).clone()],),
     );
     let mut net = b.build().unwrap();
+    net.record_events(true);
     let arrows = |text: &str| -> Vec<String> {
         lines_for(text, "p0 -> t0")
             .into_iter()
@@ -498,15 +587,16 @@ fn two_edges_on_one_place_are_two_arrows() {
     assert_eq!(
         arrows(&dot(&net)),
         [
-            "  p0 -> t0 [color=black, penwidth=1, label=\"role in {lady}\"];",
-            "  p0 -> t0 [color=black, penwidth=1, label=\"role in {gentleman}\"];",
+            "  p0 -> t0 [style=dashed, color=black, penwidth=1];",
+            "  p0 -> t0 [style=dashed, color=black, penwidth=1];",
         ]
     );
 
-    net.step().expect("Dance fires");
-    let fired = net.drain_events().next_back().expect("one Fired event");
+    fire_and_wait(&mut net, None).expect("Dance fires");
+    let launched = net.drain_events().next().expect("the firing's launch");
+    assert!(matches!(launched, Event::Launched { .. }));
     let style = Style {
-        highlight: Highlight::from_event(&fired),
+        highlight: Highlight::from_event(&launched),
         ..Style::default()
     };
     let lit = arrows(&dot_with(&net, &style));
@@ -517,98 +607,330 @@ fn two_edges_on_one_place_are_two_arrows() {
     );
 }
 
-/// A keyed edge that chooses by another input names that input's place and
-/// key, `name = Orders.courier`, and a port as `Subnet/Port`; a snapshot
-/// and a live net draw it alike.
+/// A `same_key` is drawn under its transition's name, never on an arc: the
+/// arcs it pairs keep the drawing of an arc without a filter, a port's
+/// included, and a snapshot and a live net draw it alike.
 #[test]
-fn a_clause_that_chooses_by_another_input_names_its_place_and_key() {
+fn a_same_key_is_drawn_on_its_transition_and_its_arcs_are_plain() {
     let mut yard = NetBuilder::new();
     let bay = yard.place::<(String, i64)>("Bay");
-    yard.keys(bay, ["name"], |(name, _): &(String, i64)| {
-        [name.as_str().into()]
-    });
+    yard.key(bay, "name", |(name, _): &(String, i64)| name.clone());
     yard.port(bay);
     let yard = yard.build().unwrap();
 
     let mut b = NetBuilder::new();
     let orders = b.place::<(String, i64)>("Orders");
     let couriers = b.place::<(String, i64)>("Couriers");
-    b.keys(orders, ["courier"], |(courier, _): &(String, i64)| {
-        [courier.as_str().into()]
+    b.key(orders, "courier", |(courier, _): &(String, i64)| {
+        courier.clone()
     });
-    b.keys(couriers, ["name"], |(name, _): &(String, i64)| {
-        [name.as_str().into()]
-    });
+    b.key(couriers, "name", |(name, _): &(String, i64)| name.clone());
     let yard = b.subnet_place("Yard", yard);
     let bay = b.port_of::<(String, i64)>(yard, "Bay");
     b.transition(
         "Load",
         (
-            TakeEdge(orders),
-            MutateWhereEdge(
-                couriers,
-                Filter::new().key_is_input("name", orders, "courier"),
-            ),
+            TakeArc::new(orders).named("order"),
+            TakeArc::new(couriers).named("courier"),
         ),
-        (),
-        |_: (String, i64), courier: &mut (String, i64)| courier.1 += 1,
-    );
+        (couriers.named("courier"),),
+        |_: Lent<(String, i64)>, courier: Lent<(String, i64)>| {
+            ((courier.0.clone(), courier.1 + 1),)
+        },
+    )
+    .guard(Guard::same_key(("order", "courier"), ("courier", "name")));
     b.transition(
         "Call",
         (
-            SnapshotEdge(bay),
-            TakeWhereEdge(orders, Filter::new().key_is_input("courier", bay, "name")),
+            ReadArc::new(bay).named("bay"),
+            TakeArc::new(orders).named("order"),
         ),
-        (),
-        |_: (String, i64), _: (String, i64)| {},
-    );
+        (orders.named("order"),),
+        |_: &(String, i64), order: Lent<(String, i64)>| (order.pass_on(),),
+    )
+    .guard(Guard::same_key(("bay", "name"), ("order", "courier")));
     let net = b.build().unwrap();
     let text = dot(&net);
 
     assert!(
-        text.contains(
-            "  p1 -> t0 [dir=both, arrowhead=dot, arrowtail=dot, color=dimgray, penwidth=2, \
-             label=\"name = Orders.courier\"];\n"
-        ),
+        text.contains("  p1 -> t0 [color=black, penwidth=1];\n"),
         "{text}"
     );
     assert!(
-        text.contains("label=\"courier = Yard/Bay.name\"]"),
+        text.contains(r#"label="Load\n[order.courier = courier.name]""#),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#"label="Call\n[bay.name = order.courier]""#),
         "{text}"
     );
     assert_eq!(text, dot(&net.snapshot().unwrap()));
 }
 
 #[test]
-fn parameters_are_a_second_label_line_of_short_type_names() {
+fn parameters_are_a_last_label_line_of_their_names_in_angle_brackets() {
     let mut b = NetBuilder::new();
     let urls = b.place::<String>("Urls");
     let pages = b.place::<String>("Pages");
-    b.param(ApiToken(String::from("secret")));
-    b.param(vec![Cfg(1)]);
+    b.param("api_token", ApiToken(String::from("secret")));
+    b.param("cfgs", vec![Cfg(1)]);
     b.transition(
         "Fetch",
         (
-            TakeEdge(urls),
-            Param::<ApiToken>::new(),
-            Param::<Vec<Cfg>>::new(),
+            TakeArc::new(urls).named("urls"),
+            Param::<ApiToken>::named("api_token"),
+            Param::<Vec<Cfg>>::named("cfgs"),
         ),
-        (pages,),
-        |url: String, token: ApiToken, cfgs: Vec<Cfg>| {
-            (format!("{url}/{}/{}", token.0, cfgs.len()),)
+        (pages.named("pages"),),
+        |url: Lent<String>, token: ApiToken, cfgs: Vec<Cfg>| {
+            (format!("{}/{}/{}", *url, token.0, cfgs.len()),)
         },
     );
     let net = b.build().expect("the net builds");
 
     let line = lines_for(&dot(&net), "t0")[0].to_owned();
     assert!(
-        line.ends_with("label=\"Fetch\\n[ApiToken, Vec<Cfg>]\"];"),
-        "paths dropped, generics kept: {line}",
+        line.ends_with(
+            "label=\"Fetch\\n<api_token, cfgs>\", tooltip=\"Fetch: the transition's name\\n\
+             <api_token, cfgs>: parameters the body reads\"];"
+        ),
+        "the names, in the body's order: {line}",
     );
-    // A parameter is not an edge: the transition still has exactly two.
+    // A parameter is not an arc: the transition still has exactly two.
     assert_eq!(dot(&net).matches(" -> ").count(), 2);
     // And the value is never printed, secret or not.
     assert!(!dot(&net).contains("secret"));
+}
+
+/// Two parameters of one type are two names; a parameter that only the
+/// guard asks for is not on the line, which lists what the body is handed,
+/// and a body handed none has no line. The guard keeps the square brackets.
+#[test]
+fn two_parameters_of_one_type_are_two_names_and_a_guard_s_alone_are_not_drawn() {
+    let mut b = NetBuilder::new();
+    let readings = b.place::<f64>("Readings");
+    let kept = b.place::<f64>("Kept");
+    b.param("lower", 1.0_f64);
+    b.param("upper", 9.0_f64);
+    b.param("paused", false);
+    // One guard, so one function, on both transitions.
+    let running = Guard::function("running", ("paused",), |paused: &bool| !*paused);
+    b.transition(
+        "Clamp",
+        (
+            TakeArc::new(readings).named("reading"),
+            Param::<f64>::named("lower"),
+            Param::<f64>::named("upper"),
+        ),
+        (kept.named("kept"),),
+        |reading: Lent<f64>, lower: f64, upper: f64| (reading.clamp(lower, upper),),
+    )
+    .guard(running.clone());
+    b.transition(
+        "Pass",
+        (TakeArc::new(kept).named("kept"),),
+        (),
+        |_: Lent<f64>| (),
+    )
+    .guard(running);
+    let net = b.build().expect("the net builds");
+    let text = dot(&net);
+    assert!(
+        text.contains(r#"label="Clamp\n[running]\n<lower, upper>""#),
+        "{text}"
+    );
+    assert!(text.contains(r#"label="Pass\n[running]""#), "{text}");
+    assert!(!text.contains("<paused>"), "{text}");
+    // Graphviz reads the angle brackets as text in a plain label, and
+    // draws them.
+    let Some(svg) = graphviz_svg(&text) else {
+        eprintln!("dot is not installed; skipped");
+        return;
+    };
+    assert!(svg.contains("&lt;lower, upper&gt;"), "{svg}");
+}
+
+/// A transition's auto-concurrency above 1 is drawn as `×3`, a line of its
+/// own straight after the name and before the guard and the parameters; at
+/// 1 nothing is drawn. The node's tooltip has a line for each row of the
+/// box, in its order, each starting with what the row shows and saying
+/// what it is, and no line for a row the box lacks.
+#[test]
+fn auto_concurrency_above_one_is_drawn_straight_after_the_name() {
+    let mut b = NetBuilder::new();
+    let orders = b.place::<f64>("Orders");
+    let plates = b.place::<f64>("Plates");
+    b.param("rush", false);
+    let open = Guard::function("open", ("rush",), |rush: &bool| !*rush);
+    b.transition(
+        "Cook",
+        (
+            TakeArc::new(orders).named("order"),
+            Param::<bool>::named("rush"),
+        ),
+        (plates.named("plate"),),
+        |order: Lent<f64>, _: bool| (order.pass_on(),),
+    )
+    .guard(open.clone())
+    .auto_concurrency(3);
+    b.transition(
+        "Serve",
+        (TakeArc::new(plates).named("plate"),),
+        (),
+        |_: Lent<f64>| (),
+    )
+    .guard(open)
+    .auto_concurrency(1);
+    let net = b.build().expect("the net builds");
+    let text = dot(&net);
+    assert!(
+        text.contains(r#"label="Cook\n×3\n[open]\n<rush>""#),
+        "{text}"
+    );
+    assert!(text.contains(r#"label="Serve\n[open]""#), "{text}");
+    assert!(
+        text.contains(concat!(
+            r#"label="Cook\n×3\n[open]\n<rush>", tooltip="Cook: the transition's name\n"#,
+            r#"×3: auto-concurrency, up to 3 firings in flight at once\n"#,
+            r#"[open]: guard, which must pass for the transition to be enabled\n"#,
+            r#"<rush>: parameters the body reads"];"#,
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(concat!(
+            r#"label="Serve\n[open]", tooltip="Serve: the transition's name\n"#,
+            r#"[open]: guard, which must pass for the transition to be enabled"];"#,
+        )),
+        "{text}"
+    );
+    // Graphviz keeps the tooltip, one line to a row, as the node's title.
+    let Some(svg) = graphviz_svg(&text) else {
+        eprintln!("dot is not installed; skipped");
+        return;
+    };
+    assert!(
+        svg.contains(
+            "xlink:title=\"Cook: the transition&#39;s name&#10;\
+             ×3: auto&#45;concurrency, up to 3 firings in flight at once&#10;\
+             [open]: guard, which must pass for the transition to be enabled&#10;\
+             &lt;rush&gt;: parameters the body reads\""
+        ),
+        "{svg}"
+    );
+}
+
+/// How many bodies share a thread is a row when it is not 1, straight
+/// after the auto-concurrency and before the priority (since 2026-12-07).
+#[test]
+fn per_thread_is_drawn_after_the_auto_concurrency_and_before_the_priority() {
+    let mut b = NetBuilder::new();
+    let urls = b.place::<u32>("Urls");
+    b.transition(
+        "Fetch",
+        (TakeArc::new(urls).named("url"),),
+        (),
+        |_: Lent<u32>| (),
+    )
+    .auto_concurrency(3)
+    .per_thread(10)
+    .priority(5.0);
+    b.transition(
+        "Drop",
+        (TakeArc::new(urls).named("url"),),
+        (),
+        |_: Lent<u32>| (),
+    );
+    let net = b.build().expect("the net builds");
+    let text = dot(&net);
+    assert!(
+        text.contains(concat!(
+            r#"label="Fetch\n×3\n10 per thread\npriority 5", "#,
+            r#"tooltip="Fetch: the transition's name\n"#,
+            r#"×3: auto-concurrency, up to 3 firings in flight at once\n"#,
+            r#"10 per thread: 10 of its bodies share one of the run's threads\n"#,
+            r#"priority 5: holds back transitions of lower priority in this net"];"#,
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#"label="Drop", tooltip="#),
+        "1 draws nothing: {text}"
+    );
+    assert_eq!(text, dot(&net.snapshot().expect("a snapshot")));
+}
+
+/// A net that departs from the default way of settling a conflict says so
+/// in one caption line under it (since 2026-12-07): its selector by name,
+/// or else its tie-break; first declared with no selector draws none.
+#[test]
+fn a_net_that_settles_a_conflict_its_own_way_has_a_caption_under_it() {
+    use petritype::{Offered, Selector, TieBreak};
+
+    let drawn = |tie_break: TieBreak, selector: bool| {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let sorted = b.place::<u32>("Sorted");
+        let sorting = b.group("Sorting");
+        b.in_group(sorting, inbox);
+        for name in ["Accept", "Reject"] {
+            b.transition(
+                name,
+                (TakeArc::new(inbox).named("inbox"),),
+                (sorted.named("sorted"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            );
+        }
+        b.tie_break(tie_break);
+        if selector {
+            b.selector(Selector::function(
+                "prefer_reject",
+                (),
+                |offered: &[Offered]| offered.last().map(|offered| offered.transition),
+            ));
+        }
+        let net = b.build().expect("the net builds");
+        let text = dot(&net);
+        assert_eq!(text, dot(&net.snapshot().expect("a snapshot")));
+        text
+    };
+    let caption = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|line| line.starts_with("  label=") || line.starts_with("  labelloc="))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert!(caption(&drawn(TieBreak::FirstDeclared, false)).is_empty());
+    assert_eq!(
+        caption(&drawn(TieBreak::LastDeclared, false)),
+        [r#"  label="ties: last declared";"#, "  labelloc=b;"]
+    );
+    assert_eq!(
+        caption(&drawn(TieBreak::RoundRobin, false)),
+        [r#"  label="ties: round robin";"#, "  labelloc=b;"]
+    );
+    for tie_break in [TieBreak::FirstDeclared, TieBreak::RoundRobin] {
+        assert_eq!(
+            caption(&drawn(tie_break, true)),
+            [r#"  label="selector: prefer_reject";"#, "  labelloc=b;"],
+            "the selector alone, its tie-break not being used"
+        );
+    }
+    // After the groups, so that no frame takes the caption for its title.
+    let text = drawn(TieBreak::RoundRobin, false);
+    let frame = text.find("subgraph cluster_0").expect("the group's frame");
+    let under = text.find("ties: round robin").expect("the caption");
+    assert!(frame < under, "{text}");
+    assert!(
+        text.ends_with("  label=\"ties: round robin\";\n  labelloc=b;\n}\n"),
+        "{text}"
+    );
+    let Some(svg) = graphviz_svg(&text) else {
+        eprintln!("dot is not installed; skipped");
+        return;
+    };
+    assert!(svg.contains(">ties: round robin</text>"), "{svg}");
+    assert_eq!(svg.matches(">Sorting</text>").count(), 1, "{svg}");
 }
 
 #[test]
@@ -649,15 +971,22 @@ fn a_net_with_no_transitions_still_renders() {
 
 #[test]
 fn a_net_with_no_subnet_places_renders_as_it_did_before_them() {
-    // Every kind of edge, a firing outlined, left to right: the text the
+    // Every kind of arc, a firing outlined, left to right: the text the
     // commit before subnet places came to this crate wrote, word for word.
     // The firing takes 3, the front of `Inbox`, and leaves 6.
-    let (mut net, _inbox) = every_edge_kind(&[3, 6], &[4, 5]);
-    net.step().expect("Scale fires");
-    let last = net.drain_events().next_back().expect("one firing");
+    let (mut net, _inbox) = every_arc_kind(&[3, 6], &[4, 5]);
+    let scale = fire_and_wait(&mut net, None).expect("Scale fires");
+    // Outlined as the firing's one event was then: the places it took from
+    // and those it produced into. A firing now logs two events, neither of
+    // which names both.
+    let place = |name: &str| net.place_named(name).expect("the place");
     let style = Style {
         rankdir: RankDir::LR,
-        highlight: Highlight::from_event(&last),
+        highlight: Some(Highlight {
+            transition: scale,
+            places: ["Inbox", "Batch", "Out", "Spare"].map(place).to_vec(),
+            failed: false,
+        }),
         ..Style::default()
     };
     assert_eq!(
@@ -669,16 +998,16 @@ fn a_net_with_no_subnet_places_renders_as_it_did_before_them() {
             "  p0 [shape=oval, style=filled, fillcolor=deepskyblue, color=magenta, penwidth=2, label=\"Inbox\\n6\"];\n",
             "  p1 [shape=oval, style=filled, fillcolor=deepskyblue, color=magenta, penwidth=2, label=\"Batch\"];\n",
             "  p2 [shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1, label=\"Config\\nCfg(2)\"];\n",
-            "  p3 [shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1, label=\"Tally\\nTally(1)\"];\n",
+            "  p3 [shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1, label=\"Tally\\nTally(0)\"];\n",
             "  p4 [shape=oval, style=filled, fillcolor=deepskyblue, color=magenta, penwidth=2, label=\"Out\\n6\"];\n",
             "  p5 [shape=oval, style=filled, fillcolor=deepskyblue, color=magenta, penwidth=2, label=\"Spare\\n4\\n5\"];\n",
-            "  t0 [shape=box, style=filled, fillcolor=lightgreen, color=magenta, penwidth=3, label=\"Scale\"];\n",
+            "  t0 [shape=box, style=filled, fillcolor=lightgreen, color=magenta, penwidth=3, label=\"Scale\", tooltip=\"Scale: the transition's name\"];\n",
             "  p0 -> t0 [color=magenta, penwidth=2];\n",
-            "  p1 -> t0 [color=magenta, penwidth=2, label=\"*\"];\n",
+            "  p1 -> t0 [color=magenta, penwidth=2, dir=both, arrowtail=box];\n",
             "  p2 -> t0 [style=dashed, color=dimgray, arrowhead=normal, penwidth=1];\n",
-            "  p3 -> t0 [dir=both, arrowhead=dot, arrowtail=dot, color=dimgray, penwidth=2];\n",
-            "  t0 -> p4 [color=magenta, penwidth=2, label=\"0\"];\n",
-            "  t0 -> p5 [color=magenta, penwidth=2, label=\"1\"];\n",
+            "  p3 -> t0 [style=dotted, color=dimgray, arrowhead=normal, penwidth=1];\n",
+            "  t0 -> p4 [color=magenta, penwidth=2];\n",
+            "  t0 -> p5 [color=magenta, penwidth=2];\n",
             "}\n",
         ),
     );
@@ -696,14 +1025,24 @@ fn level(heroes: &[u32]) -> Net {
     b.port(lobby);
     b.port(exit);
     b.seed(lobby, heroes.to_vec());
-    b.transition("Fight", (TakeEdge(lobby),), (arena,), |n: u32| (n,));
-    b.transition("Rest", (TakeEdge(arena),), (exit,), |n: u32| (n,));
+    b.transition(
+        "Fight",
+        (TakeArc::new(lobby).named("lobby"),),
+        (arena.named("arena"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    b.transition(
+        "Rest",
+        (TakeArc::new(arena).named("arena"),),
+        (exit.named("exit"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     b.build().expect("the level builds")
 }
 
 /// `Door -> Enter -> Level 3 [Lobby | Exit Hall] -> Leave -> Out`, with one
 /// hero at the door and two in the lobby, each there from the start: the
-/// world is closed, as every net not declared open is, so from outside it
+/// world is encapsulated, as every net not declared exposed is, so from outside it
 /// takes nothing at the level's ports. Returns the subnet place too.
 fn world() -> (Net, petritype::PlaceId) {
     let mut b = NetBuilder::new();
@@ -713,8 +1052,18 @@ fn world() -> (Net, petritype::PlaceId) {
     let exit = b.port_of::<u32>(level_3, "Exit Hall");
     let out = b.place::<u32>("Out");
     b.seed(door, [1]);
-    b.transition("Enter", (TakeEdge(door),), (lobby,), |n: u32| (n,));
-    b.transition("Leave", (TakeEdge(exit),), (out,), |n: u32| (n,));
+    b.transition(
+        "Enter",
+        (TakeArc::new(door).named("door"),),
+        (lobby.named("lobby"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    b.transition(
+        "Leave",
+        (TakeArc::new(exit).named("exit"),),
+        (out.named("out"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     let net = b.build().expect("the world builds");
     (net, level_3.id())
 }
@@ -733,8 +1082,8 @@ fn a_subnet_place_is_one_box_with_a_cell_per_port() {
             "  p0 [shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1, label=\"Door\\n1\"];\n",
             "  p1 [shape=Mrecord, style=filled, fillcolor=lightskyblue, color=black, penwidth=1, label=\"{Level 3|{<port0> Lobby\\n2|<port1> Exit Hall\\n0}}\"];\n",
             "  p4 [shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1, label=\"Out\"];\n",
-            "  t0 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Enter\"];\n",
-            "  t1 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Leave\"];\n",
+            "  t0 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Enter\", tooltip=\"Enter: the transition's name\"];\n",
+            "  t1 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Leave\", tooltip=\"Leave: the transition's name\"];\n",
             "  p0 -> t0 [color=black, penwidth=1];\n",
             "  t0 -> p1 [color=black, penwidth=1, headport=port0];\n",
             "  p1 -> t1 [color=black, penwidth=1, tailport=port1];\n",
@@ -766,13 +1115,21 @@ fn with_tokens_hidden_a_cell_shows_its_port_s_name_alone() {
 }
 
 #[test]
-fn a_firing_into_a_port_outlines_the_box_and_the_edge_to_its_cell() {
+fn a_firing_into_a_port_outlines_the_box_and_the_arc_to_its_cell() {
     let (mut net, _level) = world();
+    net.record_events(true);
     net.drain_events().for_each(drop);
-    net.step().expect("Enter fires");
-    let fired = net.drain_events().next_back().expect("one Fired event");
+    // Named: the net's own choice, but the level inside has a firing to
+    // offer too, and an unnamed fire takes turns with it.
+    let enter = net.transition_named("Enter").expect("Enter");
+    fire_and_wait(&mut net, enter).expect("Enter fires");
+    let landed = net
+        .drain_events()
+        .next_back()
+        .expect("the firing's landing");
+    assert!(matches!(landed, Event::Landed { .. }));
     let style = Style {
-        highlight: Highlight::from_event(&fired),
+        highlight: Highlight::from_event(&landed),
         ..Style::default()
     };
     let text = dot_with(&net, &style);
@@ -784,25 +1141,33 @@ fn a_firing_into_a_port_outlines_the_box_and_the_edge_to_its_cell() {
 }
 
 #[test]
-fn an_edge_of_any_kind_on_a_port_keeps_its_attributes_and_ends_at_the_cell() {
+fn an_arc_of_any_kind_on_a_port_keeps_its_attributes_and_ends_at_the_cell() {
     let mut b = NetBuilder::new();
     let level_3 = b.subnet_place("Level 3", level(&[]));
     let lobby = b.port_of::<u32>(level_3, "Lobby");
     let exit = b.port_of::<u32>(level_3, "Exit Hall");
     let seen = b.place::<u32>("Seen");
     let all = b.place::<u32>("All");
-    b.transition("Peek", (SnapshotEdge(lobby),), (seen,), |n: u32| (n,));
-    b.transition("Sweep", (DrainEdge(exit),), (all,), |n: Vec<u32>| {
-        (n.len() as u32,)
-    });
+    b.transition(
+        "Peek",
+        (ReadArc::new(lobby).named("lobby"),),
+        (seen.named("seen"),),
+        |n: &u32| (*n,),
+    );
+    b.transition(
+        "Sweep",
+        (ResetArc::new(exit).named("exit"),),
+        (all.named("all"),),
+        |n: Vec<Lent<u32>>| (n.len() as u32,),
+    );
     let net = b.build().expect("the net builds");
     let text = dot(&net);
 
     assert!(text.contains(
-        "  p0 -> t0 [style=dashed, color=dimgray, arrowhead=normal, penwidth=1, tailport=port0];"
+        "  p0 -> t0 [style=dotted, color=dimgray, arrowhead=normal, penwidth=1, tailport=port0];"
     ));
     assert!(text.contains(
-        "  p0 -> t1 [color=black, arrowhead=empty, penwidth=1, label=\"*\", tailport=port1];"
+        "  p0 -> t1 [color=black, penwidth=1, dir=both, arrowtail=obox, tailport=port1];"
     ));
     assert!(text.contains("  t0 -> p3 [color=black, penwidth=1];"));
 }
@@ -843,13 +1208,13 @@ fn level_without_ports() -> Net {
     b.build().expect("the level builds")
 }
 
-/// In the drawing of the closed net that marks it, a port is one dotted
+/// In the drawing of the encapsulated net that marks it, a port is one dotted
 /// ring, and its other places are plain.
 #[test]
 fn in_a_subnet_s_own_drawing_a_port_is_one_dotted_ring() {
     let (net, level_3) = world();
     let inside = net.subnet(level_3).expect("a subnet place");
-    assert!(inside.is_closed());
+    assert!(inside.is_encapsulated());
     let text = dot(inside);
 
     assert_eq!(
@@ -868,7 +1233,7 @@ fn in_a_subnet_s_own_drawing_a_port_is_one_dotted_ring() {
          penwidth=1, label=\"Exit Hall\"];"
     );
     assert!(!text.contains("peripheries"), "{text}");
-    // The subnet's own edges are plain: there are no cells inside it.
+    // The subnet's own arcs are plain: there are no cells inside it.
     assert!(text.contains("  p0 -> t0 [color=black, penwidth=1];"));
 }
 
@@ -877,21 +1242,29 @@ fn in_a_subnet_s_own_drawing_a_port_is_one_dotted_ring() {
 #[test]
 fn a_highlighted_port_keeps_its_dots() {
     let mut net = level(&[2]);
+    net.record_events(true);
     net.drain_events().for_each(drop);
-    net.step().expect("Fight fires");
-    let fired = net.drain_events().next_back().expect("one Fired event");
-    let style = Style {
-        highlight: Highlight::from_event(&fired),
-        ..Style::default()
+    fire_and_wait(&mut net, None).expect("Fight fires");
+    let events: Vec<Event> = net.drain_events().collect();
+    let [launched, landed] = &events[..] else {
+        panic!("a firing logs two events: {events:?}")
     };
-    let text = dot_with(&net, &style);
+    let outlined = |event: &Event| {
+        let style = Style {
+            highlight: Highlight::from_event(event),
+            ..Style::default()
+        };
+        dot_with(&net, &style)
+    };
+    // The launch outlines the port it took from, the landing the arena.
+    let text = outlined(launched);
     assert_eq!(
         lines_for(&text, "p0 [")[0].trim_start(),
         "p0 [shape=oval, style=\"filled,dotted\", fillcolor=deepskyblue, color=magenta, \
          penwidth=2, label=\"Lobby\"];"
     );
     assert!(
-        lines_for(&text, "p1 [")[0]
+        lines_for(&outlined(landed), "p1 [")[0]
             .contains("style=filled, fillcolor=deepskyblue, color=magenta, penwidth=2")
     );
     assert!(
@@ -903,9 +1276,11 @@ fn a_highlighted_port_keeps_its_dots() {
 // ----- groups ---------------------------------------------------------------------
 
 /// A hike: `Energy`, in no group, which `Fund Walk` (in `Walk`) and `Eat`
-/// (in `Eat`) both change; `Trail` and `Walked` in `Walk`, `Pack` in `Eat`,
-/// `Rest` in no group, and an empty group, `Later`, declared between the
-/// two others.
+/// (in `Eat`) both take and put back; `Trail` and `Walked` in `Walk`,
+/// `Pack` in `Eat`, `Rest` in no group, and an empty group, `Later`,
+/// declared between the two others. Not the hike example's net: this one
+/// has the empty group and the transition in no group that the drawing
+/// must handle.
 fn hike() -> Net {
     let mut b = NetBuilder::new();
     let walk = b.group("Walk");
@@ -923,22 +1298,30 @@ fn hike() -> Net {
     b.seed(pack, [2]);
     b.transition(
         "Fund Walk",
-        (TakeEdge(trail), MutateEdge(energy)),
-        (walked,),
-        |leg: u32, energy: &mut u32| {
-            *energy -= 1;
-            (leg,)
-        },
+        (
+            TakeArc::new(trail).named("trail"),
+            TakeArc::new(energy).named("energy"),
+        ),
+        (walked.named("walked"), energy.named("energy")),
+        |leg: Lent<u32>, energy: Lent<u32>| (leg.pass_on(), *energy - 1),
     )
     .group(walk);
     b.transition(
         "Eat",
-        (TakeEdge(pack), MutateEdge(energy)),
-        (),
-        |meal: u32, energy: &mut u32| *energy += meal,
+        (
+            TakeArc::new(pack).named("pack"),
+            TakeArc::new(energy).named("energy"),
+        ),
+        (energy.named("energy"),),
+        |meal: Lent<u32>, energy: Lent<u32>| (*energy + *meal,),
     )
     .group(eat);
-    b.transition("Rest", (TakeEdge(walked),), (), |_: u32| {});
+    b.transition(
+        "Rest",
+        (TakeArc::new(walked).named("walked"),),
+        (),
+        |_: Lent<u32>| {},
+    );
     b.build().expect("the hike builds")
 }
 
@@ -954,13 +1337,13 @@ fn each_group_is_a_dotted_cluster_in_declared_order() {
             "  rankdir=TB;\n",
             "  node [fontname=\"Helvetica\"];\n",
             "  p0 [shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1, label=\"Energy\\n3\"];\n",
-            "  t2 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Rest\"];\n",
+            "  t2 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Rest\", tooltip=\"Rest: the transition's name\"];\n",
             "  subgraph cluster_0 {\n",
             "    label=\"Walk\";\n",
             "    style=dotted;\n",
             "    p1 [shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1, label=\"Trail\\n1\"];\n",
             "    p3 [shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1, label=\"Walked\"];\n",
-            "    t0 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Fund Walk\"];\n",
+            "    t0 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Fund Walk\", tooltip=\"Fund Walk: the transition's name\"];\n",
             "  }\n",
             "  subgraph cluster_1 {\n",
             "    label=\"Later\";\n",
@@ -970,13 +1353,15 @@ fn each_group_is_a_dotted_cluster_in_declared_order() {
             "    label=\"Eat\";\n",
             "    style=dotted;\n",
             "    p2 [shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1, label=\"Pack\\n2\"];\n",
-            "    t1 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Eat\"];\n",
+            "    t1 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Eat\", tooltip=\"Eat: the transition's name\"];\n",
             "  }\n",
             "  p1 -> t0 [color=black, penwidth=1];\n",
-            "  p0 -> t0 [dir=both, arrowhead=dot, arrowtail=dot, color=dimgray, penwidth=2];\n",
+            "  p0 -> t0 [color=black, penwidth=1];\n",
             "  t0 -> p3 [color=black, penwidth=1];\n",
+            "  t0 -> p0 [color=black, penwidth=1];\n",
             "  p2 -> t1 [color=black, penwidth=1];\n",
-            "  p0 -> t1 [dir=both, arrowhead=dot, arrowtail=dot, color=dimgray, penwidth=2];\n",
+            "  p0 -> t1 [color=black, penwidth=1];\n",
+            "  t1 -> p0 [color=black, penwidth=1];\n",
             "  p3 -> t2 [color=black, penwidth=1];\n",
             "}\n",
         ),
@@ -995,13 +1380,15 @@ fn a_node_in_a_frame_is_drawn_as_it_is_outside_one() {
     // a cluster is the line the same node has in the same net with no
     // groups, indented once more.
     let mut grouped = hike();
-    grouped.step().expect("Fund Walk fires");
-    let last = grouped.drain_events().next_back().expect("one firing");
+    grouped.record_events(true);
+    fire_and_wait(&mut grouped, None).expect("Fund Walk fires");
+    let launched = grouped.drain_events().next().expect("the firing's launch");
+    assert!(matches!(launched, Event::Launched { .. }));
     let eat = grouped.transition_named("Eat").unwrap();
-    grouped.disable(eat).unwrap();
+    grouped.switch_off(eat).unwrap();
     let style = Style {
         show_tokens: false,
-        highlight: Highlight::from_event(&last),
+        highlight: Highlight::from_event(&launched),
         ..Style::default()
     };
     let text = dot_with(&grouped, &style);
@@ -1009,10 +1396,10 @@ fn a_node_in_a_frame_is_drawn_as_it_is_outside_one() {
         "    p1 [shape=oval, style=filled, fillcolor=deepskyblue, color=magenta, penwidth=2, label=\"Trail\"];\n"
     ));
     assert!(text.contains(
-        "    t0 [shape=box, style=filled, fillcolor=lightgreen, color=magenta, penwidth=3, label=\"Fund Walk\"];\n"
+        "    t0 [shape=box, style=filled, fillcolor=lightgreen, color=magenta, penwidth=3, label=\"Fund Walk\", tooltip=\"Fund Walk: the transition's name\"];\n"
     ));
     assert!(text.contains(
-        "    t1 [shape=box, style=\"filled,dashed\", fillcolor=lightgray, color=black, penwidth=1, label=\"Eat\"];\n"
+        "    t1 [shape=box, style=\"filled,dashed\", fillcolor=lightgray, color=black, penwidth=1, label=\"Eat\", tooltip=\"Eat: the transition's name\"];\n"
     ));
     assert!(text.contains("  p1 -> t0 [color=magenta, penwidth=2];\n"));
 }
@@ -1035,7 +1422,7 @@ fn a_group_s_name_is_escaped_for_dot() {
 fn a_subnet_place_in_a_group_is_drawn_inside_its_frame() {
     // The world of the subnet tests with its door, its level and its
     // `Enter` in `Walk`: the box is drawn in the frame, its ports are
-    // still cells of the box, and an edge on a port still ends at its cell.
+    // still cells of the box, and an arc on a port still ends at its cell.
     let mut b = NetBuilder::new();
     let walk = b.group("Walk");
     let door = b.place::<u32>("Door");
@@ -1046,9 +1433,19 @@ fn a_subnet_place_in_a_group_is_drawn_inside_its_frame() {
     b.in_group(walk, door);
     b.in_group(walk, level_3);
     b.seed(door, [1]);
-    b.transition("Enter", (TakeEdge(door),), (lobby,), |n: u32| (n,))
-        .group(walk);
-    b.transition("Leave", (TakeEdge(exit),), (out,), |n: u32| (n,));
+    b.transition(
+        "Enter",
+        (TakeArc::new(door).named("door"),),
+        (lobby.named("lobby"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    )
+    .group(walk);
+    b.transition(
+        "Leave",
+        (TakeArc::new(exit).named("exit"),),
+        (out.named("out"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     let net = b.build().expect("the world builds");
 
     assert_eq!(
@@ -1058,13 +1455,13 @@ fn a_subnet_place_in_a_group_is_drawn_inside_its_frame() {
             "  rankdir=TB;\n",
             "  node [fontname=\"Helvetica\"];\n",
             "  p4 [shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1, label=\"Out\"];\n",
-            "  t1 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Leave\"];\n",
+            "  t1 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Leave\", tooltip=\"Leave: the transition's name\"];\n",
             "  subgraph cluster_0 {\n",
             "    label=\"Walk\";\n",
             "    style=dotted;\n",
             "    p0 [shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1, label=\"Door\\n1\"];\n",
             "    p1 [shape=Mrecord, style=filled, fillcolor=lightskyblue, color=black, penwidth=1, label=\"{Level 3|{<port0> Lobby\\n0|<port1> Exit Hall\\n0}}\"];\n",
-            "    t0 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Enter\"];\n",
+            "    t0 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Enter\", tooltip=\"Enter: the transition's name\"];\n",
             "  }\n",
             "  p0 -> t0 [color=black, penwidth=1];\n",
             "  t0 -> p1 [color=black, penwidth=1, headport=port0];\n",
@@ -1101,24 +1498,24 @@ fn a_subnet_s_own_drawing_has_its_own_groups() {
     )));
 }
 
-/// The read edges are dotted, where a snapshot is dashed: a read-where
-/// carries its filter and a read-all the hollow head and `*` of an edge that
-/// takes every token, zero or more.
+/// A read and a survey arc are dotted in grey: a read arc with a filter is
+/// dashed in the same grey, and a survey arc has the hollow square of an
+/// arc that reads every token, zero or more.
 #[test]
-fn read_edges_are_dotted() {
+fn read_arcs_are_dotted() {
     let mut b = NetBuilder::new();
     let limits = b.place::<(String, i64)>("Limits");
     let gauges = b.place::<(String, i64)>("Gauges");
     let notes = b.place::<(String, i64)>("Notes");
-    b.keys(gauges, ["name"], |(name, _): &(String, i64)| {
-        [name.as_str().into()]
-    });
+    b.key(gauges, "name", |(name, _): &(String, i64)| name.clone());
     b.transition(
         "Look",
         (
-            ReadEdge(limits),
-            ReadWhereEdge(gauges, Filter::new().key_in("name", ["Oil"])),
-            ReadAllEdge(notes),
+            ReadArc::new(limits).named("limits"),
+            ReadArc::new(gauges)
+                .filter(Filter::equal("name", "Oil"))
+                .named("gauges"),
+            SurveyArc::new(notes).named("notes"),
         ),
         (),
         |_: &(String, i64), _: &(String, i64), _: Vec<&(String, i64)>| {},
@@ -1126,18 +1523,19 @@ fn read_edges_are_dotted() {
     let text = dot(&b.build().unwrap());
     for line in [
         "  p0 -> t0 [style=dotted, color=dimgray, arrowhead=normal, penwidth=1];\n",
-        "  p1 -> t0 [style=dotted, color=dimgray, arrowhead=normal, penwidth=1, label=\"name in {Oil}\"];\n",
-        "  p2 -> t0 [style=dotted, color=dimgray, arrowhead=empty, penwidth=1, label=\"*\"];\n",
+        "  p1 -> t0 [style=dashed, color=dimgray, arrowhead=normal, penwidth=1];\n",
+        "  p2 -> t0 [style=dotted, color=dimgray, arrowhead=normal, penwidth=1, dir=both, arrowtail=obox];\n",
     ] {
         assert!(text.contains(line), "{line}\n{text}");
     }
 }
 
-/// An edge that names the ports it reaches writes them as its label's last
-/// line, after a filter or a `*`; and a net drawn on its own, such as the
-/// net a token carries, dots its ports as a subnet's drawing does.
+/// An arc that names the ports it reaches, which only an arc that takes
+/// may, has a small diamond behind its arrowhead; and a net drawn on its
+/// own, such as the net a token carries, dots its ports as a subnet's
+/// drawing does.
 #[test]
-fn an_edge_writes_the_ports_it_reaches_and_a_net_dots_its_ports() {
+fn an_arc_writes_the_ports_it_reaches_and_a_net_dots_its_ports() {
     let mut unit = NetBuilder::new();
     let orders_in = unit.place::<String>("Orders In");
     let shots_out = unit.place::<String>("Shots Out");
@@ -1165,23 +1563,27 @@ fn an_edge_writes_the_ports_it_reaches_and_a_net_dots_its_ports() {
     b.transition(
         "Hand Over",
         (
-            TakeEdge(orders),
-            MutateEdge(field).reaching(["Orders In"]),
-            ReadAllEdge(squads).reaching(["Orders In", "Shots Out"]),
+            TakeArc::new(orders).named("orders"),
+            TakeArc::new(field).reaching(["Orders In"]).named("field"),
+            ResetArc::new(squads)
+                .reaching(["Orders In", "Shots Out"])
+                .named("squads"),
         ),
-        (),
-        |_: String, _: &mut Net, _: Vec<&Net>| {},
+        (field.named("field"), squads.named("squads")),
+        |_: Lent<String>, field: Lent<Net>, squads: Vec<Lent<Net>>| {
+            (field.pass_on(), squads.pass_on())
+        },
     );
     let text = dot(&b.build().unwrap());
     assert!(
-        text.contains(
-            "  p1 -> t0 [dir=both, arrowhead=dot, arrowtail=dot, color=dimgray, penwidth=2, \
-             label=\"reaches Orders In\"];\n"
-        ),
+        text.contains("  p1 -> t0 [color=black, arrowhead=normaldiamond, penwidth=1];\n"),
         "{text}"
     );
     assert!(
-        text.contains("label=\"*\\nreaches Orders In, Shots Out\"];\n"),
+        text.contains(
+            "  p2 -> t0 [color=black, arrowhead=normaldiamond, penwidth=1, dir=both, \
+             arrowtail=obox];\n"
+        ),
         "{text}"
     );
 }
@@ -1206,9 +1608,9 @@ fn odd_characters() -> Net {
     b.seed(notes, ["a\tb\0c".to_owned()]);
     b.transition(
         "Copy\tIt\0",
-        (TakeEdge(notes),),
-        (out, gate),
-        |s: String| (s.clone(), s),
+        (TakeArc::new(notes).named("notes"),),
+        (out.named("out"), gate.named("gate")),
+        |s: Lent<String>| ((*s).clone(), s.pass_on()),
     );
     b.build().expect("every name has a character")
 }
@@ -1222,7 +1624,10 @@ fn a_tab_a_carriage_return_and_a_nul_are_drawn_as_graphviz_can() {
     assert!(!text.contains('\0'), "no NUL: {text:?}");
     assert!(text.contains(r#"label="Notes\nKept"#), "{text}");
     assert!(text.contains(r#"label="Out\nFront"];"#), "{text}");
-    assert!(text.contains(r#"label="Copy    It"];"#), "{text}");
+    assert!(
+        text.contains(r#"label="Copy    It", tooltip="Copy    It: the transition's name"];"#),
+        "{text}"
+    );
     assert!(text.contains(r#"label="Frame    One";"#), "{text}");
     assert!(
         text.contains(r#"label="{Wing    1|{<port0> Gate    A\n0}}"];"#),
@@ -1246,7 +1651,7 @@ fn graphviz_draws_a_net_whose_names_hold_them() {
 
 // ----- a source whose ids disagree ---------------------------------------------
 
-/// A net that lists every edge but leaves one place and one transition out
+/// A net that lists every arc but leaves one place and one transition out
 /// of its lists, as a custom source that is wrong about itself might.
 struct Forgetful(Net);
 
@@ -1259,8 +1664,8 @@ impl petritype_dot::DotSource for Forgetful {
         self.0.transitions().filter(|(_, info)| info.name != "Gone")
     }
 
-    fn edges(&self) -> impl Iterator<Item = petritype::EdgeInfo> {
-        self.0.edges()
+    fn arcs(&self) -> impl Iterator<Item = petritype::ArcInfo> {
+        self.0.arcs()
     }
 
     fn groups(&self) -> impl Iterator<Item = &str> {
@@ -1276,21 +1681,36 @@ impl petritype_dot::DotSource for Forgetful {
     }
 }
 
-/// An edge whose place or transition the source does not list is left
+/// An arc whose place or transition the source does not list is left
 /// undrawn, where the renderer panicked on the lookup.
 #[test]
-fn an_edge_on_a_node_the_source_does_not_list_is_left_undrawn() {
+fn an_arc_on_a_node_the_source_does_not_list_is_left_undrawn() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let lost = b.place::<u32>("Lost");
     let out = b.place::<u32>("Out");
-    b.transition("Keep", (TakeEdge(inbox),), (out,), |n: u32| (n,));
-    b.transition("Drop", (TakeEdge(inbox),), (lost,), |n: u32| (n,));
-    b.transition("Gone", (TakeEdge(out),), (inbox,), |n: u32| (n,));
+    b.transition(
+        "Keep",
+        (TakeArc::new(inbox).named("inbox"),),
+        (out.named("out"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    b.transition(
+        "Drop",
+        (TakeArc::new(inbox).named("inbox"),),
+        (lost.named("lost"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    b.transition(
+        "Gone",
+        (TakeArc::new(out).named("out"),),
+        (inbox.named("inbox"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     let text = dot_with(&Forgetful(b.build().unwrap()), &Style::default());
-    let edges: Vec<&str> = text.lines().filter(|line| line.contains(" -> ")).collect();
+    let arcs: Vec<&str> = text.lines().filter(|line| line.contains(" -> ")).collect();
     assert_eq!(
-        edges,
+        arcs,
         [
             "  p0 -> t0 [color=black, penwidth=1];",
             "  t0 -> p1 [color=black, penwidth=1];",
@@ -1300,7 +1720,7 @@ fn an_edge_on_a_node_the_source_does_not_list_is_left_undrawn() {
     );
 }
 
-/// A net that lists its places, transitions and edges but none of its
+/// A net that lists its places, transitions and arcs but none of its
 /// groups, as a custom source that is wrong about itself might.
 struct Groupless(Net);
 
@@ -1313,8 +1733,8 @@ impl petritype_dot::DotSource for Groupless {
         self.0.transitions()
     }
 
-    fn edges(&self) -> impl Iterator<Item = petritype::EdgeInfo> {
-        self.0.edges()
+    fn arcs(&self) -> impl Iterator<Item = petritype::ArcInfo> {
+        self.0.arcs()
     }
 
     fn groups(&self) -> impl Iterator<Item = &str> {
@@ -1331,7 +1751,7 @@ impl petritype_dot::DotSource for Groupless {
 }
 
 /// A node whose group the source does not list is drawn among the nodes in
-/// no group, where it was left out and its edges drew to a bare Graphviz
+/// no group, where it was left out and its arcs drew to a bare Graphviz
 /// node of its id.
 #[test]
 fn a_node_whose_group_the_source_does_not_list_is_drawn_among_the_rest() {
@@ -1345,15 +1765,15 @@ fn a_node_whose_group_the_source_does_not_list_is_drawn_among_the_rest() {
         .filter(|line| !line.contains(" -> "))
         .count();
     assert_eq!(drawn, nodes, "every node, once: {text}");
-    // The same nodes and edges as the source that lists its groups.
+    // The same nodes and arcs as the source that lists its groups.
     let listed = dot(&net);
-    let edges = |text: &str| -> Vec<String> {
+    let arcs = |text: &str| -> Vec<String> {
         text.lines()
             .filter(|line| line.contains(" -> "))
             .map(str::to_owned)
             .collect()
     };
-    assert_eq!(edges(&text), edges(&listed));
+    assert_eq!(arcs(&text), arcs(&listed));
 }
 
 #[test]
@@ -1369,20 +1789,25 @@ fn two_styles_compare_with_eq() {
     assert!(!eq(&wide, &Style::default()));
 }
 
-// ----- open nets --------------------------------------------------------------------
+// ----- exposed nets --------------------------------------------------------------------
 
-/// A depot declared open: `Inbox`, a port, in no group; `Shelf` and `Stock`
-/// in the group `Store`; `Packer`, a subnet place holding a closed net whose
+/// A depot declared exposed: `Inbox`, a port, in no group; `Shelf` and `Stock`
+/// in the group `Store`; `Packer`, a subnet place holding an encapsulated net whose
 /// ports are `In` and `Out`; `Send` from the shelf into the packer and
-/// `Ship` out of it into `Outbox`. With `open` false, the same net closed.
-fn depot(open: bool) -> Net {
+/// `Ship` out of it into `Outbox`. With `exposed` false, the same net encapsulated.
+fn depot(exposed: bool) -> Net {
     let mut p = NetBuilder::new();
     let into = p.place::<u32>("In");
     let out = p.place::<u32>("Out");
     p.port(into);
     p.port(out);
-    p.transition("Pack", (TakeEdge(into),), (out,), |n: u32| (n,));
-    let packer = p.build().expect("a closed packer");
+    p.transition(
+        "Pack",
+        (TakeArc::new(into).named("into"),),
+        (out.named("out"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    let packer = p.build().expect("an encapsulated packer");
 
     let mut b = NetBuilder::new();
     let store = b.group("Store");
@@ -1395,20 +1820,35 @@ fn depot(open: bool) -> Net {
     let packer = b.subnet_place("Packer", packer);
     let into = b.port_of::<u32>(packer, "In");
     let from = b.port_of::<u32>(packer, "Out");
-    b.transition("Stock", (TakeEdge(inbox),), (shelf,), |n: u32| (n,))
-        .group(store);
-    b.transition("Send", (TakeEdge(shelf),), (into,), |n: u32| (n,));
-    b.transition("Ship", (TakeEdge(from),), (outbox,), |n: u32| (n,));
-    if open {
-        b.open();
+    b.transition(
+        "Stock",
+        (TakeArc::new(inbox).named("inbox"),),
+        (shelf.named("shelf"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    )
+    .group(store);
+    b.transition(
+        "Send",
+        (TakeArc::new(shelf).named("shelf"),),
+        (into.named("into"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    b.transition(
+        "Ship",
+        (TakeArc::new(from).named("from"),),
+        (outbox.named("outbox"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    if exposed {
+        b.exposed();
     }
     b.build().expect("a depot")
 }
 
-/// An open net's places are dashed but for its port, which is dotted as a
-/// port is in a closed net, and never dashed as well.
+/// An exposed net's places are dashed but for its port, which is dotted as a
+/// port is in an encapsulated net, and never dashed as well.
 #[test]
-fn an_open_net_draws_its_places_dashed_and_its_port_and_a_frame_dotted() {
+fn an_exposed_net_draws_its_places_dashed_and_its_port_and_a_frame_dotted() {
     let net = depot(true);
     assert_eq!(
         dot(&net),
@@ -1419,13 +1859,13 @@ fn an_open_net_draws_its_places_dashed_and_its_port_and_a_frame_dotted() {
             "  p0 [shape=oval, style=\"filled,dotted\", fillcolor=deepskyblue, color=black, penwidth=1, label=\"Inbox\\n1\\n2\"];\n",
             "  p2 [shape=oval, style=\"filled,dashed\", fillcolor=deepskyblue, color=black, penwidth=1, label=\"Outbox\"];\n",
             "  p3 [shape=Mrecord, style=filled, fillcolor=lightskyblue, color=black, penwidth=1, label=\"{Packer|{<port0> In\\n0|<port1> Out\\n0}}\"];\n",
-            "  t1 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Send\"];\n",
-            "  t2 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Ship\"];\n",
+            "  t1 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Send\", tooltip=\"Send: the transition's name\"];\n",
+            "  t2 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Ship\", tooltip=\"Ship: the transition's name\"];\n",
             "  subgraph cluster_0 {\n",
             "    label=\"Store\";\n",
             "    style=dotted;\n",
             "    p1 [shape=oval, style=\"filled,dashed\", fillcolor=deepskyblue, color=black, penwidth=1, label=\"Shelf\"];\n",
-            "    t0 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Stock\"];\n",
+            "    t0 [shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1, label=\"Stock\", tooltip=\"Stock: the transition's name\"];\n",
             "  }\n",
             "  p0 -> t0 [color=black, penwidth=1];\n",
             "  t0 -> p1 [color=black, penwidth=1];\n",
@@ -1440,22 +1880,22 @@ fn an_open_net_draws_its_places_dashed_and_its_port_and_a_frame_dotted() {
 }
 
 #[test]
-fn a_closed_net_differs_from_its_open_twin_only_in_its_places_outlines() {
-    let (open, closed) = (dot(&depot(true)), dot(&depot(false)));
+fn an_encapsulated_net_differs_from_its_exposed_twin_only_in_its_places_outlines() {
+    let (exposed, encapsulated) = (dot(&depot(true)), dot(&depot(false)));
     let dashed = "style=\"filled,dashed\", fillcolor=deepskyblue";
     assert_eq!(
-        open.matches(dashed).count(),
+        exposed.matches(dashed).count(),
         2,
         "every place but the port and the subnet place"
     );
     assert_eq!(
-        open.replace(dashed, "style=filled, fillcolor=deepskyblue"),
-        closed
+        exposed.replace(dashed, "style=filled, fillcolor=deepskyblue"),
+        encapsulated
     );
-    assert!(!closed.contains("dashed"));
-    // The port, Inbox, is dotted in both, and the closed net's other places
+    assert!(!encapsulated.contains("dashed"));
+    // The port, Inbox, is dotted in both, and the encapsulated net's other places
     // are plain.
-    for text in [&open, &closed] {
+    for text in [&exposed, &encapsulated] {
         assert!(
             lines_for(text, "p0 [")[0].contains("style=\"filled,dotted\", fillcolor=deepskyblue"),
             "{text}"
@@ -1468,13 +1908,13 @@ fn a_closed_net_differs_from_its_open_twin_only_in_its_places_outlines() {
         assert!(!text.contains("peripheries"), "{text}");
     }
     assert_eq!(
-        closed
+        encapsulated
             .matches("style=filled, fillcolor=deepskyblue")
             .count(),
         2
     );
 
-    // The closed subnet is drawn closed in its own drawing, its ports dotted.
+    // The encapsulated subnet is drawn encapsulated in its own drawing, its ports dotted.
     let net = depot(true);
     let packer = net.place_named("Packer").expect("the subnet place");
     let inside = dot(net.subnet(packer).expect("a subnet"));
@@ -1490,16 +1930,16 @@ fn a_closed_net_differs_from_its_open_twin_only_in_its_places_outlines() {
     );
     assert!(!inside.contains("peripheries"), "{inside}");
 
-    // An open net a token carries is drawn dashed on its own.
+    // An exposed net a token carries is drawn dashed on its own.
     let mut w = NetBuilder::new();
     let todo = w.place::<u32>("Todo");
-    w.open();
+    w.exposed();
     w.seed(todo, [1]);
-    let worker = w.build().expect("an open worker");
+    let worker = w.build().expect("an exposed worker");
     let mut b = NetBuilder::new();
     let yard = b.place_nested::<Net>("Yard");
     b.seed(yard, [worker]);
-    let net = b.build().expect("a closed yard");
+    let net = b.build().expect("an encapsulated yard");
     assert!(!dot(&net).contains("dashed"));
     let (token, _) = net.tokens(yard.id()).next().expect("the worker");
     let inner = net.nested(yard.id(), token).expect("a nested place")[0].1;
@@ -1534,14 +1974,14 @@ fn graphviz_svg(text: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&drawn.stdout).into_owned())
 }
 
-/// What Graphviz makes of the attributes, for the depot open and closed: an
-/// open net's places dashed `5,2`, and the frame and the port dotted `1,5`,
+/// What Graphviz makes of the attributes, for the depot exposed and encapsulated: an
+/// exposed net's places dashed `5,2`, and the frame and the port dotted `1,5`,
 /// the port with one outline. Skipped where Graphviz is not installed.
 #[test]
-fn graphviz_dashes_an_open_net_s_places_longer_than_it_dots_a_frame_and_a_port() {
-    // Shelf and Outbox when the depot is open, and none when it is closed.
-    for (open, dashed) in [(true, 2), (false, 0)] {
-        let Some(svg) = graphviz_svg(&dot(&depot(open))) else {
+fn graphviz_dashes_an_exposed_net_s_places_longer_than_it_dots_a_frame_and_a_port() {
+    // Shelf and Outbox when the depot is exposed, and none when it is encapsulated.
+    for (exposed, dashed) in [(true, 2), (false, 0)] {
+        let Some(svg) = graphviz_svg(&dot(&depot(exposed))) else {
             eprintln!("dot is not installed; skipped");
             return;
         };
@@ -1564,4 +2004,189 @@ fn graphviz_dashes_an_open_net_s_places_longer_than_it_dots_a_frame_and_a_port()
         assert_eq!(inbox.len(), 1, "one ring: {svg}");
         assert!(inbox[0].contains("stroke-dasharray=\"1,5\""), "{svg}");
     }
+}
+
+// ----- the head, the line and the tail -------------------------------------------
+
+/// The drawing of an arc says what it declares and no words: the head
+/// what it does (an arrowhead, or the small circle of an inhibitor arc),
+/// the line whether its tokens stay and whether it has a filter, the tail
+/// how many (a number for a weight or an inhibitor arc's count above 1, a
+/// square for all, filled for a least, and a least above 1 written beside
+/// it), and a small diamond behind the arrowhead for a reach.
+#[test]
+fn an_arc_is_drawn_by_what_it_declares() {
+    let mut b = NetBuilder::new();
+    let names = [
+        "Pair", "Three", "Reset", "Survey", "Alarms", "Urgent", "Calm", "Nested",
+    ];
+    let p: Vec<_> = names.iter().map(|&name| b.place::<u32>(name)).collect();
+    let nested = b.place_nested::<Net>("Units");
+    b.key(p[5], "n", |n: &u32| i64::from(*n));
+    b.transition(
+        "T",
+        (
+            TakeArc::new(p[0]).count(2).named("pair"),
+            ReadArc::new(p[1]).count(3).named("three"),
+            ResetArc::new(p[2]).at_least(4).named("reset"),
+            SurveyArc::new(p[3]).at_least(1).named("survey"),
+            TakeArc::new(nested).reaching(["In"]).named("unit"),
+        ),
+        (),
+        |_: Vec<Lent<u32>>, _: Vec<&u32>, _: Vec<Lent<u32>>, _: Vec<&u32>, _: Lent<Net>| {},
+    )
+    .inhibitor(InhibitorArc::new(p[4]).named("no_alarm"))
+    .inhibitor(
+        InhibitorArc::new(p[5])
+            .filter(Filter::equal("n", 1_i64))
+            .count(2)
+            .named("few_urgent"),
+    )
+    .inhibitor(InhibitorArc::new(p[6]).count(3).named("calm"));
+    let text = dot(&b.build().unwrap());
+    for line in [
+        "  p0 -> t0 [color=black, penwidth=1, taillabel=\"2\"];\n",
+        "  p1 -> t0 [style=dotted, color=dimgray, arrowhead=normal, penwidth=1, taillabel=\"3\"];\n",
+        "  p2 -> t0 [color=black, penwidth=1, dir=both, arrowtail=box, taillabel=\"4\"];\n",
+        "  p3 -> t0 [style=dotted, color=dimgray, arrowhead=normal, penwidth=1, dir=both, \
+         arrowtail=box];\n",
+        "  p8 -> t0 [color=black, arrowhead=normaldiamond, penwidth=1];\n",
+        "  p4 -> t0 [style=dotted, color=dimgray, arrowhead=odot, penwidth=1];\n",
+        "  p5 -> t0 [style=dashed, color=dimgray, arrowhead=odot, penwidth=1, taillabel=\"2\"];\n",
+        "  p6 -> t0 [style=dotted, color=dimgray, arrowhead=odot, penwidth=1, taillabel=\"3\"];\n",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    assert!(!text.contains("label=\"*"), "no words on an arc: {text}");
+}
+
+/// A guarded transition carries its guard as one bracketed line under its
+/// name, never cut short: `same_key` as `arc.key = arc.key`, a designer's
+/// guard by its name, `all_of` joined by `and` with an inner one in round
+/// brackets. The arcs a `same_key` pairs are drawn plain.
+#[test]
+fn a_guard_is_one_bracketed_line_under_the_transition_s_name() {
+    let mut b = NetBuilder::new();
+    let parcels = b.place::<u32>("Parcels");
+    let vans = b.place::<u32>("Vans");
+    b.key(parcels, "zone", |n: &u32| i64::from(*n));
+    b.key(vans, "zone", |n: &u32| i64::from(*n));
+    b.transition(
+        "Load",
+        (
+            TakeArc::new(parcels).named("parcel"),
+            TakeArc::new(vans).named("van"),
+        ),
+        (),
+        |_: Lent<u32>, _: Lent<u32>| (),
+    )
+    .guard(Guard::all_of([
+        Guard::same_key(("parcel", "zone"), ("van", "zone")),
+        Guard::all_of([
+            Guard::function("fits", ("parcel", "van"), |_: &u32, _: &u32| true),
+            Guard::function(
+                "a_guard_whose_name_is_long_enough_to_be_cut_short_if_anything_were",
+                ("parcel",),
+                |_: &u32| true,
+            ),
+        ]),
+    ]));
+    b.transition(
+        "Check",
+        (TakeArc::new(parcels).named("parcel"),),
+        (),
+        |_: Lent<u32>| (),
+    )
+    .guard(Guard::function("small", ("parcel",), |n: &u32| *n < 3));
+    let net = b.build().unwrap();
+    let text = dot(&net);
+    assert!(
+        text.contains(
+            r#"label="Load\n[parcel.zone = van.zone and (fits and a_guard_whose_name_is_long_enough_to_be_cut_short_if_anything_were)]""#
+        ),
+        "{text}"
+    );
+    assert!(text.contains(r#"label="Check\n[small]""#), "{text}");
+    assert!(
+        !text.contains("dashed"),
+        "the paired arcs have no filter, so they are plain: {text}"
+    );
+}
+
+/// A transition that declares it reads external state has a row for it
+/// under its guard: `reads external state`, then `: <what>` when it says
+/// what, then `, rechecked every <seconds>` when it says how often, with a
+/// tooltip line for the row. One that declares none has no such row. A
+/// quote in what it reads is escaped as any label's is, and a snapshot
+/// draws the same.
+#[test]
+fn reading_external_state_is_a_row_under_the_guard() {
+    use petritype::ExternalState;
+    use std::time::Duration;
+
+    let mut b = NetBuilder::new();
+    let ready = b.place::<u32>("Ready");
+    let daytime = Guard::function("daytime", ("ready",), |_: &u32| true);
+    let marks = [
+        ("Plain", None),
+        ("Marked", Some(ExternalState::new())),
+        (
+            "Said",
+            Some(ExternalState::new().what("the \"wall\" clock")),
+        ),
+        (
+            "Clock",
+            Some(
+                ExternalState::new()
+                    .what("the clock")
+                    .recheck_every(Duration::from_secs(1)),
+            ),
+        ),
+    ];
+    for (name, external) in &marks {
+        let mut transition = b.transition(
+            *name,
+            (ReadArc::new(ready).named("ready"),),
+            (),
+            |_: &u32| (),
+        );
+        transition.guard(daytime.clone());
+        if let Some(external) = external {
+            transition.reads_external_state(external.clone());
+        }
+    }
+    let net = b.build().expect("the net builds");
+    let text = dot(&net);
+    let what = "its guard, a filter or its priority reads what the net does not hold, \
+                so the net asks again rather than keeping the answer";
+    let node = |name: &str, row: Option<&str>| {
+        let (label, tooltip) = match row {
+            None => (String::new(), String::new()),
+            Some(row) => (format!("\\n{row}"), format!("\\n{row}: {what}")),
+        };
+        format!(
+            "label=\"{name}\\n[daytime]{label}\", tooltip=\"{name}: the transition's name\\n\
+             [daytime]: guard, which must pass for the transition to be enabled{tooltip}\"];"
+        )
+    };
+    for (index, (name, row)) in [
+        ("Plain", None),
+        ("Marked", Some("reads external state")),
+        ("Said", Some(r#"reads external state: the \"wall\" clock"#)),
+        (
+            "Clock",
+            Some("reads external state: the clock, rechecked every 1s"),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let line = lines_for(&text, &format!("t{index}"))[0];
+        assert!(line.ends_with(&node(name, row)), "{line}");
+    }
+    assert!(
+        !lines_for(&text, "t0")[0].contains("external"),
+        "no row when unmarked"
+    );
+    assert_eq!(text, dot(&net.snapshot().expect("a snapshot")));
 }

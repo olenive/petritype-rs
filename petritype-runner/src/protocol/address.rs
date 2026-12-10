@@ -134,7 +134,7 @@ pub enum PlaceName {
 impl PlaceName {
     /// The place's `place` field and its `port` field, as an object that
     /// names a place writes them (`added`, `removed`, `mutated`, `hidden`,
-    /// an edge, a page of tokens, a query's match): the subnet place and the
+    /// an arc, a page of tokens, a query's match): the subnet place and the
     /// port for a port, the name and no port for a place of the net's own.
     pub fn split(self) -> (String, Option<String>) {
         match self {
@@ -282,23 +282,24 @@ mod tests {
             json!({"place": "Level 3", "port": "Lobby"})
         );
         assert_eq!(to_value(PlaceName::Place("Door".into())), json!("Door"));
+        let (place, port) = lobby.clone().split();
+        assert_eq!((&place[..], port.as_deref()), ("Level 3", Some("Lobby")));
+        // A firing's token names a port by the pair, side by side.
         let entry = Produced {
-            place: lobby.clone(),
+            arc: "in".into(),
+            place,
+            port,
             id: "4".into(),
             label: "Ada".into(),
-            color: None,
+            fill: None,
             keys: None,
         };
         assert_eq!(
             to_value(&entry),
-            json!([{"place": "Level 3", "port": "Lobby"}, "4", "Ada"])
+            json!({"arc": "in", "place": "Level 3", "port": "Lobby", "id": "4", "label": "Ada"})
         );
         let back: Produced = serde_json::from_value(to_value(&entry)).unwrap();
         assert_eq!(back, entry);
-        assert_eq!(
-            lobby.clone().split(),
-            ("Level 3".to_owned(), Some("Lobby".to_owned()))
-        );
         for (value, parsed) in [
             (json!("Door"), Some(PlaceName::Place("Door".into()))),
             (

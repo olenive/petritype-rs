@@ -1,51 +1,48 @@
 //! The wildlife net: species across habitats, with keys to ask for them by.
 //!
 //! This is the conformance net `wildlife` of the shared protocol
-//! (`../petritype/PROTOCOL.md` §11), the example of the token-keys proposal
-//! (`Cyberpunk2020-Simulation/dev-docs/TOKEN_QUERYING_AND_FILTERING.md` §2),
-//! in its second edition (2026-10-13): places, keys, transitions, guards,
-//! parameters, seed and JSON exactly as the two runtimes agreed them, so that
-//! a transcript recorded against the Python runner can replay against this
-//! one. It depends on `petritype`, `serde` and `serde_json` only, so that a
-//! runner's example binary can include this file as it is.
+//! (`../petritype/PROTOCOL.md` §11): its places, keys, transitions, guards,
+//! parameters, seed and JSON match its Python twin's,
+//! `../petritype/examples/token_view_filtering/wildlife.py`, so that both
+//! runners replay the transcript over it. It depends on `petritype`, `serde` and `serde_json` only, so
+//! that a runner's example binary can include this file as it is.
 //!
 //! A place is a habitat, and a token is one species occurring in one
 //! habitat: the same species in two habitats is two tokens with the same
 //! `name`. A token carries its own category, `class`, so "every bird" is a
 //! question about keys the tokens carry, never something worked out from
-//! names. Every place declares the same three keys: `species` (the name),
-//! `class` and `diet`.
+//! names. Every place declares the same four keys: `species` (the name),
+//! `class`, `diet` and `population`.
 //!
-//! Every transition but `Settle` reads its habitat through one keyed edge,
-//! which picks the species it is about whoever stands in front of it, and
-//! every guard reads that same species (the oldest the edge's filter
-//! accepts, [`oldest`]), never the front token. Birds migrate to `Wetland`
-//! from `Forest` and from `Tundra` in autumn (`TakeWhereEdge`, filter
-//! `class in {Bird}`); the egret of `Savanna`, above `spread_threshold`,
-//! spreads to `Wetland`, keeping half and sending a copy with the rest (a
-//! `MutateWhereEdge` with an output); the deer of `Forest` thin while there
-//! are more than ten, and the lemmings of `Tundra` crash while there are
-//! more than a hundred (`MutateWhereEdge`, no output). A mutate edge removes
-//! nothing, so a decline is a halving with a floor and never takes a
-//! species to zero. Left alone, in autumn, the net fires nineteen times and
-//! stops.
+//! Every transition but `Settle` takes from its habitat through one keyed
+//! arc, whose filter says which species it is about (and, for a
+//! spread or a decline, how many there must be), whoever stands in front of
+//! it. Birds migrate to `Wetland` from `Forest` and from `Tundra` in autumn
+//! (`TakeArc` with a filter, `class = Bird`, and the guard `autumn` asking
+//! the parameter `season`); the egret of
+//! `Savanna`, above `spread_threshold`, spreads to `Wetland`, half going
+//! back to the savanna as a new token and a new token with the rest to the
+//! wetland; the deer of `Forest` thin while there are more than ten, and the
+//! lemmings of `Tundra` crash while there are more than a hundred, half
+//! going back to the habitat as a new token (each a `TakeArc` with a filter
+//! and an output arc back to its place). A decline is a halving with a
+//! floor and never takes a species to zero. Crowded egrets, more than ten
+//! times the threshold, spread before anything else: the priority function
+//! `crowding` reads the egrets and the parameter, so lowering the threshold
+//! holds the rest back. Left alone, in autumn, the net fires nineteen times
+//! and stops.
 //!
 //! New species are brought in at any habitat: the five habitats are the
 //! net's ports, and `Migrating`, where a bird is between two of them, is its
-//! own. The net is closed, as every net not declared open is, so from
+//! own. The net is encapsulated, as every net not declared exposed is, so from
 //! outside it takes tokens only at the habitats.
-//!
-//! The first edition (2026-10-09) spread whatever stood first in `Savanna`
-//! (the zebra, onto the reef) and halved whatever stood first in `Forest`
-//! (the robin, down to nothing), and waited for autumn with summer the
-//! default.
 
 use std::error::Error;
 use std::fmt;
 
 use petritype::{
-    BuildError, Distribution, Filter, KeyValue, MutateWhereEdge, Net, NetBuilder, PlaceRef,
-    TakeEdge, TakeWhereEdge, TransitionId,
+    BuildError, Distribution, Filter, Guard, KeyValue, Lent, Net, NetBuilder, Parameter, PlaceRef,
+    Priority, TakeArc, TransitionId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -110,16 +107,14 @@ impl Species {
     }
 }
 
-/// The keys every place declares, in this order.
-pub const KEY_NAMES: [&str; 3] = ["species", "class", "diet"];
-
-/// A species' keys: its name, its class and its diet.
-pub fn keys_of(species: &Species) -> [KeyValue; 3] {
-    [
-        species.name.as_str().into(),
-        species.class.into(),
-        species.diet.into(),
-    ]
+/// Gives a place of species the keys every place declares, in this order:
+/// the species' name, its class and its diet, the two by their names as
+/// their JSON form writes them, and its population.
+pub fn key_species(b: &mut NetBuilder, place: PlaceRef<Species>) {
+    b.key(place, "species", |s: &Species| s.name.clone());
+    b.key(place, "class", |s: &Species| format!("{:?}", s.class));
+    b.key(place, "diet", |s: &Species| format!("{:?}", s.diet));
+    b.key(place, "population", |s: &Species| s.population);
 }
 
 /// The five habitats, in place order.
@@ -154,16 +149,6 @@ impl fmt::Display for Habitat {
         fmt::Debug::fmt(self, f)
     }
 }
-
-/// Net parameter `season` (`"Autumn"`): birds migrate in `"Autumn"`, and
-/// in any other season stay where they are. A string, as the protocol's
-/// parameter is, not an enum of four.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Season(pub String);
-
-/// Net parameter `spread_threshold` (`200`): a population above it spreads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SpreadThreshold(pub u32);
 
 /// What a body can find wrong.
 #[derive(Debug)]
@@ -219,43 +204,61 @@ impl Wildlife {
     }
 }
 
-/// The species of `place` a keyed edge with `filter` would take or be
-/// handed now: the oldest the filter accepts, wherever it stands
-/// ([`Net::first_match`]). What every guard of this net reads.
-pub fn oldest<'n>(net: &'n Net, place: PlaceRef<Species>, filter: &Filter) -> Option<&'n Species> {
-    let token = net.first_match(place.id(), filter)?;
-    net.token::<Species>(place.id(), token)
-}
-
-/// `class in {Bird}`: what migrates, and what spreads.
+/// `class = Bird`: what migrates, and what spreads.
 pub fn birds() -> Filter {
-    Filter::new().key_in("class", [Class::Bird])
+    Filter::equal("class", Class::Bird)
 }
 
-/// `diet in {Herbivore}`: what thins in `Forest`.
-pub fn herbivores() -> Filter {
-    Filter::new().key_in("diet", [Diet::Herbivore])
+/// The savanna's birds while there are more than the net parameter
+/// `spread_threshold` (`200`): a `u32`, since a filter compares a key only
+/// with a parameter of a key type.
+pub fn birds_above_threshold() -> Filter {
+    Filter::all_of([
+        birds(),
+        Filter::greater_than("population", Parameter::named("spread_threshold")),
+    ])
 }
 
-/// `species in {Lemming}`: what crashes in `Tundra`.
-pub fn lemmings() -> Filter {
-    Filter::new().key_in("species", ["Lemming"])
+/// The forest's herbivores above ten.
+pub fn herbivores_above_ten() -> Filter {
+    Filter::all_of([
+        Filter::equal("diet", Diet::Herbivore),
+        Filter::greater_than("population", 10),
+    ])
 }
 
-fn season(net: &Net) -> &str {
-    net.param::<Season>().map_or("", |season| season.0.as_str())
+/// The tundra's lemmings above a hundred.
+pub fn lemmings_above_a_hundred() -> Filter {
+    Filter::all_of([
+        Filter::equal("species", "Lemming"),
+        Filter::greater_than("population", 100),
+    ])
 }
 
-fn spread_threshold(net: &Net) -> u32 {
-    net.param::<SpreadThreshold>()
-        .map_or(u32::MAX, |threshold| threshold.0)
+/// `Migrate`'s guard, asking only the net parameter `season`, a `String`
+/// (`"Autumn"`) as the protocol's parameter is, not an enum of four: birds
+/// migrate in `"Autumn"`, and in any other season stay where they are.
+pub fn autumn(season: &String) -> bool {
+    season == "Autumn"
 }
 
-/// `Migrate <from> Wetland`: one keyed edge taking the oldest bird of
+/// `Spread`'s priority, handed the egrets its arc would take and the net
+/// parameter `spread_threshold`: 1, above the others' 0, while they are more
+/// than ten times the threshold, else 0. So lowering the threshold holds
+/// the rest of the net back.
+pub fn crowding(species: &Species, spread_threshold: &u32) -> f64 {
+    if u64::from(species.population) > 10 * u64::from(*spread_threshold) {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+/// `Migrate <from> Wetland`: one keyed arc taking the oldest bird of
 /// `from`, whoever stands in front of it, into `Migrating` with `Wetland`
-/// for a destination. Fireable only while `from` holds a bird; the guard
-/// waits for autumn, and `season` is a parameter, not a key, so not a
-/// clause.
+/// for a destination. Enabled only while `from` holds a bird; the guard
+/// waits for autumn, and `season` is a parameter, not a key of the token,
+/// so the guard asks for it and the filter does not.
 fn migrate(
     b: &mut NetBuilder,
     from: Habitat,
@@ -264,37 +267,39 @@ fn migrate(
 ) -> TransitionId {
     b.transition(
         format!("Migrate {from} {}", Habitat::Wetland),
-        (TakeWhereEdge(place, birds()),),
-        (migrating,),
-        |mut bird: Species| {
+        (TakeArc::new(place).filter(birds()).named("species"),),
+        (migrating.named("migrating"),),
+        |bird: Lent<Species>| {
+            // A changed token is a new token, built from a copy.
+            let mut bird = (*bird).clone();
             bird.destination = Some(Habitat::Wetland.to_string());
             (bird,)
         },
     )
-    .guard(|net| season(net) == "Autumn")
+    .guard(Guard::function("autumn", ("season",), autumn))
     .id()
 }
 
-/// `Decline <habitat>`: one keyed mutate edge halving the oldest species of
-/// `place` that `filter` accepts, while there are more than `floor` of it,
-/// so that none ever reaches zero.
+/// `Decline <habitat>`: one keyed arc taking the oldest species of `place`
+/// that `filter` accepts and putting it back halved, a new token, the
+/// filter holding a floor, so that none ever reaches zero.
 fn decline(
     b: &mut NetBuilder,
     habitat: Habitat,
     place: PlaceRef<Species>,
     filter: Filter,
-    floor: u32,
 ) -> TransitionId {
-    let guarded = filter.clone();
     b.transition(
         format!("Decline {habitat}"),
-        (MutateWhereEdge(place, filter),),
-        (),
-        |species: &mut Species| species.population /= 2,
+        (TakeArc::new(place).filter(filter).named("species"),),
+        (place.named("species"),),
+        |species: Lent<Species>| {
+            (Species {
+                population: species.population / 2,
+                ..(*species).clone()
+            },)
+        },
     )
-    .guard(move |net| {
-        oldest(net, place, &guarded).is_some_and(|species| species.population > floor)
-    })
     .id()
 }
 
@@ -307,15 +312,13 @@ pub fn build_wildlife() -> Result<Wildlife, BuildError> {
     let migrating = b.place::<Species>("Migrating");
     for place in habitats.into_iter().chain([migrating]) {
         b.serializable(place);
-        b.keys(place, KEY_NAMES, keys_of);
+        key_species(&mut b, place);
     }
     for habitat in habitats {
         b.port(habitat);
     }
-    b.param(Season("Autumn".to_owned()));
-    b.serializable_param::<Season>("season");
-    b.param(SpreadThreshold(200));
-    b.serializable_param::<SpreadThreshold>("spread_threshold");
+    b.serializable_param("season", "Autumn".to_owned());
+    b.serializable_param("spread_threshold", 200_u32);
 
     let [forest, wetland, savanna, reef, tundra] = habitats;
     use {Class::*, Diet::*};
@@ -371,11 +374,19 @@ pub fn build_wildlife() -> Result<Wildlife, BuildError> {
     let settle = b
         .transition(
             "Settle",
-            (TakeEdge(migrating),),
-            (forest, wetland, savanna, reef, tundra),
-            move |mut species: Species| -> Result<Distribution, WildlifeError> {
+            (TakeArc::new(migrating).named("species"),),
+            (
+                forest.named("forest"),
+                wetland.named("wetland"),
+                savanna.named("savanna"),
+                reef.named("reef"),
+                tundra.named("tundra"),
+            ),
+            move |species: Lent<Species>| -> Result<Distribution, WildlifeError> {
+                // Settled, it goes nowhere: a new token, built from a copy.
+                let mut settled = (*species).clone();
                 let destination =
-                    species
+                    settled
                         .destination
                         .take()
                         .ok_or_else(|| WildlifeError::NowhereToGo {
@@ -386,7 +397,7 @@ pub fn build_wildlife() -> Result<Wildlife, BuildError> {
                         species: species.name.clone(),
                         habitat: destination,
                     })?;
-                Ok(Distribution::new().to(habitats[habitat as usize], species))
+                Ok(Distribution::new().to(habitats[habitat as usize], settled))
             },
         )
         .id();
@@ -394,31 +405,34 @@ pub fn build_wildlife() -> Result<Wildlife, BuildError> {
     // Cattle egrets follow the herds and roost in wetlands: the oldest bird
     // of Savanna, whoever stands in front of it, keeps half its population,
     // rounded down, and a copy with the rest lands in Wetland. The egret
-    // keeps its id and its place.
-    let spreading = birds();
+    // keeps its id and its place. Before anything else while they are
+    // crowded (`crowding`).
     let spread = b
         .transition(
             "Spread Savanna Wetland",
-            (MutateWhereEdge(savanna, birds()),),
-            (wetland,),
-            |species: &mut Species| {
+            (TakeArc::new(savanna)
+                .filter(birds_above_threshold())
+                .named("species"),),
+            (wetland.named("wetland"), savanna.named("species")),
+            |species: Lent<Species>| {
                 let kept = species.population / 2;
                 let moved = species.population - kept;
-                species.population = kept;
-                (Species {
-                    population: moved,
-                    ..species.clone()
-                },)
+                let with = |population| Species {
+                    population,
+                    ..(*species).clone()
+                };
+                (with(moved), with(kept))
             },
         )
-        .guard(move |net| {
-            oldest(net, savanna, &spreading)
-                .is_some_and(|species| species.population > spread_threshold(net))
-        })
+        .priority(Priority::function(
+            "crowding",
+            ("species", "spread_threshold"),
+            crowding,
+        ))
         .id();
 
-    let decline_forest = decline(&mut b, Habitat::Forest, forest, herbivores(), 10);
-    let decline_tundra = decline(&mut b, Habitat::Tundra, tundra, lemmings(), 100);
+    let decline_forest = decline(&mut b, Habitat::Forest, forest, herbivores_above_ten());
+    let decline_tundra = decline(&mut b, Habitat::Tundra, tundra, lemmings_above_a_hundred());
 
     Ok(Wildlife {
         net: b.build()?,

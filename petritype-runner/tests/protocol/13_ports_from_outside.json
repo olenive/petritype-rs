@@ -10,7 +10,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -29,7 +29,8 @@
    "send": {
     "method": "load",
     "params": {
-     "net": "cellar"
+     "net": "cellar",
+     "threads": 4
     }
    },
    "expect": [
@@ -69,7 +70,7 @@
     {
      "id": "3",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "cellar",
       "generation": 1,
@@ -81,8 +82,11 @@
          "name": "Table",
          "type_name": "<label>",
          "serializable": true,
-         "key_names": [
-          "years"
+         "keys": [
+          {
+           "name": "years",
+           "kind": "whole"
+          }
          ]
         },
         {
@@ -94,8 +98,11 @@
            "name": "Rack",
            "type_name": "<label>",
            "serializable": true,
-           "key_names": [
-            "years"
+           "keys": [
+            {
+             "name": "years",
+             "kind": "whole"
+            }
            ]
           }
          ],
@@ -105,27 +112,49 @@
        "transitions": [
         {
          "name": "Age",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Cellar",
-          "port": "Rack",
-          "transition": "Age",
-          "direction": "in",
-          "kind": "mutate"
-         }
-        ]
-       },
-       "open": true
+       "arcs": [
+        {
+         "name": "bottle",
+         "place": "Cellar",
+         "port": "Rack",
+         "transition": "Age",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "bottle",
+         "place": "Cellar",
+         "port": "Rack",
+         "transition": "Age",
+         "direction": "out"
+        }
+       ],
+       "exposed": true,
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Age": {
+        "switched_on": true,
         "enabled": true,
-        "fireable": true,
-        "in_flight": false,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
         "priority": 0.0
        }
       },
@@ -172,10 +201,18 @@
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       }
      }
     }
@@ -183,19 +220,27 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "mutated",
+     "method": "launched",
      "params": {
-      "place": "Cellar",
-      "port": "Rack",
-      "id": "<id:cellar_rioja>",
-      "label": "<label>",
-      "keys": {
-       "years": 1
-      },
+      "firing": 1,
+      "transition": "Age",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "bottle",
+        "place": "Cellar",
+        "port": "Rack",
+        "id": "<id:cellar_rioja>",
+        "does": "take"
+       }
+      ],
       "subnet_marking_versions": {
        "Cellar": "<version>"
       },
@@ -204,12 +249,69 @@
      }
     },
     {
-     "method": "fired",
+     "method": "enabled",
      "params": {
+      "transitions": {
+       "Age": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
       "transition": "Age",
-      "consumed": [],
-      "produced": [],
+      "produced": [
+       {
+        "arc": "bottle",
+        "place": "Cellar",
+        "port": "Rack",
+        "id": "<id:cellar_rioja_rack>",
+        "label": "<label>",
+        "keys": {
+         "years": 1
+        }
+       }
+      ],
       "duration_ms": "<ms>",
+      "subnet_marking_versions": {
+       "Cellar": "<version>"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Age": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -217,8 +319,25 @@
     {
      "id": "4",
      "result": {
-      "fired": true,
-      "transition": "Age",
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Age",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "bottle",
+          "place": "Cellar",
+          "port": "Rack",
+          "id": "<id:cellar_rioja_rack>",
+          "label": "<label>",
+          "keys": {
+           "years": 1
+          }
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -230,14 +349,9 @@
     "method": "set_filter",
     "params": {
      "filter": {
-      "clauses": [
-       {
-        "key": "years",
-        "values": [
-         1
-        ]
-       }
-      ]
+      "function": "equal",
+      "key": "years",
+      "value": 1
      },
      "path": [
       {
@@ -299,7 +413,7 @@
     {
      "id": "7",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "cellar",
       "generation": 1,
@@ -311,8 +425,11 @@
          "name": "Table",
          "type_name": "<label>",
          "serializable": true,
-         "key_names": [
-          "years"
+         "keys": [
+          {
+           "name": "years",
+           "kind": "whole"
+          }
          ]
         },
         {
@@ -324,8 +441,11 @@
            "name": "Rack",
            "type_name": "<label>",
            "serializable": true,
-           "key_names": [
-            "years"
+           "keys": [
+            {
+             "name": "years",
+             "kind": "whole"
+            }
            ]
           }
          ],
@@ -335,27 +455,49 @@
        "transitions": [
         {
          "name": "Age",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Cellar",
-          "port": "Rack",
-          "transition": "Age",
-          "direction": "in",
-          "kind": "mutate"
-         }
-        ]
-       },
-       "open": true
+       "arcs": [
+        {
+         "name": "bottle",
+         "place": "Cellar",
+         "port": "Rack",
+         "transition": "Age",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "bottle",
+         "place": "Cellar",
+         "port": "Rack",
+         "transition": "Age",
+         "direction": "out"
+        }
+       ],
+       "exposed": true,
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Age": {
+        "switched_on": true,
         "enabled": true,
-        "fireable": true,
-        "in_flight": false,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        },
         "priority": 0.0
        }
       },
@@ -390,7 +532,7 @@
            "matching": 1,
            "tokens": [
             {
-             "id": "<id:cellar_rioja>",
+             "id": "<id:cellar_rioja_rack>",
              "label": "<label>",
              "keys": {
               "years": 1
@@ -403,12 +545,18 @@
        }
       },
       "progress": {
-       "step_count": 1,
-       "last_fired": "Age",
-       "fired_counts": {
-        "Age": 1
+       "counts": {
+        "launched": 1,
+        "landed": 1,
+        "failed": 0
        },
+       "last_landed": "Age",
        "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       }
      }
     }
@@ -435,7 +583,7 @@
       "limit": 200,
       "tokens": [
        {
-        "id": "<id:cellar_rioja>",
+        "id": "<id:cellar_rioja_rack>",
         "label": "<label>",
         "keys": {
          "years": 1
@@ -451,7 +599,7 @@
    "send": {
     "method": "get_token",
     "params": {
-     "id": "<id:cellar_rioja>",
+     "id": "<id:cellar_rioja_rack>",
      "path": [
       {
        "place": "Cellar"
@@ -463,7 +611,7 @@
     {
      "id": "9",
      "result": {
-      "id": "<id:cellar_rioja>",
+      "id": "<id:cellar_rioja_rack>",
       "place": "Rack",
       "type_name": "<label>",
       "kind": "json",
@@ -532,7 +680,7 @@
         "place": "Cellar",
         "port": "Rack",
         "token": {
-         "id": "<id:cellar_rioja>",
+         "id": "<id:cellar_rioja_rack>",
          "label": "<label>",
          "keys": {
           "years": 1
@@ -552,14 +700,12 @@
    "send": {
     "method": "query",
     "params": {
-     "filter": {
-      "places": [
-       {
-        "place": "Cellar",
-        "port": "Rack"
-       }
-      ]
-     }
+     "places": [
+      {
+       "place": "Cellar",
+       "port": "Rack"
+      }
+     ]
     }
    },
    "expect": [
@@ -573,7 +719,7 @@
         "place": "Cellar",
         "port": "Rack",
         "token": {
-         "id": "<id:cellar_rioja>",
+         "id": "<id:cellar_rioja_rack>",
          "label": "<label>",
          "keys": {
           "years": 1
@@ -633,15 +779,27 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "removed",
+     "method": "launched",
      "params": {
-      "place": "Cellar",
-      "port": "Rack",
-      "id": "<id:cellar_rioja>",
+      "firing": 2,
+      "transition": "Age",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "bottle",
+        "place": "Cellar",
+        "port": "Rack",
+        "id": "<id:cellar_rioja_rack>",
+        "does": "take"
+       }
+      ],
       "subnet_marking_versions": {
        "Cellar": "<version>"
       },
@@ -650,12 +808,58 @@
      }
     },
     {
-     "method": "fired",
+     "method": "enabled",
      "params": {
+      "transitions": {
+       "Age": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
       "transition": "Age",
-      "consumed": [],
       "produced": [],
       "duration_ms": "<ms>",
+      "subnet_marking_versions": {
+       "Cellar": "<version>"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Age": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -663,8 +867,14 @@
     {
      "id": "14",
      "result": {
-      "fired": true,
-      "transition": "Age",
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Age",
+        "status": "landed",
+        "produced": []
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -673,15 +883,19 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "hidden",
+     "method": "launched",
      "params": {
-      "kind": "mutated",
-      "place": "Cellar",
-      "port": "Rack",
+      "firing": 3,
+      "transition": "Age",
+      "launched_at": "<time>",
+      "tokens": [],
       "subnet_marking_versions": {
        "Cellar": "<version>"
       },
@@ -690,12 +904,69 @@
      }
     },
     {
-     "method": "fired",
+     "method": "enabled",
      "params": {
+      "transitions": {
+       "Age": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 3,
       "transition": "Age",
-      "consumed": [],
-      "produced": [],
+      "produced": [
+       {
+        "arc": "bottle",
+        "place": "Cellar",
+        "port": "Rack",
+        "id": "<id:cellar_merlot_rack>",
+        "label": "<label>",
+        "keys": {
+         "years": 1
+        }
+       }
+      ],
       "duration_ms": "<ms>",
+      "subnet_marking_versions": {
+       "Cellar": "<version>"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Age": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -703,8 +974,25 @@
     {
      "id": "15",
      "result": {
-      "fired": true,
-      "transition": "Age",
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Age",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "bottle",
+          "place": "Cellar",
+          "port": "Rack",
+          "id": "<id:cellar_merlot_rack>",
+          "label": "<label>",
+          "keys": {
+           "years": 1
+          }
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -726,7 +1014,7 @@
     {
      "id": "16",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "Cellar",
       "generation": 1,
@@ -739,31 +1027,49 @@
          "type_name": "<label>",
          "serializable": true,
          "port": true,
-         "key_names": [
-          "years"
+         "keys": [
+          {
+           "name": "years",
+           "kind": "whole"
+          }
          ]
         }
        ],
        "transitions": [],
-       "edges": {
-        "<unordered>": []
-       }
+       "arcs": [],
+       "tie_break": "first_declared"
       },
       "transitions": {},
       "marking": {
        "places": {
         "Rack": {
          "count": 2,
-         "matching": 0,
-         "tokens": []
+         "matching": 1,
+         "tokens": [
+          {
+           "id": "<id:cellar_merlot_rack>",
+           "label": "<label>",
+           "keys": {
+            "years": 1
+           }
+          }
+         ]
         }
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "path": [
        {
@@ -816,17 +1122,17 @@
       "limit": 200,
       "tokens": [
        {
-        "id": "<id:cellar_rioja>",
+        "id": "<id:cellar_rioja_rack_2>",
         "label": "<label>",
         "keys": {
-         "years": 3
+         "years": 2
         }
        },
        {
-        "id": "<id:cellar_merlot>",
+        "id": "<id:cellar_merlot_rack>",
         "label": "<label>",
         "keys": {
-         "years": 0
+         "years": 1
         }
        }
       ],

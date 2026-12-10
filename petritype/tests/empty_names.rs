@@ -1,14 +1,13 @@
 //! No name is the empty string (since 2026-11-28): the build refuses one
 //! for a place of every kind, a subnet place, a key, a transition, a group,
-//! a control, a parameter's wire name and a template, with
-//! `BuildError::EmptyName` saying which, and a keys declaration with no key
-//! at all with `BuildError::NoKeys`. A name may be anything else, a space
-//! included. Two empty names keep their meaning: a bare net carried as a
+//! a control, a parameter and a template, with
+//! `BuildError::EmptyName` saying which. A name may be anything else, a
+//! space included. Two empty names keep their meaning: a bare net carried as a
 //! token is its own unnamed inner net, and a control that acts on no node
 //! says so with `None`.
 
 use petritype::control::{Control, Pressed};
-use petritype::{BuildError, Named, Net, NetBuilder, TakeEdge};
+use petritype::{BuildError, Lent, Named, Net, NetBuilder, TakeArc};
 
 fn empty(b: NetBuilder) -> Named {
     match b.build() {
@@ -48,30 +47,16 @@ fn a_place_of_every_kind_is_refused_the_empty_name() {
 }
 
 #[test]
-fn a_key_is_refused_the_empty_name_and_a_declaration_no_key() {
+fn a_key_is_refused_the_empty_name() {
     let mut b = NetBuilder::new();
     let orders = b.place::<String>("Orders");
-    b.keys(orders, ["unit", ""], |o: &String| {
-        [o.as_str().into(), o.as_str().into()]
-    });
+    b.key(orders, "unit", |o: &String| o.clone());
+    b.key(orders, "", |o: &String| o.clone());
     assert_eq!(
         empty(b),
         Named::Key {
             place: "Orders".into()
         }
-    );
-
-    let mut b = NetBuilder::new();
-    let orders = b.place::<String>("Orders");
-    b.keys(orders, [], |_: &String| []);
-    let error = b.build().unwrap_err();
-    assert!(
-        matches!(&error, BuildError::NoKeys { place } if place == "Orders"),
-        "{error:?}"
-    );
-    assert_eq!(
-        error.to_string(),
-        "place \"Orders\" declares its keys with no key in them"
     );
 }
 
@@ -79,7 +64,12 @@ fn a_key_is_refused_the_empty_name_and_a_declaration_no_key() {
 fn a_transition_a_group_and_a_control_are_refused_the_empty_name() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
-    b.transition("", (TakeEdge(inbox),), (), |_: u32| {});
+    b.transition(
+        "",
+        (TakeArc::new(inbox).named("inbox"),),
+        (),
+        |_: Lent<u32>| {},
+    );
     assert_eq!(empty(b), Named::Transition);
 
     let mut b = NetBuilder::new();
@@ -92,11 +82,29 @@ fn a_transition_a_group_and_a_control_are_refused_the_empty_name() {
 }
 
 #[test]
+fn a_parameter_is_refused_the_empty_name() {
+    #[derive(Clone)]
+    struct Limit;
+
+    let mut b = NetBuilder::new();
+    b.param("", Limit);
+    assert!(matches!(
+        empty(b),
+        Named::Parameter { type_name } if type_name.ends_with("Limit")
+    ));
+}
+
+#[test]
 fn a_name_of_one_character_or_a_space_is_a_name() {
     let mut b = NetBuilder::new();
     let place = b.place::<String>(" ");
-    b.keys(place, ["k"], |s: &String| [s.as_str().into()]);
-    b.transition("T", (TakeEdge(place),), (), |_: String| {});
+    b.key(place, "k", |s: &String| s.clone());
+    b.transition(
+        "T",
+        (TakeArc::new(place).named("place"),),
+        (),
+        |_: Lent<String>| {},
+    );
     b.group(" ");
     b.control(Control::button("c", "", noop));
     b.build()
@@ -126,10 +134,9 @@ mod with_serde {
     struct Limit(u32);
 
     #[test]
-    fn a_parameter_s_wire_name_is_refused_the_empty_string() {
+    fn a_parameter_that_crosses_a_wire_is_refused_the_empty_name() {
         let mut b = NetBuilder::new();
-        b.param(Limit(3));
-        b.serializable_param::<Limit>("");
+        b.serializable_param("", Limit(3));
         assert!(matches!(
             empty(b),
             Named::Parameter { type_name } if type_name.ends_with("Limit")
@@ -152,7 +159,7 @@ mod with_serde {
             templates.build("", &Params::new()),
             Err(TemplateError::EmptyName)
         ));
-        let saved = json!({"template": "", "marking": {}, "params": {}, "enabled": {}});
+        let saved = json!({"template": "", "marking": {}, "params": {}, "switched_on": {}});
         let restored = templates.restore(saved);
         assert!(restored.is_err(), "no net is rebuilt under the empty name");
     }

@@ -10,7 +10,9 @@
 //! The one change since: the width reckoned for a subnet place's title, where a
 //! place's name is now reckoned nine units a character and was eight.
 
-use petritype::{EdgeInfo, GroupRef, Net, NetBuilder, PlaceId, PlaceRef, TakeEdge, TransitionId};
+use petritype::{
+    ArcInfo, GroupRef, Lent, Net, NetBuilder, PassOn, PlaceId, PlaceRef, TakeArc, TransitionId,
+};
 use petritype_layout::{
     ArrowEnd, Bounds, Direction, GhostSide, Ghosting, Layout, LayoutNode, LayoutPlace,
     LayoutTransition, Point,
@@ -26,8 +28,18 @@ fn net() -> Net {
     let a_out = b.place::<u32>("A/Out");
     let b_out = b.place::<u32>("B/Out");
     let _lone = b.place::<u32>("Lone");
-    b.transition("A/Go", (TakeEdge(a_in),), (a_out,), |n: u32| (n,));
-    b.transition("B/Go", (TakeEdge(a_out),), (b_out,), |n: u32| (n,));
+    b.transition(
+        "A/Go",
+        (TakeArc::new(a_in).named("a_in"),),
+        (a_out.named("a_out"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    b.transition(
+        "B/Go",
+        (TakeArc::new(a_out).named("a_out"),),
+        (b_out.named("b_out"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     b.build().expect("the net builds")
 }
 
@@ -43,21 +55,25 @@ fn hubs() -> Net {
     let out = b.place::<u32>("Out");
     b.transition(
         "T1",
-        (TakeEdge(h), TakeEdge(x)),
-        (out,),
-        |a: u32, _: u32| (a,),
+        (TakeArc::new(h).named("h"), TakeArc::new(x).named("x")),
+        (out.named("out"),),
+        |a: Lent<u32>, _: Lent<u32>| (a.pass_on(),),
     );
     b.transition(
         "T2",
-        (TakeEdge(h), TakeEdge(y)),
-        (out,),
-        |a: u32, _: u32| (a,),
+        (TakeArc::new(h).named("h"), TakeArc::new(y).named("y")),
+        (out.named("out"),),
+        |a: Lent<u32>, _: Lent<u32>| (a.pass_on(),),
     );
     b.transition(
         "Wide",
-        (TakeEdge(h), TakeEdge(h2), TakeEdge(h3)),
-        (out,),
-        |a: u32, _: u32, _: u32| (a,),
+        (
+            TakeArc::new(h).named("h"),
+            TakeArc::new(h2).named("h2"),
+            TakeArc::new(h3).named("h3"),
+        ),
+        (out.named("out"),),
+        |a: Lent<u32>, _: Lent<u32>, _: Lent<u32>| (a.pass_on(),),
     );
     b.build().expect("the net builds")
 }
@@ -68,8 +84,18 @@ fn a_loop() -> Net {
     let queue = b.place::<u32>("Queue");
     let staging = b.place::<u32>("Staging Area");
     let _lone = b.place::<u32>("Lone");
-    b.transition("Dispatch", (TakeEdge(queue),), (staging,), |n: u32| (n,));
-    b.transition("Return", (TakeEdge(staging),), (queue,), |n: u32| (n,));
+    b.transition(
+        "Dispatch",
+        (TakeArc::new(queue).named("queue"),),
+        (staging.named("staging"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    b.transition(
+        "Return",
+        (TakeArc::new(staging).named("staging"),),
+        (queue.named("queue"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     b.build().expect("the net builds")
 }
 
@@ -93,8 +119,18 @@ fn world() -> Net {
     let lobby = b.port_of::<u32>(level, "Lobby");
     let exit = b.port_of::<u32>(level, "Exit Hall");
     let out = b.place::<u32>("Out");
-    b.transition("Enter", (TakeEdge(door),), (lobby,), |n: u32| (n,));
-    b.transition("Leave", (TakeEdge(exit),), (out,), |n: u32| (n,));
+    b.transition(
+        "Enter",
+        (TakeArc::new(door).named("door"),),
+        (lobby.named("lobby"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    b.transition(
+        "Leave",
+        (TakeArc::new(exit).named("exit"),),
+        (out.named("out"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     b.build().expect("the world builds")
 }
 
@@ -105,9 +141,24 @@ fn crossing() -> Net {
     let p = ["P1", "P2", "P3"].map(|n| b.place::<u32>(n));
     let subnet = b.subnet_place("Box", ports_only(&["A", "B", "C", "U"]));
     let [a, b_, c, _u] = ["A", "B", "C", "U"].map(|n| b.port_of::<u32>(subnet, n));
-    b.transition("T1", (TakeEdge(p[0]),), (c,), |n: u32| (n,));
-    b.transition("T2", (TakeEdge(p[1]),), (b_,), |n: u32| (n,));
-    b.transition("T3", (TakeEdge(p[2]),), (a,), |n: u32| (n,));
+    b.transition(
+        "T1",
+        (TakeArc::new(p[0]).named("p_0"),),
+        (c.named("c"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    b.transition(
+        "T2",
+        (TakeArc::new(p[1]).named("p_1"),),
+        (b_.named("b_"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    b.transition(
+        "T3",
+        (TakeArc::new(p[2]).named("p_2"),),
+        (a.named("a"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     b.build().expect("the net builds")
 }
 
@@ -124,14 +175,19 @@ fn many(uses: &[(bool, bool)]) -> Net {
             let from = b.place::<u32>(format!("From {i}"));
             b.transition(
                 format!("Put {i}"),
-                (TakeEdge(from),),
-                (port,),
-                |n: u32| (n,),
+                (TakeArc::new(from).named("from"),),
+                (port.named("port"),),
+                |n: Lent<u32>| (n.pass_on(),),
             );
         }
         if read {
             let to = b.place::<u32>(format!("To {i}"));
-            b.transition(format!("Take {i}"), (TakeEdge(port),), (to,), |n: u32| (n,));
+            b.transition(
+                format!("Take {i}"),
+                (TakeArc::new(port).named("port"),),
+                (to.named("to"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            );
         }
     }
     b.build().expect("the net builds")
@@ -189,9 +245,12 @@ impl Two {
     fn pipe(&mut self, group: &str, name: &str, from: PlaceRef<u32>, to: PlaceRef<u32>) {
         let full = self.name(group, name);
         let g = self.declared.then(|| self.group(group));
-        let mut t = self
-            .b
-            .transition(full, (TakeEdge(from),), (to,), |n: u32| (n,));
+        let mut t = self.b.transition(
+            full,
+            (TakeArc::new(from).named("from"),),
+            (to.named("to"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
         if let Some(g) = g {
             t.group(g);
         }
@@ -227,13 +286,13 @@ fn four_groups(declared: bool) -> Net {
     let mut t = h.b.transition(
         full,
         (
-            TakeEdge(a_in),
-            TakeEdge(hub),
-            TakeEdge(spare),
-            TakeEdge(side),
+            TakeArc::new(a_in).named("a_in"),
+            TakeArc::new(hub).named("hub"),
+            TakeArc::new(spare).named("spare"),
+            TakeArc::new(side).named("side"),
         ),
-        (a_out,),
-        |n: u32, _: u32, _: u32, _: u32| (n,),
+        (a_out.named("a_out"),),
+        |n: Lent<u32>, _: Lent<u32>, _: Lent<u32>, _: Lent<u32>| (n.pass_on(),),
     );
     if let Some(g) = g {
         t.group(g);
@@ -290,7 +349,7 @@ fn mixed(declared: bool) -> Net {
 /// `-1`, a node with no position at `-1e9`, the frame its index among
 /// `frames` or `-1`), each ghost's `[place, transition, side, x, y]`, the
 /// frames by name and bounds, each subnet box's numbers in a row, the
-/// bounds, the number of ranks and every back-edge.
+/// bounds, the number of ranks and every back-arc.
 struct Pinned {
     name: &'static str,
     nodes: &'static [[f32; 5]],
@@ -399,7 +458,7 @@ fn numbers(layout: &Layout, net: &Net) -> Numbers {
         }
     }
     let mut back: Vec<[f32; 2]> = layout
-        .back_edges()
+        .back_arcs()
         .map(|(a, b)| [code(a), code(b)])
         .collect();
     back.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -420,11 +479,11 @@ fn whole(name: &'static str, net: &Net, mut layout: Layout) -> (&'static str, Nu
     (name, numbers(&layout, net))
 }
 
-/// The edges of these transitions.
-fn of(net: &Net, transitions: &[TransitionId]) -> Vec<EdgeInfo> {
-    net.edges()
+/// The arcs of these transitions.
+fn of(net: &Net, transitions: &[TransitionId]) -> Vec<ArcInfo> {
+    net.arcs()
         .filter(|e| match e {
-            EdgeInfo::Input { transition, .. } | EdgeInfo::Output { transition, .. } => {
+            ArcInfo::Input { transition, .. } | ArcInfo::Output { transition, .. } => {
                 transitions.contains(transition)
             }
             _ => false,
@@ -483,7 +542,7 @@ fn no_groups() -> Vec<(&'static str, Numbers)> {
                 .filter(|(id, _)| [t1, wide].contains(id))
                 .map(|(id, i)| (id, i.name.to_owned())),
             of(&net, &[t1, wide]),
-            net.edges(),
+            net.arcs(),
             &[],
             None,
         );
@@ -499,7 +558,7 @@ fn no_groups() -> Vec<(&'static str, Numbers)> {
                 .filter(|(id, _)| *id == enter)
                 .map(LayoutTransition::from),
             of(&net, &[enter]),
-            net.edges(),
+            net.arcs(),
             &[],
             None,
         );
@@ -517,8 +576,8 @@ fn part_for(net: &Net, layout: &mut Layout, focus: &[&str], keep: impl Fn(Option
             .filter(|(_, i)| keep(i.group))
             .map(LayoutPlace::from),
         net.transitions().map(LayoutTransition::from),
-        net.edges(),
-        net.edges(),
+        net.arcs(),
+        net.arcs(),
         &groups,
         Some(focus),
     );
@@ -689,8 +748,8 @@ fn with_nodes_in_no_group_each_block_is_laid_out_as_its_cluster_was_and_the_bloc
 
 // ----- closed groups -------------------------------------------------------
 
-fn pass(n: u32) -> (u32,) {
-    (n,)
+fn pass(n: Lent<u32>) -> (PassOn<u32>,) {
+    (n.pass_on(),)
 }
 
 /// `Start -> Set Off -> [Walk: Trail -> Hike -> Summit -> Descend] ->
@@ -727,21 +786,48 @@ fn camp() -> Camp {
     b.in_group(eat, pantry);
     b.in_group(eat, fed);
     let set_off = b
-        .transition("Set Off", (TakeEdge(start),), (trail,), pass)
+        .transition(
+            "Set Off",
+            (TakeArc::new(start).named("start"),),
+            (trail.named("trail"),),
+            pass,
+        )
         .id();
     let hike = b
-        .transition("Hike", (TakeEdge(trail),), (summit,), pass)
+        .transition(
+            "Hike",
+            (TakeArc::new(trail).named("trail"),),
+            (summit.named("summit"),),
+            pass,
+        )
         .group(walk)
         .id();
     let descend = b
-        .transition("Descend", (TakeEdge(summit),), (pantry,), pass)
+        .transition(
+            "Descend",
+            (TakeArc::new(summit).named("summit"),),
+            (pantry.named("pantry"),),
+            pass,
+        )
         .group(walk)
         .id();
     let cook = b
-        .transition("Cook", (TakeEdge(pantry),), (fed,), pass)
+        .transition(
+            "Cook",
+            (TakeArc::new(pantry).named("pantry"),),
+            (fed.named("fed"),),
+            pass,
+        )
         .group(eat)
         .id();
-    let finish = b.transition("Finish", (TakeEdge(fed),), (end,), pass).id();
+    let finish = b
+        .transition(
+            "Finish",
+            (TakeArc::new(fed).named("fed"),),
+            (end.named("end"),),
+            pass,
+        )
+        .id();
     Camp {
         net: b.build().expect("the camp builds"),
         start: start.id(),
@@ -776,7 +862,7 @@ fn group(name: &str) -> ArrowEnd {
     ArrowEnd::Group(name.to_owned())
 }
 
-/// Whether two boxes share more than an edge.
+/// Whether two boxes share more than an arc.
 fn overlap(a: Bounds, b: Bounds) -> bool {
     a.min.x < b.max.x - 0.01
         && b.min.x < a.max.x - 0.01
@@ -926,7 +1012,7 @@ fn with_every_group_closed_the_layout_is_one_drawing_of_boxes_and_the_rest() {
 }
 
 #[test]
-fn edges_of_a_closed_group_are_merged_arrows_and_those_inside_are_not_drawn() {
+fn arcs_of_a_closed_group_are_merged_arrows_and_those_inside_are_not_drawn() {
     let c = camp();
     let layout = laid_out(&c.net, Layout::default().with_closed(["Walk", "Eat"]));
     let arrows: Vec<_> = layout.merged_arrows().collect();
@@ -934,16 +1020,16 @@ fn edges_of_a_closed_group_are_merged_arrows_and_those_inside_are_not_drawn() {
     // Into a box, between two boxes, and out of a box.
     assert_eq!(arrows[0].from, ArrowEnd::Node(transition(c.set_off)));
     assert_eq!(arrows[0].to, group("Walk"));
-    assert_eq!(arrows[0].edges, [(transition(c.set_off), place(c.trail))]);
+    assert_eq!(arrows[0].arcs, [(transition(c.set_off), place(c.trail))]);
     assert_eq!(
         (&arrows[1].from, &arrows[1].to),
         (&group("Walk"), &group("Eat"))
     );
-    assert_eq!(arrows[1].edges, [(transition(c.descend), place(c.pantry))]);
+    assert_eq!(arrows[1].arcs, [(transition(c.descend), place(c.pantry))]);
     assert_eq!(arrows[2].from, group("Eat"));
     assert_eq!(arrows[2].to, ArrowEnd::Node(transition(c.finish)));
     assert!(arrows.iter().all(|a| !a.back));
-    // Each edge with a hidden end finds its arrow; one inside a box, or with
+    // Each arc with a hidden end finds its arrow; one inside a box, or with
     // no hidden end, finds none.
     let arrow = layout
         .merged_arrow_for(transition(c.descend), place(c.pantry))
@@ -959,7 +1045,7 @@ fn edges_of_a_closed_group_are_merged_arrows_and_those_inside_are_not_drawn() {
             .merged_arrow_for(place(c.start), transition(c.set_off))
             .is_none()
     );
-    assert!(layout.back_edges().next().is_none());
+    assert!(layout.back_arcs().next().is_none());
 }
 
 /// `Map -> Plan`, which writes both places of `Walk`; `Look` reads both
@@ -974,18 +1060,31 @@ fn plan_and_look() -> (Net, [PlaceId; 4], [TransitionId; 3]) {
     b.in_group(walk, trail);
     b.in_group(walk, summit);
     let plan = b
-        .transition("Plan", (TakeEdge(map),), (trail, summit), |n: u32| (n, n))
+        .transition(
+            "Plan",
+            (TakeArc::new(map).named("map"),),
+            (trail.named("trail"), summit.named("summit")),
+            |n: Lent<u32>| (*n, n.pass_on()),
+        )
         .id();
     let hike = b
-        .transition("Hike", (TakeEdge(trail),), (summit,), pass)
+        .transition(
+            "Hike",
+            (TakeArc::new(trail).named("trail"),),
+            (summit.named("summit"),),
+            pass,
+        )
         .group(walk)
         .id();
     let look = b
         .transition(
             "Look",
-            (TakeEdge(trail), TakeEdge(summit)),
-            (photo,),
-            |a: u32, _: u32| (a,),
+            (
+                TakeArc::new(trail).named("trail"),
+                TakeArc::new(summit).named("summit"),
+            ),
+            (photo.named("photo"),),
+            |a: Lent<u32>, _: Lent<u32>| (a.pass_on(),),
         )
         .id();
     (
@@ -996,7 +1095,7 @@ fn plan_and_look() -> (Net, [PlaceId; 4], [TransitionId; 3]) {
 }
 
 #[test]
-fn several_edges_between_a_box_and_one_node_are_one_arrow_in_each_direction() {
+fn several_arcs_between_a_box_and_one_node_are_one_arrow_in_each_direction() {
     let (net, [map, trail, summit, photo], [plan, _, look]) = plan_and_look();
     let layout = laid_out(&net, Layout::default().with_closed(["Walk"]));
     let arrows: Vec<_> = layout.merged_arrows().collect();
@@ -1004,7 +1103,7 @@ fn several_edges_between_a_box_and_one_node_are_one_arrow_in_each_direction() {
     assert_eq!(arrows[0].from, ArrowEnd::Node(transition(plan)));
     assert_eq!(arrows[0].to, group("Walk"));
     assert_eq!(
-        arrows[0].edges,
+        arrows[0].arcs,
         [
             (transition(plan), place(trail)),
             (transition(plan), place(summit))
@@ -1013,7 +1112,7 @@ fn several_edges_between_a_box_and_one_node_are_one_arrow_in_each_direction() {
     assert_eq!(arrows[1].from, group("Walk"));
     assert_eq!(arrows[1].to, ArrowEnd::Node(transition(look)));
     assert_eq!(
-        arrows[1].edges,
+        arrows[1].arcs,
         [
             (place(trail), transition(look)),
             (place(summit), transition(look))
@@ -1039,10 +1138,20 @@ fn a_loop_through_a_closed_group_has_one_back_arrow() {
     let summit = b.place::<u32>("Summit");
     b.in_group(walk, trail);
     b.in_group(walk, summit);
-    b.transition("Hike", (TakeEdge(trail),), (summit,), pass)
-        .group(walk);
+    b.transition(
+        "Hike",
+        (TakeArc::new(trail).named("trail"),),
+        (summit.named("summit"),),
+        pass,
+    )
+    .group(walk);
     let rest = b
-        .transition("Rest", (TakeEdge(summit),), (trail,), pass)
+        .transition(
+            "Rest",
+            (TakeArc::new(summit).named("summit"),),
+            (trail.named("trail"),),
+            pass,
+        )
         .id();
     let net = b.build().expect("the net builds");
     let layout = laid_out(&net, Layout::default().with_closed(["Walk"]));
@@ -1053,7 +1162,7 @@ fn a_loop_through_a_closed_group_has_one_back_arrow() {
     assert_eq!(back.from, ArrowEnd::Node(transition(rest)));
     assert_eq!(back.to, group("Walk"));
     assert_eq!(layout.rank_count(), 2);
-    // A back arrow's curve is the one an edge would have, between the ends.
+    // A back arrow's curve is the one an arc would have, between the ends.
     let at = layout.position_of(transition(rest)).unwrap();
     let centre = layout.group_box("Walk").unwrap().centre;
     assert!(layout.bow(at, centre) > 0.0);
@@ -1154,7 +1263,7 @@ fn a_subnet_place_in_a_group_is_framed_when_open_and_hidden_with_its_ports_when_
         .merged_arrow_for(transition(raid), place(lobby))
         .unwrap();
     assert_eq!(arrow.to, group("Def"));
-    assert_eq!(arrow.edges, [(transition(raid), place(lobby))]);
+    assert_eq!(arrow.arcs, [(transition(raid), place(lobby))]);
     assert_clear(&closed, &net);
 }
 
@@ -1169,9 +1278,19 @@ fn a_port_faces_a_closed_box_it_is_joined_to() {
     let lobby = b.port_of::<u32>(level, "Lobby");
     let exit = b.port_of::<u32>(level, "Exit Hall");
     let out = b.place::<u32>("Out");
-    b.transition("Enter", (TakeEdge(door),), (lobby,), pass)
-        .group(gate);
-    b.transition("Leave", (TakeEdge(exit),), (out,), pass);
+    b.transition(
+        "Enter",
+        (TakeArc::new(door).named("door"),),
+        (lobby.named("lobby"),),
+        pass,
+    )
+    .group(gate);
+    b.transition(
+        "Leave",
+        (TakeArc::new(exit).named("exit"),),
+        (out.named("out"),),
+        pass,
+    );
     let net = b.build().expect("the net builds");
     for direction in [Direction::TopDown, Direction::LeftRight] {
         let layout = laid_out(
@@ -1217,26 +1336,50 @@ fn hub() -> (Net, [PlaceId; 3], [TransitionId; 4]) {
     for p in [pantry, fed] {
         b.in_group(eat, p);
     }
-    let two = |a: u32, _: u32| (a,);
+    let two = |a: Lent<u32>, _: Lent<u32>| (a.pass_on(),);
     let hike = b
-        .transition("Hike", (TakeEdge(trail), TakeEdge(energy)), (summit,), two)
+        .transition(
+            "Hike",
+            (
+                TakeArc::new(trail).named("trail"),
+                TakeArc::new(energy).named("energy"),
+            ),
+            (summit.named("summit"),),
+            two,
+        )
         .group(walk)
         .id();
     let climb = b
-        .transition("Climb", (TakeEdge(summit), TakeEdge(energy)), (trail,), two)
+        .transition(
+            "Climb",
+            (
+                TakeArc::new(summit).named("summit"),
+                TakeArc::new(energy).named("energy"),
+            ),
+            (trail.named("trail"),),
+            two,
+        )
         .group(walk)
         .id();
     let cook = b
         .transition(
             "Cook",
-            (TakeEdge(pantry), TakeEdge(energy)),
-            (fed, energy),
-            |a: u32, e: u32| (a, e),
+            (
+                TakeArc::new(pantry).named("pantry"),
+                TakeArc::new(energy).named("energy"),
+            ),
+            (fed.named("fed"), energy.named("energy")),
+            |a: Lent<u32>, e: Lent<u32>| (a.pass_on(), e.pass_on()),
         )
         .group(eat)
         .id();
     let drink = b
-        .transition("Drink", (TakeEdge(water),), (sated,), pass)
+        .transition(
+            "Drink",
+            (TakeArc::new(water).named("water"),),
+            (sated.named("sated"),),
+            pass,
+        )
         .id();
     (
         b.build().expect("the net builds"),
@@ -1318,7 +1461,7 @@ fn a_ghosted_place_has_one_ghost_beside_a_closed_box_on_each_side_it_needs() {
         assert_eq!(to_walk.from, ArrowEnd::Node(place(energy)));
         assert_eq!(to_walk.to, group("Walk"));
         assert_eq!(
-            to_walk.edges,
+            to_walk.arcs,
             [
                 (place(energy), transition(hike)),
                 (place(energy), transition(climb))
@@ -1327,7 +1470,7 @@ fn a_ghosted_place_has_one_ghost_beside_a_closed_box_on_each_side_it_needs() {
         assert!(!to_walk.back);
         assert_eq!(layout.placement(place(energy)).unwrap().rank, 0);
         // A ghosted place hidden in a closed group has no home and no
-        // ghosts; its edge out of the group is the box's arrow.
+        // ghosts; its arc out of the group is the box's arrow.
         assert!(layout.is_ghosted(water));
         assert_eq!(layout.hidden_in(place(water)), Some("Walk"));
         assert!(layout.position_of_place(water).is_none());
@@ -1342,7 +1485,7 @@ fn a_ghosted_place_has_one_ghost_beside_a_closed_box_on_each_side_it_needs() {
         assert_eq!(out.from, group("Walk"));
         assert!(!out.back);
         // Drink reads nothing else: a source of the block, as it would be
-        // with the water's edge ghosted and the group open.
+        // with the water's arc ghosted and the group open.
         assert_eq!(layout.placement(transition(drink)).unwrap().rank, 0);
         assert_clear(&layout, &net);
     }
@@ -1357,8 +1500,8 @@ fn a_part_keeps_its_focus_open_and_closes_the_rest_as_told() {
         layout.compute_subgraph(
             c.net.places().map(LayoutPlace::from),
             c.net.transitions().map(LayoutTransition::from),
-            c.net.edges(),
-            c.net.edges(),
+            c.net.arcs(),
+            c.net.arcs(),
             &groups,
             focus,
         );
@@ -1411,7 +1554,7 @@ fn an_empty_group_has_no_frame_and_a_group_left_out_of_the_order_comes_last() {
     named.compute_named(
         net.places().map(LayoutPlace::from),
         Vec::<LayoutTransition>::new(),
-        net.edges(),
+        net.arcs(),
         &["Late"],
     );
     assert_eq!(named.group_names().collect::<Vec<_>>(), ["Late", "Early"]);
@@ -1419,7 +1562,7 @@ fn an_empty_group_has_no_frame_and_a_group_left_out_of_the_order_comes_last() {
     named.compute_named(
         net.places().map(LayoutPlace::from),
         Vec::<LayoutTransition>::new(),
-        net.edges(),
+        net.arcs(),
         &[],
     );
     assert_eq!(named.group_names().collect::<Vec<_>>(), ["Early", "Late"]);
@@ -1471,20 +1614,58 @@ fn no_node_box_or_frame_overlaps_in_a_net_of_every_kind() {
     b.in_group(bb, b2);
     b.in_group(c, c1);
     b.in_group(d, d1);
-    let two = |x: u32, _: u32| (x,);
-    b.transition("Go", (TakeEdge(start),), (a1,), pass);
-    b.transition("Enter", (TakeEdge(a1),), (lobby,), pass)
-        .group(a);
-    b.transition("Leave", (TakeEdge(exit), TakeEdge(hub)), (b1,), two)
-        .group(a);
-    b.transition("Move", (TakeEdge(b1), TakeEdge(hub)), (b2,), two)
-        .group(bb);
-    b.transition("Pass", (TakeEdge(b2),), (d1, c1), |x: u32| (x, x))
-        .group(bb);
-    b.transition("Use", (TakeEdge(c1), TakeEdge(hub)), (end,), two)
-        .group(c);
-    b.transition("Store", (TakeEdge(d1),), (end,), pass)
-        .group(d);
+    let two = |x: Lent<u32>, _: Lent<u32>| (x.pass_on(),);
+    b.transition(
+        "Go",
+        (TakeArc::new(start).named("start"),),
+        (a1.named("a1"),),
+        pass,
+    );
+    b.transition(
+        "Enter",
+        (TakeArc::new(a1).named("a1"),),
+        (lobby.named("lobby"),),
+        pass,
+    )
+    .group(a);
+    b.transition(
+        "Leave",
+        (
+            TakeArc::new(exit).named("exit"),
+            TakeArc::new(hub).named("hub"),
+        ),
+        (b1.named("b1"),),
+        two,
+    )
+    .group(a);
+    b.transition(
+        "Move",
+        (TakeArc::new(b1).named("b1"), TakeArc::new(hub).named("hub")),
+        (b2.named("b2"),),
+        two,
+    )
+    .group(bb);
+    b.transition(
+        "Pass",
+        (TakeArc::new(b2).named("b2"),),
+        (d1.named("d1"), c1.named("c1")),
+        |x: Lent<u32>| (*x, x.pass_on()),
+    )
+    .group(bb);
+    b.transition(
+        "Use",
+        (TakeArc::new(c1).named("c1"), TakeArc::new(hub).named("hub")),
+        (end.named("end"),),
+        two,
+    )
+    .group(c);
+    b.transition(
+        "Store",
+        (TakeArc::new(d1).named("d1"),),
+        (end.named("end"),),
+        pass,
+    )
+    .group(d);
     let net = b.build().expect("the net builds");
     let pass_on = transition(net.transition_named("Pass").unwrap());
     let sets: [&[&str]; 4] = [&[], &["B", "D"], &["A", "B", "C", "D"], &["A", "C"]];

@@ -10,7 +10,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -29,7 +29,8 @@
    "send": {
     "method": "load",
     "params": {
-     "net": "groups"
+     "net": "groups",
+     "threads": 4
     }
    },
    "expect": [
@@ -69,7 +70,7 @@
     {
      "id": "3",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "groups",
       "generation": 1,
@@ -107,58 +108,90 @@
         {
          "name": "Sort",
          "detail": "<any>",
-         "group": "Sorting"
+         "group": "Sorting",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         },
         {
          "name": "Pack",
          "detail": "<any>",
-         "group": "Packing"
+         "group": "Packing",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Inbox",
-          "transition": "Sort",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Sorted",
-          "transition": "Pack",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Sorted",
-          "transition": "Sort",
-          "direction": "out"
-         },
-         {
-          "place": "Box",
-          "port": "Tray",
-          "transition": "Pack",
-          "direction": "out"
-         }
-        ]
-       },
+       "arcs": [
+        {
+         "name": "letter",
+         "place": "Inbox",
+         "transition": "Sort",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "letter",
+         "place": "Sorted",
+         "transition": "Sort",
+         "direction": "out"
+        },
+        {
+         "name": "letter",
+         "place": "Sorted",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "letter",
+         "place": "Box",
+         "port": "Tray",
+         "transition": "Pack",
+         "direction": "out"
+        }
+       ],
        "groups": [
         "Sorting",
         "Packing"
-       ]
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Sort": {
+        "switched_on": true,
         "enabled": true,
-        "fireable": true,
-        "in_flight": false,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
         "priority": 0.0
        },
        "Pack": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -197,10 +230,18 @@
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       }
      }
     }
@@ -221,7 +262,7 @@
     {
      "id": "4",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "Box",
       "generation": 1,
@@ -246,34 +287,49 @@
         {
          "name": "Seal",
          "detail": "<any>",
-         "group": "Sealing"
+         "group": "Sealing",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Tray",
-          "transition": "Seal",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Sealed",
-          "transition": "Seal",
-          "direction": "out"
-         }
-        ]
-       },
+       "arcs": [
+        {
+         "name": "letter",
+         "place": "Tray",
+         "transition": "Seal",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "letter",
+         "place": "Sealed",
+         "transition": "Seal",
+         "direction": "out"
+        }
+       ],
        "groups": [
         "Sealing"
-       ]
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Seal": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -289,10 +345,18 @@
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "path": [
        {
@@ -307,25 +371,66 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "fired",
+     "method": "launched",
      "params": {
+      "firing": 1,
       "transition": "Sort",
-      "consumed": [
-       [
-        "Inbox",
-        "<id:letter>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "letter",
+        "place": "Inbox",
+        "id": "<id:letter>",
+        "does": "take"
+       }
       ],
-      "produced": [
-       [
-        "Sorted",
-        "<id:letter_sorted>",
-        "<label>"
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
        ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Sort",
+      "produced": [
+       {
+        "arc": "letter",
+        "place": "Sorted",
+        "id": "<id:letter>",
+        "label": "<label>"
+       }
       ],
       "duration_ms": "<ms>",
       "marking_version": "<version>",
@@ -333,11 +438,20 @@
      }
     },
     {
-     "method": "fireable",
+     "method": "enabled",
      "params": {
-      "transitions": [
-       "Pack"
-      ],
+      "transitions": {
+       "Pack": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -345,8 +459,21 @@
     {
      "id": "5",
      "result": {
-      "fired": true,
-      "transition": "Sort",
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Sort",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "letter",
+          "place": "Sorted",
+          "id": "<id:letter>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }

@@ -1,7 +1,7 @@
-//! A struct of edges with a field left out: the ordinary error, which names
+//! A struct of arcs with a field left out: the ordinary error, which names
 //! the field. `pass_inputs_every_field.rs` is the same wiring complete.
 
-use petritype::{Inputs, NetBuilder, TakeEdge};
+use petritype::{Inputs, Lent, NetBuilder, TakeArc};
 
 #[derive(Debug, Clone)]
 struct Order(u32);
@@ -10,12 +10,12 @@ struct Order(u32);
 struct Promo(u32);
 
 #[derive(Inputs)]
-struct Pricing {
-    order: Order,
+struct Pricing<'a> {
+    order: Lent<'a, Order>,
     promos: Vec<Promo>,
 }
 
-fn price(p: Pricing) -> (Order,) {
+fn price(p: Pricing<'_>) -> (Order,) {
     (Order(p.order.0 - p.promos.len() as u32),)
 }
 
@@ -27,8 +27,8 @@ fn main() {
 
     b.transition(
         "Price Order",
-        (PricingEdges { order: TakeEdge(orders) },),
-        (priced,),
+        (PricingArcs { order: TakeArc::new(orders) },),
+        (priced.named("priced"),),
         price,
     );
 }

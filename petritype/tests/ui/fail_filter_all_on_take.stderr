@@ -1,0 +1,20 @@
+error[E0277]: only a reset or a survey arc has a filter over all
+  --> tests/ui/fail_filter_all_on_take.rs:10:35
+   |
+10 |     let _ = TakeArc::new(parcels).filter_all("heaviest", |weights: &[&u32]| {
+   |                                   ^^^^^^^^^^ this arc does not take or read all
+   |
+   = help: the trait `petritype::sealed::FilterAllOnAll` is not implemented for `TakeArc<u32>`
+   = note: a filter over all is handed every token and returns the ones to use, which only an arc whose count is all can do: `ResetArc::new(p).filter_all(..)` or `SurveyArc::new(p).filter_all(..)`; an arc of one token, or of a number, takes a filter of one token, `.filter(Filter::function("name", |t: &T| ..))`
+note: required by a bound in `TakeArc::<T>::filter_all`
+  --> src/arc.rs
+   |
+   |         impl<$t> $name<$t> {
+   |             pub fn filter_all<N, F>(self, _name: N, _choose: F) -> Self
+   |             where
+   |                 Self: FilterAllOnAll,
+   |                       ^^^^^^^^^^^^^^ required by this bound in `TakeArc::<T>::filter_all`
+...
+   | no_filter_all!(TakeArc<T>, ReadArc<T>, InhibitorArc<T>, Weighted<A>);
+   | -------------------------------------------------------------------- in this macro invocation
+   = note: this error originates in the macro `no_filter_all` (in Nightly builds, run with -Z macro-backtrace for more info)

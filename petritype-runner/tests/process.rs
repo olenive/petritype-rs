@@ -19,6 +19,9 @@ struct Session {
     stdin: ChildStdin,
     lines: Receiver<String>,
     seen: Vec<Value>,
+    /// Everything the process writes to stderr, read as it comes so that a
+    /// body that prints much never fills the pipe and stalls the process.
+    stderr: Option<thread::JoinHandle<String>>,
 }
 
 impl Session {
@@ -70,6 +73,12 @@ impl Session {
             .expect("the example starts");
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
+        let mut err = child.stderr.take().unwrap();
+        let stderr = thread::spawn(move || {
+            let mut text = String::new();
+            err.read_to_string(&mut text).unwrap();
+            text
+        });
         let (tx, lines) = mpsc::channel();
         thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
@@ -83,6 +92,7 @@ impl Session {
             stdin,
             lines,
             seen: Vec::new(),
+            stderr: Some(stderr),
         }
     }
 
@@ -143,58 +153,75 @@ const HEARTBEAT_MS: &str = "20";
 /// the heartbeat, and beside a busy machine's pauses.
 const BODY_MS: u64 = 500;
 
-/// The params of every heartbeat among `lines` that names `transition`.
+/// The params of every heartbeat among `lines` whose firing in flight
+/// longest is one of `transition`.
 fn heartbeats_naming<'a>(lines: &'a [Value], transition: &str) -> Vec<&'a Value> {
     lines
         .iter()
         .filter(|line| line["method"] == "heartbeat")
         .map(|line| &line["params"])
-        .filter(|params| params["executing_transition"] == transition)
+        .filter(|params| params["longest"]["transition"] == transition)
         .collect()
 }
 
-/// A heartbeat written while a body runs inline names it: one inside the
-/// clerk's net with the net's `path` and `nested_id`, the same two a read
-/// of the desk gives, and one with a mutate edge in the loaded net with
-/// neither. Every heartbeat naming a body is checked, those the writer let
-/// out after the body's own lines included, so none needs to come at a
-/// given moment; the bodies are many heartbeats long, so some come.
+/// Whether a heartbeat's params say that nothing is in flight.
+fn nothing_in_flight(params: &Value) -> bool {
+    params["in_flight"] == 0 && params.get("longest").is_none()
+}
+
+/// A heartbeat written while a body runs counts its firing and names it as
+/// the one in flight longest: one inside the clerk's net, run inline, with
+/// the net's `path` and `nested_id`, the same two a read of the desk gives,
+/// and one with a read arc in the loaded net, run on a thread of its own,
+/// with neither. Every heartbeat naming a body is
+/// checked, those the writer let out after the body's own lines included,
+/// so none needs to come at a given moment; the bodies are many heartbeats
+/// long, so some come.
 #[test]
-fn a_heartbeat_names_an_inline_body_and_the_inner_net_it_runs_in() {
+fn a_heartbeat_names_the_body_that_runs_and_the_inner_net_it_runs_in() {
     let mut s = Session::slow();
     let load = s.call(
         "1",
         "load",
-        json!({"net": "slow-office", "params": {"ms": BODY_MS, "jobs": 1, "tallies": 1}}),
+        json!({"net": "slow-office", "params": {"ms": BODY_MS, "jobs": 1, "tallies": 1},
+               "threads": 4}),
     );
     assert_eq!(load["result"]["status"], "loaded");
     let state = s.call("2", "get_state", json!({}));
     let clerk = state["result"]["marking"]["places"]["Desk"]["tokens"][0]["nets"][0].clone();
     assert!(clerk["nested_id"].is_string(), "{clerk}");
 
-    let step = s.call("3", "step", json!({}));
-    assert_eq!(step["result"]["transition"], "File");
-    assert_eq!(step["result"]["path"], clerk["path"]);
-    let step = s.call("4", "step", json!({}));
-    assert_eq!(step["result"]["transition"], "Tally");
+    let fire = s.call("3", "fire", json!({"wait": true}));
+    let fired = &fire["result"]["firings"][0];
+    assert_eq!(fired["transition"], "File");
+    assert_eq!(fired["path"], clerk["path"]);
+    assert_eq!(fired["status"], "landed");
+    let fire = s.call("4", "fire", json!({"wait": true}));
+    let fired = &fire["result"]["firings"][0];
+    assert_eq!(fired["transition"], "Tally");
+    assert!(fired.get("path").is_none(), "{fired}");
+    assert_eq!(fired["status"], "landed");
     // A heartbeat that names nothing, once nothing runs.
-    let after = s.heartbeat_where(|params| params["executing_transition"].is_null());
-    assert!(after["step_started_at"].is_null());
-    assert!(after.get("path").is_none() && after.get("nested_id").is_none());
+    let after = s.heartbeat_where(nothing_in_flight);
+    assert_eq!(after["abandoned"], 0, "{after}");
 
     let filing = heartbeats_naming(&s.seen, "File");
     assert!(!filing.is_empty(), "a heartbeat while File ran");
     for params in filing {
-        assert!(params["step_started_at"].is_string());
-        assert_eq!(params["path"], clerk["path"]);
-        assert_eq!(params["nested_id"], clerk["nested_id"]);
+        assert_eq!(params["in_flight"], 1, "{params}");
+        let longest = &params["longest"];
+        assert!(longest["launched_at"].is_string(), "{params}");
+        assert_eq!(longest["path"], clerk["path"]);
+        assert_eq!(longest["nested_id"], clerk["nested_id"]);
     }
     let tallying = heartbeats_naming(&s.seen, "Tally");
     assert!(!tallying.is_empty(), "a heartbeat while Tally ran");
     for params in tallying {
-        assert!(params["step_started_at"].is_string());
-        assert!(params.get("path").is_none(), "{params}");
-        assert!(params.get("nested_id").is_none(), "{params}");
+        assert_eq!(params["in_flight"], 1, "{params}");
+        let longest = &params["longest"];
+        assert!(longest["launched_at"].is_string(), "{params}");
+        assert!(longest.get("path").is_none(), "{params}");
+        assert!(longest.get("nested_id").is_none(), "{params}");
     }
 
     let shutdown = s.call("5", "shutdown", json!({}));
@@ -212,7 +239,8 @@ fn running_is_true_during_the_first_body_of_a_run() {
     s.call(
         "1",
         "load",
-        json!({"net": "slow-office", "params": {"ms": BODY_MS, "jobs": 2, "tallies": 0}}),
+        json!({"net": "slow-office", "params": {"ms": BODY_MS, "jobs": 2, "tallies": 0},
+               "threads": 4}),
     );
     let mark = s.seen.len();
     let start = s.call("2", "start", json!({}));
@@ -231,40 +259,55 @@ fn running_is_true_during_the_first_body_of_a_run() {
 /// A `stop` sent while an inline body of a running net runs is answered
 /// once that body lands, and the net fires nothing more first. The test
 /// sends the `stop` on seeing a heartbeat that names the run's second body,
-/// told apart from the first by its `step_started_at`, so the stop comes in
-/// while that body has most of its time still to run.
+/// told apart from the first by its firing's id, so the stop comes in while
+/// that body has most of its time still to run.
 #[test]
 fn a_stop_during_an_inline_body_is_answered_after_that_body() {
     let mut s = Session::slow();
     s.call(
         "1",
         "load",
-        json!({"net": "slow-office", "params": {"ms": BODY_MS, "jobs": 4, "tallies": 0}}),
+        json!({"net": "slow-office", "params": {"ms": BODY_MS, "jobs": 4, "tallies": 0},
+               "threads": 4}),
     );
     let mark = s.seen.len();
     s.call("2", "start", json!({}));
-    let first: Vec<Value> = heartbeats_naming(&s.seen[mark..], "File")
-        .into_iter()
-        .map(|params| params["step_started_at"].clone())
-        .collect();
+    let first = heartbeats_naming(&s.seen[mark..], "File");
     assert!(!first.is_empty(), "a heartbeat while the first File ran");
+    for params in first {
+        assert_eq!(params["longest"]["firing"], 1, "{params}");
+    }
 
     // The first body's own lines came with `start`'s answer, before any
     // heartbeat that names the second.
     s.heartbeat_where(|params| {
-        params["executing_transition"] == "File" && !first.contains(&params["step_started_at"])
+        params["longest"]["transition"] == "File" && params["longest"]["firing"] == 2
     });
     let mark = s.seen.len();
     s.send("3", "stop", json!({}));
     let stop = s.response("3");
     assert_eq!(stop["result"]["status"], "stopped");
-    let fired: Vec<&Value> = s.seen[mark..]
+    let firings: Vec<(&Value, &Value, &Value)> = s.seen[mark..]
         .iter()
-        .filter(|line| line["method"] == "nested" && line["params"]["event"]["method"] == "fired")
+        .filter(|line| line["method"] == "nested")
+        .map(|line| &line["params"]["event"])
+        .filter(|event| {
+            ["launched", "landed", "failed"].contains(&event["method"].as_str().unwrap())
+        })
+        .map(|event| {
+            (
+                &event["method"],
+                &event["params"]["firing"],
+                &event["params"]["transition"],
+            )
+        })
         .collect();
     assert_eq!(
-        fired.len(),
-        1,
+        firings,
+        [
+            (&json!("launched"), &json!(2), &json!("File")),
+            (&json!("landed"), &json!(2), &json!("File")),
+        ],
         "the second body, and no other, before the stop's answer"
     );
 
@@ -278,7 +321,7 @@ fn a_stop_during_an_inline_body_is_answered_after_that_body() {
 
 #[test]
 fn a_session_over_real_pipes() {
-    let mut s = Session::spawn();
+    let mut s = Session::start(common::example_named("slow_bodies"), &[], "100");
 
     let describe = s.call("1", "describe", json!({}));
     assert_eq!(describe["result"]["runtime"], "rust");
@@ -286,19 +329,38 @@ fn a_session_over_real_pipes() {
     let load = s.call(
         "2",
         "load",
-        json!({"net": "parcel-fleet", "params": {"trucks": 2}}),
+        json!({"net": "slow-office", "params": {"ms": 0, "jobs": 0, "tallies": 1},
+               "threads": 4}),
     );
     assert_eq!(load["result"]["status"], "loaded");
 
-    // The first step fires Sort, whose body prints.
-    let step = s.call("3", "step", json!({}));
-    assert_eq!(step["result"]["fired"], true);
-    assert_eq!(step["result"]["transition"], "Sort");
+    // With no letters to file, the net's choice is Tally, whose body
+    // prints; the answer comes once it has landed.
+    let fire = s.call("3", "fire", json!({"wait": true}));
+    let fired = &fire["result"]["firings"];
+    assert_eq!(fired.as_array().map(Vec::len), Some(1), "{fire}");
+    assert_eq!(fired[0]["firing"], 1);
+    assert_eq!(fired[0]["transition"], "Tally");
+    assert_eq!(fired[0]["status"], "landed");
+    // It takes the receipt and reads the stamp.
+    let launched = s
+        .seen
+        .iter()
+        .find(|line| line["method"] == "launched")
+        .expect("a launched");
+    assert_eq!(
+        launched["params"]["tokens"],
+        json!([{"arc": "receipts", "place": "Receipts", "id": "1", "does": "take"},
+               {"arc": "stamp", "place": "Stamp", "id": "2", "does": "read"}])
+    );
 
-    // Long enough for a few heartbeats at 100 ms.
-    thread::sleep(Duration::from_millis(350));
+    // Once nothing runs, a heartbeat names nothing.
+    let heartbeat = s.heartbeat_where(nothing_in_flight);
+    assert_eq!(heartbeat["abandoned"], 0);
+    assert!(heartbeat["marking_version"].is_u64());
+    assert_eq!(heartbeat["running"], false);
     let state = s.call("4", "get_state", json!({}));
-    assert_eq!(state["result"]["marking"]["places"]["Sorted"]["count"], 1);
+    assert_eq!(state["result"]["marking"]["places"]["Tallied"]["count"], 1);
 
     let shutdown = s.call("5", "shutdown", json!({}));
     assert_eq!(shutdown["result"]["status"], "ok");
@@ -313,28 +375,11 @@ fn a_session_over_real_pipes() {
     let status = s.child.wait().unwrap();
     assert!(status.success(), "exit {status:?}");
 
-    let mut stderr = String::new();
-    s.child
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut stderr)
-        .unwrap();
+    let stderr = s.stderr.take().unwrap().join().unwrap();
     assert!(
-        stderr.contains("sorting parcel 1"),
+        stderr.contains("tallying receipt 0"),
         "the body's println is on stderr: {stderr:?}"
     );
-
-    let heartbeat = s
-        .seen
-        .iter()
-        .find(|line| line["method"] == "heartbeat")
-        .expect("a heartbeat while loaded");
-    let params = &heartbeat["params"];
-    assert!(params["step_started_at"].is_null());
-    assert!(params["executing_transition"].is_null());
-    assert!(params["marking_version"].is_u64());
-    assert_eq!(params["running"], false);
 
     let methods: Vec<&str> = s
         .seen
@@ -342,14 +387,32 @@ fn a_session_over_real_pipes() {
         .filter_map(|line| line["method"].as_str())
         .filter(|m| *m != "heartbeat")
         .collect();
+    // Tally reads the stamp and runs off the owner's thread as every body
+    // of the loaded net does: `launched`, then `landed`. Its launch leaves
+    // nothing enabled, and so does its landing, with no receipt left; each
+    // `enabled` tells the thread its body took, then gave back.
     assert_eq!(
         methods,
         [
             "load_progress",
             "reloaded",
             "launched",
-            "distributed",
-            "fireable"
+            "enabled",
+            "landed",
+            "enabled"
+        ]
+    );
+    let capacities: Vec<&Value> = s
+        .seen
+        .iter()
+        .filter(|line| line["method"] == "enabled")
+        .map(|line| &line["params"]["capacity"])
+        .collect();
+    assert_eq!(
+        capacities,
+        [
+            &json!({"threads": 4, "in_use": [[1, 1]]}),
+            &json!({"threads": 4, "in_use": []})
         ]
     );
 }
@@ -364,30 +427,31 @@ fn a_net_with_subnet_places_over_real_pipes() {
     let nets = describe["result"]["nets"].as_array().unwrap();
     assert!(nets.iter().any(|net| net["name"] == "levels"));
 
-    let load = s.call("2", "load", json!({"net": "levels"}));
+    let load = s.call("2", "load", json!({"net": "levels", "threads": 4}));
     assert_eq!(load["result"]["status"], "loaded");
 
     let state = s.call("3", "get_state", json!({}));
     let places = &state["result"]["marking"]["places"];
-    assert_eq!(places["Door"]["count"], 1);
+    assert_eq!(places["Door"]["count"], 3);
     assert_eq!(places["Level 1"]["ports"]["Lobby"]["count"], 0);
     assert_eq!(
         places["Level 1"]["subnet"]["path"],
         json!([{"place": "Level 1"}])
     );
 
-    // The world's Enter puts the hero into Level 1's Lobby port.
-    let step = s.call("4", "step", json!({}));
-    assert_eq!(step["result"]["transition"], "Enter");
+    // The world's Enter puts the first hero into Level 1's Lobby port.
+    let fire = s.call("4", "fire", json!({"wait": true}));
+    assert_eq!(fire["result"]["firings"][0]["transition"], "Enter");
     let state = s.call("5", "get_state", json!({}));
     let places = &state["result"]["marking"]["places"];
-    assert_eq!(places["Door"]["count"], 0);
+    assert_eq!(places["Door"]["count"], 2);
     assert_eq!(places["Level 1"]["ports"]["Lobby"]["count"], 1);
 
     // The level's own Walk In takes the hero from the port, inside.
-    let step = s.call("6", "step", json!({}));
-    assert_eq!(step["result"]["transition"], "Walk In");
-    assert_eq!(step["result"]["path"], json!([{"place": "Level 1"}]));
+    let fire = s.call("6", "fire", json!({"wait": true}));
+    let fired = &fire["result"]["firings"][0];
+    assert_eq!(fired["transition"], "Walk In");
+    assert_eq!(fired["path"], json!([{"place": "Level 1"}]));
     let inside = s.call("7", "get_state", json!({"path": [{"place": "Level 1"}]}));
     let places = &inside["result"]["marking"]["places"];
     assert_eq!(places["Lobby"]["count"], 0);
@@ -407,7 +471,7 @@ fn a_net_with_groups_over_real_pipes() {
     let nets = describe["result"]["nets"].as_array().unwrap();
     assert!(nets.iter().any(|net| net["name"] == "groups"));
 
-    let load = s.call("2", "load", json!({"net": "groups"}));
+    let load = s.call("2", "load", json!({"net": "groups", "threads": 4}));
     assert_eq!(load["result"]["status"], "loaded");
 
     let state = s.call("3", "get_state", json!({}));
@@ -436,8 +500,7 @@ fn a_net_with_groups_over_real_pipes() {
 }
 
 /// The binary serves the `workshop` net: a cracked pot fails the firing
-/// that holds it, which loses the pot, and gives it back once the net is
-/// loaded with `restore`.
+/// that holds it, which puts the pot back with its id.
 #[test]
 fn a_failed_firing_over_real_pipes() {
     let mut s = Session::spawn();
@@ -448,65 +511,50 @@ fn a_failed_firing_over_real_pipes() {
         .iter()
         .find(|net| net["name"] == "workshop")
         .expect("the binary serves workshop");
-    assert_eq!(
-        workshop["params"],
-        json!([{"name": "restore", "type_name": "bool", "required": false, "default": false}])
-    );
+    assert_eq!(workshop["params"], json!([]));
 
-    // Loaded with no parameters, a failed firing loses its pot.
-    let load = s.call("2", "load", json!({"net": "workshop"}));
+    let load = s.call("2", "load", json!({"net": "workshop", "threads": 4}));
     assert_eq!(load["result"]["status"], "loaded");
-    s.call(
+    let inject = s.call(
         "3",
         "inject",
         json!({"place": "Bench", "token": "Cracked bowl"}),
     );
+    let bowl = inject["result"]["id"].clone();
     let mark = s.seen.len();
-    let step = s.call("4", "step", json!({}));
-    assert_eq!(step["result"]["transition"], "Glaze");
-    assert_eq!(step["result"]["failed"], true);
+    let fire = s.call("4", "fire", json!({"wait": true}));
+    let fired = &fire["result"]["firings"][0];
+    assert_eq!(fired["transition"], "Glaze");
+    assert_eq!(fired["status"], "failed");
+    assert_eq!(fired["kind"], "body");
+    assert_eq!(fired["error"], "Cracked bowl broke");
     let failed = s.seen[mark..]
         .iter()
         .find(|line| line["method"] == "failed")
         .expect("a failed notification");
-    assert_eq!(failed["params"]["restored"], false);
     assert_eq!(failed["params"]["error"], "Cracked bowl broke");
+    assert!(failed["params"].get("restored").is_none());
     let state = s.call("5", "get_state", json!({}));
-    assert_eq!(state["result"]["marking"]["places"]["Bench"]["count"], 0);
-
-    // Loaded with `restore`, it puts the pot back, with its id.
-    let load = s.call(
-        "6",
-        "load",
-        json!({"net": "workshop", "params": {"restore": true}}),
-    );
-    assert_eq!(load["result"]["generation"], 2);
-    let inject = s.call(
-        "7",
-        "inject",
-        json!({"place": "Bench", "token": "Cracked cup"}),
-    );
-    let cup = inject["result"]["id"].clone();
-    let mark = s.seen.len();
-    let step = s.call("8", "step", json!({}));
-    assert_eq!(step["result"]["failed"], true);
-    let failed = s.seen[mark..]
-        .iter()
-        .find(|line| line["method"] == "failed")
-        .expect("a failed notification");
-    assert_eq!(failed["params"]["restored"], true);
-    let state = s.call("9", "get_state", json!({}));
     let bench = &state["result"]["marking"]["places"]["Bench"];
     assert_eq!(bench["count"], 1);
-    assert_eq!(bench["tokens"][0]["id"], cup);
+    assert_eq!(bench["tokens"][0]["id"], bowl, "back with its id");
 
-    let log = s.call("10", "get_log", json!({}));
+    let log = s.call("6", "get_log", json!({}));
     let entries = log["result"]["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 1, "the log starts again at the second load");
+    assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["outcome"], "failed");
-    assert_eq!(entries[0]["restored"], true);
+    assert!(entries[0].get("restored").is_none());
 
-    let shutdown = s.call("11", "shutdown", json!({}));
+    let load = s.call("7", "load", json!({"net": "workshop", "threads": 4}));
+    assert_eq!(load["result"]["generation"], 2);
+    let log = s.call("8", "get_log", json!({}));
+    assert_eq!(
+        log["result"]["entries"],
+        json!([]),
+        "the log starts again at the second load"
+    );
+
+    let shutdown = s.call("9", "shutdown", json!({}));
     assert_eq!(shutdown["result"]["status"], "ok");
 }
 
@@ -524,7 +572,7 @@ fn names_with_any_character_over_real_pipes() {
     const TEMPLATE: &str = r#"Cabinet #9 / "steel""#;
     let mut s = Session::spawn();
 
-    let load = s.call("1", "load", json!({"net": "odd-names"}));
+    let load = s.call("1", "load", json!({"net": "odd-names", "threads": 4}));
     assert_eq!(load["result"]["status"], "loaded");
 
     let state = s.call("2", "get_state", json!({}));
@@ -549,8 +597,8 @@ fn names_with_any_character_over_real_pipes() {
     );
     assert_eq!(cut["error"]["code"], "unknown_net");
 
-    let step = s.call("5", "step", json!({}));
-    assert_eq!(step["result"]["transition"], FILE_IT);
+    let fire = s.call("5", "fire", json!({"wait": true}));
+    assert_eq!(fire["result"]["firings"][0]["transition"], FILE_IT);
     let tray = s.call(
         "6",
         "get_place_tokens",
@@ -559,9 +607,10 @@ fn names_with_any_character_over_real_pipes() {
     assert_eq!(tray["result"]["port"], TRAY);
     assert_eq!(tray["result"]["count"], 1);
 
-    let step = s.call("7", "step", json!({}));
-    assert_eq!(step["result"]["transition"], SORT);
-    assert_eq!(step["result"]["path"], json!([{"place": CABINET}]));
+    let fire = s.call("7", "fire", json!({"wait": true}));
+    let fired = &fire["result"]["firings"][0];
+    assert_eq!(fired["transition"], SORT);
+    assert_eq!(fired["path"], json!([{"place": CABINET}]));
     let folder = s.call(
         "8",
         "get_place_tokens",
@@ -620,9 +669,10 @@ fn padded(id: &str, bytes: usize) -> Vec<u8> {
     line
 }
 
-/// Since 2026-11-28; until then a line of any length was read whole. As
-/// the Python runner's
-/// `test_a_line_over_the_cap_gets_invalid_params_and_the_runner_keeps_serving`.
+/// A line over the cap is answered `invalid_params` unread, and the process
+/// serves the lines after it, as the Python runner's
+/// `test_a_line_over_the_cap_gets_invalid_params_and_the_runner_keeps_serving`
+/// holds of that runner.
 #[test]
 fn a_line_over_the_cap_gets_invalid_params_and_the_runner_keeps_serving() {
     for (mut s, cap) in [(Session::spawn(), 4 << 20), (Session::capped("1000"), 1000)] {
@@ -657,8 +707,7 @@ fn a_line_over_the_cap_gets_invalid_params_and_the_runner_keeps_serving() {
 
 /// A host that reads none of the process's output and closes its input
 /// does not keep the process alive: the process writes what the pipe
-/// takes, waits five seconds at most for the rest, and exits 0. Until
-/// 2026-11-28 it waited for its writer without end.
+/// takes, waits five seconds at most for the rest, and exits 0.
 #[test]
 fn a_process_whose_output_nobody_reads_exits_when_its_input_closes() {
     let mut child = Command::new(binary())
@@ -693,17 +742,16 @@ fn a_process_whose_output_nobody_reads_exits_when_its_input_closes() {
 /// Every heartbeat carries the `marking_version` of the lines written
 /// before it, the highest any of them carried, so the versions a host
 /// reads never go back and no heartbeat is ahead of a notification. A run
-/// of quick inline bodies moves the version thousands of times while the
-/// heartbeat beats every millisecond. Until 2026-11-28 the heartbeat read
-/// the version on its own thread, and could be written before the lines
-/// of the version it carried, or after lines of a later one.
+/// of quick bodies moves the version thousands of times while the
+/// heartbeat beats every millisecond.
 #[test]
 fn every_heartbeat_carries_the_version_of_the_lines_before_it() {
     let mut s = Session::start(common::example_named("slow_bodies"), &[], "1");
     s.call(
         "1",
         "load",
-        json!({"net": "slow-office", "params": {"ms": 0, "jobs": 0, "tallies": 10_000}}),
+        json!({"net": "slow-office", "params": {"ms": 0, "jobs": 0, "tallies": 10_000},
+               "threads": 4}),
     );
     let mark = s.seen.len();
     s.call("2", "start", json!({}));
@@ -728,7 +776,10 @@ fn every_heartbeat_carries_the_version_of_the_lines_before_it() {
             highest = version;
         }
     }
-    assert_eq!(highest, 20_000, "two state lines per tally");
+    assert_eq!(
+        highest, 20_000,
+        "two state lines per tally, `launched` and `landed`"
+    );
     assert!(beats > 0, "no heartbeat during the run");
     let shutdown = s.call("3", "shutdown", json!({}));
     assert_eq!(shutdown["result"]["status"], "ok");
@@ -744,14 +795,19 @@ fn describe_flag_prints_one_line() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert_eq!(text.lines().count(), 1);
     let describe: Value = serde_json::from_str(text.trim()).unwrap();
-    assert_eq!(describe["protocol_version"], 2);
-    assert_eq!(describe["nets"][0]["name"], "parcel-fleet");
-    assert_eq!(describe["nets"][1]["name"], "parcel-distribution");
+    assert_eq!(describe["protocol_version"], 3);
+    assert_eq!(describe["nets"][0]["name"], "parcel-distribution");
     assert_eq!(
-        describe["nets"][1]["description"],
+        describe["nets"][0]["description"],
         "Sort, stage and dispatch parcels"
     );
-    assert_eq!(describe["nets"][2]["mode"], "24/7");
+    let shop = describe["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|net| net["name"] == "shop")
+        .expect("the shop");
+    assert_eq!(shop["mode"], "24/7");
 }
 
 /// `--net <name>` carries that net alone, before or after `--describe`.
@@ -780,9 +836,9 @@ fn the_net_option_carries_one_net() {
     let mut s = Session::spawn_with(&["--net", "odd-names"]);
     let describe = s.call("1", "describe", json!({}));
     assert_eq!(describe["result"]["nets"].as_array().unwrap().len(), 1);
-    let load = s.call("2", "load", json!({"net": "odd-names"}));
+    let load = s.call("2", "load", json!({"net": "odd-names", "threads": 4}));
     assert_eq!(load["result"]["status"], "loaded");
-    let other = s.call("3", "load", json!({"net": "parcel-fleet"}));
+    let other = s.call("3", "load", json!({"net": "workshop", "threads": 4}));
     assert_eq!(other["error"]["code"], "unknown_net");
     let shutdown = s.call("4", "shutdown", json!({}));
     assert_eq!(shutdown["result"]["status"], "ok");
@@ -800,7 +856,7 @@ fn the_net_option_refuses_an_unknown_name() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(r#"unknown net "nowhere" for --net"#)
-            && stderr.contains("parcel-fleet, parcel-distribution,")
+            && stderr.contains("parcel-distribution, transit,")
             && stderr.contains("odd-names"),
         "{stderr}"
     );

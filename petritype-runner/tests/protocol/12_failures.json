@@ -10,7 +10,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -18,14 +18,7 @@
         "name": "workshop",
         "description": "Pots are glazed on a bench and unloaded from a kiln, and a cracked pot fails the firing that holds it",
         "mode": "manual",
-        "params": [
-         {
-          "name": "restore",
-          "type_name": "<label>",
-          "required": false,
-          "default": false
-         }
-        ]
+        "params": []
        }
       ]
      }
@@ -36,7 +29,8 @@
    "send": {
     "method": "load",
     "params": {
-     "net": "workshop"
+     "net": "workshop",
+     "threads": 4
     }
    },
    "expect": [
@@ -73,584 +67,6 @@
     "method": "inject",
     "params": {
      "place": "Bench",
-     "token": "Cracked bowl"
-    }
-   },
-   "expect": [
-    {
-     "method": "added",
-     "params": {
-      "place": "Bench",
-      "id": "<id:cracked_bowl>",
-      "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
-     }
-    },
-    {
-     "method": "fireable",
-     "params": {
-      "transitions": [
-       "Glaze"
-      ],
-      "marking_version": "<version>",
-      "running": false
-     }
-    },
-    {
-     "id": "3",
-     "result": {
-      "status": "injected",
-      "id": "<id:cracked_bowl>",
-      "marking_version": "<version>"
-     }
-    }
-   ]
-  },
-  {
-   "send": {
-    "method": "step"
-   },
-   "expect": [
-    {
-     "method": "launched",
-     "params": {
-      "transition": "Glaze",
-      "consumed": [
-       [
-        "Bench",
-        "<id:cracked_bowl>"
-       ]
-      ],
-      "marking_version": "<version>",
-      "running": false
-     }
-    },
-    {
-     "method": "failed",
-     "params": {
-      "transition": "Glaze",
-      "error": "<label>",
-      "restored": false,
-      "consumed": [
-       [
-        "Bench",
-        "<id:cracked_bowl>"
-       ]
-      ],
-      "marking_version": "<version>",
-      "running": false
-     }
-    },
-    {
-     "method": "fireable",
-     "params": {
-      "transitions": [],
-      "marking_version": "<version>",
-      "running": false
-     }
-    },
-    {
-     "id": "4",
-     "result": {
-      "fired": true,
-      "transition": "Glaze",
-      "failed": true,
-      "marking_version": "<version>",
-      "running": false
-     }
-    }
-   ]
-  },
-  {
-   "send": {
-    "method": "get_state"
-   },
-   "expect": [
-    {
-     "id": "5",
-     "result": {
-      "protocol_version": 2,
-      "runtime": "<label>",
-      "net": "workshop",
-      "generation": 1,
-      "marking_version": "<version>",
-      "running": false,
-      "topology": {
-       "places": [
-        {
-         "name": "Bench",
-         "type_name": "<label>",
-         "serializable": true,
-         "port": true
-        },
-        {
-         "name": "Kiln",
-         "type_name": "<label>",
-         "subnet": true,
-         "ports": [
-          {
-           "name": "Hatch",
-           "type_name": "<label>",
-           "serializable": true
-          }
-         ],
-         "stepping": "inner_first"
-        },
-        {
-         "name": "Shelf",
-         "type_name": "<label>",
-         "serializable": true
-        }
-       ],
-       "transitions": [
-        {
-         "name": "Glaze",
-         "detail": "<any>"
-        },
-        {
-         "name": "Unload",
-         "detail": "<any>"
-        }
-       ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Bench",
-          "transition": "Glaze",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Kiln",
-          "port": "Hatch",
-          "transition": "Unload",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Shelf",
-          "transition": "Glaze",
-          "direction": "out"
-         },
-         {
-          "place": "Shelf",
-          "transition": "Unload",
-          "direction": "out"
-         }
-        ]
-       },
-       "open": true
-      },
-      "transitions": {
-       "Glaze": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
-       },
-       "Unload": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
-       }
-      },
-      "marking": {
-       "places": {
-        "Bench": {
-         "count": 0,
-         "tokens": []
-        },
-        "Kiln": {
-         "subnet": {
-          "nested_id": "<id:kiln>",
-          "path": [
-           {
-            "place": "Kiln"
-           }
-          ],
-          "template": "Kiln",
-          "count": 0
-         },
-         "ports": {
-          "Hatch": {
-           "count": 0,
-           "tokens": []
-          }
-         }
-        },
-        "Shelf": {
-         "count": 0,
-         "tokens": []
-        }
-       }
-      },
-      "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
-       "last_progress_at": null
-      }
-     }
-    }
-   ]
-  },
-  {
-   "send": {
-    "method": "inject",
-    "params": {
-     "place": "Hatch",
-     "path": [
-      {
-       "place": "Kiln"
-      }
-     ],
-     "token": "Cracked jug"
-    }
-   },
-   "expect": [
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Kiln"
-       }
-      ],
-      "nested_id": "<id:kiln>",
-      "event": {
-       "method": "added",
-       "params": {
-        "place": "Hatch",
-        "id": "<id:kiln_cracked_jug>",
-        "label": "<label>",
-        "outer_marking_version": "<version>",
-        "marking_version": "<version>",
-        "running": false
-       }
-      },
-      "marking_version": "<version>",
-      "running": false
-     }
-    },
-    {
-     "method": "fireable",
-     "params": {
-      "transitions": [
-       "Unload"
-      ],
-      "marking_version": "<version>",
-      "running": false
-     }
-    },
-    {
-     "id": "6",
-     "result": {
-      "status": "injected",
-      "id": "<id:kiln_cracked_jug>",
-      "marking_version": "<version>",
-      "path": [
-       {
-        "place": "Kiln"
-       }
-      ],
-      "nested_id": "<id:kiln>"
-     }
-    }
-   ]
-  },
-  {
-   "send": {
-    "method": "step"
-   },
-   "expect": [
-    {
-     "method": "launched",
-     "params": {
-      "transition": "Unload",
-      "consumed": [
-       [
-        {
-         "place": "Kiln",
-         "port": "Hatch"
-        },
-        "<id:kiln_cracked_jug>"
-       ]
-      ],
-      "subnet_marking_versions": {
-       "Kiln": "<version>"
-      },
-      "marking_version": "<version>",
-      "running": false
-     }
-    },
-    {
-     "method": "failed",
-     "params": {
-      "transition": "Unload",
-      "error": "<label>",
-      "restored": false,
-      "consumed": [
-       [
-        {
-         "place": "Kiln",
-         "port": "Hatch"
-        },
-        "<id:kiln_cracked_jug>"
-       ]
-      ],
-      "marking_version": "<version>",
-      "running": false
-     }
-    },
-    {
-     "method": "fireable",
-     "params": {
-      "transitions": [],
-      "marking_version": "<version>",
-      "running": false
-     }
-    },
-    {
-     "id": "7",
-     "result": {
-      "fired": true,
-      "transition": "Unload",
-      "failed": true,
-      "marking_version": "<version>",
-      "running": false
-     }
-    }
-   ]
-  },
-  {
-   "send": {
-    "method": "get_state"
-   },
-   "expect": [
-    {
-     "id": "8",
-     "result": {
-      "protocol_version": 2,
-      "runtime": "<label>",
-      "net": "workshop",
-      "generation": 1,
-      "marking_version": "<version>",
-      "running": false,
-      "topology": {
-       "places": [
-        {
-         "name": "Bench",
-         "type_name": "<label>",
-         "serializable": true,
-         "port": true
-        },
-        {
-         "name": "Kiln",
-         "type_name": "<label>",
-         "subnet": true,
-         "ports": [
-          {
-           "name": "Hatch",
-           "type_name": "<label>",
-           "serializable": true
-          }
-         ],
-         "stepping": "inner_first"
-        },
-        {
-         "name": "Shelf",
-         "type_name": "<label>",
-         "serializable": true
-        }
-       ],
-       "transitions": [
-        {
-         "name": "Glaze",
-         "detail": "<any>"
-        },
-        {
-         "name": "Unload",
-         "detail": "<any>"
-        }
-       ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Bench",
-          "transition": "Glaze",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Kiln",
-          "port": "Hatch",
-          "transition": "Unload",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Shelf",
-          "transition": "Glaze",
-          "direction": "out"
-         },
-         {
-          "place": "Shelf",
-          "transition": "Unload",
-          "direction": "out"
-         }
-        ]
-       },
-       "open": true
-      },
-      "transitions": {
-       "Glaze": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
-       },
-       "Unload": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
-       }
-      },
-      "marking": {
-       "places": {
-        "Bench": {
-         "count": 0,
-         "tokens": []
-        },
-        "Kiln": {
-         "subnet": {
-          "nested_id": "<id:kiln>",
-          "path": [
-           {
-            "place": "Kiln"
-           }
-          ],
-          "template": "Kiln",
-          "count": 0
-         },
-         "ports": {
-          "Hatch": {
-           "count": 0,
-           "tokens": []
-          }
-         }
-        },
-        "Shelf": {
-         "count": 0,
-         "tokens": []
-        }
-       }
-      },
-      "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
-       "last_progress_at": null
-      }
-     }
-    }
-   ]
-  },
-  {
-   "send": {
-    "method": "get_log"
-   },
-   "expect": [
-    {
-     "id": "9",
-     "result": {
-      "entries": [
-       {
-        "seq": 1,
-        "transition": "Glaze",
-        "started_at": "<time>",
-        "duration_ms": "<ms>",
-        "outcome": "failed",
-        "consumed": [
-         [
-          "Bench",
-          "<id:cracked_bowl>"
-         ]
-        ],
-        "produced": [],
-        "error": "<label>",
-        "restored": false
-       },
-       {
-        "seq": 2,
-        "transition": "Unload",
-        "started_at": "<time>",
-        "duration_ms": "<ms>",
-        "outcome": "failed",
-        "consumed": [
-         [
-          {
-           "place": "Kiln",
-           "port": "Hatch"
-          },
-          "<id:kiln_cracked_jug>"
-         ]
-        ],
-        "produced": [],
-        "error": "<label>",
-        "restored": false
-       }
-      ]
-     }
-    }
-   ]
-  },
-  {
-   "send": {
-    "method": "load",
-    "params": {
-     "net": "workshop",
-     "params": {
-      "restore": true
-     }
-    }
-   },
-   "expect": [
-    {
-     "method": "load_progress",
-     "params": {
-      "step": "build",
-      "message": "<label>",
-      "marking_version": "<version>",
-      "running": false
-     }
-    },
-    {
-     "method": "reloaded",
-     "params": {
-      "generation": 2,
-      "reason": "load",
-      "marking_version": "<version>",
-      "running": false
-     }
-    },
-    {
-     "id": "10",
-     "result": {
-      "status": "loaded",
-      "generation": 2,
-      "marking_version": "<version>"
-     }
-    }
-   ]
-  },
-  {
-   "send": {
-    "method": "inject",
-    "params": {
-     "place": "Bench",
      "token": "Cracked cup"
     }
    },
@@ -666,17 +82,22 @@
      }
     },
     {
-     "method": "fireable",
+     "method": "enabled",
      "params": {
-      "transitions": [
-       "Glaze"
-      ],
+      "transitions": {
+       "Glaze": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
       "marking_version": "<version>",
       "running": false
      }
     },
     {
-     "id": "11",
+     "id": "3",
      "result": {
       "status": "injected",
       "id": "<id:cracked_cup>",
@@ -705,7 +126,7 @@
      }
     },
     {
-     "id": "12",
+     "id": "4",
      "result": {
       "status": "injected",
       "id": "<id:plate>",
@@ -716,19 +137,50 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
      "method": "launched",
      "params": {
+      "firing": 1,
       "transition": "Glaze",
-      "consumed": [
-       [
-        "Bench",
-        "<id:cracked_cup>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pot",
+        "place": "Bench",
+        "id": "<id:cracked_cup>",
+        "does": "take"
+       }
       ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Glaze": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -736,25 +188,52 @@
     {
      "method": "failed",
      "params": {
+      "firing": 1,
       "transition": "Glaze",
+      "kind": "body",
       "error": "<label>",
-      "restored": true,
-      "consumed": [
-       [
-        "Bench",
-        "<id:cracked_cup>"
-       ]
+      "put_back": [
+       {
+        "arc": "pot",
+        "place": "Bench",
+        "id": "<id:cracked_cup>"
+       }
       ],
       "marking_version": "<version>",
       "running": false
      }
     },
     {
-     "id": "13",
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Glaze": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "5",
      "result": {
-      "fired": true,
-      "transition": "Glaze",
-      "failed": true,
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Glaze",
+        "status": "failed",
+        "kind": "body",
+        "error": "<label>"
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -767,12 +246,12 @@
    },
    "expect": [
     {
-     "id": "14",
+     "id": "6",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "workshop",
-      "generation": 2,
+      "generation": 1,
       "marking_version": "<version>",
       "running": false,
       "topology": {
@@ -800,59 +279,175 @@
          "name": "Shelf",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Clay",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Rack",
+         "type_name": "<label>",
+         "serializable": true
         }
        ],
        "transitions": [
         {
+         "name": "Dry",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 0.05,
+         "auto_concurrency": 1,
+         "per_thread": 10,
+         "priority": 0.0
+        },
+        {
+         "name": "Mould",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
          "name": "Glaze",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         },
         {
          "name": "Unload",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Bench",
-          "transition": "Glaze",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Kiln",
-          "port": "Hatch",
-          "transition": "Unload",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Shelf",
-          "transition": "Glaze",
-          "direction": "out"
-         },
-         {
-          "place": "Shelf",
-          "transition": "Unload",
-          "direction": "out"
-         }
-        ]
-       },
-       "open": true
+       "arcs": [
+        {
+         "name": "pot",
+         "place": "Rack",
+         "transition": "Dry",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Dry",
+         "direction": "out"
+        },
+        {
+         "name": "pot",
+         "place": "Clay",
+         "transition": "Mould",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Mould",
+         "direction": "out"
+        },
+        {
+         "name": "pot",
+         "place": "Bench",
+         "transition": "Glaze",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Glaze",
+         "direction": "out"
+        },
+        {
+         "name": "pot",
+         "place": "Kiln",
+         "port": "Hatch",
+         "transition": "Unload",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Unload",
+         "direction": "out"
+        }
+       ],
+       "exposed": true,
+       "tie_break": "first_declared"
       },
       "transitions": {
+       "Dry": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Mould": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
        "Glaze": {
+        "switched_on": true,
         "enabled": true,
-        "fireable": true,
-        "in_flight": false,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 0,
+         "failed": 1
+        },
         "priority": 0.0
        },
        "Unload": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -872,7 +467,7 @@
         },
         "Kiln": {
          "subnet": {
-          "nested_id": "<id:kiln_2>",
+          "nested_id": "<id:kiln>",
           "path": [
            {
             "place": "Kiln"
@@ -891,14 +486,30 @@
         "Shelf": {
          "count": 0,
          "tokens": []
+        },
+        "Clay": {
+         "count": 0,
+         "tokens": []
+        },
+        "Rack": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "launched": 1,
+        "landed": 0,
+        "failed": 1
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       }
      }
     }
@@ -906,31 +517,38 @@
   },
   {
    "send": {
-    "method": "disable",
+    "method": "switch_off",
     "params": {
      "transition": "Glaze"
     }
    },
    "expect": [
     {
-     "method": "toggled",
+     "method": "switched",
      "params": {
       "transition": "Glaze",
-      "enabled": false,
+      "switched_on": false,
       "marking_version": "<version>",
       "running": false
      }
     },
     {
-     "method": "fireable",
+     "method": "enabled",
      "params": {
-      "transitions": [],
+      "transitions": {
+       "Glaze": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
       "marking_version": "<version>",
       "running": false
      }
     },
     {
-     "id": "15",
+     "id": "7",
      "result": {
       "marking_version": "<version>"
      }
@@ -959,7 +577,7 @@
         "place": "Kiln"
        }
       ],
-      "nested_id": "<id:kiln_2>",
+      "nested_id": "<id:kiln>",
       "event": {
        "method": "added",
        "params": {
@@ -976,17 +594,22 @@
      }
     },
     {
-     "method": "fireable",
+     "method": "enabled",
      "params": {
-      "transitions": [
-       "Unload"
-      ],
+      "transitions": {
+       "Unload": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
       "marking_version": "<version>",
       "running": false
      }
     },
     {
-     "id": "16",
+     "id": "8",
      "result": {
       "status": "injected",
       "id": "<id:kiln_cracked_vase>",
@@ -996,31 +619,60 @@
         "place": "Kiln"
        }
       ],
-      "nested_id": "<id:kiln_2>"
+      "nested_id": "<id:kiln>"
      }
     }
    ]
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
      "method": "launched",
      "params": {
+      "firing": 2,
       "transition": "Unload",
-      "consumed": [
-       [
-        {
-         "place": "Kiln",
-         "port": "Hatch"
-        },
-        "<id:kiln_cracked_vase>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pot",
+        "place": "Kiln",
+        "port": "Hatch",
+        "id": "<id:kiln_cracked_vase>",
+        "does": "take"
+       }
       ],
       "subnet_marking_versions": {
        "Kiln": "<version>"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Unload": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
       },
       "marking_version": "<version>",
       "running": false
@@ -1029,17 +681,17 @@
     {
      "method": "failed",
      "params": {
+      "firing": 2,
       "transition": "Unload",
+      "kind": "body",
       "error": "<label>",
-      "restored": true,
-      "consumed": [
-       [
-        {
-         "place": "Kiln",
-         "port": "Hatch"
-        },
-        "<id:kiln_cracked_vase>"
-       ]
+      "put_back": [
+       {
+        "arc": "pot",
+        "place": "Kiln",
+        "port": "Hatch",
+        "id": "<id:kiln_cracked_vase>"
+       }
       ],
       "subnet_marking_versions": {
        "Kiln": "<version>"
@@ -1049,11 +701,36 @@
      }
     },
     {
-     "id": "17",
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Unload": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "9",
      "result": {
-      "fired": true,
-      "transition": "Unload",
-      "failed": true,
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Unload",
+        "status": "failed",
+        "kind": "body",
+        "error": "<label>"
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -1066,12 +743,12 @@
    },
    "expect": [
     {
-     "id": "18",
+     "id": "10",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "workshop",
-      "generation": 2,
+      "generation": 1,
       "marking_version": "<version>",
       "running": false,
       "topology": {
@@ -1099,58 +776,174 @@
          "name": "Shelf",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Clay",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Rack",
+         "type_name": "<label>",
+         "serializable": true
         }
        ],
        "transitions": [
         {
+         "name": "Dry",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 0.05,
+         "auto_concurrency": 1,
+         "per_thread": 10,
+         "priority": 0.0
+        },
+        {
+         "name": "Mould",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
          "name": "Glaze",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         },
         {
          "name": "Unload",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Bench",
-          "transition": "Glaze",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Kiln",
-          "port": "Hatch",
-          "transition": "Unload",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Shelf",
-          "transition": "Glaze",
-          "direction": "out"
-         },
-         {
-          "place": "Shelf",
-          "transition": "Unload",
-          "direction": "out"
-         }
-        ]
-       },
-       "open": true
+       "arcs": [
+        {
+         "name": "pot",
+         "place": "Rack",
+         "transition": "Dry",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Dry",
+         "direction": "out"
+        },
+        {
+         "name": "pot",
+         "place": "Clay",
+         "transition": "Mould",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Mould",
+         "direction": "out"
+        },
+        {
+         "name": "pot",
+         "place": "Bench",
+         "transition": "Glaze",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Glaze",
+         "direction": "out"
+        },
+        {
+         "name": "pot",
+         "place": "Kiln",
+         "port": "Hatch",
+         "transition": "Unload",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Unload",
+         "direction": "out"
+        }
+       ],
+       "exposed": true,
+       "tie_break": "first_declared"
       },
       "transitions": {
-       "Glaze": {
+       "Dry": {
+        "switched_on": true,
         "enabled": false,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Mould": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Glaze": {
+        "switched_on": false,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 0,
+         "failed": 1
+        }
        },
        "Unload": {
+        "switched_on": true,
         "enabled": true,
-        "fireable": true,
-        "in_flight": false,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 0,
+         "failed": 1
+        },
         "priority": 0.0
        }
       },
@@ -1171,7 +964,7 @@
         },
         "Kiln": {
          "subnet": {
-          "nested_id": "<id:kiln_2>",
+          "nested_id": "<id:kiln>",
           "path": [
            {
             "place": "Kiln"
@@ -1195,14 +988,30 @@
         "Shelf": {
          "count": 0,
          "tokens": []
+        },
+        "Clay": {
+         "count": 0,
+         "tokens": []
+        },
+        "Rack": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "launched": 2,
+        "landed": 0,
+        "failed": 2
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       }
      }
     }
@@ -1221,9 +1030,9 @@
    },
    "expect": [
     {
-     "id": "19",
+     "id": "11",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "Kiln",
       "generation": 1,
@@ -1239,9 +1048,8 @@
         }
        ],
        "transitions": [],
-       "edges": {
-        "<unordered>": []
-       }
+       "arcs": [],
+       "tie_break": "first_declared"
       },
       "transitions": {},
       "marking": {
@@ -1258,17 +1066,25 @@
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "path": [
        {
         "place": "Kiln"
        }
       ],
-      "nested_id": "<id:kiln_2>",
+      "nested_id": "<id:kiln>",
       "template": "Kiln"
      }
     }
@@ -1280,11 +1096,12 @@
    },
    "expect": [
     {
-     "id": "20",
+     "id": "12",
      "result": {
       "entries": [
        {
         "seq": 1,
+        "firing": 1,
         "transition": "Glaze",
         "started_at": "<time>",
         "duration_ms": "<ms>",
@@ -1296,11 +1113,11 @@
          ]
         ],
         "produced": [],
-        "error": "<label>",
-        "restored": true
+        "error": "<label>"
        },
        {
         "seq": 2,
+        "firing": 2,
         "transition": "Unload",
         "started_at": "<time>",
         "duration_ms": "<ms>",
@@ -1315,10 +1132,654 @@
          ]
         ],
         "produced": [],
-        "error": "<label>",
-        "restored": true
+        "error": "<label>"
        }
       ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Clay",
+     "token": "Jug"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Clay",
+      "id": "<id:jug>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Mould": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "13",
+     "result": {
+      "status": "injected",
+      "id": "<id:jug>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 3,
+      "transition": "Mould",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pot",
+        "place": "Clay",
+        "id": "<id:jug>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Mould": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "failed",
+     "params": {
+      "firing": 3,
+      "transition": "Mould",
+      "kind": "result",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "pot",
+        "place": "Clay",
+        "id": "<id:jug>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Mould": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "14",
+     "result": {
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Mould",
+        "status": "failed",
+        "kind": "result",
+        "error": "<label>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Rack",
+     "token": "Teapot"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Rack",
+      "id": "<id:teapot>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dry": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "15",
+     "result": {
+      "status": "injected",
+      "id": "<id:teapot>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 4,
+      "transition": "Dry",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pot",
+        "place": "Rack",
+        "id": "<id:teapot>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dry": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         10,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "failed",
+     "params": {
+      "firing": 4,
+      "transition": "Dry",
+      "kind": "timed_out",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "pot",
+        "place": "Rack",
+        "id": "<id:teapot>"
+       }
+      ],
+      "abandoned": true,
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dry": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": true,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "16",
+     "result": {
+      "firings": [
+       {
+        "firing": 4,
+        "transition": "Dry",
+        "status": "failed",
+        "kind": "timed_out",
+        "error": "<label>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "17",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "workshop",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Bench",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Kiln",
+         "type_name": "<label>",
+         "subnet": true,
+         "ports": [
+          {
+           "name": "Hatch",
+           "type_name": "<label>",
+           "serializable": true
+          }
+         ],
+         "stepping": "inner_first"
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Clay",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Rack",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Dry",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 0.05,
+         "auto_concurrency": 1,
+         "per_thread": 10,
+         "priority": 0.0
+        },
+        {
+         "name": "Mould",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Glaze",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Unload",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        }
+       ],
+       "arcs": [
+        {
+         "name": "pot",
+         "place": "Rack",
+         "transition": "Dry",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Dry",
+         "direction": "out"
+        },
+        {
+         "name": "pot",
+         "place": "Clay",
+         "transition": "Mould",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Mould",
+         "direction": "out"
+        },
+        {
+         "name": "pot",
+         "place": "Bench",
+         "transition": "Glaze",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Glaze",
+         "direction": "out"
+        },
+        {
+         "name": "pot",
+         "place": "Kiln",
+         "port": "Hatch",
+         "transition": "Unload",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Unload",
+         "direction": "out"
+        }
+       ],
+       "exposed": true,
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Dry": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 0,
+        "waiting_for_free_token": true,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 0,
+         "failed": 1
+        },
+        "priority": 0.0
+       },
+       "Mould": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 0,
+         "failed": 1
+        },
+        "priority": 0.0
+       },
+       "Glaze": {
+        "switched_on": false,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 0,
+         "failed": 1
+        }
+       },
+       "Unload": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 0,
+         "failed": 1
+        },
+        "priority": 0.0
+       }
+      },
+      "marking": {
+       "places": {
+        "Bench": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:cracked_cup>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:plate>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Kiln": {
+         "subnet": {
+          "nested_id": "<id:kiln>",
+          "path": [
+           {
+            "place": "Kiln"
+           }
+          ],
+          "template": "Kiln",
+          "count": 1
+         },
+         "ports": {
+          "Hatch": {
+           "count": 1,
+           "tokens": [
+            {
+             "id": "<id:kiln_cracked_vase>",
+             "label": "<label>"
+            }
+           ]
+          }
+         }
+        },
+        "Shelf": {
+         "count": 0,
+         "tokens": []
+        },
+        "Clay": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:jug>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Rack": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:teapot>",
+           "label": "<label>",
+           "held_by": [
+            {
+             "firing": 4,
+             "transition": "Dry"
+            }
+           ]
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 4,
+        "landed": 0,
+        "failed": 4
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [
+       {
+        "firing": 4,
+        "transition": "Dry",
+        "kind": "timed_out",
+        "launched_at": "<time>"
+       }
+      ],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "id": "18",
+     "error": {
+      "message": "<label>",
+      "code": "function_still_running"
+     }
+    },
+    {
+     "method": "function_returned",
+     "params": {
+      "firing": 4,
+      "transition": "Dry",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dry": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
      }
     }
    ]

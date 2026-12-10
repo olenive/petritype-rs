@@ -62,6 +62,7 @@ impl Thumbnail {
 mod tests {
     use std::time::Duration;
 
+    use petritype::{Launch, Outcome};
     use petritype_layout::Layout;
 
     use crate::traffic_light::build_traffic_light;
@@ -73,12 +74,18 @@ mod tests {
     #[test]
     fn the_traffic_light_draws_to_the_golden_svg() {
         let mut light = build_traffic_light().expect("the traffic light builds");
+        light.net.record_events(true);
         let mut layout = Layout::default();
         layout.compute(&light.net);
         let grid = Grid::from_layout(&layout, &light.net.topology());
         let mut activity = Activity::from_net(&light.net, ActivitySettings::default());
 
-        light.net.step().expect("Change fires");
+        let firing = light
+            .net
+            .fire_with(None, Launch::WAIT)
+            .expect("the light can change")
+            .expect("Change fires");
+        assert!(firing.outcome().is_some_and(Outcome::landed));
         let events: Vec<_> = light.net.drain_events().collect();
         events.iter().for_each(|e| activity.apply(e));
         activity.tick(Duration::from_millis(100));

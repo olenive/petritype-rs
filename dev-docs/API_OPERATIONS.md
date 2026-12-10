@@ -30,7 +30,7 @@ Every operation on a net names it by its id.
 |---|---|---|---|
 | `get_definition` | A net | Its definition and structure version | Part of `get_state` |
 | `get_drawing`, `set_drawing` | A net; a drawing document | The drawing document | Part of `get_state` |
-| `get_state` | A net | Its marking, each transition's state (switched on, enabled, enabling degree, firable, the instant it is due, in flight), its counts and versions, the clock's reading, whether it is running or waiting | `get_state` |
+| `get_state` | A net | Its marking, each transition's state (switched on, enabled, enabling degree, firable, the instant it is due, in flight), its counts and versions, the transition that landed last, the clock's reading, whether it is running or waiting | `get_state` |
 | `get_tokens` | A net, a place, a range | Tokens of one place | `get_place_tokens` |
 | `get_token` | A net, a token id | One token | `get_token` |
 | `query`, `distinct` | A net, a filter or a key | Matching tokens; a key's values | Same |
@@ -94,6 +94,24 @@ wrapper), `fireable` (now `enabled`), `distributed` (now `landed`),
 A change through a port is two events, one in each net, with the same
 firing id.
 
+## Refusals
+
+The shared list, opened at stage 1 with the codes both runners answer
+with today; each stage adds its own here before it builds them.
+
+`unknown_method`, `invalid_params`, `not_loaded`, `load_failed`,
+`unknown_net`, `unknown_place`, `unknown_transition`, `unknown_token`,
+`unknown_control`, `invalid_token`, `not_serializable`,
+`encapsulated_net`, `unsupported`, `internal`.
+
+Added at stage 3 (`STAGE_3_FIRING.md`): `not_enabled`, `outranked`,
+`tokens_being_read`, `carrier_busy`, `function_still_running`,
+`thread_unavailable`,
+`net_function_failed`.
+
+`not_loaded` and `load_failed` go with `load` at stage 8. `unsupported` is
+never sent by the Python runner.
+
 ## Counts and versions
 
 - **Three counts**, per transition and summed per net: launched, landed,
@@ -144,8 +162,8 @@ firing id.
   net may run twice after a restore, as after a retry.
 - **Three counts, launched, landed and failed**,
   per transition and summed per net, replace `step_count` and
-  `fired_counts`. In flight is worked out, not stored. A reset returns
-  them to zero; a save keeps landed and failed and writes launched as
+  `fired_counts`. In flight is worked out, not stored. A reset builds
+  the net anew, so they are zero unless its factory fires; a save keeps landed and failed and writes launched as
   their sum, since it holds only landed work.
 - **A body that fails stops the net that was
   started**, with everything inside it, as today; the stop names the net

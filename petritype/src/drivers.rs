@@ -1,111 +1,161 @@
-//! Loops that drive a net: run it to quiescence, or run it on a clock.
+//! Loops that drive a net: run it to quiescence, or until it is stopped.
 //!
 //! A driver is *thin*. It owns no state of its own and adds no
-//! semantics: it is a loop over the stages [`Net`] already exposes
-//! ([`step_deep`](Net::step_deep) for the sequential one,
-//! [`launch`](Net::launch) / [`Firing::run`] /
-//! [`distribute`](Net::distribute) for the concurrent one), plus a decision
-//! about when to stop and what to do about a failure. Everything it knows is
+//! semantics: it is a loop over what [`Net`] already does (an unnamed
+//! [`fire`](Net::fire), waited for, for the sequential one; each net's
+//! maximal [`step`](Net::step), its bodies on threads of the run, and the
+//! landings [`catch_up`](Net::catch_up) makes, for the concurrent one),
+//! plus a decision about when to stop and what to do about a failure. A
+//! run takes over the firings in flight in its net when it starts, and
+//! those its `each_round` launches, and lands them. Everything it knows is
 //! in its arguments and everything it did is in the [`RunSummary`] it
 //! returns, so two calls in a row continue each other exactly as far as the
 //! net's own marking says they do.
 //!
 //! ```
-//! use petritype::drivers::{self, Limits, Mode, OnFailure};
-//! use petritype::{NetBuilder, TakeEdge};
+//! use petritype::drivers::{self, Limits, Mode};
+//! use petritype::{Counts, Lent, NetBuilder, TakeArc};
 //!
 //! let mut b = NetBuilder::new();
 //! let inbox = b.place::<u32>("Inbox");
 //! let middle = b.place::<u32>("Middle");
 //! let out = b.place::<u32>("Out");
 //! b.seed(inbox, [1, 2, 3]);
-//! b.transition("Double", (TakeEdge(inbox),), (middle,), |n: u32| (n * 2,));
-//! b.transition("AddOne", (TakeEdge(middle),), (out,), |n: u32| (n + 1,));
+//! b.transition("Double", (TakeArc::new(inbox).named("inbox"),), (middle.named("middle"),), |n: Lent<u32>| (*n * 2,));
+//! b.transition("AddOne", (TakeArc::new(middle).named("middle"),), (out.named("out"),), |n: Lent<u32>| (*n + 1,));
 //! let mut net = b.build()?;
 //!
 //! // Three tokens down a two-stage chain: six firings, then nothing left.
-//! let summary = drivers::run(&mut net, Mode::Sequential, Limits::default(), OnFailure::Stop)?;
+//! let summary = drivers::run(&mut net, Mode::Sequential, Limits::default())?;
 //! assert!(summary.quiesced);
-//! assert_eq!((summary.fired_count, summary.failed_count), (6, 0));
+//! assert_eq!(summary.counts, Counts { launched: 6, landed: 6, failed: 0 });
 //! assert_eq!(net.count(out.id()), 3);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
 //! # The two modes
 //!
-//! [`Mode::Sequential`] is [`Net::step_deep`] in a loop: one transition at a
-//! time, chosen by the net's [`Selector`](crate::Selector), each firing
-//! complete before the next begins, and, if its tokens carry nets of their
-//! own ([`Nested`](crate::Nested)), the inner nets' firings in the order
-//! their places' [`Stepping`](crate::Stepping) rules give. It is
+//! [`Mode::Sequential`] is an unnamed [`fire`](Net::fire), waited for, in a
+//! loop: one transition at a time, chosen by the net's
+//! [selector](crate::NetBuilder::selector) among
+//! the [firable](Net::is_firable) ones, each firing complete before the next
+//! begins, and, if its tokens carry nets of their own
+//! ([`Nested`](crate::Nested)), the inner nets' firings in the order their
+//! places' [`Stepping`](crate::Stepping) rules give. It is
 //! **deterministic given the selectors**, which is what makes a sequential
-//! run the thing to write a
-//! test or a replay against, and what makes [`Net::set_selector`] a way to
-//! shape a whole run rather than one step.
+//! run the thing to write a test or a replay against.
 //!
-//! [`Mode::Concurrent`] takes the net's own turn as a **launch sweep**: it
-//! [`launch`](Net::launch)es one transition after another, for as long as
-//! any is fireable, each detachable body on a worker thread, then
-//! distributes the completions as they arrive over an [`mpsc`] channel.
-//! Consuming the inputs synchronously in the sweep is what resolves
-//! conflicts: a peer that wanted one of those tokens is simply not fireable
-//! any more, and no lock is involved. Three consequences are
-//! worth saying out loud:
+//! [`Mode::Concurrent`] goes by **rounds** ([below](self#rounds)), each
+//! taking the net's own turn as a **launch sweep**: it launches one
+//! transition after another, for as long as any can launch, each body on a
+//! thread of the run. Consuming the inputs
+//! synchronously in the sweep is what resolves conflicts: a peer that
+//! wanted one of those tokens is simply not enabled any more, and no lock
+//! is involved. Four consequences are worth saying out loud:
 //!
-//! - **Each launch is the net's own choice**, made as a sequential step
-//!   makes it (since 2026-11-28; until then the sweep launched in
-//!   declaration order and the selector was not asked): the custom
-//!   [`Selector`](crate::Selector) if one is set, else the highest
-//!   [`priority`](crate::TransitionBuilder::priority) with ties by the
-//!   [`TieBreak`](crate::TieBreak), the round robin's cursor moving with
-//!   each launch. It chooses among the transitions fireable now that the
-//!   sweep has not launched yet, and after each launch it chooses afresh,
-//!   its guards and priorities asked again, until nothing is left to launch
-//!   or the selector declines. So each choice is the one a sequential step
-//!   would make on the marking as the sweep has left it, in which the bodies
-//!   launched so far have taken their inputs and not yet landed, and a net
-//!   that sets no selector, no priority and the default tie-break launches
-//!   in declaration order. A choice that cannot be made stops the run as it
-//!   does in sequential mode.
-//! - **Order is wall-clock order.** Completions are distributed as they come
-//!   back, so the event log and the final token ids depend on how long the
-//!   bodies took. One flight per transition at a time, though: a transition
-//!   in flight is not fireable, so it is never launched twice over.
-//! - **The threads are bounded** (since 2026-11-28; until then each launch
-//!   had a thread of its own). The bodies run on a pool of worker threads
-//!   inside a [`std::thread::scope`], at most
-//!   [`available_parallelism`](std::thread::available_parallelism) of them
-//!   for [`Mode::Concurrent`] and at most `workers` for
-//!   [`Mode::ConcurrentWith`], the bodies of the nets inside the net
-//!   included ([below](self#nets-inside-the-net)). A worker is spawned only when a body is
-//!   handed over, no worker is free to take it, and the cap is not
-//!   reached, so a call that never has more than two bodies airborne
-//!   spawns two threads at most, and one whose firings all run inline
-//!   spawns none. A body handed over while every worker is busy waits for
-//!   one, and every worker is joined before the driver returns. A body
-//!   that waits for another body to start therefore needs a cap that lets
-//!   both run.
+//! - **A sweep is the literature's maximal step**, the one [`Net::step`]
+//!   launches (since 2026-12-07): the transitions that may launch in it are
+//!   those [firable](Net::is_firable) when it starts, which share one
+//!   [priority](crate::priority), and a launch never lets another into it.
+//!   Each launch is the net's own choice among them, made as an unnamed
+//!   `fire` makes it: its [selector](crate::NetBuilder::selector) if it has
+//!   one, else its [`TieBreak`](crate::TieBreak), the round robin's cursor
+//!   moving with each launch, asked afresh after each launch among those
+//!   that can still launch at that priority, guards and priorities asked
+//!   again, until none can. A transition of higher priority firable or in
+//!   flight holds every lower one back, so nothing lower launches beside a
+//!   higher firing. A net that sets no selector, no priority and the default
+//!   tie-break launches in declaration order. A choice that cannot be made,
+//!   a selector that declines included, stops the run as it does in
+//!   sequential mode.
+//! - **Which body comes home first is wall-clock order.** A round lands
+//!   what has come home by then, in the order launched, so the event log
+//!   and the final token ids depend on how long the bodies took. No more
+//!   firings of a transition at a time than its
+//!   [auto-concurrency](crate::TransitionBuilder::auto_concurrency), 1
+//!   unless it says more: a transition with that many in flight is not
+//!   enabled.
+//! - **A run has a capacity in threads** (since 2026-12-07; a pool of
+//!   workers since 2026-11-28, and a thread for each launch before), one
+//!   number for the whole call, the nets inside the net included
+//!   ([below](self#nets-inside-the-net)): the threads
+//!   [`available_parallelism`](std::thread::available_parallelism) says can
+//!   run in parallel for [`Mode::Concurrent`], one where that is unknown,
+//!   and `threads` for [`Mode::ConcurrentWith`]; the bodies in flight that
+//!   the run takes over use it too. Each body in flight on a
+//!   thread uses `1 / per_thread` of it
+//!   ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)),
+//!   summed exactly, until the body has come home, and an
+//!   [inline](crate::TransitionBuilder::inline) body, which runs on the
+//!   driver's thread as it launches, uses none.
+//! - **A firing launches only when its body can start** (since 2026-12-07;
+//!   until then a body beyond the cap was launched and queued, its tokens
+//!   taken and its time running). One whose share does not fit is *waiting
+//!   for a thread*: it is firable, holds lower transitions back and is not
+//!   offered, as one that waits for a free token; its tokens stay in their
+//!   places and no limit counts. Where the system refuses a thread while a
+//!   body of the run is in flight, that is a wait too, tried again when a
+//!   body comes home. With none in flight no landing can free one: the
+//!   launch is refused before it takes anything, and the run stops
+//!   ([`DriverError::ThreadUnavailable`]). A worker thread is reused once
+//!   its body has returned and spawned only when none is free, so a call
+//!   that never has more than two bodies airborne spawns two at most; a
+//!   body of a `per_thread` above 1 still has a thread of its own. A body
+//!   that waits for another body to start needs a capacity that lets both
+//!   start. The workers are not joined: an idle one goes home when the
+//!   call returns, and one running a body abandoned at its real-time limit
+//!   when that body returns.
 //!
-//! A transition that is not
-//! [detachable](crate::TransitionInfo::detachable) (one with a mutating or a
-//! read edge, such as a [`MutateEdge`](crate::MutateEdge), whose body borrows
-//! a token where it lies) has already run by the time
-//! [`launch`](Net::launch) returns, so
-//! the concurrent driver distributes it on the spot. It has had its turn in
-//! that sweep and is not offered again until the next one, and the driver
-//! passes again at once, without waiting for a body in flight to land,
-//! rather than calling the net quiescent: the marking moved.
+//! # Rounds
+//!
+//! A concurrent run goes by rounds (since 2026-12-07; until then it landed
+//! what had come back between its steps, and [`run_indefinitely`] went by a
+//! clock). A round is, in order:
+//!
+//! 1. the **launch phase**: pass after pass over the net and the nets inside
+//!    it, each judged on the marking the launches before it left, until a
+//!    pass launches nothing. Nothing lands in it: an inline body runs as it
+//!    launches and lands with the others, so what it puts out is not seen
+//!    until the next round, and a net that can always fire makes one move a
+//!    round;
+//! 2. the **land phase**: every firing whose body has come home lands, in
+//!    the order the firings were launched, and every firing whose real-time
+//!    limit has passed fails. It waits for no body;
+//! 3. for [`run_indefinitely`], the program's `each_round`. A firing it
+//!    launches is the run's to land from the next round on.
+//!
+//! A round that launched or landed anything, or took input (its
+//! `each_round` changed the net, or the signal woke the run), is followed by
+//! the next at once. Otherwise [`run`] ends, if nothing is in flight, and
+//! else waits, blocked, for a body to come home or the first firing in
+//! flight to run out of time; [`run_indefinitely`] waits for those, or the
+//! signal's wake or stop. No wait is of a fixed time and none
+//! polls. In [`Mode::Sequential`] a round is one firing, launched and
+//! landed. So the order of events follows the net's logic, not the clock,
+//! but for which body comes home first, and a net runs as fast as the
+//! machine lets it unless a [`run_indefinitely`] is given a `pace`.
+//!
+//! Readers overlap (since round 7a of stage 2; until then a transition with
+//! a read arc ran its body inside `launch` and landed on the spot). Any
+//! number of firings in flight may read one token, and an arc that takes
+//! passes over a token being read for the oldest free one. A transition
+//! that fits only tokens being read is enabled and firable, and is not
+//! offered: it cannot launch until a reader lands. Being firable it holds
+//! lower transitions back, so a taker that must not be overtaken by
+//! readers is given a higher priority; at one priority, among the
+//! transitions that can launch the selector chooses who goes first, a
+//! reader again included.
 //!
 //! # Nets inside the net
 //!
 //! The nets inside the net, a token's nets and a subnet place's subnet, at
 //! any depth, launch beside it (since 0.4.0; until then they fired one
 //! transition at a time, inline on the driver's thread, between sweeps).
-//! Each time round its loop the concurrent driver makes one **pass** over
-//! the whole tree, in which every net takes its round as its places'
-//! [`Stepping`](crate::Stepping) rules order it, and each net's own turn in
-//! it is a launch sweep of its own transitions, every launch its own
-//! choice, every detachable body handed to the call's one pool of workers.
+//! Each pass of a round's launch phase goes over the whole tree, in which
+//! every net takes its round as its places' [`Stepping`](crate::Stepping)
+//! rules order it, and each net's own turn in it is a launch sweep of its
+//! own transitions, every launch its own choice, every body within the
+//! call's one capacity, and none landing before the land phase.
 //! The rules keep their meaning; what is new is that the nets a rule lets
 //! go go together:
 //!
@@ -125,43 +175,50 @@
 //! the way down to it, each net on the way by its id, so two nets of one
 //! name in one token are told apart; what each net on the way logged is
 //! lifted into the net around it as it lands. A token whose nets have a
-//! firing in flight is **busy** until every one has landed. An edge that
-//! takes one token or lends one to change ([`TakeEdge`](crate::TakeEdge),
-//! [`TakeWhereEdge`](crate::TakeWhereEdge),
-//! [`MutateEdge`](crate::MutateEdge),
-//! [`MutateWhereEdge`](crate::MutateWhereEdge)) passes it over, as if it
-//! were not in its place, and a transition that could only use busy tokens
-//! is not fireable for now. A [`TakeAllEdge`](crate::TakeAllEdge) or a
-//! [`DrainEdge`](crate::DrainEdge) takes every token of its place, as it is
-//! drawn, so its transition is not fireable while any of them is busy, and
-//! fires once they have all landed. Meanwhile it **holds its place**: when
-//! the transition would be fireable but for those busy tokens, its switch,
-//! its guard and its other inputs all letting it, the driver launches
-//! nothing new inside the nets that place's tokens carry, at any depth,
-//! until the transition has had its turn, so that what is in flight lands
-//! and the place comes to rest. The transition is then offered to the net's
-//! ordinary choice among whatever else is fireable. Once it has been
-//! offered, chosen or not, or once it is no longer fireable otherwise, it
-//! holds the place no more and the nets go on, so a selector that never
-//! chooses it slows those nets but never stops them for good. Only the
-//! nets of that place are held. A read edge and a guard see a busy token
-//! as it stands, the firing in flight and all, as a guard sees its own net
-//! while one of its own firings is in flight. A subnet is held still while
-//! a firing of the net around it on one of its ports is in flight, as in a
-//! deep step.
+//! firing in flight is **busy** until every one has landed, in every way of
+//! running, whoever launched the firing. An arc that
+//! takes a number of tokens ([`TakeArc`](crate::TakeArc)) or reads
+//! ([`ReadArc`](crate::ReadArc), [`SurveyArc`](crate::SurveyArc)) passes it
+//! over, as if it were not in its place, so that a landing inside never
+//! waits for a reader, and a transition that could only use busy tokens is
+//! enabled and cannot launch for now. A [`ResetArc`](crate::ResetArc) takes
+//! every token of its place, as it is
+//! drawn, so its transition cannot launch while any of them is busy, and
+//! fires once they have all landed. A firable transition that waits so for
+//! a token an arc of it needs free, a take, a reset, a read or a survey
+//! alike, **holds that token's net still** (since 2026-12-07; for a reset
+//! arc's place alone before): nothing new launches inside the nets of the
+//! tokens its oldest binding would take or read, at any depth, so that what
+//! is in flight lands and the tokens come free. The hold is the nets' own,
+//! set at each choice of the net around (an unnamed `fire`, a `step` or a
+//! run's), whoever drives them (since 2026-12-07; a run's own until then):
+//! a `fire` or a `step` asked of a net held still is refused, and so is a
+//! run ([`NetHeld`]). The hold goes
+//! on while the transition, its tokens free, waits for a thread (since
+//! 2026-12-07; until then it ended once the tokens came free, and the nets
+//! could take the thread and busy the token again). Once the transition has
+//! been offered to the selector, chosen or not, or once it is no longer
+//! firable, it holds nothing and the nets go on, so a selector that never
+//! chooses it slows those nets but never stops them for good; an outranked
+//! transition holds nothing. A pass that let go of a net it had passed over
+//! is followed by another. A token a firing reads holds its nets still the
+//! other way: they launch nothing until every reader has landed.
+//! A subnet is held still while a firing of the net around it on one of its
+//! ports is in flight, as in an unnamed [`fire`](Net::fire).
 //!
-//! The order of the inner nets is therefore wall-clock order too, within
-//! what the rules allow; only the sequential driver promises an order. On a
+//! Which body inside comes home first is therefore wall-clock order too,
+//! within what the rules allow; only the sequential driver promises an
+//! order. On a
 //! net whose firings do not compete, the sequential and the concurrent
 //! drivers fire the same transitions and leave the same marking.
 //!
-//! # Limits: pacing and the fuse
+//! # The firing limit and the fuse
 //!
 //! [`Limits`] holds two caps, and both count **launches** (attempts,
 //! including ones that go on to fail, inside inner nets as well as in the net
 //! itself) rather than successes.
 //!
-//! - [`stop_after_n_firings`](Limits::stop_after_n_firings) is *pacing*: the
+//! - [`stop_after_n_firings`](Limits::stop_after_n_firings) is a *limit*: the
 //!   driver stops launching and returns `Ok`, with
 //!   [`quiesced`](RunSummary::quiesced) false to say that work may remain.
 //!   Call again to continue; nothing resumes by itself, because everything
@@ -169,10 +226,7 @@
 //! - [`error_after_n_firings`](Limits::error_after_n_firings) is a *fuse*:
 //!   the driver returns [`DriverError::TooManyFirings`] **before** the
 //!   offending launch consumes anything. It is the guard against a net that
-//!   will not stop, most sharply against a transition that
-//!   [restores its inputs](crate::TransitionBuilder::restore_tokens_on_failure)
-//!   and fails every time, which would otherwise put its tokens back and try
-//!   again for ever.
+//!   will not stop.
 //!
 //! Both are **per call**. This is a deliberate difference from Python
 //! petritype, where the fuse lived on a `RunContext` shared between calls:
@@ -181,110 +235,108 @@
 //! calls is the caller's to keep.
 //!
 //! ```
-//! # use petritype::drivers::{self, Limits, Mode, OnFailure};
-//! # use petritype::{NetBuilder, TakeEdge};
+//! # use petritype::drivers::{self, Limits, Mode};
+//! # use petritype::{Lent, NetBuilder, TakeArc};
 //! # let mut b = NetBuilder::new();
 //! # let inbox = b.place::<u32>("Inbox");
 //! # let middle = b.place::<u32>("Middle");
 //! # let out = b.place::<u32>("Out");
 //! # b.seed(inbox, [1, 2, 3]);
-//! # b.transition("Double", (TakeEdge(inbox),), (middle,), |n: u32| (n * 2,));
-//! # b.transition("AddOne", (TakeEdge(middle),), (out,), |n: u32| (n + 1,));
+//! # b.transition("Double", (TakeArc::new(inbox).named("inbox"),), (middle.named("middle"),), |n: Lent<u32>| (*n * 2,));
+//! # b.transition("AddOne", (TakeArc::new(middle).named("middle"),), (out.named("out"),), |n: Lent<u32>| (*n + 1,));
 //! # let mut net = b.build()?;
-//! let paced = Limits {
+//! let limited = Limits {
 //!     stop_after_n_firings: Some(2),
 //!     ..Limits::default()
 //! };
-//! let first = drivers::run(&mut net, Mode::Sequential, paced, OnFailure::Stop)?;
+//! let first = drivers::run(&mut net, Mode::Sequential, limited)?;
 //! assert!(!first.quiesced, "a limit ended the call, not the net");
-//! assert_eq!(first.fired_count, 2);
+//! assert_eq!(first.counts.landed, 2);
 //!
 //! // The net kept everything; a second call finishes the job.
-//! let rest = drivers::run(&mut net, Mode::Sequential, Limits::default(), OnFailure::Stop)?;
+//! let rest = drivers::run(&mut net, Mode::Sequential, Limits::default())?;
 //! assert!(rest.quiesced);
-//! assert_eq!(rest.fired_count, 4);
+//! assert_eq!(rest.counts.landed, 4);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
 //! # Failure
 //!
-//! A firing fails when its body returns `Err`, panics, or names a place it
-//! may not write to. The net is consistent either way by the time
-//! the driver hears about it, so the only open question is whether the loop
-//! goes on, and [`OnFailure`] answers it: [`Stop`](OnFailure::Stop) ends the
-//! run and reports the *first* failure, [`Disable`](OnFailure::Disable)
-//! switches the offending transition off and keeps going, and
-//! [`Continue`](OnFailure::Continue) keeps going as if nothing had happened.
+//! A firing fails when its body returns `Err`, panics, names a place it
+//! may not write to or runs past its real-time limit, or when an output
+//! cannot land. The net is consistent
+//! by the time the driver hears about it, the firing's tokens back in their
+//! places, and the run stops (since 2026-12-04): it stops launching and
+//! returns [`DriverError::FiringFailed`] with the *first* failure of the
+//! call. A designer who expects a failure catches it in the body and sends
+//! a token to a place for it, so that the failure path is drawn. A firing
+//! in flight when the run started is the run's to land: it counts as landed
+//! or failed in the summary, not as launched by the run, and its failure
+//! stops the run as any failure does (since 2026-12-07). One `each_round`
+//! launched is neither counted nor stops the run: its failure is its
+//! [`Outcome`].
 //!
 //! A choice the net cannot make is not a failed firing: a priority that is
-//! `NaN`, or a custom selector that names a transition it was not offered
-//! ([`SelectionFailed`]), fires nothing that could be switched off or
-//! passed over, so the run stops with [`DriverError::SelectionFailed`]
-//! whatever [`OnFailure`] says (since 2026-11-28).
+//! not a finite number, or a selector that declines or names a transition it
+//! was not offered ([`SelectionFailed`]), fires nothing, and the run stops with
+//! [`DriverError::SelectionFailed`] (since 2026-11-28). Nor is a launch
+//! refused for want of a thread ([`DriverError::ThreadUnavailable`]), or
+//! because a function the engine abandoned still runs, in the net or in a
+//! net inside it, which a run is refused while it does
+//! ([`DriverError::FunctionStillRunning`], since 2026-12-06); nor a run of
+//! a net held still, refused as it starts ([`DriverError::NetHeld`]).
 //!
 //! The driver emits no events of its own. Everything an observer sees comes
-//! from the net: one [`Failed`](crate::Event::Failed) per failed firing, and
-//! a [`Toggled`](crate::Event::Toggled) for each transition
-//! [`Disable`](OnFailure::Disable) switches off.
-//!
-//! # A body that drives a net it holds
-//!
-//! A body may drive a net it holds as a token, in either mode, with the
-//! same result, as it may step one: the driver launches what
-//! the net's own rules make fireable and chooses nothing by name. A run
-//! with [`OnFailure::Disable`] is refused before anything fires, with
-//! [`DriverError::HeldByBody`], since a switch of a net a body holds is the
-//! program's; the body's firing fails with
-//! [`NetError::HeldByBody`] when it returns. Driven concurrently, the nets
-//! inside the held net launch beside it as they do under the program, on
-//! the pool of the body's own call.
+//! from the net: one [`Failed`](crate::Event::Failed) per failed firing.
 //!
 //! # Nothing is left in flight
 //!
-//! A driver never returns while a firing is airborne, not even on the way out
-//! of an error. A [`Firing`] or
-//! [`Completed`] that is dropped instead of distributed
-//! takes its transition's body with it and **strands that transition in
-//! flight for good** (see the `#[must_use]` notes on both types). So the
-//! concurrent driver, once it has decided to stop, stops *launching* and then
-//! waits for every completion it is still owed, distributing each one
-//! (failures among them are counted in
-//! [`failed_count`](RunSummary::failed_count) and logged, but the error that
-//! is returned stays the first one), in whichever net inside it launched
-//! it. `net.in_flight()` is empty whenever one of these functions returns,
-//! and so is the `in_flight()` of every net inside it the driver launched
-//! in.
+//! A driver never returns while a firing it launched or took over is
+//! airborne, not even on the way out of an error. Once it has decided to
+//! stop, it stops *launching* and then waits for every such firing to land
+//! or reach its own real-time limit, which fails it, landing each one in
+//! whichever net inside it launched it (each failure is logged, and those
+//! of its own are counted in the summary's [`counts`](RunSummary::counts),
+//! but the error that is returned stays the first one). `net.in_flight()`
+//! is empty whenever one of these functions returns, but for a run refused
+//! as it starts, and so is the `in_flight()` of every net inside it the
+//! driver launched in.
 //!
 //! That holds for a panic too (since 2026-11-28). A panic of the net's own
 //! code on the driver's thread, a guard, a priority, a selector, a key
-//! extractor or `Clone` met in a launch or a landing, in the net or in a
-//! net inside it, or the `each_tick` of [`run_indefinitely`], stops the
+//! function or `Clone` met in a launch or a landing, in the net or in a
+//! net inside it, or the `each_round` of [`run_indefinitely`], stops the
 //! launching as an error does: the concurrent driver waits for every
-//! firing airborne and distributes it, and the panic goes on to the caller
-//! after that, with every worker joined and what each net inside had
-//! logged lifted into the net around it. A body's own panic is a failure, never a panic of the driver
-//! ([`Firing::run`] catches it).
+//! firing airborne and lands it, and the panic goes on to the caller
+//! after that, with what each net inside had logged lifted into the net
+//! around it. A body's own panic is a failure, never a panic of the driver
+//! ([`BodyPanicked`](crate::BodyPanicked)).
 
 use std::any::Any;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SendError, Sender};
-use std::sync::{Mutex, PoisonError};
-use std::thread::{self, Scope};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::thread;
+use std::time::Duration;
 
-use crate::closed::DISABLE_ON_FAILURE;
-use crate::deep::{Busy, Holds, Level, Turn, Way};
-use crate::error::{DistributeError, FiringFailed, NetError, PathStep, SelectionFailed, StepError};
-use crate::firing::{Completed, Firing};
-use crate::ids::{NetId, TransitionId};
-use crate::nested::{DeepStep, Member};
+use crate::capacity::Capacity;
+use crate::clock::Instant;
+use crate::deep::{Level, Turn, Way};
+use crate::error::{
+    FiringFailed, FunctionStillRunning, NetError, NetHeld, SelectionFailed, StepError,
+    ThreadUnavailable,
+};
+use crate::firing::{Firing, Job, Launch, Outcome, Ping, Seat, Seats};
+use crate::ids::{FiringId, NetId, TransitionId};
+use crate::nested::Member;
 use crate::net::Net;
+use crate::transition::Counts;
 
-/// How a driver fires: one at a time through the selector, or every fireable
+/// How a driver fires: one at a time through the selector, or every enabled
 /// transition launched at once, each launch chosen by the selector.
 ///
 /// The default is [`Sequential`](Mode::Sequential), which is the
@@ -293,155 +345,142 @@ use crate::net::Net;
 /// ```
 /// use std::num::NonZeroUsize;
 ///
-/// use petritype::drivers::{self, Limits, Mode, OnFailure};
-/// use petritype::{NetBuilder, TakeEdge};
+/// use petritype::drivers::{self, Limits, Mode};
+/// use petritype::{Lent, NetBuilder, TakeArc};
 ///
 /// let mut b = NetBuilder::new();
 /// let inbox = b.place::<u32>("Inbox");
 /// let out = b.place::<u32>("Out");
 /// b.seed(inbox, [1, 2]);
-/// b.transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,));
-/// b.transition("Triple", (TakeEdge(inbox),), (out,), |n: u32| (n * 3,));
+/// b.transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,));
+/// b.transition("Triple", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n * 3,));
 /// let mut net = b.build()?;
 ///
-/// // Both bodies are airborne at once, and one worker runs them in turn.
-/// let one = Mode::ConcurrentWith { workers: NonZeroUsize::MIN };
-/// let summary = drivers::run(&mut net, one, Limits::default(), OnFailure::Stop)?;
-/// assert_eq!(summary.fired_count, 2);
+/// // One thread: the bodies run one at a time, off the driver's thread,
+/// // each launched once the one before has come home.
+/// let one = Mode::ConcurrentWith { threads: NonZeroUsize::MIN };
+/// let summary = drivers::run(&mut net, one, Limits::default())?;
+/// assert_eq!(summary.counts.landed, 2);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
-    /// [`Net::step_deep`] in a loop: one firing at a time, in the net or in
+    /// An unnamed [`Net::fire`], waited for, in a loop: one firing at a
+    /// time, in the net or in
     /// one of its inner nets, in the order the
     /// [`Stepping`](crate::Stepping) rules give; the net's own turn is its
-    /// [`Selector`](crate::Selector)'s choice, fired to completion before the
+    /// [selector](crate::NetBuilder::selector)'s choice, fired to completion before the
     /// loop asks again. Deterministic given the selectors.
     #[default]
     Sequential,
-    /// Launch everything fireable, one launch after another, each the
-    /// net's own choice as a step would make it among what is still
-    /// fireable, and run each detachable body on a worker thread inside a
-    /// [`std::thread::scope`]: at most
-    /// [`available_parallelism`](std::thread::available_parallelism) of
-    /// them (one when that is unknown), spawned as the bodies need them.
-    /// Completion order is wall-clock order. The nets inside the net, at
-    /// any depth, launch beside it in the same way, onto the same workers,
-    /// as the [`Stepping`](crate::Stepping) rules let them go (since 0.4.0;
-    /// until then they fired inline, one firing at a time, between the
-    /// sweeps); see [the module docs](self#nets-inside-the-net).
+    /// Launch everything that can launch, one launch after another, each
+    /// the net's own choice as a step would make it among what still can,
+    /// and run each body on a thread of the run, unless its transition is
+    /// inline, within the run's capacity: the number of threads
+    /// [`available_parallelism`](std::thread::available_parallelism) says
+    /// can run in parallel, one when that is unknown. A body that cannot
+    /// start for want of a thread is not launched (since 2026-12-07; until
+    /// then it was launched and queued). The run goes by
+    /// [rounds](self#rounds), and which body comes home first is wall-clock
+    /// order. The nets inside the net, at any depth, launch beside it in
+    /// the same way, within the same capacity, as the
+    /// [`Stepping`](crate::Stepping) rules let them go (since 0.4.0; until
+    /// then they fired inline, one firing at a time, between the sweeps);
+    /// see [the module docs](self#nets-inside-the-net).
     Concurrent,
-    /// [`Concurrent`](Mode::Concurrent), with at most `workers` worker
-    /// threads (since 2026-11-28): the cap for a program that runs several
-    /// nets side by side, or that wants the bodies to queue rather than
-    /// fill the machine. With one worker the bodies run one at a time, off
-    /// the driver's thread, while the driver goes on launching. The cap is
-    /// for every body of the call, the nets inside the net included.
+    /// [`Concurrent`](Mode::Concurrent), with a capacity of `threads`
+    /// threads (since 2026-12-07, named `workers` until then): the cap for
+    /// a program that runs several nets side by side, or that wants fewer
+    /// bodies at once than the machine allows. With one thread the bodies
+    /// run one at a time, off the driver's thread. The cap is for every
+    /// body of the call, the nets inside the net included, each body using
+    /// `1 / per_thread` of it
+    /// ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)).
     ConcurrentWith {
-        /// The most worker threads the call runs bodies on at once.
-        workers: NonZeroUsize,
+        /// The run's capacity in threads.
+        threads: NonZeroUsize,
     },
 }
 
 /// Limits on one call of [`run`]. Both count launches, not successes.
 ///
 /// `Default` is no limit at all: run until the net quiesces. See the
-/// [module docs](self#limits-pacing-and-the-fuse) for why a limit is per call
+/// [module docs](self#the-firing-limit-and-the-fuse) for why a limit is per call
 /// rather than per net.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Limits {
-    /// Pacing: stop launching once this many firings have been attempted in
+    /// The limit: stop launching once this many firings have been attempted in
     /// this call, and return `Ok` with [`RunSummary::quiesced`] false.
     ///
     /// The net keeps whatever is left, so calling [`run`] again continues
     /// from exactly here. In [`Mode::Concurrent`] the cap is on *launches*:
-    /// firings already airborne are waited for and distributed before the
+    /// firings already airborne are waited for and landed before the
     /// call returns.
     pub stop_after_n_firings: Option<u64>,
     /// The fuse: once this many firings have been attempted in this call, the
     /// next attempt is [`DriverError::TooManyFirings`] instead, raised before
     /// that launch consumes anything.
     ///
-    /// `Some(0)` trips on the first fireable transition. A net that quiesces
+    /// `Some(0)` trips on the first enabled transition. A net that quiesces
     /// at exactly the limit does not trip at all, because nothing attempted
     /// to fire past it.
     pub error_after_n_firings: Option<u64>,
 }
 
-/// What a driver does when a firing fails.
-///
-/// A failure is a body that returned `Err`, a body that panicked (caught, and
-/// reported as [`BodyPanicked`](crate::BodyPanicked)), or a
-/// [`Distribution`](crate::Distribution) naming a place the transition may
-/// not write to. The net is consistent in all three cases before the driver
-/// sees it, so this is only about the loop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum OnFailure {
-    /// Stop launching and return [`DriverError::FiringFailed`] carrying the
-    /// **first** failure of the call.
-    ///
-    /// In [`Mode::Concurrent`] the firings already airborne are still waited
-    /// for and distributed first (see
-    /// [the module docs](self#nothing-is-left-in-flight)), so later failures
-    /// may be in the event log and in
-    /// [`failed_count`](RunSummary::failed_count) even though the error
-    /// reports the first.
-    #[default]
-    Stop,
-    /// Switch the failing transition off with [`Net::disable`], which
-    /// appends a [`Toggled`](crate::Event::Toggled) event, and keep going.
-    ///
-    /// The way to let the rest of a net make progress around one broken
-    /// transition, and the way to make a failing transition stop being
-    /// fireable, so that the run can still reach quiescence.
-    Disable,
-    /// Keep going as if nothing had happened: the failure is in the event log
-    /// and in [`failed_count`](RunSummary::failed_count), and nowhere else.
-    ///
-    /// Sound when a failure consumes its inputs, since the marking then
-    /// shrinks with every attempt. Combined with
-    /// [`restore_tokens_on_failure`](crate::TransitionBuilder::restore_tokens_on_failure)
-    /// it will retry for ever, so pair it with
-    /// [`error_after_n_firings`](Limits::error_after_n_firings).
-    Continue,
-}
-
 /// What one call of [`run`] or [`run_indefinitely`] did.
 ///
-/// Counts are for **this call**: `fired_count` is the delta of
-/// [`Net::fired_count`] across it plus the firings it made inside inner nets,
-/// and `failed_count` counts the failures the driver handled, wherever they
-/// were. `Default` is the zero summary of a call that did nothing
-/// and found nothing to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// [`counts`](RunSummary::counts) are for **this call**: the firings the
+/// driver launched, landed and failed, in the net and in the nets inside it.
+/// `Default` is the zero summary of a call that did nothing and found
+/// nothing to do.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunSummary {
     /// True: there was nothing left to fire when the call returned. The net
     /// is quiescent and nothing is in flight, inner nets included
     /// ([`Net::is_quiescent_deep`]).
     ///
-    /// False: a limit or, for [`run_indefinitely`], the `stop` flag ended the
-    /// call, and work may remain. Note the asymmetry: a call capped by
+    /// False: a limit or, for [`run_indefinitely`], the signal's stop ended the
+    /// call, and work may remain; or the call went as far as it could, and
+    /// a transition is enabled whose every token is in use, which
+    /// [`waiting`](RunSummary::waiting) says. Note the asymmetry: a call capped by
     /// [`stop_after_n_firings`](Limits::stop_after_n_firings) reports false
     /// even if the net happens to have nothing left, because the driver
     /// stopped before it could find out. The summary carried by a
     /// [`DriverError`] is always false.
     pub quiesced: bool,
-    /// Firings that completed successfully during this call, in the net and
-    /// in its inner nets.
-    pub fired_count: u64,
-    /// Firings that failed during this call, whatever [`OnFailure`] then did
-    /// about them. Each one is an [`Event::Failed`](crate::Event::Failed) in
-    /// the net's log.
-    pub failed_count: u64,
+    /// The firings this call launched, landed and failed, in the net and in
+    /// the nets inside it (since 2026-12-06, in place of `fired_count` and
+    /// `failed_count`). Failed are the one that stopped the call, and in
+    /// [`Mode::Concurrent`] those already airborne that failed as they
+    /// landed, each one an [`Event::Failed`](crate::Event::Failed) in the
+    /// log of the net it was in. The driver lands all it launched before it
+    /// returns, so none is [in flight](Counts::in_flight). A firing in
+    /// flight when the call started counts as landed or failed, and not as
+    /// launched (since 2026-12-07); one `each_round` launched is not
+    /// counted.
+    pub counts: Counts,
+    /// Why the call ended short of quiescence with nothing of its own in
+    /// flight and nothing left it could launch, in words (since round 7a of
+    /// stage 2): a transition is enabled, and every token it fits is in use
+    /// by a firing the call did not launch, one that reads a token it would
+    /// take or one in flight in a net a token carries, which the words name
+    /// ([`Net::waiting`]). `None` otherwise: the call quiesced, a limit, the
+    /// fuse or the signal's stop ended it with something it could still
+    /// launch, or it failed. A summary carried by a [`DriverError`] has
+    /// none. Words rather than a [`NetError`] so that a summary stays
+    /// `Clone` and comparable; [`Net::waiting`] gives the same words, and a
+    /// named [`Net::fire`] the error itself.
+    pub waiting: Option<String>,
 }
 
-/// A run that ended badly: the fuse blew, a firing failed under
-/// [`OnFailure::Stop`], a net could not choose what to fire, or a body asked
-/// [`OnFailure::Disable`] of a net it holds.
+/// A run that ended badly: the fuse blew, a firing failed, or a net could
+/// not choose what to fire.
 ///
-/// The first three carry the [`RunSummary`] of the interrupted call, because
+/// Each carries the [`RunSummary`] of the interrupted call, because
 /// what the run managed to do before it stopped is exactly as interesting as
-/// why it stopped. None leaves anything in flight.
+/// why it stopped; boxed (since round 7a of stage 2, when the summary grew
+/// [`waiting`](RunSummary::waiting)), so that the error stays small. None
+/// leaves in flight a firing the run launched or took over.
 ///
 /// # Names and ids
 ///
@@ -474,56 +513,71 @@ pub enum DriverError {
         /// match on.
         name: String,
         /// What the interrupted call had done by then.
-        summary: RunSummary,
+        summary: Box<RunSummary>,
     },
-    /// A firing failed while the driver was running under
-    /// [`OnFailure::Stop`].
+    /// A firing failed, which stops the run.
     ///
     /// The first failure of the call, even in [`Mode::Concurrent`] where
-    /// firings that were already airborne are distributed on the way out and
+    /// firings that were already airborne are landed on the way out and
     /// may fail too; [`summary`](DriverError::FiringFailed::summary) counts
     /// all of them.
     #[error("the run stopped on a failed firing: {error}")]
     FiringFailed {
         /// What the interrupted call had done by then.
-        summary: RunSummary,
-        /// The failure itself, which names the transition, the error the body
-        /// produced, and whether the consumed tokens were restored.
+        summary: Box<RunSummary>,
+        /// The failure itself, which names the transition and the error the
+        /// body produced.
         #[source]
         error: FiringFailed,
     },
     /// A net whose turn it was could not choose what to fire (since
-    /// 2026-11-28): a priority that is `NaN`, or a custom selector's answer
-    /// that is not among the fireable transitions. See [`SelectionFailed`].
+    /// 2026-11-28): a priority that is not a finite number, or a selector
+    /// that declined or answered with a transition it was not offered. See
+    /// [`SelectionFailed`].
     ///
-    /// Whatever [`OnFailure`] says, since nothing fired that could be
-    /// switched off or passed over: the run stops launching, and in
-    /// [`Mode::Concurrent`] the firings already airborne are distributed
-    /// first. Nothing of the failed choice is in the marking, the log or
-    /// [`failed_count`](RunSummary::failed_count).
+    /// The run stops launching, and in [`Mode::Concurrent`] the firings
+    /// already airborne are landed first. Nothing of the failed choice is in the marking, the log or
+    /// [`counts`](RunSummary::counts).
     #[error("the run stopped on a choice it could not make: {error}")]
     SelectionFailed {
         /// What the interrupted call had done by then.
-        summary: RunSummary,
+        summary: Box<RunSummary>,
         /// The choice, which says why and in which net.
         #[source]
         error: SelectionFailed,
     },
-    /// A body of the net around this one holds it, and asked for a run with
-    /// [`OnFailure::Disable`], which would switch its failing transitions
-    /// off (since 2026-11-28). A switch of a net a body holds is the
-    /// program's, as [`Net::disable`] is.
-    ///
-    /// Refused before anything fires, the net unchanged, in either mode and
-    /// by [`run`] and [`run_indefinitely`] alike. The body's firing fails
-    /// with [`NetError::HeldByBody`] when it returns, whether or not the
-    /// body passed this on. Drive the net with [`OnFailure::Stop`] or
-    /// [`OnFailure::Continue`] instead.
-    #[error("{}", crate::error::held_message(.net, DISABLE_ON_FAILURE))]
-    HeldByBody {
-        /// The net, by the template that built it, or by its id
-        /// (`NetId(7)`) when no template did.
-        net: String,
+    /// The net launches nothing while a function the engine abandoned
+    /// still runs (since 2026-12-06): the run launched nothing more, and
+    /// waited for the firings already in flight. See
+    /// [`FunctionStillRunning`].
+    #[error("the run stopped: {error}")]
+    FunctionStillRunning {
+        /// What the interrupted call had done by then.
+        summary: Box<RunSummary>,
+        /// Which function still runs.
+        #[source]
+        error: FunctionStillRunning,
+    },
+    /// No thread could be had for a body that is not inline, so it did not
+    /// launch (since 2026-12-06): the run launched nothing more, and waited
+    /// for the firings already in flight. See [`ThreadUnavailable`].
+    #[error("the run stopped: {error}")]
+    ThreadUnavailable {
+        /// What the interrupted call had done by then.
+        summary: Box<RunSummary>,
+        /// Which transition, and what the system said.
+        #[source]
+        error: ThreadUnavailable,
+    },
+    /// The net is held still, and a run asked of it is refused as it
+    /// starts (since 2026-12-07): it launched nothing. See [`NetHeld`].
+    #[error("the run was refused: {error}")]
+    NetHeld {
+        /// What the call had done: nothing.
+        summary: Box<RunSummary>,
+        /// Which transition of which net around holds it.
+        #[source]
+        error: NetHeld,
     },
 }
 
@@ -531,18 +585,17 @@ pub enum DriverError {
 ///
 /// The workhorse: it subsumes Python petritype's `execute_graph`,
 /// `Runner.run` and `run_to_completion`, which differed only in their limits
-/// and their return type. `mode` picks the loop, `limits` says
-/// when to give up, and `on_failure` says what a failed firing means for the
-/// rest of the run. See the [module docs](self) for all three.
+/// and their return type. `mode` picks the loop and `limits` says when to
+/// give up; a failed firing stops the run. See the [module docs](self).
 ///
 /// A returned [`RunSummary`] with [`quiesced`](RunSummary::quiesced) true is
-/// the net's own finish line: nothing is fireable and nothing is in flight,
+/// the net's own finish line: nothing is enabled and nothing is in flight,
 /// in the net or in the inner nets its tokens carry.
 /// False means a limit ended the call and another call continues it.
 ///
 /// ```
-/// use petritype::drivers::{self, Limits, Mode, OnFailure};
-/// use petritype::{NetBuilder, TakeEdge};
+/// use petritype::drivers::{self, Limits, Mode};
+/// use petritype::{Lent, NetBuilder, TakeArc};
 ///
 /// let mut b = NetBuilder::new();
 /// let left = b.place::<u32>("Left");
@@ -550,15 +603,15 @@ pub enum DriverError {
 /// let out = b.place::<u32>("Out");
 /// b.seed(left, [1]);
 /// b.seed(right, [10]);
-/// b.transition("Double", (TakeEdge(left),), (out,), |n: u32| (n * 2,));
-/// b.transition("Halve", (TakeEdge(right),), (out,), |n: u32| (n / 2,));
+/// b.transition("Double", (TakeArc::new(left).named("left"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,));
+/// b.transition("Halve", (TakeArc::new(right).named("right"),), (out.named("out"),), |n: Lent<u32>| (*n / 2,));
 /// let mut net = b.build()?;
 ///
 /// // Two independent transitions, so both bodies run at once, each on a
 /// // worker thread. Which token lands first is wall-clock order.
-/// let summary = drivers::run(&mut net, Mode::Concurrent, Limits::default(), OnFailure::Stop)?;
+/// let summary = drivers::run(&mut net, Mode::Concurrent, Limits::default())?;
 /// assert!(summary.quiesced);
-/// assert_eq!(summary.fired_count, 2);
+/// assert_eq!(summary.counts.landed, 2);
 /// assert!(net.in_flight().is_empty(), "a driver never returns mid-flight");
 /// assert_eq!(net.count(out.id()), 2);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -567,578 +620,918 @@ pub enum DriverError {
 /// # Errors
 ///
 /// [`DriverError::TooManyFirings`] when the fuse is spent and something still
-/// wants to fire, [`DriverError::FiringFailed`] when a firing fails under
-/// [`OnFailure::Stop`], and [`DriverError::SelectionFailed`] when a net whose
-/// turn it was could not choose, under any [`OnFailure`]. Each carries a
-/// [`RunSummary`] of what the call managed first, and each leaves the net
-/// consistent with nothing in flight.
-/// [`DriverError::HeldByBody`], before anything fires, when a body that
-/// holds the net asks for [`OnFailure::Disable`].
+/// wants to fire, [`DriverError::FiringFailed`] when a firing fails,
+/// [`DriverError::SelectionFailed`] when a net whose turn it was could not
+/// choose, and [`DriverError::FunctionStillRunning`] and
+/// [`DriverError::ThreadUnavailable`] when it could not launch. Each carries
+/// a [`RunSummary`] of what the call managed first, and each leaves the net
+/// consistent with nothing of the run's in flight.
+/// [`DriverError::NetHeld`] refuses a run of a net held still as it starts.
 ///
 /// # Panics
 ///
-/// Not for a panicking body: [`Firing::run`] catches it
-/// and it arrives as an ordinary failure, so a worker thread never dies of
-/// one. A panic of the net's own code on the driver's thread (a guard, a
-/// priority, a selector, a key extractor, a token's or a parameter's
-/// `Clone`, [`Nested::nets_mut`](crate::Nested::nets_mut)), in the net or in
-/// a net inside it, goes on to the caller: in [`Mode::Sequential`] at once,
-/// as from [`Net::step_deep`], and in [`Mode::Concurrent`] once every firing
-/// airborne has landed (see
-/// [the module docs](self#nothing-is-left-in-flight)).
-pub fn run(
-    net: &mut Net,
-    mode: Mode,
-    limits: Limits,
-    on_failure: OnFailure,
-) -> Result<RunSummary, DriverError> {
-    admit(net, on_failure)?;
-    let mut tally = Tally::new(net);
+/// Not for a panicking body, which fails its firing like any other failure,
+/// so a worker thread never dies of one. A panic of the net's own code on
+/// the driver's thread (a guard, a priority, a selector, a key function, a
+/// token's or a parameter's `Clone`,
+/// [`Nested::nets_mut`](crate::Nested::nets_mut)), in the net or in a net
+/// inside it, goes on to the caller once every firing airborne has landed
+/// (see [the module docs](self#nothing-is-left-in-flight)).
+pub fn run(net: &mut Net, mode: Mode, limits: Limits) -> Result<RunSummary, DriverError> {
+    refuse_while_held(net)?;
+    let mut tally = Tally::default();
     match mode {
-        Mode::Sequential => run_sequential(net, limits, on_failure, &mut tally),
-        Mode::Concurrent => run_concurrent(net, limits, on_failure, &mut tally, None),
-        Mode::ConcurrentWith { workers } => {
-            run_concurrent(net, limits, on_failure, &mut tally, Some(workers))
-        }
+        Mode::Sequential => run_sequential(net, limits, &mut tally),
+        Mode::Concurrent => run_concurrent(net, limits, &mut tally, None),
+        Mode::ConcurrentWith { threads } => run_concurrent(net, limits, &mut tally, Some(threads)),
     }
 }
 
-/// Drives a net on a clock until `stop` is set: the real-time regime.
+/// Drives a net by rounds until its [`RunSignal`] is stopped: the real-time
+/// regime.
 ///
 /// The difference from [`run`] is the whole point: this loop **never returns
-/// because nothing is fireable**. An idle tick means the net is waiting
-/// (for input from outside, or for a time-based guard), not that it is
-/// finished. It ends when `stop` is set, which is checked at the top of
-/// every tick, after `each_tick` and again before every launch, so a stop
-/// is acted on promptly rather than at the end of the sweep. The loop reads
-/// it with [`Ordering::Acquire`], so a thread that sets it with `Release`
-/// has what it wrote before seen by the loop.
+/// because nothing is enabled**. A round that changes nothing means the net
+/// is waiting (for input from outside), not that it is finished, and the run
+/// then waits, blocked, until a body comes home, the signal wakes it, the
+/// first firing in flight runs out of time or the signal is stopped. The run
+/// ends at the start of the first round after [`RunSignal::stop`], once what
+/// is in flight has landed. Until 2026-12-07 it went by a clock: a firing or
+/// a pass, then a whole `tick`'s wait, with a flag for the stop.
 ///
-/// A tick is: call `each_tick`, fire, then wait for `tick`. The wait is a
-/// whole `tick` counted from the end of the firing, not the rest of a tick
-/// counted from its start, so a tick lasts `tick` and what `each_tick` and
-/// the firing took besides. In [`Mode::Sequential`] "fire" is one
-/// [`step_deep`](Net::step_deep) (one firing per tick, which is what an
-/// animation wants, one firing per frame), and the wait is a
-/// [`sleep`](std::thread::sleep). In [`Mode::Concurrent`] it is one pass
-/// over the net and the nets inside it, each launching what its rules let
-/// go ([the module docs](self#nets-inside-the-net)); and the wait is a
-/// [`recv_timeout`](std::sync::mpsc::Receiver::recv_timeout) on the
-/// completion channel until `tick` has passed, so completions are
-/// distributed the moment they arrive instead of at the next tick. A
-/// landing does not end the wait early: the next pass comes when `tick`
-/// has passed. A stop set during the wait is seen when the wait ends, or,
-/// in [`Mode::Concurrent`], as soon as a completion lands. A tick too long
-/// for the clock to reach its end, such as [`Duration::MAX`], never ends:
-/// a concurrent one lands completions as they come and sees a stop only
-/// after one lands, so with nothing in flight it waits for good, as a
-/// sequential tick sleeps that long.
+/// A round ([the module docs](self#rounds)) launches, lands what has come
+/// home and then calls `each_round`; in [`Mode::Sequential`] it launches one
+/// unnamed [`fire`](Net::fire) and waits for it. A round
+/// that launched or landed anything, or took input, is followed by the next
+/// at once, unless `pace` asks for a least time from the start of one round
+/// to the start of the next. With no pace, a net that can
+/// always fire runs as fast as the machine lets it. A pace slows the rounds
+/// and never changes their order, a stop ends its wait, and a zero pace is
+/// no pace, as every round meets it. A pace too long for the clock to reach
+/// its end, such as [`Duration::MAX`], is waited out until the stop.
 ///
 /// There are no [`Limits`]: an indefinite run has no natural firing budget,
-/// and the caller already holds the `stop` flag. `on_failure` works as it
-/// does for [`run`], including [`Stop`](OnFailure::Stop), which drains what
-/// is in flight and then returns the failure.
+/// and the caller already holds the signal. A failed firing stops it as it
+/// stops [`run`], once what is in flight has landed.
 ///
-/// # `each_tick`, instead of an inbox
+/// # `each_round`, and the signal
 ///
-/// `each_tick(&mut Net)` is called once at the start of every tick, before
-/// the firing, and it is the only hook this loop has. Drain your own channel
-/// in it, apply commands, poll a UI, top up a source place, whatever the
-/// caller's side of the loop is. An `inbox: Option<Receiver<Command>>`
-/// parameter would have done less: a closure is strictly more general, and
-/// it keeps the driver channel-agnostic, the channels between a UI thread
-/// and the driver being the caller's concern. The net is the single writer
-/// either way, since `each_tick` is called by this loop and holds the same
-/// `&mut Net`.
+/// `each_round(&mut Net)` is called once before the first round and once at
+/// the end of every round, after its landings, and it is the only hook this
+/// loop has. Drain your own channel in it, apply commands, draw, top up a
+/// source place, whatever the caller's side of the loop is. An inbox of the
+/// crate's would have done less: a closure is strictly more general, and it
+/// keeps the driver channel-agnostic, the channels between a UI thread and
+/// the driver being the caller's concern. The net is the single writer
+/// either way, since `each_round` is called by this loop and holds the same
+/// `&mut Net`. A firing `each_round` launches is the run's to land from
+/// the next round on, as one in flight when the run started is.
+///
+/// A round took input when `each_round` changed the net, which moves its
+/// [`state_counter`](Net::state_counter), or the signal woke the run during
+/// it. [`RunSignal::wake`] is for input sent from another thread, once it
+/// is sent: it wakes a run that waits, and makes the next round come at
+/// once, whose `each_round` takes what was sent.
 ///
 /// ```
-/// use std::sync::atomic::{AtomicBool, Ordering};
-/// use std::time::Duration;
-///
-/// use petritype::drivers::{self, Mode, OnFailure};
-/// use petritype::{NetBuilder, TakeEdge};
+/// use petritype::drivers::{self, Mode, RunSignal};
+/// use petritype::{Lent, NetBuilder, TakeArc};
 ///
 /// let mut b = NetBuilder::new();
 /// let inbox = b.place::<u32>("Inbox");
 /// let out = b.place::<u32>("Out");
 /// b.port(inbox);
-/// b.transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,));
+/// b.transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,));
 /// let mut net = b.build()?;
 ///
-/// // The caller's own end condition, written into `each_tick`: feed the net
-/// // three tokens, one per tick, then ask the loop to stop.
-/// let stop = AtomicBool::new(false);
+/// // The caller's own end condition, written into `each_round`: feed the net
+/// // three tokens, one a round, then stop.
+/// let signal = RunSignal::new();
 /// let mut sent = 0_u32;
-/// let summary = drivers::run_indefinitely(
-///     &mut net,
-///     Mode::Sequential,
-///     Duration::from_millis(1),
-///     &stop,
-///     OnFailure::Stop,
-///     |net| {
-///         if sent < 3 {
-///             net.put(inbox, sent);
-///             sent += 1;
-///         } else if net.fireable().is_empty() {
-///             stop.store(true, Ordering::Release);
-///         }
-///     },
-/// )?;
-/// assert_eq!(summary.fired_count, 3);
-/// assert!(summary.quiesced, "nothing was fireable when the stop was seen");
+/// let summary = drivers::run_indefinitely(&mut net, Mode::Sequential, None, &signal, |net| {
+///     if sent < 3 {
+///         net.put(inbox, sent);
+///         sent += 1;
+///     } else if net.enabled().is_empty() {
+///         signal.stop();
+///     }
+/// })?;
+/// assert_eq!(summary.counts.landed, 3);
+/// assert!(summary.quiesced, "nothing was enabled when the stop was seen");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
 /// # Errors
 ///
-/// [`DriverError::FiringFailed`] when a firing fails under
-/// [`OnFailure::Stop`], [`DriverError::SelectionFailed`] when a net could
-/// not choose, and [`DriverError::HeldByBody`] as for [`run`]. The
-/// fuse has no place here, so [`DriverError::TooManyFirings`] is never
-/// returned.
+/// As for [`run`], but for [`DriverError::TooManyFirings`]: the fuse has
+/// no place here.
 ///
 /// # Panics
 ///
-/// Not for a panicking body, as for [`run`]. A panic of `each_tick`, or of
+/// Not for a panicking body, as for [`run`]. A panic of `each_round`, or of
 /// the net's own code on the driver's thread, goes on to the caller as for
 /// [`run`], in [`Mode::Concurrent`] once every firing airborne has landed.
 pub fn run_indefinitely<F>(
     net: &mut Net,
     mode: Mode,
-    tick: Duration,
-    stop: &AtomicBool,
-    on_failure: OnFailure,
-    each_tick: F,
+    pace: Option<Duration>,
+    signal: &RunSignal,
+    each_round: F,
 ) -> Result<RunSummary, DriverError>
 where
     F: FnMut(&mut Net),
 {
-    admit(net, on_failure)?;
-    let mut tally = Tally::new(net);
-    let clock = Clock { tick, stop };
+    refuse_while_held(net)?;
+    let mut tally = Tally::default();
+    let mut program = Program {
+        signal,
+        pace: pace.filter(|pace| !pace.is_zero()),
+        each_round,
+    };
     match mode {
-        Mode::Sequential => tick_sequential(net, clock, on_failure, each_tick, &mut tally),
-        Mode::Concurrent => tick_concurrent(net, clock, on_failure, each_tick, &mut tally, None),
-        Mode::ConcurrentWith { workers } => {
-            tick_concurrent(net, clock, on_failure, each_tick, &mut tally, Some(workers))
+        Mode::Sequential => endless_steps(net, &mut program, &mut tally),
+        Mode::Concurrent => endless_concurrent(net, &mut program, &mut tally, None),
+        Mode::ConcurrentWith { threads } => {
+            endless_concurrent(net, &mut program, &mut tally, Some(threads))
         }
     }
 }
 
-/// What [`run_indefinitely`] runs by: the length of a tick and the flag
-/// that ends the call.
-#[derive(Clone, Copy)]
-struct Clock<'a> {
-    tick: Duration,
-    stop: &'a AtomicBool,
+/// Refuses a run of a net held still, as it starts.
+fn refuse_while_held(net: &Net) -> Result<(), DriverError> {
+    net.refuse_while_held()
+        .map_err(|error| DriverError::NetHeld {
+            summary: Box::default(),
+            error,
+        })
 }
 
-impl Clock<'_> {
-    /// Whether the caller has asked the loop to stop, read with
-    /// [`Ordering::Acquire`].
-    fn stopped(self) -> bool {
-        self.stop.load(Ordering::Acquire)
+/// How a program wakes a [`run_indefinitely`] that waits, and stops it,
+/// from any thread (since 2026-12-07; named `Bell`, with `ring` for
+/// [`wake`](RunSignal::wake), until step 7 of stage 3, and an `AtomicBool`
+/// stop flag before, which a run that waits could not hear).
+///
+/// [`wake`](RunSignal::wake) it once input has been sent to the run from
+/// another thread: a run that waits wakes, and the next round, whose
+/// `each_round` takes the input, comes at once. Input `each_round` puts in
+/// itself needs no wake: a round whose `each_round` changed the net is
+/// followed by the next at once. [`stop`](RunSignal::stop) it to end the
+/// run: a run that waits, or waits out its pace, wakes, and the run ends at
+/// the start of its next round, once what is in flight has landed. Clones
+/// are the same signal; one signal may serve several runs, and once stopped
+/// it stays stopped.
+///
+/// ```
+/// use std::sync::mpsc;
+/// use std::thread;
+///
+/// use petritype::drivers::{self, Mode, RunSignal};
+/// use petritype::{Command, Lent, NetBuilder, TakeArc};
+///
+/// let mut b = NetBuilder::new();
+/// let inbox = b.place::<u32>("Inbox");
+/// let out = b.place::<u32>("Out");
+/// b.port(inbox);
+/// b.transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,));
+/// let mut net = b.build()?;
+///
+/// // Another thread sends three commands, waking the run after each.
+/// let (to_net, commands) = mpsc::channel();
+/// let signal = RunSignal::new();
+/// let wakes = signal.clone();
+/// let sender = thread::spawn(move || {
+///     for n in 1..=3 {
+///         to_net.send(Command::put(inbox, n)).expect("the run listens");
+///         wakes.wake();
+///     }
+/// });
+/// drivers::run_indefinitely(&mut net, Mode::Concurrent, None, &signal, |net| {
+///     for command in commands.try_iter() {
+///         net.apply(command).expect("a place of u32");
+///     }
+///     if net.count(out.id()) == 3 {
+///         signal.stop();
+///     }
+/// })?;
+/// sender.join().expect("sent");
+/// assert_eq!(net.count(out.id()), 3);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Default)]
+pub struct RunSignal {
+    inner: Arc<Signalling>,
+}
+
+/// What a [`RunSignal`] and its clones share.
+#[derive(Default)]
+struct Signalling {
+    stopped: AtomicBool,
+    /// The runs that listen now, each by a key and the sender of its
+    /// channel.
+    runs: Mutex<Listeners>,
+}
+
+#[derive(Default)]
+struct Listeners {
+    next: u64,
+    each: Vec<(u64, Sender<Ping>)>,
+}
+
+impl RunSignal {
+    /// A signal that has not been stopped.
+    #[must_use]
+    pub fn new() -> RunSignal {
+        RunSignal::default()
     }
+
+    /// Says that input has been sent to the run: a run that waits wakes,
+    /// and the next round comes at once. A wake no run hears, before the
+    /// run starts or after it ends, is lost, which loses no input, since
+    /// `each_round` is called before the first round.
+    pub fn wake(&self) {
+        self.tell(Ping::Wake);
+    }
+
+    /// Ends the run: it stops at the start of its next round, and a run
+    /// that waits, or waits out its pace, wakes now. What the program
+    /// wrote before the stop is seen by the run.
+    pub fn stop(&self) {
+        self.inner.stopped.store(true, Ordering::Release);
+        self.tell(Ping::Stop);
+    }
+
+    /// Whether [`stop`](RunSignal::stop) has been called on this signal or
+    /// a clone of it.
+    #[must_use]
+    pub fn is_stopped(&self) -> bool {
+        self.inner.stopped.load(Ordering::Acquire)
+    }
+
+    /// Sends `ping` to every run listening.
+    fn tell(&self, ping: Ping) {
+        let runs = self
+            .inner
+            .runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for (_, run) in &runs.each {
+            // A run that has ended hears nothing; it forgets the signal as
+            // it goes.
+            let _ = run.send(ping);
+        }
+    }
+
+    /// Lets the run whose channel `to` is hear this signal, until the
+    /// [`Listening`] is dropped.
+    fn listen(&self, to: Sender<Ping>) -> Listening {
+        let mut runs = self
+            .inner
+            .runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let key = runs.next;
+        runs.next += 1;
+        runs.each.push((key, to));
+        Listening {
+            signal: self.clone(),
+            key,
+        }
+    }
+}
+
+impl std::fmt::Debug for RunSignal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunSignal")
+            .field("stopped", &self.is_stopped())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A run listening to a [`RunSignal`]: dropped, the run hears it no more.
+struct Listening {
+    signal: RunSignal,
+    key: u64,
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        self.signal
+            .inner
+            .runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .each
+            .retain(|&(key, _)| key != self.key);
+    }
+}
+
+/// A run's one channel, on which it hears bodies come home and its signal.
+struct Ears {
+    to: Sender<Ping>,
+    heard: Receiver<Ping>,
+    /// Whether the run was woken since it last asked.
+    rung: bool,
+    /// The signal, for a run of [`run_indefinitely`].
+    _signal: Option<Listening>,
+}
+
+impl Ears {
+    /// A channel, which `signal` wakes, if there is one.
+    fn new(signal: Option<&RunSignal>) -> Ears {
+        let (to, heard) = mpsc::channel();
+        let listening = signal.map(|signal| signal.listen(to.clone()));
+        Ears {
+            to,
+            heard,
+            rung: false,
+            _signal: listening,
+        }
+    }
+
+    /// Takes every ping waiting, without waiting, noting a wake.
+    fn try_hear(&mut self) {
+        loop {
+            match self.heard.try_recv() {
+                Ok(ping) => self.note(ping),
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => unreachable!("{SENDER_ALIVE}"),
+            }
+        }
+    }
+
+    /// Waits for the next ping until `until`, for good with none, noting a
+    /// wake.
+    fn hear_by(&mut self, until: Option<Instant>) {
+        let left = until.map_or(Duration::MAX, |end| {
+            end.saturating_duration_since(Instant::now())
+        });
+        match self.heard.recv_timeout(left) {
+            Ok(ping) => self.note(ping),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => unreachable!("{SENDER_ALIVE}"),
+        }
+    }
+
+    fn note(&mut self, ping: Ping) {
+        if ping == Ping::Wake {
+            self.rung = true;
+        }
+    }
+
+    /// Whether the run was woken since the last time this was asked: input
+    /// was sent before it, for the program to take now.
+    fn took_input(&mut self) -> bool {
+        std::mem::take(&mut self.rung)
+    }
+}
+
+/// What [`run_indefinitely`] goes by: the signal, the pace, none for a zero
+/// one, and the program's code for each round.
+struct Program<'b, F> {
+    signal: &'b RunSignal,
+    pace: Option<Duration>,
+    each_round: F,
 }
 
 // ----- the loops -----------------------------------------------------------
 
-/// [`Mode::Sequential`] for [`run`]: stop check, fuse check, one
-/// [`step_deep`](Net::step_deep), repeat.
+/// [`Mode::Sequential`] for [`run`]: stop check, fuse check, what has come
+/// home of the firings it took over landed, then one unnamed
+/// [`fire`](Net::fire), waited for: a round is one firing, launched and
+/// landed.
 fn run_sequential(
     net: &mut Net,
     limits: Limits,
-    on_failure: OnFailure,
     tally: &mut Tally,
 ) -> Result<RunSummary, DriverError> {
-    loop {
-        if tally.capped(limits) {
-            return Ok(tally.summary(net, false));
+    let crew = Crew::new(net, None, Box::new(hire), None);
+    let (ended, ending) = with_crew(net, tally, crew, |net, crew, tally, ending| {
+        loop {
+            if tally.capped(limits) {
+                return Ok(Some(false));
+            }
+            crew.land_phase(net, tally, &mut ending.first_failure);
+            // A firing it took over as it started that failed stops it, as
+            // any failure does.
+            if !ending.is_clear() {
+                return Ok(None);
+            }
+            // Before the fuse looks at what is enabled, as the step would.
+            net.sweep_firings();
+            // The selector is deliberately not consulted: an enabled net
+            // with a spent fuse counts as attempting to fire, as in
+            // Python's `_check_fuse`, and so does an inner net with
+            // something enabled. Nothing enabled anywhere falls through to
+            // the fire below, which reports the quiescence.
+            if let Some(limit) = limits.error_after_n_firings
+                && tally.launched >= limit
+                && let Some((transition, name)) = net.first_enabled_deep()
+            {
+                ending.fuse = Some((limit, transition, name));
+                return Ok(None);
+            }
+            match one_firing(net, tally)? {
+                true => continue,
+                // Nothing could fire: what it took over may still free
+                // something when it lands.
+                false if crew.airborne() > 0 => crew.wait_for_change(None),
+                false => return Ok(Some(true)),
+            }
         }
-        // The selector is deliberately not consulted: an enabled net with a
-        // spent fuse counts as attempting to fire, as in Python's
-        // `_check_fuse`, and so does an inner net with something fireable.
-        // Nothing fireable anywhere falls through to the `step_deep` below,
-        // which reports the quiescence.
-        if let Some(limit) = limits.error_after_n_firings
-            && tally.launched >= limit
-            && let Some((transition, name)) = net.first_fireable_deep()
-        {
-            return Err(DriverError::TooManyFirings {
-                limit,
-                transition,
-                name,
-                summary: tally.summary(net, false),
-            });
-        }
-        match net.step_deep() {
-            Ok(Some(step)) => tally.landed(&step),
-            // Nothing fireable, or the selector declined: either way this
-            // driver would do nothing more.
-            Ok(None) => return Ok(tally.summary(net, true)),
-            Err(error) => step_failed(net, error, on_failure, tally)?,
+    });
+    if let Some((limit, transition, name)) = ending.fuse {
+        return Err(DriverError::TooManyFirings {
+            limit,
+            transition,
+            name,
+            summary: Box::new(tally.summary(false)),
+        });
+    }
+    if let Some(error) = ending.first_failure {
+        return Err(stopped_by(error, tally.summary(false)));
+    }
+    match ended {
+        Err(error) => Err(step_failed(error, tally)),
+        Ok(Some(true)) => Ok(tally.summary_at_end(net, true)),
+        Ok(_) => Ok(tally.summary(false)),
+    }
+}
+
+/// One round of a sequential run: an unnamed [`fire`](Net::fire), waited
+/// for. True when something fired; a failed firing is the error that stops
+/// the run.
+fn one_firing(net: &mut Net, tally: &mut Tally) -> Result<bool, StepError> {
+    let Some(firing) = net.fire_with(None, Launch::WAIT).map_err(step_error)? else {
+        return Ok(false);
+    };
+    tally.launched += 1;
+    match firing.outcome() {
+        Some(Outcome::Failed(failed)) => Err(StepError::FiringFailed(failed.clone())),
+        _ => {
+            tally.landed += 1;
+            Ok(true)
         }
     }
 }
 
-/// [`Mode::Concurrent`] for [`run`]: pass, wait, land, repeat.
+/// A refusal of a launching call as a run meets it.
+fn step_error(error: NetError) -> StepError {
+    match error {
+        NetError::SelectionFailed(error) => StepError::SelectionFailed(error),
+        NetError::FunctionStillRunning(error) => StepError::FunctionStillRunning(error),
+        NetError::ThreadUnavailable(error) => StepError::ThreadUnavailable(error),
+        NetError::NetHeld(error) => StepError::NetHeld(error),
+        other => unreachable!("an unnamed fire is refused only for what stops the net: {other}"),
+    }
+}
+
+/// [`Mode::Concurrent`] for [`run`]: rounds until one changes nothing with
+/// nothing in flight.
 ///
-/// The passes are [`run_turns`], inside a [`thread::scope`] that holds the
-/// [`Crew`]. However they end, the firings still airborne, in the net and
-/// in the nets inside it, are landed before the call returns: when the net
-/// is at rest there are none; when a limit, the fuse, a failure or a choice
-/// that cannot be made said to stop launching, they are waited for and
-/// distributed and then the call reports; and when the net's own code
-/// panicked on this thread, they are waited for and distributed and then
-/// the panic goes on.
+/// The rounds are [`run_rounds`], with the [`Crew`]. However they end, the
+/// firings still airborne, in the net and in the nets inside it, are landed
+/// before the call returns: when the net is at rest there are none; when a
+/// limit, the fuse, a failure or a choice that cannot be made said to stop
+/// launching, they are waited for and landed and then the call reports;
+/// and when the net's own code panicked on this thread, they are waited for
+/// and landed and then the panic goes on.
 fn run_concurrent(
     net: &mut Net,
     limits: Limits,
-    on_failure: OnFailure,
     tally: &mut Tally,
-    workers: Option<NonZeroUsize>,
+    threads: Option<NonZeroUsize>,
 ) -> Result<RunSummary, DriverError> {
-    let (quiesced, ending) = with_crew(
-        net,
-        on_failure,
-        tally,
-        workers,
-        |net, crew, tally, ending| run_turns(net, crew, limits, on_failure, tally, ending),
-    );
+    let crew = Crew::new(net, threads, Box::new(hire), None);
+    run_concurrent_with(net, limits, tally, crew)
+}
+
+/// [`run_concurrent`] with `crew`.
+fn run_concurrent_with(
+    net: &mut Net,
+    limits: Limits,
+    tally: &mut Tally,
+    crew: Crew,
+) -> Result<RunSummary, DriverError> {
+    let (quiesced, ending) = with_crew(net, tally, crew, |net, crew, tally, ending| {
+        run_rounds(net, crew, limits, tally, ending)
+    });
 
     if let Some((limit, transition, name)) = ending.fuse {
         return Err(DriverError::TooManyFirings {
             limit,
             transition,
             name,
-            summary: tally.summary(net, false),
+            summary: Box::new(tally.summary(false)),
         });
     }
     if let Some(error) = ending.first_failure {
-        return Err(stopped_by(error, tally.summary(net, false)));
+        return Err(stopped_by(error, tally.summary(false)));
     }
-    Ok(tally.summary(net, quiesced))
+    Ok(if quiesced {
+        tally.summary_at_end(net, true)
+    } else {
+        tally.summary(false)
+    })
 }
 
-/// The passes of a concurrent [`run`], one time round the loop each: a pass
-/// over the net and every net inside it ([`Pass::round`]), then a wait for
-/// what lands.
+/// The summary of a [`run_indefinitely`] its signal stopped: quiesced if
+/// the net is, and otherwise naming what waits for tokens in use when
+/// nothing could launch ([`Net::waiting`]). A firing found dropped since
+/// the last round is ended first.
+fn stopped(net: &mut Net, tally: &Tally) -> RunSummary {
+    net.sweep_firings();
+    if net.is_quiescent_deep() {
+        tally.summary(true)
+    } else {
+        tally.summary_at_end(net, false)
+    }
+}
+
+/// The rounds of a concurrent [`run`]: each the launch phase
+/// ([`launch_phase`]), then the land phase ([`Crew::land_phase`]). A round
+/// that launched or landed anything is followed by the next at once; one
+/// that did neither ends the run with nothing in flight, and else waits
+/// for a body to come home or the first firing airborne to run out of
+/// time.
 ///
-/// True when the net came to rest: a pass launched nothing anywhere and
-/// nothing is airborne. False when a limit, the fuse, a failure or a choice
-/// that cannot be made said to stop launching, which `ending` records; what
-/// is still airborne is the caller's to land.
-fn run_turns(
+/// True when the net came to rest: a round changed nothing and nothing is
+/// airborne. False when a limit, the fuse, a failure or a choice that
+/// cannot be made said to stop launching, which `ending` records; what is
+/// still airborne is the caller's to land.
+fn run_rounds(
     net: &mut Net,
-    crew: &mut Crew<'_, '_>,
+    crew: &mut Crew,
     limits: Limits,
-    on_failure: OnFailure,
     tally: &mut Tally,
     ending: &mut Ending,
 ) -> bool {
     loop {
-        if tally.capped(limits) {
-            ending.capped = true;
-        }
-        let swept = if ending.is_clear() {
-            let mut pass = Pass {
-                crew: &mut *crew,
-                limits,
-                clock: None,
-                on_failure,
-                tally: &mut *tally,
-                ending: &mut *ending,
-            };
-            pass.round(net, &mut Way::new())
-        } else {
-            Swept::default()
-        };
+        let launched = launch_phase(net, crew, limits, tally, ending);
         if !ending.is_clear() {
             return false;
         }
-        crew.holds.prune(net);
-        if swept.launched == 0 && crew.airborne() == 0 {
-            if swept.held {
-                // Nets held still took no round in this pass, and the hold
-                // has lapsed or lapses at its net's next sweep, with nothing
-                // in flight to wait for: pass again.
-                continue;
-            }
+        let landed = crew.land_phase(net, tally, &mut ending.first_failure);
+        if !ending.is_clear() {
+            return false;
+        }
+        if launched > 0 || landed > 0 {
+            continue;
+        }
+        if crew.airborne() == 0 {
             // Every net had its turn, and none had a firing.
             return true;
         }
-        if crew.airborne() == 0 {
-            // Inline firings only, and they moved the marking: pass again
-            // before calling the net quiescent.
-            continue;
-        }
-        if !swept.inline {
-            // Only bodies airborne can change anything now: wait for one.
-            let (way, done) = crew.recv();
-            land(net, way, done, on_failure, tally, &mut ending.first_failure);
-        }
-        // Whatever else has come back meanwhile, without waiting: after an
-        // inline firing, which moved the marking, the next pass comes at
-        // once.
-        while let Some((way, done)) = crew.try_recv() {
-            land(net, way, done, on_failure, tally, &mut ending.first_failure);
-        }
+        crew.wait_for_change(None);
     }
 }
 
-/// [`Mode::Sequential`] for [`run_indefinitely`]: one firing per tick, then
-/// sleep out the rest of it.
-fn tick_sequential<F>(
-    net: &mut Net,
-    clock: Clock<'_>,
-    on_failure: OnFailure,
-    mut each_tick: F,
-    tally: &mut Tally,
-) -> Result<RunSummary, DriverError>
-where
-    F: FnMut(&mut Net),
-{
-    while !clock.stopped() {
-        each_tick(net);
-        if clock.stopped() {
-            break;
-        }
-        match net.step_deep() {
-            Ok(Some(step)) => tally.landed(&step),
-            // An idle tick is not a finish line here: the net is waiting.
-            Ok(None) => {}
-            Err(error) => step_failed(net, error, on_failure, tally)?,
-        }
-        thread::sleep(clock.tick);
-    }
-    let quiesced = net.is_quiescent_deep();
-    Ok(tally.summary(net, quiesced))
-}
-
-/// [`Mode::Concurrent`] for [`run_indefinitely`]: one pass per tick, and the
-/// wait on the completion channel *is* the tick's wait, a whole `tick` from
-/// the end of the pass.
+/// The launch phase of a round: pass after pass over the net and every net
+/// inside it ([`Pass::round`]), each judged on the marking the launches
+/// before it left, until a pass launches nothing and lets go no net it
+/// passed over as held still. Nothing lands in it: an inline body runs as
+/// it launches and lands in the land phase with the others. Returns how
+/// many firings it launched.
 ///
-/// The ticks are [`tick_turns`], inside a [`thread::scope`] that holds the
-/// [`Crew`], and the firings still airborne are landed however they end, a
-/// panic of `each_tick` or of the net's own code included, as for
-/// [`run_concurrent`].
-fn tick_concurrent<F>(
+/// The bodies that have come home free their share of the capacity first
+/// ([`Crew::collect`]). The phase launches nothing once a limit, the fuse,
+/// a failure or a choice that cannot be made has ended the launching, nor
+/// while a function the engine abandoned still runs ([`may_launch`]).
+fn launch_phase(
     net: &mut Net,
-    clock: Clock<'_>,
-    on_failure: OnFailure,
-    mut each_tick: F,
+    crew: &mut Crew,
+    limits: Limits,
     tally: &mut Tally,
-    workers: Option<NonZeroUsize>,
+    ending: &mut Ending,
+) -> u64 {
+    crew.collect();
+    if tally.capped(limits) {
+        ending.capped = true;
+    }
+    if !ending.is_clear() || !may_launch(net, crew, ending) {
+        return 0;
+    }
+    let mut launched = 0;
+    loop {
+        let mut pass = Pass {
+            crew: &mut *crew,
+            limits,
+            tally: &mut *tally,
+            ending: &mut *ending,
+            above: net.held_from_around(),
+            passed_over: Vec::new(),
+            let_go: Vec::new(),
+        };
+        let this = pass.round(net, &mut Way::new());
+        // A net passed over while held, whose hold lapsed later in the
+        // pass, has its turn in the next.
+        let lapsed = pass
+            .passed_over
+            .iter()
+            .any(|held| pass.let_go.contains(held));
+        launched += this;
+        if !ending.is_clear() {
+            return launched;
+        }
+        if this == 0 && !lapsed {
+            return launched;
+        }
+    }
+}
+
+/// Whether a round may launch, as far as the functions the engine abandoned
+/// go. Not while one still runs, in the net or in a net inside it, which
+/// stops the run ([`DriverError::FunctionStillRunning`], since 2026-12-06);
+/// but while a firing of the run's own is out of time, its function
+/// abandoned or about to be, the round launches nothing and fails for
+/// nothing here: its land phase fails that firing, as timed out, and that
+/// is the error the run stops with.
+fn may_launch(net: &mut Net, crew: &Crew, ending: &mut Ending) -> bool {
+    net.sweep_firings();
+    let Err(refused) = net.refuse_while_abandoned() else {
+        return true;
+    };
+    if !crew.overdue() {
+        ending.fail(StepError::FunctionStillRunning(refused));
+    }
+    false
+}
+
+/// [`Mode::Sequential`] for [`run_indefinitely`]: a round is what has come
+/// home landed, one unnamed [`fire`](Net::fire), waited for, then
+/// `each_round`.
+fn endless_steps<F>(
+    net: &mut Net,
+    program: &mut Program<'_, F>,
+    tally: &mut Tally,
 ) -> Result<RunSummary, DriverError>
 where
     F: FnMut(&mut Net),
 {
-    let ((), ending) = with_crew(
-        net,
-        on_failure,
-        tally,
-        workers,
-        |net, crew, tally, ending| {
-            tick_turns(net, crew, clock, on_failure, &mut each_tick, tally, ending);
-        },
-    );
+    let crew = Crew::new(net, None, Box::new(hire), Some(program.signal));
+    let (ended, ending) = with_crew(net, tally, crew, |net, crew, tally, ending| {
+        (program.each_round)(net);
+        crew.take_over(net);
+        while !program.signal.is_stopped() {
+            let started = Instant::now();
+            let landed = crew.land_phase(net, tally, &mut ending.first_failure);
+            if !ending.is_clear() {
+                return Ok(());
+            }
+            // A round that fires nothing is not a finish line here: the net
+            // is waiting.
+            let fired = one_firing(net, tally)?;
+            // A wake heard by now is for input sent before it, which
+            // `each_round` now takes; one heard later is for the next round.
+            crew.collect();
+            let took = took_input(net, &mut crew.ears, &mut program.each_round);
+            if took {
+                crew.take_over(net);
+            }
+            if !took && !fired && landed == 0 {
+                crew.wait_for_change_or(Some(program.signal), net.recheck_at());
+            }
+            pace(started, program, &mut |until| crew.hear_by(until));
+        }
+        Ok(())
+    });
+    if let Some(error) = ending.first_failure {
+        return Err(stopped_by(error, tally.summary(false)));
+    }
+    if let Err(error) = ended {
+        return Err(step_failed(error, tally));
+    }
+    Ok(stopped(net, tally))
+}
+
+/// Calls `each_round`, and says whether the round took input: the signal
+/// woke the run since the last round, or `each_round` changed the net,
+/// which moved its [`state_counter`](Net::state_counter) (since
+/// 2026-12-07; until then only the wake counted, and input the program's
+/// own code put in waited for something else to wake the run).
+fn took_input<F>(net: &mut Net, ears: &mut Ears, each_round: &mut F) -> bool
+where
+    F: FnMut(&mut Net),
+{
+    let rung = ears.took_input();
+    let before = net.state_counter();
+    each_round(net);
+    rung || net.state_counter() != before
+}
+
+/// Waits out what is left of `program`'s pace since the round that began
+/// at `started`, by `hear_by`, which waits for a signal until the time it
+/// is given; a stop ends the wait.
+fn pace<F>(started: Instant, program: &Program<'_, F>, hear_by: &mut dyn FnMut(Option<Instant>)) {
+    let Some(pace) = program.pace else {
+        return;
+    };
+    // A pace too long for the clock never ends but by the stop.
+    let until = started.checked_add(pace);
+    while !program.signal.is_stopped() && until.is_none_or(|until| Instant::now() < until) {
+        hear_by(until);
+    }
+}
+
+/// [`Mode::Concurrent`] for [`run_indefinitely`]: rounds until the signal
+/// is stopped.
+///
+/// The rounds are [`endless_rounds`], with the [`Crew`], and the firings
+/// still airborne are landed however they end, a panic of `each_round` or
+/// of the net's own code included, as for [`run_concurrent`].
+fn endless_concurrent<F>(
+    net: &mut Net,
+    program: &mut Program<'_, F>,
+    tally: &mut Tally,
+    threads: Option<NonZeroUsize>,
+) -> Result<RunSummary, DriverError>
+where
+    F: FnMut(&mut Net),
+{
+    let crew = Crew::new(net, threads, Box::new(hire), Some(program.signal));
+    let ((), ending) = with_crew(net, tally, crew, |net, crew, tally, ending| {
+        endless_rounds(net, crew, program, tally, ending);
+    });
 
     if let Some(error) = ending.first_failure {
-        return Err(stopped_by(error, tally.summary(net, false)));
+        return Err(stopped_by(error, tally.summary(false)));
     }
-    let quiesced = net.is_quiescent_deep();
-    Ok(tally.summary(net, quiesced))
+    Ok(stopped(net, tally))
 }
 
-/// The ticks of a concurrent [`run_indefinitely`], until `stop` is set or a
-/// failure under [`OnFailure::Stop`], or a choice that cannot be made, ends
-/// them, which `ending` records. What is still airborne is the caller's to
-/// land.
-fn tick_turns<F>(
+/// The rounds of a concurrent [`run_indefinitely`], until the signal is
+/// stopped, or a failure or a choice that cannot be made ends them, which
+/// `ending` records. Each is the launch phase, the land phase and
+/// `each_round`; one that launched or landed anything, or took input, is
+/// followed by the next at once, after the pace; one that did none of these
+/// waits first, blocked, until a body comes home, the signal wakes or stops
+/// the run, or the first firing airborne runs out of time. A firing
+/// `each_round` launched is the run's to land from then on, in its next
+/// round. What is still airborne is the caller's to land.
+fn endless_rounds<F>(
     net: &mut Net,
-    crew: &mut Crew<'_, '_>,
-    clock: Clock<'_>,
-    on_failure: OnFailure,
-    each_tick: &mut F,
+    crew: &mut Crew,
+    program: &mut Program<'_, F>,
     tally: &mut Tally,
     ending: &mut Ending,
 ) where
     F: FnMut(&mut Net),
 {
-    while !clock.stopped() && ending.first_failure.is_none() {
-        each_tick(net);
-        if clock.stopped() {
-            break;
+    (program.each_round)(net);
+    crew.take_over(net);
+    while !program.signal.is_stopped() {
+        let started = Instant::now();
+        let launched = launch_phase(net, crew, Limits::default(), tally, ending);
+        if !ending.is_clear() {
+            return;
         }
-        // One pass a tick, over the net and every net inside it.
-        let mut pass = Pass {
-            crew: &mut *crew,
-            limits: Limits::default(),
-            clock: Some(clock),
-            on_failure,
-            tally: &mut *tally,
-            ending: &mut *ending,
-        };
-        pass.round(net, &mut Way::new());
-        if ending.first_failure.is_some() {
-            break;
+        let landed = crew.land_phase(net, tally, &mut ending.first_failure);
+        if !ending.is_clear() {
+            return;
         }
-        crew.holds.prune(net);
-
-        // The tick's wait, a whole `tick` from here, spent on the channel
-        // rather than asleep: a completion is distributed the moment it
-        // lands. A tick too long to end on the clock has no deadline, and the
-        // wait is for the next completion, as long as it takes.
-        let deadline = Instant::now().checked_add(clock.tick);
-        loop {
-            let left = deadline.map_or(Duration::MAX, |deadline| {
-                deadline.saturating_duration_since(Instant::now())
-            });
-            let Some((way, done)) = crew.recv_timeout(left) else {
-                break;
-            };
-            land(net, way, done, on_failure, tally, &mut ending.first_failure);
-            if ending.first_failure.is_some() || clock.stopped() {
-                break;
-            }
+        // A wake heard by now is for input sent before it, which
+        // `each_round` now takes; one heard later is for the next round.
+        crew.collect();
+        let took = took_input(net, &mut crew.ears, &mut program.each_round);
+        if took {
+            crew.take_over(net);
         }
+        if !took && launched == 0 && landed == 0 {
+            crew.wait_for_change_or(Some(program.signal), net.recheck_at());
+        }
+        pace(started, program, &mut |until| crew.hear_by(until));
     }
 }
 
 // ----- one pass ------------------------------------------------------------
 
-/// One pass of a concurrent loop over the net and every net inside it, at
-/// any depth (since 0.4.0; until then a pass was the outer net's launch
+/// One pass of a round's launch phase over the net and every net inside it,
+/// at any depth (since 0.4.0; until then a pass was the outer net's launch
 /// sweep, and an inner net fired one transition at a time, inline, between
 /// sweeps).
 ///
 /// Each net takes its round as its places' [`Stepping`](crate::Stepping)
-/// rules order it ([`Pass::round`]), and its own turn in it is one launch
-/// sweep of its own transitions ([`Pass::own`]): every launch its own
-/// choice, every detachable body handed to the one crew, every other body
-/// run on the spot and landed there. Each detachable firing goes with the
-/// way down to the net that launched it, by which it lands
-/// ([`land`]). The limits, the clock's stop flag, a failure under
-/// [`OnFailure::Stop`] and a choice that cannot be made end the whole
-/// pass, at whatever depth they are met, which `ending` records.
-struct Pass<'p, 'scope, 'env> {
-    crew: &'p mut Crew<'scope, 'env>,
+/// rules order it ([`Pass::round`]), and its own turn in it is one maximal
+/// step of its own transitions ([`Pass::own`]): every launch its own
+/// choice, every body handed to the one crew. Each firing goes with the
+/// way down to the net that launched it, by which it lands. The limits, a
+/// failure and a choice that cannot be made end the whole pass, at
+/// whatever depth they are met, which `ending` records.
+struct Pass<'p> {
+    crew: &'p mut Crew,
     limits: Limits,
-    clock: Option<Clock<'p>>,
-    on_failure: OnFailure,
     tally: &'p mut Tally,
     ending: &'p mut Ending,
+    /// The nets the nets around the one whose round it is hold still, at
+    /// any depth inside it: a net may hold a net deeper than its own
+    /// tokens' through a window.
+    above: Vec<NetId>,
+    /// The nets passed over in this pass for being held still.
+    passed_over: Vec<NetId>,
+    /// The nets a net let go of in this pass, at its own step.
+    let_go: Vec<NetId>,
 }
 
-/// What a net's part of a pass did, the nets inside it included.
-#[derive(Debug, Default, Clone, Copy)]
-struct Swept {
-    /// Launches, at every level, the inline ones included.
-    launched: u64,
-    /// Whether one of them was not detachable, and so landed on the spot.
-    inline: bool,
-    /// Whether the nets of a place were held still ([`Holds`]) and took no
-    /// round: once the hold lapses they may have something to launch.
-    held: bool,
-}
-
-impl Swept {
-    fn add(&mut self, other: Swept) {
-        self.launched += other.launched;
-        self.inline |= other.inline;
-        self.held |= other.held;
-    }
-}
-
-impl Pass<'_, '_, '_> {
+impl Pass<'_> {
     /// One net's round in this pass, `way` the way down to it: the three
-    /// bands of a deep step ([`Stepping`](crate::Stepping)), where each net
+    /// bands of the [`Stepping`](crate::Stepping) rules, where each net
     /// a band lets go launches what its own rules let go, all of them
     /// together, and a band goes only once every net of the bands before it
     /// is at rest, having launched nothing and having nothing the driver
-    /// launched still in flight.
+    /// launched still in flight. Returns how many firings it launched, the
+    /// nets inside it included.
     ///
     /// 1. Every net in an inner-first place.
-    /// 2. The ring, from where its cursor says: this net's own sweep and
+    /// 2. The ring, from where its cursor says: this net's own step and
     ///    every net in a take-turns place, each in turn and every one in
     ///    every pass, so that none waits on another. The cursor moves to
     ///    each member that launched anything, this net included.
     /// 3. Every net in an outer-first place, once this net has nothing of
     ///    its own in flight either.
     ///
-    /// The nets of a place held still for a take-all or a drain that waits
-    /// for it ([`Holds`]) take no round, in whichever band.
-    fn round(&mut self, net: &mut Net, way: &mut Way) -> Swept {
-        let mut swept = Swept::default();
+    /// The nets this net holds still ([`NetHeld`](crate::NetHeld)) take no
+    /// round, in whichever band.
+    fn round(&mut self, net: &mut Net, way: &mut Way) -> u64 {
+        // A run changes the net: a firing found dropped is ended first, so
+        // that its transition and its tokens are free for the round.
+        net.sweep_firings();
+        let mut launched = 0;
         let round = net.round();
         let mut at_rest = true;
         for member in &round.inner_first {
             if !self.ending.is_clear() {
-                return swept;
+                return launched;
             }
-            at_rest &= self.member(net, member, way, &mut swept);
+            at_rest &= self.member(net, member, way, &mut launched);
         }
         if !at_rest {
-            return swept;
+            return launched;
         }
         for turn in &round.ring {
             if !self.ending.is_clear() {
-                return swept;
+                return launched;
             }
             match turn {
                 Turn::Own => {
                     let own = self.own(net, way);
-                    swept.add(own);
-                    if own.launched > 0 {
+                    launched += own;
+                    if own > 0 {
                         net.took_own_turn();
                     }
-                    at_rest &= own.launched == 0 && !net.has_in_flight();
+                    at_rest &= own == 0 && !net.has_in_flight();
                 }
                 Turn::Member(member) => {
-                    let before = swept.launched;
-                    at_rest &= self.member(net, member, way, &mut swept);
-                    if swept.launched > before {
+                    let before = launched;
+                    at_rest &= self.member(net, member, way, &mut launched);
+                    if launched > before {
                         net.ring_cursor = Some(member.id);
                     }
                 }
             }
         }
         if !at_rest {
-            return swept;
+            return launched;
         }
-        // Asked afresh: this net's own sweep may have taken a token that
+        // Asked afresh: this net's own step may have taken a token that
         // carries one, or put one in.
         for member in &net.outer_first() {
             if !self.ending.is_clear() {
                 break;
             }
-            self.member(net, member, way, &mut swept);
+            self.member(net, member, way, &mut launched);
         }
-        swept
+        launched
     }
 
-    /// A member's round, inside it, its launches added to `swept`, unless
-    /// it is a subnet held still by a firing of `net` in flight, its place
-    /// is held still for a take-all or a drain that waits for it
-    /// ([`Holds`]), or its token is no longer where it was. True when it is
-    /// at rest: it launched nothing in this pass, and nothing the driver
-    /// launched inside it is in flight.
-    fn member(&mut self, net: &mut Net, member: &Member, way: &mut Way, swept: &mut Swept) -> bool {
-        if self.crew.holds.holds(net.id, member.place) {
+    /// A member's round, inside it, its launches added to `launched`,
+    /// unless it is a subnet held still by a firing of `net` in flight, it
+    /// is held still for a firable transition that waits for its token, or
+    /// its token is no longer where it was. True when it is at rest: it
+    /// launched nothing in this pass, and nothing the driver tracks inside
+    /// it is in flight.
+    fn member(
+        &mut self,
+        net: &mut Net,
+        member: &Member,
+        way: &mut Way,
+        launched: &mut u64,
+    ) -> bool {
+        if net.holds_member(member.id) || self.above.contains(&member.id) {
             // What is in flight in there lands; nothing new launches until
-            // the transition that waits for it has had its turn.
-            swept.held = true;
-        } else if !net.held(member) {
+            // the transition that waits for it has been offered.
+            self.passed_over.push(member.id);
+        } else if !net.held(member) && !net.idle_member(*member) {
+            let above = self.above.len();
+            self.above.extend(net.holds.iter().map(|&(_, held)| held));
             let inside = net.within_member(member, |inner, level| {
                 way.push(level);
                 let inside = self.round(inner, way);
                 way.pop();
                 inside
             });
+            self.above.truncate(above);
             if let Some(inside) = inside {
-                swept.add(inside);
-                if inside.launched > 0 {
+                *launched += inside;
+                if inside > 0 {
                     return false;
                 }
             }
@@ -1146,117 +1539,105 @@ impl Pass<'_, '_, '_> {
         self.crew.inside(member.id) == 0
     }
 
-    /// A net's own turn: one launch sweep of its transitions, which returns
-    /// what it launched.
-    ///
-    /// Each launch is the net's own choice, made as [`Net::step`] makes it
-    /// (since 2026-11-28; until then the sweep launched everything fireable
-    /// in declaration order): the installed selector's, or the default
-    /// rule's, highest priority first and ties by the tie-break, the round
-    /// robin's cursor moving to each launch it chose. The choice is among
-    /// the transitions fireable now that this sweep has not launched yet, in
-    /// declaration order, their take and mutating edges passing over the
-    /// busy tokens ([`Busy`]) and their take-all and drain edges waiting
-    /// for them, and it is made afresh after each launch, the
-    /// guards and priorities asked again, until nothing is offered, the
-    /// selector declines, or the pacing limit, the fuse, the clock's stop
-    /// flag, a failure under [`OnFailure::Stop`] or a choice that cannot be
-    /// made ends the sweep, which `ending` then records. The fuse blames the
-    /// transition that was chosen, before it launches, and the cursor stays
-    /// where it was.
-    ///
-    /// A detachable firing goes to the crew with `way`; one that is not
-    /// runs inside [`launch`](Net::launch), lands at once, and is not
-    /// offered again in this sweep, as the ones in flight are not.
-    ///
-    /// Once the sweep is over the net sets what it holds still
-    /// ([`Holds`]): the places of nets that each of its transitions waiting
-    /// for busy tokens takes every token of. A transition that was offered
-    /// in this sweep, chosen or not, waits for nothing now and holds
-    /// nothing, and neither does one that is no longer fireable otherwise.
-    fn own(&mut self, net: &mut Net, way: &Way) -> Swept {
-        let mut swept = Swept::default();
-        // The transitions that have had their turn in this sweep, by
-        // declaration index: launched, or found no longer fireable when
-        // launched.
-        let mut had_turn = vec![false; net.transitions.len()];
-        loop {
-            if self.clock.is_some_and(Clock::stopped) {
-                break;
+    /// A net's own turn: one maximal step of its transitions
+    /// ([`Net::step`]'s), each body handed to the crew with `way`, which
+    /// returns how many it launched. The firing limit and the fuse end it
+    /// short, and a choice that cannot be made or a thread the system
+    /// refuses with nothing in flight ends it, each recorded in `ending`.
+    /// Once a step not ended so is over, the net sets what it holds still.
+    fn own(&mut self, net: &mut Net, way: &Way) -> u64 {
+        let before = net.holds.clone();
+        let mut seats = CrewSeats {
+            crew: &mut *self.crew,
+            limits: self.limits,
+            tally: &mut *self.tally,
+            ending: &mut *self.ending,
+            way,
+            launched: 0,
+        };
+        let stepped = net.maximal_step(&mut seats);
+        let launched = seats.launched;
+        match stepped {
+            Ok(_) => {}
+            Err(StepError::SelectionFailed(error)) => {
+                self.ending
+                    .fail(StepError::SelectionFailed(error.along(way)));
             }
-            if self.tally.capped(self.limits) {
-                self.ending.capped = true;
-                break;
+            Err(StepError::ThreadUnavailable(mut refused)) => {
+                refused.path = way.iter().map(|level| level.step.clone()).collect();
+                self.ending.fail(StepError::ThreadUnavailable(refused));
             }
-            let offered: Vec<TransitionId> = net
-                .fireable_with(Some(Busy::new(&self.crew.inside)))
-                .into_iter()
-                .filter(|transition| !had_turn[transition.0 as usize])
-                .collect();
-            if offered.is_empty() {
-                break;
-            }
-            let chosen = match net.select_among(&offered) {
-                Ok(Some(chosen)) => chosen,
-                // The selector declined: this sweep launches no more.
-                Ok(None) => break,
-                // Nothing fired, and the run stops whatever `on_failure`
-                // says.
-                Err(error) => {
-                    self.ending
-                        .fail(StepError::SelectionFailed(error.along(way)));
-                    break;
-                }
-            };
-            if let Some(limit) = self.limits.error_after_n_firings
-                && self.tally.launched >= limit
-            {
-                self.ending.fuse = Some((limit, chosen, net.transition_name(chosen)));
-                break;
-            }
-            had_turn[chosen.0 as usize] = true;
-            let firing = match net.launch_for_driver(chosen, Some(Busy::new(&self.crew.inside))) {
-                Ok(firing) => firing,
-                // A guard that answered otherwise when it was asked again.
-                Err(NetError::NotFireable { .. }) => continue,
-                Err(misuse) => unreachable!("{}: {misuse}", LAUNCHABLE),
-            };
-            net.count_choice(chosen);
-            self.tally.launched += 1;
-            swept.launched += 1;
-            if firing.is_pending() {
-                self.crew.launch(way.clone(), firing);
-            } else {
-                // Not detachable: `launch` already ran the body.
-                swept.inline = true;
-                settle(
-                    net,
-                    way,
-                    firing.run(),
-                    self.on_failure,
-                    self.tally,
-                    &mut self.ending.first_failure,
-                );
-                if self.ending.first_failure.is_some() {
-                    break;
-                }
+            Err(other) => {
+                unreachable!("a maximal step fails only for a choice or a thread: {other}")
             }
         }
-        if self.ending.is_clear() {
-            let held = if self.crew.inside.is_empty() {
-                Vec::new()
-            } else {
-                net.holding(Busy::new(&self.crew.inside))
-            };
-            self.crew.holds.set(net.id, held);
+        for (_, held) in before {
+            if !net.holds_member(held) {
+                self.let_go.push(held);
+            }
         }
-        swept
+        launched
+    }
+}
+
+/// A run's seats for one net's maximal step: the crew's workers within the
+/// run's capacity, the firing limit and the fuse asked before each launch,
+/// and each firing handed to the crew with the way down to its net.
+struct CrewSeats<'c> {
+    crew: &'c mut Crew,
+    limits: Limits,
+    tally: &'c mut Tally,
+    ending: &'c mut Ending,
+    way: &'c Way,
+    /// How many it launched.
+    launched: u64,
+}
+
+impl Seats for CrewSeats<'_> {
+    fn can_start(&self, net: &Net, transition: TransitionId) -> bool {
+        self.crew.can_start(net, transition)
+    }
+
+    fn seat(
+        &mut self,
+        net: &Net,
+        transition: TransitionId,
+    ) -> Result<Option<Seat>, ThreadUnavailable> {
+        self.crew.seat(net, transition)
+    }
+
+    fn more(&mut self) -> bool {
+        if self.tally.capped(self.limits) {
+            self.ending.capped = true;
+            return false;
+        }
+        true
+    }
+
+    fn may_launch(&mut self, net: &Net, chosen: TransitionId) -> bool {
+        if let Some(limit) = self.limits.error_after_n_firings
+            && self.tally.launched >= limit
+        {
+            self.ending.fuse = Some((limit, chosen, net.transition_name(chosen)));
+            return false;
+        }
+        true
+    }
+
+    fn launched(&mut self, net: &Net, firing: Firing) {
+        self.tally.launched += 1;
+        self.launched += 1;
+        self.crew.launched(net, self.way.clone(), firing, true);
+    }
+
+    fn wake(&self) -> Option<&crate::firing::Wake> {
+        self.crew.wake.as_ref()
     }
 }
 
 /// What has told a concurrent loop to stop launching, as far as it has got:
-/// the pacing limit, the fuse, and the first failure under
-/// [`OnFailure::Stop`] or the first choice that could not be made.
+/// the firing limit, the fuse, and the first failure or the first choice
+/// that could not be made.
 #[derive(Debug, Default)]
 struct Ending {
     capped: bool,
@@ -1288,153 +1669,378 @@ type Panic = Box<dyn Any + Send + 'static>;
 /// debugger show.
 const WORKER: &str = "petritype worker";
 
-/// Why a completion is always received: the crew keeps a sender of the
-/// channel for its whole life, so the channel is never hung up while it
-/// lives.
-const SENDER_ALIVE: &str = "the crew keeps a sender of its landing channel for its whole life";
+/// Why a signal can always be received while the run lives: its [`Ears`]
+/// keep a sender of the channel for their whole life.
+const SENDER_ALIVE: &str = "a run keeps a sender of its own channel for its whole life";
 
-/// A detachable firing handed to the workers, with the way down to the net
-/// that launched it, empty for the net the driver runs: the way it comes
-/// back with, to land by.
-struct Job {
+/// A firing in flight the run lands: one it launched, or one it took over,
+/// in flight when it started or launched by its `each_round`.
+struct Airborne {
+    /// The way down to the net it is in, empty for the net the run runs.
     way: Way,
+    /// The firing, which says how it ended once it has.
     firing: Firing,
+    /// When its time is up.
+    deadline: Instant,
+    /// Where it stands in the order of the run's launches.
+    launched: u64,
+    /// Its transition's name and limit: what its failure says should its
+    /// net be gone when its time is up.
+    name: String,
+    limit: Duration,
+    /// Its share of the run's capacity, by its transition's `per_thread`,
+    /// while its body runs on a thread; `None` for an inline one, and once
+    /// its body has come home.
+    share: Option<NonZeroU32>,
+    /// Whether its body has come home, or it ended, its result waiting to
+    /// be landed or accounted for.
+    home: bool,
+    /// Whether the run launched it, or took it over as it started, so that
+    /// its tally counts its landing or failure and its failure stops the
+    /// run.
+    counted: bool,
 }
 
-/// The worker threads of one concurrent call, and the channels between
-/// them and the driver (since 2026-11-28; until then each launch had a
-/// thread of its own).
+/// The idle workers of a crew, each by the sender of a channel of its own
+/// that it waits on for its next body.
+type Idle = Mutex<Vec<Sender<Job>>>;
+
+/// The worker threads of one run, the run's capacity, and the channel the
+/// run hears on (since 2026-11-28; until then each launch had a thread of
+/// its own).
 ///
-/// Bounded and lazy. A worker is spawned only when a firing is handed over,
-/// no worker is free to take it, and fewer than the cap are running: at
-/// most [`available_parallelism`](thread::available_parallelism), asked
-/// the first time a worker is wanted, or the `workers` of
-/// [`Mode::ConcurrentWith`]. A firing handed over while every worker is
-/// busy waits in the queue for the first one free, so with a cap of one the
-/// bodies run one at a time, in the order they were launched. The cap
-/// holds for every firing of the call, whichever net launched it (since
-/// 0.4.0, when the nets inside began to launch beside the net itself).
+/// A firing whose body needs a thread is launched only when its body can
+/// start now (since 2026-12-07; until then it was launched and queued for a
+/// worker, its tokens taken and its time running): its share of the run's
+/// [`Capacity`] fits, and a worker is had for it, an idle one or one spawned
+/// for it. So no body ever waits for a worker. The capacity is the cap of
+/// [`Mode::ConcurrentWith`], or
+/// [`available_parallelism`](thread::available_parallelism), one when that
+/// is unknown, for every firing of the net and of the nets inside it,
+/// whoever launched it, begun from what is in use when the run starts. A
+/// body's share is free once the body has come home, before its firing
+/// lands (since 2026-12-07; until then at the landing). A worker is reused
+/// for a later body once its body has returned; a body of a transition with
+/// a `per_thread` above 1 still has a worker of its own, and counts for its
+/// share of the cap. An inline transition's body runs on the driver's
+/// thread as it launches, needs no worker and uses no share.
 ///
-/// The workers are threads of the call's [`thread::scope`], and each goes
-/// home once the crew is dropped and the queue is empty, so every one is
-/// joined before the driver returns, on an error or a panic too. A thread
-/// that cannot be had is not an error: the firing waits for a worker there
-/// is, and with none at all the body runs on the driver's own thread and
-/// lands as if a worker had run it.
-struct Crew<'scope, 'env> {
-    scope: &'scope Scope<'scope, 'env>,
-    /// The workers' end of the queue, which they take firings from in turn.
-    queue: &'scope Mutex<Receiver<Job>>,
-    /// Firings handed over and not yet run: queued, or running on a worker.
-    /// A worker counts one off as its body returns, before it sends the
-    /// completion, so `unfinished` above the number of workers is exactly
-    /// a firing with no worker free to take it.
-    unfinished: &'scope AtomicUsize,
-    /// The driver's end of the queue.
-    jobs: Sender<Job>,
-    /// Where the completions land, each with its way; each worker has a
-    /// clone.
-    landing: Sender<(Way, Completed)>,
-    landed: Receiver<(Way, Completed)>,
-    /// The cap, `None` for the default until it is first asked.
-    cap: Option<NonZeroUsize>,
-    /// Workers spawned so far.
-    spawned: usize,
-    /// Firings handed over whose completions the driver has not taken yet.
-    airborne: usize,
+/// Each body's result waits with the net that launched it (since
+/// 2026-12-07), and the run's channel is told when it returns; the run
+/// lands it by the way down to that net.
+///
+/// The workers are threads of their own, not of the call (since
+/// 2026-12-06, when a body the engine abandons at its real-time limit came
+/// to run on after the call): an idle one goes home once the crew is
+/// dropped, and one running a body once that body returns. A worker the
+/// system refuses while a body is in flight is a wait, as if the cap were
+/// reached, tried again when a body comes home; with none in flight, the
+/// launch is refused ([`ThreadUnavailable`]) before it takes anything.
+struct Crew {
+    /// The workers waiting for a body, the most recently freed last. A
+    /// worker puts itself back as its body returns, before what came back
+    /// is handed on, so a driver that hears of it finds it idle.
+    idle: Arc<Idle>,
+    /// The run's channel: it is told when a body comes home, and the
+    /// signal wakes it.
+    ears: Ears,
+    /// The firings come home, by the order of their launch and their key,
+    /// not yet landed.
+    home: Vec<(u64, (NetId, FiringId))>,
+    /// How many firings the run has launched or taken over: the order of
+    /// the next.
+    launches: u64,
+    /// The run's capacity in threads, and what of it is in use.
+    capacity: Capacity,
+    /// Firings in flight the run lands, by the id of the net each is in
+    /// and its id there.
+    airborne: HashMap<(NetId, FiringId), Airborne>,
     /// For each net inside the one the driver runs, by id, how many of the
-    /// firings airborne were launched in it or in a net inside it: what
-    /// makes the token that carries it busy ([`Busy`]), and what keeps it
-    /// from being at rest in a pass.
+    /// firings airborne are in it or in a net inside it: what keeps it from
+    /// being at rest in a pass.
     inside: HashMap<NetId, usize>,
-    /// The places held still for the take-alls and drains that wait for
-    /// their busy tokens, kept from pass to pass.
-    holds: Holds,
+    /// What starts a worker's thread: [`hire`], but for a test.
+    hire: Hire,
+    /// What the net run calls when a body returns
+    /// ([`Net::wake_on_return`]), for the bodies it launches in the nets
+    /// inside it.
+    wake: Option<crate::firing::Wake>,
 }
 
-impl<'scope, 'env> Crew<'scope, 'env> {
+/// What starts a worker's thread, running what it is handed, or says why
+/// the system would not.
+type Hire = Box<dyn FnMut(Box<dyn FnOnce() + Send>) -> std::io::Result<()>>;
+
+/// Starts a worker's thread, named [`WORKER`].
+fn hire(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    thread::Builder::new()
+        .name(String::from(WORKER))
+        .spawn(work)
+        .map(drop)
+}
+
+impl Crew {
+    /// A crew for a run of `net` of `threads` threads, or of the machine's
+    /// parallelism, that hears `signal` if it has one, and that takes over
+    /// what is in flight in `net` and the nets inside it. The cap is the
+    /// net's from now on, until the next call that launches states another.
     fn new(
-        scope: &'scope Scope<'scope, 'env>,
-        queue: &'scope Mutex<Receiver<Job>>,
-        unfinished: &'scope AtomicUsize,
-        jobs: Sender<Job>,
-        cap: Option<NonZeroUsize>,
-    ) -> Crew<'scope, 'env> {
-        let (landing, landed) = mpsc::channel();
-        Crew {
-            scope,
-            queue,
-            unfinished,
-            jobs,
-            landing,
-            landed,
-            cap,
-            spawned: 0,
-            airborne: 0,
+        net: &mut Net,
+        threads: Option<NonZeroUsize>,
+        hire: Hire,
+        signal: Option<&RunSignal>,
+    ) -> Crew {
+        let cap = threads.unwrap_or_else(Capacity::default_cap);
+        net.threads = cap;
+        let mut crew = Crew {
+            idle: Arc::default(),
+            ears: Ears::new(signal),
+            home: Vec::new(),
+            launches: 0,
+            capacity: Capacity::new(cap),
+            airborne: HashMap::new(),
             inside: HashMap::new(),
-            holds: Holds::default(),
+            hire,
+            wake: net.wake.clone(),
+        };
+        crew.take_over_counting(net, true);
+        crew
+    }
+
+    /// Takes over every firing in flight in `net` and the nets inside it
+    /// that the run does not have yet, whose body the net started: it lands
+    /// them in its rounds, and their bodies count against its capacity.
+    /// One `each_round` launched is neither counted nor stops the run.
+    fn take_over(&mut self, net: &Net) {
+        self.take_over_counting(net, false);
+    }
+
+    /// [`take_over`](Crew::take_over); with `counted`, as the run starts,
+    /// each counts as landed or failed in its summary, not as launched by
+    /// it, and a failure among them stops it as any failure does (since
+    /// 2026-12-07).
+    fn take_over_counting(&mut self, net: &Net, counted: bool) {
+        self.take_over_in(net, &mut Way::new(), counted);
+    }
+
+    fn take_over_in(&mut self, net: &Net, way: &mut Way, counted: bool) {
+        for slot in &net.transitions {
+            for flight in &slot.flights {
+                if self.airborne.contains_key(&(net.id, flight.id)) {
+                    continue;
+                }
+                // One whose body the caller runs and lands itself, as this
+                // crate's tests do, is left to it.
+                if !flight.end.is_minded() {
+                    continue;
+                }
+                let Some(firing) = net.firing_in_flight(flight.id) else {
+                    continue;
+                };
+                self.launched(net, way.clone(), firing, counted);
+            }
+        }
+        net.each_net_within(&mut |step, inner| {
+            way.push(Level { step, id: inner.id });
+            self.take_over_in(inner, way, counted);
+            way.pop();
+        });
+    }
+
+    /// Whether a body of `transition` of `net` can start now as far as the
+    /// capacity goes: an inline one always, one on a thread when its share
+    /// fits.
+    fn can_start(&self, net: &Net, transition: TransitionId) -> bool {
+        let slot = &net.transitions[transition.0 as usize];
+        slot.inline || self.capacity.fits(slot.share())
+    }
+
+    /// Where the body of a firing of `transition` of `net` will run, a
+    /// transition [`can_start`](Crew::can_start) says can: on the driver's
+    /// thread for an inline transition, else on an idle worker, or on one
+    /// started for it. `Ok(None)` when the system refuses a thread while a
+    /// body is in flight: the run waits for a thread from now on, until a
+    /// body comes home.
+    ///
+    /// # Errors
+    ///
+    /// [`ThreadUnavailable`] when the system refuses a thread and no body
+    /// is in flight on one, so that no landing could free one.
+    fn seat(
+        &mut self,
+        net: &Net,
+        transition: TransitionId,
+    ) -> Result<Option<Seat>, ThreadUnavailable> {
+        let slot = &net.transitions[transition.0 as usize];
+        if slot.inline {
+            return Ok(Some(Seat::Inline));
+        }
+        let idle = self
+            .idle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop();
+        if let Some(worker) = idle {
+            return Ok(Some(Seat::Thread(worker)));
+        }
+        let (jobs, first) = mpsc::channel::<Job>();
+        let pool = Arc::downgrade(&self.idle);
+        match (self.hire)(Box::new(move || work(first, &pool))) {
+            Ok(()) => Ok(Some(Seat::Thread(jobs))),
+            Err(_) if self.capacity.is_busy() => {
+                self.capacity.refuse();
+                Ok(None)
+            }
+            Err(error) => Err(ThreadUnavailable {
+                transition,
+                name: slot.name.clone(),
+                reason: error.to_string(),
+                path: Vec::new(),
+            }),
         }
     }
 
-    /// Hands a detachable firing over to be run, with the way down to the
-    /// net that launched it, spawning a worker for it when none is free and
-    /// the cap allows one.
-    fn launch(&mut self, way: Way, firing: Firing) {
+    /// Keeps a firing in flight in `net`, with the way down to that net,
+    /// its body started: launched by the run, or taken over, `counted` when
+    /// its end counts in the run's tally ([`Airborne::counted`]). Its share
+    /// of the capacity is counted in while its body is out, and the run is
+    /// told when it comes home.
+    fn launched(&mut self, net: &Net, way: Way, firing: Firing, counted: bool) {
         for level in &way {
             *self.inside.entry(level.id).or_default() += 1;
         }
-        let unfinished = self.unfinished.fetch_add(1, Ordering::AcqRel) + 1;
-        if unfinished > self.spawned && self.spawned < self.cap().get() && self.hire() {
-            self.spawned += 1;
+        let slot = &net.transitions[firing.transition.0 as usize];
+        let flight = slot
+            .flight(firing.id)
+            .expect("a firing kept by the run is in flight in its net");
+        let share = (!slot.inline && !flight.watch.returned()).then(|| slot.share());
+        if let Some(share) = share {
+            self.capacity.take(share);
         }
-        let job = Job { way, firing };
-        let unsent = if self.spawned == 0 {
-            Some(job)
-        } else {
-            // The queue's receiver lives outside the scope, so this fails
-            // only if it is gone, and then the firing comes back.
-            self.jobs.send(job).err().map(|SendError(job)| job)
-        };
-        if let Some(Job { way, firing }) = unsent {
-            // No worker to be had: the body runs here.
-            self.unfinished.fetch_sub(1, Ordering::AcqRel);
-            self.landing.send((way, firing.run())).expect(SENDER_ALIVE);
-        }
-        self.airborne += 1;
+        self.launches += 1;
+        firing.end.arm(&self.ears.to);
+        self.airborne.insert(
+            (net.id, firing.id),
+            Airborne {
+                way,
+                deadline: flight.watch.deadline,
+                launched: self.launches,
+                name: slot.name.clone(),
+                limit: flight.watch.limit,
+                share,
+                home: false,
+                counted,
+                firing,
+            },
+        );
     }
 
-    /// The cap on the workers: as given, or the machine's parallelism.
-    fn cap(&mut self) -> NonZeroUsize {
-        *self
-            .cap
-            .get_or_insert_with(|| thread::available_parallelism().unwrap_or(NonZeroUsize::MIN))
-    }
-
-    /// Spawns one more worker, and says whether there is one.
-    fn hire(&self) -> bool {
-        let (queue, unfinished, landing) = (self.queue, self.unfinished, self.landing.clone());
-        thread::Builder::new()
-            .name(String::from(WORKER))
-            .spawn_scoped(self.scope, move || work(queue, unfinished, &landing))
-            .is_ok()
-    }
-
-    /// Firings handed over whose completions have not been taken.
+    /// Firings in flight the run lands.
     fn airborne(&self) -> usize {
-        self.airborne
+        self.airborne.len()
     }
 
-    /// How many of the firings airborne were launched in the net `id`, or
-    /// in a net inside it.
+    /// How many of the firings airborne are in the net `id`, or in a net
+    /// inside it.
     fn inside(&self, id: NetId) -> usize {
         self.inside.get(&id).copied().unwrap_or(0)
     }
 
-    /// A completion taken: one firing fewer airborne, and fewer inside each
-    /// net on its way.
-    fn taken(&mut self, way: &Way) {
-        self.airborne -= 1;
-        for level in way {
+    /// Whether a firing airborne whose body has not come home is out of
+    /// time.
+    fn overdue(&self) -> bool {
+        let now = Instant::now();
+        self.airborne
+            .values()
+            .any(|each| !each.home && each.deadline <= now)
+    }
+
+    /// Takes every ping waiting, without waiting, and notes each body come
+    /// home, or firing ended, since: its share of the capacity free, and
+    /// its result kept to be landed in the order of launch.
+    fn collect(&mut self) {
+        self.ears.try_hear();
+        for (&key, each) in &mut self.airborne {
+            if each.home || !(each.firing.end.has_returned() || each.firing.outcome().is_some()) {
+                continue;
+            }
+            if let Some(share) = each.share.take() {
+                self.capacity.release(share);
+            }
+            each.home = true;
+            self.home.push((each.launched, key));
+        }
+    }
+
+    /// Waits for one ping until `until`, for good with none, unless a body
+    /// has come home or a firing ended meanwhile, and collects.
+    fn hear_by(&mut self, until: Option<Instant>) {
+        if !self.arm() {
+            self.ears.hear_by(until);
+        }
+        self.collect();
+    }
+
+    /// Asks every body still out to tell the run when it returns, in place
+    /// of whoever it told, as a `wait` of the program's `each_round` asks
+    /// the bodies of its net: true when one has come home already, or its
+    /// firing ended, so that there is nothing to wait for.
+    fn arm(&self) -> bool {
+        let mut ready = false;
+        for each in self.airborne.values().filter(|each| !each.home) {
+            ready |= each.firing.end.arm(&self.ears.to) || each.firing.outcome().is_some();
+        }
+        ready
+    }
+
+    /// Waits, blocked, until a body comes home, the signal wakes or stops
+    /// the run, or the first firing airborne whose body is still out runs
+    /// out of time: what a round that changed nothing is followed by. No
+    /// fixed time and no polling: with nothing airborne and no signal, it
+    /// waits for good.
+    fn wait_for_change(&mut self, signal: Option<&RunSignal>) {
+        self.wait_for_change_or(signal, None);
+    }
+
+    /// [`wait_for_change`](Crew::wait_for_change), or until `recheck`, the
+    /// time an answer the net keeps holds until, if that comes first.
+    fn wait_for_change_or(&mut self, signal: Option<&RunSignal>, recheck: Option<Instant>) {
+        loop {
+            self.collect();
+            if !self.home.is_empty() || self.ears.rung || signal.is_some_and(RunSignal::is_stopped)
+            {
+                return;
+            }
+            let earliest = match (self.earliest_out(), recheck) {
+                (Some(out), Some(recheck)) => Some(out.min(recheck)),
+                (out, recheck) => out.or(recheck),
+            };
+            if earliest.is_some_and(|earliest| earliest <= Instant::now()) {
+                return;
+            }
+            self.hear_by(earliest);
+        }
+    }
+
+    /// The earliest time a firing airborne runs out, of those whose body is
+    /// still out.
+    fn earliest_out(&self) -> Option<Instant> {
+        self.airborne
+            .values()
+            .filter(|each| !each.home)
+            .map(|each| each.deadline)
+            .min()
+    }
+
+    /// The firing keyed `key` taken back, if it was airborne: one fewer
+    /// airborne, fewer inside each net on its way, and its share of the
+    /// capacity free if it was not already.
+    fn taken(&mut self, key: (NetId, FiringId)) -> Option<Airborne> {
+        let mut each = self.airborne.remove(&key)?;
+        if let Some(share) = each.share.take() {
+            self.capacity.release(share);
+        }
+        for level in &each.way {
             if let Entry::Occupied(mut count) = self.inside.entry(level.id) {
                 *count.get_mut() -= 1;
                 if *count.get() == 0 {
@@ -1442,53 +2048,119 @@ impl<'scope, 'env> Crew<'scope, 'env> {
                 }
             }
         }
+        Some(each)
     }
 
-    /// The next completion, waiting as long as it takes. Called only with
-    /// something airborne.
-    fn recv(&mut self) -> (Way, Completed) {
-        let landed = self.landed.recv().expect(SENDER_ALIVE);
-        self.taken(&landed.0);
-        landed
-    }
-
-    /// A completion that has already landed, if there is one.
-    fn try_recv(&mut self) -> Option<(Way, Completed)> {
-        let landed = self.landed.try_recv().ok()?;
-        self.taken(&landed.0);
-        Some(landed)
-    }
-
-    /// The next completion within `wait`, or `None` once it has passed.
-    fn recv_timeout(&mut self, wait: Duration) -> Option<(Way, Completed)> {
-        match self.landed.recv_timeout(wait) {
-            Ok(landed) => {
-                self.taken(&landed.0);
-                Some(landed)
-            }
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => unreachable!("{SENDER_ALIVE}"),
+    /// Lands the firing come home that was launched first, in the net it is
+    /// in, and accounts for how it ended. True if there was one.
+    fn land_first(
+        &mut self,
+        net: &mut Net,
+        tally: &mut Tally,
+        first_failure: &mut Option<StepError>,
+    ) -> bool {
+        let Some(first) = (0..self.home.len()).min_by_key(|&at| self.home[at].0) else {
+            return false;
+        };
+        let (_, key) = self.home.swap_remove(first);
+        // Taken back before it lands, so that a panic as it lands leaves
+        // nothing airborne for good.
+        if let Some(each) = self.taken(key) {
+            land(net, &each.way, each.firing.id);
+            account(&each, None, tally, first_failure);
         }
+        true
     }
 
-    /// Waits for every firing still airborne and lands each as it comes
-    /// back, wherever it was launched: the drain a concurrent call ends
-    /// with, however its loop ended. A panic of the net's own code while
-    /// one lands (a key extractor of an output place) is kept, and the
-    /// landing goes on with the rest; the first one kept is returned, to go
-    /// on after them.
+    /// The land phase of a round (since 2026-12-07; until then a
+    /// completion landed as it came, between the steps): every firing whose
+    /// body has come home landed, in the order the firings were launched,
+    /// then every firing whose time is up failed. Waits for nothing.
+    /// Returns how many landed or failed.
+    fn land_phase(
+        &mut self,
+        net: &mut Net,
+        tally: &mut Tally,
+        first_failure: &mut Option<StepError>,
+    ) -> u64 {
+        self.collect();
+        let mut ended = 0;
+        while self.land_first(net, tally, first_failure) {
+            ended += 1;
+        }
+        ended + self.time_up(net, tally, first_failure)
+    }
+
+    /// Fails every firing airborne whose time is up and whose body has not
+    /// come home, in the net it is in: its tokens back, a
+    /// [`Failed`](crate::Event::Failed) of kind
+    /// [`TimedOut`](crate::FailureKind::TimedOut), and, for the run's own,
+    /// the run stopped. A body still running is abandoned and runs on.
+    /// Returns how many it failed.
+    fn time_up(
+        &mut self,
+        net: &mut Net,
+        tally: &mut Tally,
+        first_failure: &mut Option<StepError>,
+    ) -> u64 {
+        let now = Instant::now();
+        let mut due: Vec<(NetId, FiringId)> = self
+            .airborne
+            .iter()
+            .filter(|(_, each)| !each.home && each.deadline <= now)
+            .map(|(&key, _)| key)
+            .collect();
+        due.sort_unstable_by_key(|&(net, firing)| (net.0, firing.get()));
+        let mut failed = 0;
+        for key in due {
+            let each = &self.airborne[&key];
+            let ended = ended_in(net, &each.way, key.1);
+            // Its body returned in time: its result is on its way home.
+            if matches!(ended, Some(None)) && each.firing.outcome().is_none() {
+                continue;
+            }
+            let each = self.taken(key).expect("a firing due is airborne");
+            // A net no longer in the tree took its firing with it.
+            let gone = || {
+                FiringFailed::timed_out(
+                    key.1,
+                    each.firing.transition,
+                    each.name.clone(),
+                    (each.limit, !each.home),
+                )
+            };
+            let gone = ended.is_none().then(gone);
+            account(&each, gone, tally, first_failure);
+            failed += 1;
+        }
+        failed
+    }
+
+    /// Waits for every firing still airborne to come home or run out of
+    /// time, and lands each, those come home together in the order they
+    /// were launched, wherever it is: the drain a run ends with, however its
+    /// loop ended. A panic of the net's own code while one lands (a key
+    /// function of an output place) is kept, and the landing goes on with
+    /// the rest; the first one kept is returned, to go on after them.
     fn land_all(
         &mut self,
         net: &mut Net,
-        on_failure: OnFailure,
         tally: &mut Tally,
         first_failure: &mut Option<StepError>,
     ) -> Option<Panic> {
         let mut panicked = None;
-        while self.airborne > 0 {
-            let (way, done) = self.recv();
+        while self.airborne() > 0 {
             let landing = catch_unwind(AssertUnwindSafe(|| {
-                land(net, way, done, on_failure, tally, first_failure);
+                self.collect();
+                if self.land_first(net, tally, first_failure) {
+                    return;
+                }
+                let earliest = self.earliest_out();
+                if earliest.is_some_and(|earliest| earliest <= Instant::now()) {
+                    self.time_up(net, tally, first_failure);
+                } else {
+                    self.hear_by(earliest);
+                }
             }));
             if let Err(panic) = landing {
                 panicked.get_or_insert(panic);
@@ -1498,165 +2170,136 @@ impl<'scope, 'env> Crew<'scope, 'env> {
     }
 }
 
-/// A worker's life: take a firing from the queue, run it, send the
-/// completion back with its way, until the driver hangs up its end of the
-/// queue and the queue is empty.
-///
-/// A worker holds the queue's lock only while it waits for a firing, never
-/// while a body runs. A body's panic is caught by [`Firing::run`], so no
-/// worker dies of one.
-fn work(
-    queue: &Mutex<Receiver<Job>>,
-    unfinished: &AtomicUsize,
-    landing: &Sender<(Way, Completed)>,
+/// How a firing the run took back ended, accounted for: a landing or a
+/// failure counted, and the first failure kept to stop the run, for one
+/// whose end the run counts. `gone` is its failure when its net left the tree with
+/// it. One with no outcome and nowhere to have ended went with its token.
+fn account(
+    each: &Airborne,
+    gone: Option<FiringFailed>,
+    tally: &mut Tally,
+    first_failure: &mut Option<StepError>,
 ) {
-    loop {
-        let next = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
-        let Ok(Job { way, firing }) = next else {
-            return;
-        };
-        let done = firing.run();
-        unfinished.fetch_sub(1, Ordering::AcqRel);
-        // The driver takes every completion it is owed before the crew,
-        // and its receiver, is dropped, so this send does not fail.
-        if landing.send((way, done)).is_err() {
+    let failed = match each.firing.outcome() {
+        Some(Outcome::Landed { .. }) => {
+            if each.counted {
+                tally.landed += 1;
+            }
             return;
         }
+        Some(Outcome::Failed(failed)) => failed.clone(),
+        None => match gone {
+            Some(gone) => gone,
+            None => return,
+        },
+    };
+    if !each.counted {
+        return;
+    }
+    tally.failed += 1;
+    if first_failure.is_none() {
+        *first_failure = Some(StepError::FiringFailed(failed.along(&each.way)));
     }
 }
 
-/// The frame of a concurrent call, written once for [`run_concurrent`] and
-/// [`tick_concurrent`]: a [`Crew`] inside a [`thread::scope`], the loop
-/// `turns` run with it, and then every firing still airborne, in the net
-/// and in the nets inside it, landed however the loop ended. A panic of the
-/// loop, or of the net's own code while a firing lands, goes on once they
-/// have all landed. What the loop returned comes back with what told it to
-/// stop launching.
+/// What became of firing `firing` of the net `way` leads down to, once its
+/// time is up, in that net: `Some(Some(failure))` when it ended there now,
+/// `Some(None)` while its body, returned in time, has a result on its way,
+/// and `None` when it is not in flight there, ended already by a call of
+/// that net's that noticed it, or when the net is in no place of the tree
+/// any more, gone with its token, and the firing with it.
+fn ended_in(net: &mut Net, way: &[Level], firing: FiringId) -> Option<Option<FiringFailed>> {
+    let target = way.last().map(|level| level.id);
+    let end = |inner: &mut Net, _: &[Level]| inner.end_if_timed_out(firing);
+    match net.within_way(way, end) {
+        Ok(found) => found,
+        Err(end) => target
+            .and_then(|target| net.find_way(target))
+            .and_then(|found| net.within_way(&found, end).ok())
+            .flatten(),
+    }
+}
+
+/// A worker's life: wait on `first` for a body, run it, put itself back
+/// among the crew's idle workers, then hand on what came back, and wait
+/// again, on a channel of its own, until the crew is gone.
+///
+/// A worker is idle again before it hands on what came back, so a driver
+/// that hears of a landing finds the worker free for the next body, and a
+/// run of bodies one at a time keeps one worker. A body's panic is caught,
+/// so no worker dies of one.
+fn work(first: Receiver<Job>, idle: &Weak<Idle>) {
+    let mut jobs = first;
+    while let Ok(Job { work, then }) = jobs.recv() {
+        let watch = Arc::clone(&work.watch);
+        let returned = work.run();
+        let next = idle.upgrade().map(|idle| {
+            let (worker, next) = mpsc::channel();
+            idle.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(worker);
+            next
+        });
+        then(returned);
+        watch.wake();
+        // The crew is gone: no more bodies.
+        let Some(next) = next else {
+            return;
+        };
+        jobs = next;
+    }
+}
+
+/// The frame of a run, written once for every loop: a [`Crew`], the loop
+/// `rounds` run with it, and then every firing still airborne, in the net
+/// and in the nets inside it, landed or ended at its limit however the loop
+/// ended. A panic of the loop, or of the net's own code while a firing
+/// lands, goes on once they have all come home. What the loop returned
+/// comes back with what told it to stop launching.
 fn with_crew<T>(
     net: &mut Net,
-    on_failure: OnFailure,
     tally: &mut Tally,
-    workers: Option<NonZeroUsize>,
-    turns: impl FnOnce(&mut Net, &mut Crew<'_, '_>, &mut Tally, &mut Ending) -> T,
+    mut crew: Crew,
+    rounds: impl FnOnce(&mut Net, &mut Crew, &mut Tally, &mut Ending) -> T,
 ) -> (T, Ending) {
-    let (jobs, queue) = mpsc::channel::<Job>();
-    let queue = Mutex::new(queue);
-    let unfinished = AtomicUsize::new(0);
-    thread::scope(|scope| {
-        let mut crew = Crew::new(scope, &queue, &unfinished, jobs, workers);
-        let mut ending = Ending::default();
-        let ended = catch_unwind(AssertUnwindSafe(|| {
-            turns(net, &mut crew, tally, &mut ending)
-        }));
-        // Nothing goes home in flight, whichever way the loop ended.
-        let landed = crew.land_all(net, on_failure, tally, &mut ending.first_failure);
-        match (ended, landed) {
-            (Ok(turned), None) => (turned, ending),
-            // The crew goes with the unwind, and so the workers go home.
-            (Err(panic), _) | (Ok(_), Some(panic)) => resume_unwind(panic),
-        }
-    })
+    let mut ending = Ending::default();
+    let ended = catch_unwind(AssertUnwindSafe(|| {
+        rounds(net, &mut crew, tally, &mut ending)
+    }));
+    // Nothing goes home in flight, whichever way the loop ended.
+    let landed = crew.land_all(net, tally, &mut ending.first_failure);
+    match (ended, landed) {
+        (Ok(turned), None) => (turned, ending),
+        // The crew goes with the unwind, and so the idle workers go home.
+        (Err(panic), _) | (Ok(_), Some(panic)) => resume_unwind(panic),
+    }
 }
 
 // ----- the pieces the loops share ------------------------------------------
 
-/// The check before a run: [`DriverError::HeldByBody`] for
-/// [`OnFailure::Disable`] on a net a body holds, the refusal recorded on the
-/// body's firing as any refused knob is. The loops reach the net's stages
-/// by the paths a step takes, which a body may take on a net it holds.
-fn admit(net: &Net, on_failure: OnFailure) -> Result<(), DriverError> {
-    if on_failure != OnFailure::Disable {
-        return Ok(());
-    }
-    net.admit_knob(DISABLE_ON_FAILURE)
-        .map_err(|_| DriverError::HeldByBody {
-            net: net.display_name(),
-        })
-}
-
-/// Why a `launch` of a transition the driver just chose out of
-/// [`fireable`](Net::fireable) can only ever fail as `NotFireable`.
-const LAUNCHABLE: &str =
-    "a driver launches only what this net's own `fireable` just named, so it exists";
-
-/// Stage three for a firing of `net`, the net `way` leads down to from the
-/// one the driver runs, with the failure policy applied: the one place a
-/// concurrent driver hands a [`Completed`] back to a net.
+/// Lands firing `firing` of the net `way` leads down to from the one the
+/// driver runs, if its result waits there: the net the driver runs, or a
+/// net inside it, each level found by its place, its token's id and its
+/// net's id (since 0.4.0). What each net on the way logged is lifted into
+/// the net around it on the way back up, as an unnamed `fire` lifts it, and each
+/// token on the way indexed again.
 ///
-/// A firing that ran on a worker and one that [`launch`](Net::launch) ran
-/// on the spot, in the net itself or in a net inside it, are treated
-/// exactly alike. A failure says where by `way`, in its path and its nested
-/// ids. Only [`OnFailure::Stop`] keeps the error, and only the first one:
-/// the later failures of a drain are counted and logged like any other.
-/// [`OnFailure::Disable`] switches the transition off in `net`, where it
-/// is, and its [`Toggled`](crate::Event::Toggled) is lifted with whatever
-/// else `net` logged.
-fn settle(
-    net: &mut Net,
-    way: &[Level],
-    completed: Completed,
-    on_failure: OnFailure,
-    tally: &mut Tally,
-    first_failure: &mut Option<StepError>,
-) {
-    match net
-        .distribute_for_driver(completed)
-        .map_err(DistributeError::into_parts)
-    {
-        // A firing inside is not in the outer net's `fired_count`.
-        Ok(()) if !way.is_empty() => tally.inner_fired += 1,
-        Ok(()) => {}
-        Err((NetError::FiringFailed(error), _)) => {
-            tally.failed += 1;
-            match on_failure {
-                OnFailure::Stop => {
-                    if first_failure.is_none() {
-                        *first_failure = Some(StepError::FiringFailed(error.along(way)));
-                    }
-                }
-                OnFailure::Disable => net
-                    .disable(error.transition)
-                    .expect("the transition that just failed is a transition of this net"),
-                OnFailure::Continue => {}
-            }
-        }
-        // A driver distributes only what it launched into this very net, so
-        // the stamp matches and the transition is in flight.
-        Err((misuse, _)) => unreachable!(
-            "a driver distributes only the firings it launched into this net: {misuse}"
-        ),
-    }
-}
-
-/// A completion the crew handed back, landed in the net that launched it:
-/// the net the driver runs, or the net `way` leads down to inside it, each
-/// level found by its place, its token's id and its net's id (since 0.4.0).
-/// What each net on the way logged is lifted into the net around it on the
-/// way back up, as a deep step lifts it, and each token on the way indexed
-/// again.
-///
-/// The way holds while the firing is in flight: no edge takes or changes a
-/// token whose nets have one ([`Busy`]). Only `each_tick` of
-/// [`run_indefinitely`] could move such a token, and then the net is looked
-/// for by its id wherever it is in the tree and the firing lands there. A
-/// net that is in no place of the tree any more has gone with its token,
-/// and so does the firing.
-fn land(
-    net: &mut Net,
-    way: Way,
-    completed: Completed,
-    on_failure: OnFailure,
-    tally: &mut Tally,
-    first_failure: &mut Option<StepError>,
-) {
+/// The way holds while the firing is in flight: no arc takes or reads a
+/// token whose nets have one, whoever launches the arc's firing, and no net
+/// a reader holds launches anything, so no token on the way is read. Only
+/// `each_round` of [`run_indefinitely`] could move such a token, through a
+/// scope, and then the net is looked for by its id wherever it is in the
+/// tree and the firing lands there. A net that is in no place of the tree
+/// any more has gone with its token, and so does the firing.
+fn land(net: &mut Net, way: &[Level], firing: FiringId) {
     let Some(target) = way.last().map(|level| level.id) else {
-        settle(net, &way, completed, on_failure, tally, first_failure);
+        net.land_firing(firing);
         return;
     };
-    let here = |inner: &mut Net, way: &[Level]| {
-        settle(inner, way, completed, on_failure, tally, first_failure);
+    let here = |inner: &mut Net, _: &[Level]| {
+        inner.land_firing(firing);
     };
-    let Err(here) = net.within_way(&way, here) else {
+    let Err(here) = net.within_way(way, here) else {
         return;
     };
     if let Some(found) = net.find_way(target) {
@@ -1666,147 +2309,42 @@ fn land(
     }
 }
 
-/// The error a concurrent loop returns for what stopped it: a failed
-/// firing under [`OnFailure::Stop`], or a choice that could not be made.
+/// The error a run returns for what stopped it: a failed firing, a choice
+/// that could not be made, or what stops the net.
 fn stopped_by(error: StepError, summary: RunSummary) -> DriverError {
+    let summary = Box::new(summary);
     match error {
         StepError::FiringFailed(error) => DriverError::FiringFailed { summary, error },
         StepError::SelectionFailed(error) => DriverError::SelectionFailed { summary, error },
-        refused @ StepError::HeldByBody { .. } => unreachable!("{NOT_REFUSED}: {refused}"),
+        StepError::FunctionStillRunning(error) => {
+            DriverError::FunctionStillRunning { summary, error }
+        }
+        StepError::ThreadUnavailable(error) => DriverError::ThreadUnavailable { summary, error },
+        StepError::NetHeld(error) => DriverError::NetHeld { summary, error },
     }
 }
 
-/// Why a driver never meets [`StepError::HeldByBody`]: it steps with
-/// [`Net::step_deep`] and the turns of a deep step, which a body may ask of
-/// a net it holds, never with the staged steps or
-/// [`step_inside`](Net::step_inside), which refuse one.
-const NOT_REFUSED: &str = "a driver steps a net deep, which no body is refused";
-
-/// A [`step_deep`](Net::step_deep) of a sequential loop that failed, with
-/// the failure policy applied, written once for [`run_sequential`] and
-/// [`tick_sequential`]. A failed firing counts as a launch and a failure,
-/// and ends the run under [`OnFailure::Stop`]; a choice that cannot be made
-/// ends it whatever `on_failure` says. `Ok` when the loop goes on.
-fn step_failed(
-    net: &mut Net,
-    error: StepError,
-    on_failure: OnFailure,
-    tally: &mut Tally,
-) -> Result<(), DriverError> {
-    match error {
-        StepError::SelectionFailed(error) => Err(DriverError::SelectionFailed {
-            summary: tally.summary(net, false),
-            error,
-        }),
-        StepError::FiringFailed(error) => {
-            tally.launched += 1;
-            tally.failed += 1;
-            match on_failure {
-                OnFailure::Stop => Err(DriverError::FiringFailed {
-                    summary: tally.summary(net, false),
-                    error,
-                }),
-                OnFailure::Disable => {
-                    disable(net, &error);
-                    Ok(())
-                }
-                OnFailure::Continue => Ok(()),
-            }
-        }
-        refused @ StepError::HeldByBody { .. } => unreachable!("{NOT_REFUSED}: {refused}"),
+/// A round of a sequential loop that failed, which ends the run. A failed
+/// firing was counted as it launched; it counts as a failure.
+fn step_failed(error: StepError, tally: &mut Tally) -> DriverError {
+    if matches!(error, StepError::FiringFailed(_)) {
+        tally.failed += 1;
     }
+    stopped_by(error, tally.summary(false))
 }
 
-/// [`OnFailure::Disable`] for the sequential loops, written once: switch
-/// off the transition that just failed, which appends a
-/// [`Toggled`](crate::Event::Toggled) event.
-///
-/// A transition of an inner net is switched off where it is, found by the
-/// failure's [`path`](FiringFailed::path), each token's net by its
-/// [nested id](FiringFailed::nested_ids) (since 0.4.0; until then by its
-/// name, so that of two nets of one name in one token the first was
-/// switched off whichever had failed); its `Toggled` comes out here as an
-/// [`Event::Nested`](crate::Event::Nested) or an
-/// [`Event::Subnet`](crate::Event::Subnet), like anything else an inner net
-/// logs. The concurrent loops switch it off as it lands ([`settle`]).
-fn disable(net: &mut Net, failure: &FiringFailed) {
-    disable_at(net, &failure.path, &failure.nested_ids, failure.transition);
-}
-
-/// [`disable`] one level at a time, outer to inner.
-fn disable_at(net: &mut Net, path: &[PathStep], ids: &[NetId], transition: TransitionId) {
-    let Some((step, rest)) = path.split_first() else {
-        net.disable(transition)
-            .expect("the transition that just failed is a transition of this net");
-        return;
-    };
-    let (id, ids) = match ids.split_first() {
-        Some((id, ids)) => (Some(*id), ids),
-        None => (None, ids),
-    };
-    match step {
-        // The token has not moved: an inner failure changes nothing out
-        // here.
-        PathStep::Token {
-            place,
-            token,
-            net: name,
-        } => {
-            net.nested_scope(*place, *token, |nets| {
-                let found = match id {
-                    Some(id) => nets.iter_mut().find(|entry| entry.1.id() == id),
-                    None => nets.iter_mut().find(|entry| entry.0 == name.as_str()),
-                };
-                if let Some(entry) = found {
-                    disable_at(&mut *entry.1, rest, ids, transition);
-                }
-            });
-        }
-        PathStep::Subnet { place } => {
-            net.subnet_scope(*place, |subnet| disable_at(subnet, rest, ids, transition))
-                .expect("a subnet that has just taken its turn is not held still");
-        }
-    }
-}
-
-/// The per-call bookkeeping every loop keeps: where [`Net::fired_count`]
-/// started, how many launches this call has attempted, and how many of them
-/// failed.
-///
-/// Successes are read back off the net rather than counted here, so the
-/// summary cannot drift from what the net thinks happened; failures are the
-/// driver's own tally, because the net counts only completed firings.
-///
-/// An inner net's successes are not in the outer net's
-/// [`fired_count`](Net::fired_count), so they are counted here as they land.
-#[derive(Debug)]
+/// The per-call bookkeeping every loop keeps: how many launches this call
+/// has attempted, how many of them landed and how many failed, in the net
+/// and in the nets inside it, whose firings the net's own
+/// [`counts`](Net::counts) leave out.
+#[derive(Debug, Default)]
 struct Tally {
-    fired_at_entry: u64,
     launched: u64,
+    landed: u64,
     failed: u64,
-    inner_fired: u64,
 }
 
 impl Tally {
-    fn new(net: &Net) -> Tally {
-        Tally {
-            fired_at_entry: net.fired_count(),
-            launched: 0,
-            failed: 0,
-            inner_fired: 0,
-        }
-    }
-
-    /// One successful [`step_deep`](Net::step_deep) or inner step: a launch,
-    /// and an inner success if it happened inside, in a token's net or in a
-    /// subnet.
-    fn landed(&mut self, step: &DeepStep) {
-        self.launched += 1;
-        if !matches!(step, DeepStep::Here { .. }) {
-            self.inner_fired += 1;
-        }
-    }
-
     /// Whether [`stop_after_n_firings`](Limits::stop_after_n_firings) has
     /// been reached, which is checked before a launch and never after one.
     fn capped(&self, limits: Limits) -> bool {
@@ -1815,18 +2353,339 @@ impl Tally {
             .is_some_and(|limit| self.launched >= limit)
     }
 
-    /// What the run did. The net's own count is read as a difference from
-    /// where it stood at the start, which saturates at zero: `each_tick`
-    /// holds `&mut Net`, and a net it put in place of the one it was handed
-    /// may have fired less.
-    fn summary(&self, net: &Net, quiesced: bool) -> RunSummary {
+    /// What the run did.
+    fn summary(&self, quiesced: bool) -> RunSummary {
         RunSummary {
             quiesced,
-            fired_count: net
-                .fired_count()
-                .saturating_sub(self.fired_at_entry)
-                .saturating_add(self.inner_fired),
-            failed_count: self.failed,
+            counts: Counts {
+                launched: self.launched,
+                landed: self.landed,
+                failed: self.failed,
+            },
+            waiting: None,
         }
+    }
+
+    /// The summary of a call that went as far as it could, or was stopped
+    /// with nothing it could launch: quiesced as `quiesced` says, unless a
+    /// transition waits for tokens in use ([`Net::waiting`]), which the
+    /// summary then names.
+    fn summary_at_end(&self, net: &Net, quiesced: bool) -> RunSummary {
+        let waiting = net.waiting();
+        RunSummary {
+            quiesced: quiesced && waiting.is_none(),
+            waiting,
+            ..self.summary(false)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Lent, NetBuilder, TakeArc};
+
+    fn no_worker(_: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+        Err(std::io::Error::other("no threads here"))
+    }
+
+    /// With no worker to be had, a concurrent run launches nothing that is
+    /// not inline: the launch is refused before it takes anything, and the
+    /// run stops with the refusal, having run the inline bodies it could.
+    #[test]
+    fn without_a_worker_a_run_launches_only_inline_bodies_and_stops() {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let near = b.place::<u32>("Near");
+        let far = b.place::<u32>("Far");
+        b.seed(inbox, [1]);
+        b.seed(near, [2]);
+        b.transition(
+            "Here",
+            (TakeArc::new(near).named("near"),),
+            (far.named("far"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        )
+        .inline();
+        let away = b
+            .transition(
+                "Away",
+                (TakeArc::new(inbox).named("inbox"),),
+                (far.named("far"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
+            .id();
+        let mut net = b.build().unwrap();
+        let mut tally = Tally::default();
+
+        let crew = Crew::new(&mut net, None, Box::new(no_worker), None);
+        let error = run_concurrent_with(&mut net, Limits::default(), &mut tally, crew)
+            .expect_err("no worker for Away");
+        let DriverError::ThreadUnavailable { summary, error } = error else {
+            panic!("{error}");
+        };
+        assert_eq!(
+            (error.transition, error.reason.as_str()),
+            (away, "no threads here")
+        );
+        assert_eq!(summary.counts.launched, 1, "Here, inline, and not Away");
+        assert_eq!(net.count(inbox.id()), 1, "Away took nothing");
+        assert_eq!(net.count(far.id()), 1, "Here landed");
+        assert!(net.in_flight().is_empty());
+    }
+
+    /// A run takes over a firing in flight whose body the net started, and
+    /// leaves to the protocol runner one it launched and runs itself: the
+    /// run ends with that one still in flight, and the runner lands it.
+    #[test]
+    fn a_run_leaves_a_firing_the_runner_runs_itself_to_it() {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.seed(inbox, [1, 2]);
+        let copy = b
+            .transition(
+                "Copy",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
+            .auto_concurrency(2)
+            .real_time_limit(Duration::from_millis(200))
+            .id();
+        let mut net = b.build().unwrap();
+
+        let held = net.launch(copy).unwrap();
+        let summary = run(&mut net, Mode::Concurrent, Limits::default()).unwrap();
+        assert_eq!(summary.counts.landed, 1, "the second token's firing");
+        assert_eq!(net.in_flight(), [copy], "the runner's own is left to it");
+        net.land(held.run()).unwrap();
+        assert_eq!(net.count(out.id()), 2);
+    }
+
+    /// `count` independent transitions, `Work0`, `Work1`, ..., each with
+    /// one token, each body holding `hold`, each with real-time limit
+    /// `limit`.
+    fn independent(count: usize, hold: Duration, limit: Duration) -> Net {
+        let mut b = NetBuilder::new();
+        for i in 0..count {
+            let inbox = b.place::<usize>(format!("In{i}"));
+            let out = b.place::<usize>(format!("Out{i}"));
+            b.seed(inbox, [i]);
+            b.transition(
+                format!("Work{i}"),
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out"),),
+                move |n: Lent<usize>| {
+                    thread::sleep(hold);
+                    (n.pass_on(),)
+                },
+            )
+            .real_time_limit(limit);
+        }
+        b.build().unwrap()
+    }
+
+    /// A thread the system refuses while a body of the run is in flight is
+    /// a wait, as if the cap were reached (since 2026-12-07; until then the
+    /// bodies queued for the worker there was): each launches once a body
+    /// has come home, on the worker that is free, so none is launched to
+    /// wait and none runs out of time.
+    #[test]
+    fn a_thread_refused_while_a_body_is_in_flight_is_a_wait() {
+        let mut net = independent(3, Duration::from_millis(40), Duration::from_millis(70));
+        let mut started = 0;
+        let one_worker: Hire = Box::new(move |work| {
+            started += 1;
+            if started > 1 {
+                return Err(std::io::Error::other("no more threads"));
+            }
+            hire(work)
+        });
+        let mut tally = Tally::default();
+        let cap = NonZeroUsize::new(4);
+
+        let crew = Crew::new(&mut net, cap, one_worker, None);
+        let summary = run_concurrent_with(&mut net, Limits::default(), &mut tally, crew)
+            .expect("a refusal with a body in flight is a wait");
+
+        assert!(summary.quiesced);
+        assert_eq!(summary.counts.landed, 3);
+        assert_eq!(summary.counts.failed, 0, "no body was left waiting");
+    }
+
+    /// Two transitions on threads, `First` and `Second`, one token each,
+    /// each body waiting for its own channel to say go.
+    fn gated() -> (Net, [TransitionId; 2], [mpsc::Sender<()>; 2]) {
+        let mut b = NetBuilder::new();
+        let mut ids = Vec::new();
+        let mut gates = Vec::new();
+        for name in ["First", "Second"] {
+            let inbox = b.place::<u32>(format!("{name}In"));
+            let out = b.place::<u32>(format!("{name}Out"));
+            b.seed(inbox, [0]);
+            let (go, wait) = mpsc::channel::<()>();
+            let wait = Mutex::new(wait);
+            ids.push(
+                b.transition(
+                    name,
+                    (TakeArc::new(inbox).named("inbox"),),
+                    (out.named("out"),),
+                    move |n: Lent<u32>| {
+                        let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                        (n.pass_on(),)
+                    },
+                )
+                .id(),
+            );
+            gates.push(go);
+        }
+        let [first, second] = ids[..] else {
+            unreachable!("two transitions")
+        };
+        let [go_first, go_second]: [mpsc::Sender<()>; 2] = gates.try_into().expect("two gates");
+        (b.build().unwrap(), [first, second], [go_first, go_second])
+    }
+
+    fn launch(net: &mut Net, crew: &mut Crew, transition: TransitionId) {
+        let seat = crew.seat(net, transition).unwrap().expect("a thread");
+        let launched = net.launch_on(transition, seat, 0.0).unwrap();
+        let firing = net.start(launched);
+        crew.launched(net, Way::new(), firing, true);
+    }
+
+    /// The land phase lands what has come home in the order the firings
+    /// were launched (since 2026-12-07; until then in the order they came
+    /// home): `Second` comes home first and lands second.
+    #[test]
+    fn the_land_phase_lands_in_the_order_of_launch() {
+        let (mut net, [first, second], [go_first, go_second]) = gated();
+        net.record_events(true);
+        let mut crew = Crew::new(&mut net, NonZeroUsize::new(2), Box::new(hire), None);
+        launch(&mut net, &mut crew, first);
+        launch(&mut net, &mut crew, second);
+
+        go_second.send(()).unwrap();
+        crew.wait_for_change(None);
+        assert_eq!(crew.home.len(), 1, "Second came home");
+        go_first.send(()).unwrap();
+        while crew.home.len() < 2 {
+            crew.wait_for_change(None);
+            crew.collect();
+        }
+        net.drain_events().for_each(drop);
+
+        let mut tally = Tally::default();
+        let mut first_failure = None;
+        assert_eq!(crew.land_phase(&mut net, &mut tally, &mut first_failure), 2);
+        assert!(first_failure.is_none());
+        let landed: Vec<TransitionId> = net
+            .drain_events()
+            .filter_map(|event| match event {
+                crate::Event::Landed { transition, .. } => Some(transition),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(landed, [first, second]);
+    }
+
+    /// A body's share of the capacity is free once the body has come home,
+    /// before its firing lands (since 2026-12-07; until then at the
+    /// landing): with one thread, `Second` can start while `First`, come
+    /// home, is still in flight.
+    #[test]
+    fn a_share_is_free_once_the_body_has_come_home() {
+        let (mut net, [first, second], [go_first, _go_second]) = gated();
+        let mut crew = Crew::new(&mut net, NonZeroUsize::new(1), Box::new(hire), None);
+        launch(&mut net, &mut crew, first);
+        assert!(!crew.can_start(&net, second), "the one thread is in use");
+
+        go_first.send(()).unwrap();
+        crew.wait_for_change(None);
+        assert_eq!(net.in_flight(), [first], "First has not landed");
+        assert!(crew.can_start(&net, second), "First's share is free");
+
+        let mut tally = Tally::default();
+        let mut first_failure = None;
+        crew.land_phase(&mut net, &mut tally, &mut first_failure);
+        assert!(net.in_flight().is_empty());
+        assert!(crew.capacity.in_use().is_empty(), "freed once, not twice");
+    }
+
+    /// What step 7 reads: the cap, what is in use by `per_thread`, and
+    /// whether a transition waits for a thread, firable and able to launch
+    /// but for the cap. An inline transition never waits for one, and a
+    /// body come home frees its share.
+    #[test]
+    fn the_crew_tells_the_cap_what_is_in_use_and_who_waits_for_a_thread() {
+        use std::collections::BTreeMap;
+        use std::num::NonZeroU32;
+
+        // A and B, two to a thread, B with two tokens and room for both;
+        // C inline; D one to a thread.
+        let mut b = NetBuilder::new();
+        let mut ids = Vec::new();
+        for (name, tokens, per_thread) in [
+            ("A", 1, Some(2)),
+            ("B", 2, Some(2)),
+            ("C", 1, None),
+            ("D", 1, Some(1)),
+        ] {
+            let inbox = b.place::<u32>(format!("{name}In"));
+            b.seed(inbox, 0..tokens);
+            let mut transition = b.transition(
+                name,
+                (TakeArc::new(inbox).named("inbox"),),
+                (),
+                |_: Lent<u32>| thread::sleep(Duration::from_millis(20)),
+            );
+            transition.auto_concurrency(tokens);
+            match per_thread {
+                Some(per_thread) => transition.per_thread(per_thread),
+                None => transition.inline(),
+            };
+            ids.push(transition.id());
+        }
+        let [a, b_, c, d] = ids[..] else {
+            unreachable!("four transitions")
+        };
+        let mut net = b.build().unwrap();
+        let mut crew = Crew::new(&mut net, NonZeroUsize::new(1), Box::new(hire), None);
+        let two = NonZeroU32::new(2).unwrap();
+        let waiting = |net: &Net, crew: &Crew| {
+            [a, b_, c, d].map(|transition| net.waits_for_thread(transition, &crew.capacity))
+        };
+
+        assert_eq!(crew.capacity.cap().get(), 1);
+        assert_eq!(waiting(&net, &crew), [false; 4], "nothing in use");
+        launch(&mut net, &mut crew, a);
+        assert_eq!(crew.capacity.in_use(), &BTreeMap::from([(two, 1)]));
+        assert_eq!(
+            waiting(&net, &crew),
+            [false, false, false, true],
+            "a half is in use: another half fits, a whole thread does not"
+        );
+        launch(&mut net, &mut crew, b_);
+        assert_eq!(crew.capacity.in_use(), &BTreeMap::from([(two, 2)]));
+        assert_eq!(
+            waiting(&net, &crew),
+            [false, true, false, true],
+            "the thread is full: B's second waits, inline C never does, \
+             and A is not enabled"
+        );
+
+        let mut tally = Tally::default();
+        let mut first_failure = None;
+        assert!(
+            crew.land_all(&mut net, &mut tally, &mut first_failure)
+                .is_none()
+        );
+        assert!(first_failure.is_none());
+        assert_eq!(
+            crew.capacity.in_use(),
+            &BTreeMap::new(),
+            "every share freed"
+        );
+        assert_eq!(waiting(&net, &crew), [false; 4], "the thread is free");
     }
 }

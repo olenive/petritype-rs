@@ -4,7 +4,7 @@
 //! (PROTOCOL.md §2). One function is all the runner needs, so it is written
 //! here rather than pulled in with a date crate.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use petritype::SystemTime;
 
 /// `time` as `YYYY-MM-DDTHH:MM:SS.mmmZ`, in UTC.
 ///
@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// is handed should be there, and a wire string must still parse.
 pub(crate) fn iso8601(time: SystemTime) -> String {
     let millis = time
-        .duration_since(UNIX_EPOCH)
+        .duration_since(SystemTime::UNIX_EPOCH)
         .map(|since| since.as_millis())
         .unwrap_or(0);
     let millis = u64::try_from(millis).unwrap_or(u64::MAX);
@@ -46,10 +46,11 @@ fn civil_from_days(days: u64) -> (u64, u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::iso8601;
-    use std::time::{Duration, UNIX_EPOCH};
+    use petritype::SystemTime;
+    use std::time::Duration;
 
     fn at(millis: u64) -> String {
-        iso8601(UNIX_EPOCH + Duration::from_millis(millis))
+        iso8601(SystemTime::UNIX_EPOCH + Duration::from_millis(millis))
     }
 
     #[test]
@@ -72,7 +73,7 @@ mod tests {
     #[test]
     fn before_the_epoch_is_the_epoch() {
         assert_eq!(
-            iso8601(UNIX_EPOCH - Duration::from_secs(5)),
+            iso8601(SystemTime::UNIX_EPOCH - Duration::from_secs(5)),
             "1970-01-01T00:00:00.000Z"
         );
     }

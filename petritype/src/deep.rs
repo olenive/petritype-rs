@@ -11,28 +11,31 @@
 //!
 //! The nets on such a way are reached here directly, as a deep step reaches
 //! them, and not through [`Net::nested_scope`] or [`Net::subnet_scope`]:
-//! their firings are their own moves, which the rules on closed nets do not
+//! their firings are their own moves, which the rules on encapsulated nets do not
 //! stand in the way of (DESIGN §6.9).
 //!
 //! A token whose nets have a firing of the driver in flight, at any depth,
 //! is *busy* ([`Busy`]) until every one of them has landed: a take or a
-//! mutating edge passes it over, and a take-all or a drain, which takes
+//! read arc passes it over, and a reset arc, which takes
 //! every token of its place, waits for it, so that the way stays good and
-//! the nets in flight are never handed to a body. A take-all or a drain
-//! that waits so holds its place ([`Holds`]): the nets there launch nothing
-//! until it has had its turn.
+//! the nets in flight are never handed to a body or held by a reader. A
+//! firable transition that waits so on any arc that needs its token free,
+//! one that takes or reads, holds the nets of its binding's tokens still
+//! ([`NetHeld`](crate::NetHeld)): they launch nothing until it has been
+//! offered to the selector. A token a firing reads is passed over the
+//! other way: its nets launch nothing while it is held.
 
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
-use crate::edge::EdgeKind;
+use crate::arc::ArcKind;
 use crate::error::PathStep;
 use crate::event::Event;
-use crate::ids::{NetId, PlaceId, TokenId};
+use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
 use crate::nested::{At, Member, Stepping};
-use crate::net::{Logged, Net, slot_of};
-use crate::place::PlaceSlot;
+use crate::net::Net;
+use crate::observe::Lifted;
+use crate::place::{PlaceSlot, exclusive, is_read};
 
 /// One level of the way down to a net inside another: the step a path
 /// names it by, and the net's own id.
@@ -57,126 +60,110 @@ pub(crate) fn split(way: &[Level]) -> (Vec<PathStep>, Vec<NetId>) {
         .unzip()
 }
 
-/// The nets inside which the concurrent driver has firings in flight, by
-/// id, each with how many, at its depth or below: what makes a token that
-/// carries one of them *busy*.
-///
-/// An edge that takes one token or lends one to change passes a busy token
-/// over, as if it were not in its place, and a transition that could only
-/// use busy tokens is not fireable for now. A take-all or a drain
-/// ([`EdgeKind::takes_every`]) takes every token of its place, so its
-/// transition is not fireable while any of them is busy
-/// ([`any_in`](Busy::any_in)), and holds the place still meanwhile
-/// ([`Holds`]). A read edge and a guard see a busy token as
-/// it stands, the firing in flight and all. Only the concurrent driver
-/// chooses with one; every other choice is made with none, and so as it
-/// always was.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Busy<'a> {
-    inside: &'a HashMap<NetId, usize>,
+/// A firing in flight inside a net, as [`Net::first_in_flight_deep`] finds
+/// it: the way down to its net, that net's id, and its transition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InFlightInside {
+    pub(crate) path: Vec<PathStep>,
+    pub(crate) net: NetId,
+    pub(crate) transition: TransitionId,
+    pub(crate) name: String,
 }
 
-impl<'a> Busy<'a> {
-    /// The tokens whose nets `inside` counts are busy.
-    pub(crate) fn new(inside: &'a HashMap<NetId, usize>) -> Busy<'a> {
-        Busy { inside }
+/// What makes a token in its place *busy* for an arc, which passes it over
+/// as if it were not there, by the question the search is asked.
+///
+/// For whether a transition is enabled ([`enabling`](Busy::enabling))
+/// nothing is busy: a token being read, or one whose nets have a firing in
+/// flight, is in its place. For whether it can launch now, and for the
+/// binding a launch takes ([`launching`](Busy::launching)), an arc that
+/// takes passes over a token being read ([`is_read`]), choosing the oldest
+/// free token instead, and an arc that takes or reads passes over a token
+/// that carries a net with a firing in flight, at any depth, whoever
+/// launched it (since round 7a of stage 2; until then only the concurrent
+/// driver's own firings counted, and only there). A reset arc
+/// ([`ArcKind::takes_every`]) waits until no token it would take is busy
+/// ([`any_in`](Busy::any_in)). The concurrent driver holds still the nets
+/// of a firable transition that waits for nets in flight on an arc that
+/// needs its token free, one that takes or reads
+/// ([`Holds`], [`nets`](Busy::nets)). An inhibitor arc counts every
+/// token, busy or not.
+///
+/// The firings in flight in a carried net are looked for only on a place
+/// that holds nets, one walk of the carried nets per token asked about.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Busy {
+    /// Whether an arc that takes passes over a token being read.
+    reads: bool,
+    /// Whether an arc that takes or reads passes over a token whose nets
+    /// have a firing in flight.
+    nets: bool,
+}
+
+impl Busy {
+    /// For whether a transition is enabled: every token is in its place.
+    pub(crate) fn enabling() -> Busy {
+        Busy {
+            reads: false,
+            nets: false,
+        }
     }
 
-    /// `busy`, for an edge of `kind`: `None`, so that every token may be
-    /// chosen, when there is none, when nothing is in flight inside, or
-    /// when the edge only reads.
-    pub(crate) fn for_edge(busy: Option<Busy<'a>>, kind: EdgeKind) -> Option<Busy<'a>> {
-        busy.filter(|busy| !busy.inside.is_empty() && kind.takes_or_changes())
+    /// For whether a transition can launch now, and for the binding a
+    /// launch takes.
+    pub(crate) fn launching() -> Busy {
+        Busy {
+            reads: true,
+            nets: true,
+        }
     }
 
-    /// Whether the token at `at` of `slot` is busy: one of its nets has a
-    /// firing of the driver in flight, at any depth.
+    /// The tokens whose nets have a firing in flight alone: what a firable
+    /// transition that the concurrent driver holds nets still for waits
+    /// for.
+    pub(crate) fn nets() -> Busy {
+        Busy {
+            reads: false,
+            nets: true,
+        }
+    }
+
+    /// This, for an arc of `kind` on the place `slot` holds the tokens of:
+    /// `None`, so that every token may be chosen, for an inhibitor arc, and
+    /// when the arc passes over nothing there. A place that holds no nets
+    /// is never asked about firings in flight.
+    pub(crate) fn for_arc(self, kind: ArcKind, slot: Option<&PlaceSlot>) -> Option<Busy> {
+        if kind.inhibits() {
+            return None;
+        }
+        let reads = self.reads && kind.consumes();
+        let nets = self.nets && slot.is_some_and(|slot| slot.meta.nested.is_some());
+        (reads || nets).then_some(Busy { reads, nets })
+    }
+
+    /// Whether the token at `at` of `slot` is busy: being read, for an arc
+    /// that passes over such tokens, or carrying a net with a firing in
+    /// flight, at any depth.
     pub(crate) fn holds(self, slot: &PlaceSlot, at: usize) -> bool {
-        let (Some(nested), Some((_, value))) = (slot.meta.nested, slot.tokens.get(at)) else {
+        let Some((_, value)) = slot.tokens.get(at) else {
+            return false;
+        };
+        if self.reads && is_read(value) {
+            return true;
+        }
+        let (true, Some(nested)) = (self.nets, slot.meta.nested) else {
             return false;
         };
         let value: &dyn Any = &**value;
         (nested.nets)(value)
             .iter()
-            .any(|(_, net)| self.inside.contains_key(&net.id))
+            .any(|(_, net)| net.has_in_flight_deep())
     }
 
-    /// Whether `busy`, already given for its edge, holds any token of
-    /// `slot`: what holds a take-all or a drain back.
-    pub(crate) fn any_in(busy: Option<Busy<'_>>, slot: &PlaceSlot) -> bool {
+    /// Whether `busy`, already given for its arc, holds any token of
+    /// `slot`: what holds a reset arc back.
+    pub(crate) fn any_in(busy: Option<Busy>, slot: &PlaceSlot) -> bool {
         busy.is_some_and(|busy| (0..slot.tokens.len()).any(|at| busy.holds(slot, at)))
-    }
-
-    /// The first position in `slot` that `busy`, already given for its
-    /// edge, lets the edge choose: the front, or the oldest token that is
-    /// not busy. `None` when there is none.
-    pub(crate) fn first_free(busy: Option<Busy<'_>>, slot: &PlaceSlot) -> Option<usize> {
-        match busy {
-            None => (!slot.tokens.is_empty()).then_some(0),
-            Some(busy) => (0..slot.tokens.len()).find(|&at| !busy.holds(slot, at)),
-        }
-    }
-}
-
-/// A place whose nets the concurrent driver holds still: the id of the net
-/// whose round steps the nets there, and the place's index in that net.
-pub(crate) type Held = (NetId, usize);
-
-/// The places the concurrent driver holds still for a take-all or a drain
-/// that waits for their busy tokens (DESIGN §13, since 0.4.0), each with the
-/// id of the net whose transition waits.
-///
-/// A transition that would be fireable but for the busy tokens of a place
-/// it takes every token of ([`Net::waiting_with`]) holds every such place
-/// of its own: the driver launches nothing new inside the nets there, at
-/// any depth, while what is in flight lands. The net sets what it holds at the
-/// end of each of its own sweeps, from what waits then, so a hold lasts
-/// until the transition has had its turn, offered to the net's choice once
-/// every token there is at rest, or has stopped being fireable otherwise.
-/// Lasting so long, it outlives the landings that leave its place at rest,
-/// so that the nets there cannot launch again before the transition's
-/// turn.
-#[derive(Debug, Default)]
-pub(crate) struct Holds {
-    /// The net whose transitions wait, and one place they hold.
-    held: Vec<(NetId, Held)>,
-    /// How many entries there may be before the next
-    /// [`prune`](Holds::prune) drops those of nets no longer in the tree.
-    prune_at: usize,
-}
-
-impl Holds {
-    /// Fewer entries than this are never pruned.
-    const PRUNE_FROM: usize = 32;
-
-    /// What the transitions of the net `net` hold now, in place of what
-    /// they held.
-    pub(crate) fn set(&mut self, net: NetId, places: Vec<Held>) {
-        if self.held.is_empty() && places.is_empty() {
-            return;
-        }
-        self.held.retain(|&(by, _)| by != net);
-        self.held
-            .extend(places.into_iter().map(|place| (net, place)));
-    }
-
-    /// Whether the nets of the place at `place` of the net `net` are held.
-    pub(crate) fn holds(&self, net: NetId, place: usize) -> bool {
-        self.held.iter().any(|&(_, held)| held == (net, place))
-    }
-
-    /// Drops what the nets no longer in the tree of `top` held, once there
-    /// are more entries than twice those the last prune kept, and more than
-    /// [`PRUNE_FROM`](Holds::PRUNE_FROM): a net that left the tree before
-    /// its next sweep, its token taken or moved away, sets nothing again.
-    pub(crate) fn prune(&mut self, top: &Net) {
-        if self.held.len() <= self.prune_at.max(Holds::PRUNE_FROM) {
-            return;
-        }
-        let mut present = HashSet::from([top.id]);
-        top.net_ids(&mut present);
-        self.held.retain(|(by, _)| present.contains(by));
-        self.prune_at = 2 * self.held.len();
     }
 }
 
@@ -235,73 +222,75 @@ impl Net {
 
     /// Whether a transition of this net is in flight, whoever launched it.
     pub(crate) fn has_in_flight(&self) -> bool {
-        self.transitions.iter().any(|slot| slot.body.is_none())
+        self.transitions.iter().any(|slot| slot.in_flight())
     }
 
-    /// The places of nets this net's transitions hold still now ([`Holds`]):
-    /// every place of nets that a transition waiting for busy tokens
-    /// ([`waiting_with`](Net::waiting_with)) takes every token of, named by
-    /// the net whose round steps the nets there, this one or, for a window,
-    /// its subnet, with the port.
-    pub(crate) fn holding(&self, busy: Busy<'_>) -> Vec<Held> {
-        let mut held = Vec::new();
-        for transition in self.waiting_with(busy) {
-            for &(place, kind) in &self.transitions[transition.0 as usize].inputs {
-                let of_nets =
-                    slot_of(&self.places, place).is_some_and(|slot| slot.meta.nested.is_some());
-                if !kind.takes_every() || !of_nets {
-                    continue;
-                }
-                let at = match self.places[place.0 as usize].meta.window {
-                    None => (self.id, place.0 as usize),
-                    Some(window) => match self.places[window.subnet.0 as usize].subnet.as_deref() {
-                        Some(subnet) => (subnet.net.id, window.port.0 as usize),
-                        None => continue,
-                    },
-                };
-                if !held.contains(&at) {
-                    held.push(at);
-                }
-            }
+    /// Whether a transition of this net, or of a net inside it at any
+    /// depth, is in flight, whoever launched it: what makes a token that
+    /// carries this net busy ([`Busy`]). A net that holds no nets is asked
+    /// about its own transitions alone.
+    pub(crate) fn has_in_flight_deep(&self) -> bool {
+        self.summary().in_flight
+    }
+
+    /// The first transition in flight in this net, or else in a net inside
+    /// it, in walk order, at any depth: the way down to its net, empty for
+    /// this one, that net's id, and the transition with its name.
+    pub(crate) fn first_in_flight_deep(&self) -> Option<InFlightInside> {
+        if let Some(index) = self.transitions.iter().position(|slot| slot.in_flight()) {
+            return Some(InFlightInside {
+                path: Vec::new(),
+                net: self.id,
+                transition: TransitionId(index as u32),
+                name: self.transitions[index].name.clone(),
+            });
         }
-        held
-    }
-
-    /// Adds to `into` the id of every net inside this one, at any depth,
-    /// those in passive places included.
-    pub(crate) fn net_ids(&self, into: &mut HashSet<NetId>) {
-        for slot in &self.places {
+        if !self.holds_nets {
+            return None;
+        }
+        for (index, slot) in self.places.iter().enumerate() {
             // A window's tokens are its subnet's, and found there.
             if slot.meta.window.is_some() {
                 continue;
             }
+            let place = PlaceId(index as u32);
             if let Some(subnet) = &slot.subnet {
-                into.insert(subnet.net.id);
-                subnet.net.net_ids(into);
+                if let Some(mut found) = subnet.net.first_in_flight_deep() {
+                    found.path.insert(0, PathStep::Subnet { place });
+                    return Some(found);
+                }
                 continue;
             }
             let Some(nested) = slot.meta.nested else {
                 continue;
             };
-            for (_, value) in &slot.tokens {
+            for (token, value) in &slot.tokens {
                 let value: &dyn Any = &**value;
-                for (_, inner) in (nested.nets)(value) {
-                    into.insert(inner.id);
-                    inner.net_ids(into);
+                for (name, inner) in (nested.nets)(value) {
+                    if let Some(mut found) = inner.first_in_flight_deep() {
+                        let step = PathStep::Token {
+                            place,
+                            token: *token,
+                            net: name.to_owned(),
+                        };
+                        found.path.insert(0, step);
+                        return Some(found);
+                    }
                 }
             }
         }
+        None
     }
 
     /// Calls `f` with the net a member names, mutably, and the level that
-    /// leads to it; then lifts what that net logged into this net's log, as
-    /// a deep step lifts a member's firing (DESIGN §6.6, rule 1), and, if it
-    /// logged anything, indexes its token again. On a panic of `f` too, and
-    /// then the panic goes on.
+    /// leads to it, lent what this net lends it to observe it with; then
+    /// lifts what that net had to tell into this net, as a deep step lifts a
+    /// member's firing (DESIGN §6.6, rule 1), and, if it changed, indexes
+    /// its token again. On a panic of `f` too, and then the panic goes on.
     ///
     /// The member is found by its token's id and its own id, wherever the
     /// token stands now: `None`, with `f` not called, when the token or the
-    /// net is no longer there.
+    /// net is no longer there, or a firing reads the token.
     pub(crate) fn within_member<R>(
         &mut self,
         member: &Member,
@@ -317,17 +306,21 @@ impl Net {
                 step: PathStep::Subnet { place },
                 id: member.id,
             };
+            subnet.set_lent(self.observation.lend(|| level.step.clone()));
             let result = catch_unwind(AssertUnwindSafe(|| f(&mut *subnet, level)));
-            let events: Vec<Logged> = subnet.take_events().collect();
-            self.lift_subnet(place, member.id, events);
+            subnet.set_lent(None);
+            let lifted = subnet.take_lifted();
+            self.lift_subnet(place, member.id, lifted);
             return Some(result.unwrap_or_else(|panic| resume_unwind(panic)));
         };
         let slot = &mut self.places[member.place];
         let nested = slot.meta.nested?;
         let at = slot.position(token)?;
-        let (name, result, events) = {
-            let value = &mut slot.tokens[at].1;
-            let (name, inner) = (nested.nets_mut)(&mut **value)
+        let (name, result, lifted) = {
+            // A token a firing reads is passed over: its nets do not run
+            // while the reader holds them.
+            let value = exclusive(slot.tokens.value_mut(at))?;
+            let (name, inner) = (nested.nets_mut)(value)
                 .into_iter()
                 .find(|(_, inner)| inner.id == member.id)?;
             let name = name.to_owned();
@@ -339,23 +332,25 @@ impl Net {
                 },
                 id: member.id,
             };
+            inner.set_lent(self.observation.lend(|| level.step.clone()));
             let result = catch_unwind(AssertUnwindSafe(|| f(&mut *inner, level)));
-            let events: Vec<Logged> = inner.take_events().collect();
-            (name, result, events)
+            inner.set_lent(None);
+            (name, result, inner.take_lifted())
         };
-        self.lift_token(place, token, at, &name, member.id, events);
+        self.lift_token(place, token, at, &name, member.id, lifted);
         Some(result.unwrap_or_else(|panic| resume_unwind(panic)))
     }
 
     /// Calls `f` with the net at the end of `way`, mutably, and `way`
-    /// itself; then, level by level on the way back up, lifts what each net
-    /// logged into the net around it and indexes the token it rides in
-    /// again, as [`within_member`](Net::within_member) does for one level.
-    /// On a panic of `f` too, and then the panic goes on.
+    /// itself, each net on the way lent what the one around it lends; then,
+    /// level by level on the way back up, lifts what each net had to tell
+    /// into the net around it and indexes the token it rides in again, as
+    /// [`within_member`](Net::within_member) does for one level. On a panic
+    /// of `f` too, and then the panic goes on.
     ///
     /// Each level is found by its place, its token's id and its net's id.
     /// `Err(f)`, with `f` not called and nothing lifted, when the way no
-    /// longer leads to that net.
+    /// longer leads to that net, or a firing reads a token on it.
     pub(crate) fn within_way<R, F>(&mut self, way: &[Level], f: F) -> Result<R, F>
     where
         F: FnOnce(&mut Net, &[Level]) -> R,
@@ -383,12 +378,14 @@ impl Net {
                 else {
                     return Err(f);
                 };
+                subnet.set_lent(self.observation.lend(|| level.step.clone()));
                 let result = catch_unwind(AssertUnwindSafe(|| subnet.down(way, rest, f)));
+                subnet.set_lent(None);
                 if matches!(result, Ok(Err(_))) {
                     return result.unwrap_or_else(|panic| resume_unwind(panic));
                 }
-                let events: Vec<Logged> = subnet.take_events().collect();
-                self.lift_subnet(place, level.id, events);
+                let lifted = subnet.take_lifted();
+                self.lift_subnet(place, level.id, lifted);
                 result.unwrap_or_else(|panic| resume_unwind(panic))
             }
             PathStep::Token { place, token, .. } => {
@@ -398,23 +395,28 @@ impl Net {
                 let (Some(nested), Some(at)) = (slot.meta.nested, slot.position(token)) else {
                     return Err(f);
                 };
-                let (name, result, events) = {
-                    let value = &mut slot.tokens[at].1;
-                    let Some((name, inner)) = (nested.nets_mut)(&mut **value)
+                let (name, result, lifted) = {
+                    // A token a firing reads is not reached: its nets do not
+                    // run while the reader holds them.
+                    let Some(value) = exclusive(slot.tokens.value_mut(at)) else {
+                        return Err(f);
+                    };
+                    let Some((name, inner)) = (nested.nets_mut)(value)
                         .into_iter()
                         .find(|(_, inner)| inner.id == level.id)
                     else {
                         return Err(f);
                     };
                     let name = name.to_owned();
+                    inner.set_lent(self.observation.lend(|| level.step.clone()));
                     let result = catch_unwind(AssertUnwindSafe(|| inner.down(way, rest, f)));
+                    inner.set_lent(None);
                     if matches!(result, Ok(Err(_))) {
                         return result.unwrap_or_else(|panic| resume_unwind(panic));
                     }
-                    let events: Vec<Logged> = inner.take_events().collect();
-                    (name, result, events)
+                    (name, result, inner.take_lifted())
                 };
-                self.lift_token(place, token, at, &name, level.id, events);
+                self.lift_token(place, token, at, &name, level.id, lifted);
                 result.unwrap_or_else(|panic| resume_unwind(panic))
             }
         }
@@ -423,7 +425,7 @@ impl Net {
     /// The way down to the net whose id is `id`, at any depth, passive
     /// places included: where a completion lands whose way no longer leads
     /// to its net, because the program moved the token it rides in between
-    /// two ticks. `None` when the net is in no place of the tree any more.
+    /// two rounds. `None` when the net is in no place of the tree any more.
     pub(crate) fn find_way(&self, id: NetId) -> Option<Way> {
         let mut way = Vec::new();
         self.find_into(id, &mut way).then_some(way)
@@ -473,24 +475,25 @@ impl Net {
         false
     }
 
-    /// What a subnet logged, lifted into this net's log as
+    /// What a subnet had to tell, lifted into this net, each event as an
     /// [`Event::Subnet`].
-    fn lift_subnet(&mut self, place: PlaceId, nested_id: NetId, events: Vec<Logged>) {
-        for (event, refusal) in events {
-            let event = Event::Subnet {
-                place,
-                nested_id,
-                event: Box::new(event),
-            };
-            self.emit_logged((event, refusal));
+    pub(crate) fn lift_subnet(&mut self, place: PlaceId, nested_id: NetId, lifted: Lifted) {
+        self.lift_ports(place);
+        if lifted.changed() {
+            self.kept.forget_summary();
         }
+        self.lift_in(lifted, |event| Event::Subnet {
+            place,
+            nested_id,
+            event: Box::new(event),
+        });
     }
 
-    /// What one of a token's nets logged, lifted into this net's log as
-    /// [`Event::Nested`] under the place and the id the token has, and then,
-    /// if there was anything, the token indexed again: a key may read the
-    /// nets it carries (DESIGN §8.3). The events go first, so that a key
-    /// extractor that panics loses none of them.
+    /// What one of a token's nets had to tell, lifted into this net, each
+    /// event as an [`Event::Nested`] under the place and the id the token
+    /// has, and then, if the net changed, the token indexed again: a key
+    /// may read the nets it carries (DESIGN §8.3). The events go first, so
+    /// that a key function that panics loses none of them.
     fn lift_token(
         &mut self,
         place: PlaceId,
@@ -498,60 +501,35 @@ impl Net {
         at: usize,
         name: &str,
         nested_id: NetId,
-        events: Vec<Logged>,
+        lifted: Lifted,
     ) {
-        if events.is_empty() {
+        if !lifted.changed() {
             return;
         }
-        for (event, refusal) in events {
-            let event = Event::Nested {
+        // A guard, a filter or a key may read the token's nets.
+        self.touch(place);
+        // An observer that panics as they are told does so once the token
+        // is indexed again.
+        let ((), panicked) = self.keeping_panics(|net| {
+            net.lift_in(lifted, |event| Event::Nested {
                 place,
                 token,
                 net: name.to_owned(),
                 nested_id,
                 event: Box::new(event),
-            };
-            self.emit_logged((event, refusal));
-        }
+            });
+        });
         let slot = &self.places[place.0 as usize];
         if slot.meta.keys.is_some() {
-            self.index
-                .forget(&slot.meta, place, token, &*slot.tokens[at].1);
+            self.index.forget(
+                &slot.meta,
+                place,
+                slot.tokens.arrival_at(at),
+                &*slot.tokens[at].1,
+            );
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::NetBuilder;
-
-    #[test]
-    fn a_prune_drops_only_what_nets_gone_from_the_tree_held() {
-        let mut b = NetBuilder::new();
-        b.place::<u32>("Lap");
-        let inner = b.build().expect("an inner net");
-        let inner_id = inner.id;
-        let mut b = NetBuilder::new();
-        let yard = b.place_nested::<Net>("Yard");
-        b.seed(yard, [inner]);
-        let net = b.build().expect("a yard");
-
-        let mut holds = Holds::default();
-        holds.set(net.id, vec![(net.id, 0)]);
-        holds.set(inner_id, vec![(inner_id, 0)]);
-        holds.prune(&net);
-        assert_eq!(holds.held.len(), 2, "too few to prune");
-        for _ in 0..Holds::PRUNE_FROM {
-            holds.set(NetId::mint(), vec![(net.id, 1)]);
+        if let Some(panic) = panicked {
+            resume_unwind(panic);
         }
-        assert!(holds.holds(net.id, 1));
-        holds.prune(&net);
-        assert!(holds.holds(net.id, 0) && holds.holds(inner_id, 0));
-        assert!(!holds.holds(net.id, 1), "held by nets gone from the tree");
-
-        holds.set(net.id, Vec::new());
-        assert!(!holds.holds(net.id, 0), "a net that holds nothing now");
-        assert!(holds.holds(inner_id, 0));
     }
 }

@@ -1,677 +1,566 @@
-//! Stage one of a firing, [`launch`](Net::launch): the body taken out of
-//! its slot and the inputs out of their places, all of them or none.
+//! The launch of a firing, [`launch`](Net::launch): the transition marked
+//! in flight and the inputs taken out of their places, all of them or none.
 
-use std::collections::VecDeque;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
-use crate::closed::{Hold, LAUNCH, Mark, Marked, mark, unmark};
-use crate::deep::Busy;
-use crate::edge::EdgeKind;
-use crate::erased::{ErasedBody, ErasedInput};
-use crate::error::NetError;
-use crate::event::Event;
-use crate::ids::{PlaceId, TokenId, TransitionId};
-use crate::index::{KeyIndex, first_free_match};
-use crate::keys::KeyValue;
-use crate::nested::lift_from;
-use crate::net::{Logged, Net, slot_of};
-use crate::pairing::pair;
+use crate::arc::{Count, Does};
+use crate::encapsulated::{Hold, Mark, mark};
+use crate::erased::ErasedInput;
+use crate::error::{NetError, ThreadUnavailable};
+use crate::event::{Event, InputToken};
+use crate::ids::{FiringId, PlaceId, TokenId, TransitionId};
+use crate::index::{KeyIndex, KeyValues};
+use crate::net::{Net, slot_of};
 use crate::param::{ParamSlot, param_slot};
-use crate::place::{ErasedToken, PlaceMeta, PlaceSlot, Window};
-use crate::sharing::share;
-use crate::transition::{ArgSource, TransitionSlot};
+use crate::place::{Arrival, ErasedToken, PlaceSlot, Taken, Window};
+use crate::search::{Chosen, Found};
+use crate::transition::{ArgSource, Flight, FlightMark, TransitionSlot};
 
-use super::{Firing, Report, Stage, call_body};
+use super::{Arg, BodyWatch, End, Firing, Holding, Launched, Seat};
 
-/// Why an input place is never empty once stage one starts, for an edge
-/// that [requires presence](EdgeKind::requires_presence): being fireable is
-/// what was checked. A drain or a survey edge never asks.
-const NON_EMPTY: &str = "a fireable transition's input places all hold a token";
+/// Why an input place is never empty once the launch starts, for an arc
+/// that [requires presence](crate::ArcKind::requires_presence): being
+/// enabled is what was checked. A reset or a survey arc with no least
+/// never asks.
+const NON_EMPTY: &str = "an enabled transition's input places all hold a token";
 
-/// Why a keyed edge finds its token once stage one starts, and a bound edge
-/// its pair: fireability asked the same question of the same marking, and
-/// the other edges of the transition read other places.
-const MATCHING: &str = "a fireable transition's keyed edges each have a token to choose";
+/// Why the launch finds a binding: the enabling check asked the same search
+/// of the same marking, and filters and guards give the same answer for the
+/// same tokens.
+const MATCHING: &str = "an enabled transition has a binding: its filters and its guard give \
+                        the same answer for the same tokens";
 
-/// Why stage one finds the body at home when it packs it: it is taken out
-/// of the slot once, and packed once, as the last thing stage one does.
-const PACKED_ONCE: &str = "stage one packs the body once, as the last thing it does";
+/// What the launch hands [`Net::launch_now`]: the body's arguments, what
+/// the firing took and read, its hold on the nets it handed its body, and
+/// what [`take`] gathered.
+struct Launch {
+    args: Vec<Arg>,
+    took: Took,
+    hold: Option<Arc<Hold>>,
+}
 
-/// What stage one hands [`Net::launch_now`]: how far the firing is, what it
-/// consumed and lent, the clones it took to restore, and its hold.
-type StageOne = (
-    Stage,
-    Vec<(PlaceId, TokenId)>,
-    Vec<(PlaceId, TokenId)>,
-    Option<Vec<(PlaceId, TokenId, ErasedToken)>>,
-    Option<Arc<Hold>>,
-);
+/// What [`take`] gathers, token by token in arc order.
+#[derive(Default)]
+struct Took {
+    /// Whether anything observes the net, so that `tokens` is gathered.
+    observed: bool,
+    /// Every token taken or read, with its arc: what the
+    /// [`Launched`](Event::Launched) lists, gathered only for a net that
+    /// something observes.
+    tokens: Vec<InputToken>,
+    /// Each token taken, and where it was.
+    consumed: Vec<(PlaceId, TokenId)>,
+    /// Beside `consumed`, the arc that took each one.
+    arcs: Vec<usize>,
+    /// Beside `consumed`, the firing's hold on each one.
+    taken: Vec<Holding>,
+    /// The firing's share of each token it reads.
+    reads: Vec<ErasedToken>,
+    /// Beside `reads`, each token read, and where it is.
+    reading: Vec<(PlaceId, TokenId)>,
+    /// Beside `reading`, the arc that reads each one.
+    read_arcs: Vec<usize>,
+}
 
 impl Net {
-    // ----- the three stages -----------------------------------------------
+    // ----- launching ------------------------------------------------------
 
-    /// Stage one: consumes this transition's inputs and takes its body out of
-    /// the net.
-    ///
-    /// The tokens leave their places *now*, which is the whole point: a peer
-    /// transition that wanted one of them is no longer
-    /// [fireable](Net::fireable), so consuming in the launch sweep is what
-    /// resolves conflicts, with no locks and no in-flight registry. The
-    /// transition is [in flight](Net::is_in_flight) until the
-    /// [`Completed`](crate::Completed) comes back to [`distribute`](Net::distribute), and
-    /// cannot be launched again meanwhile.
-    ///
-    /// Emits [`Event::Launched`] naming the tokens that were taken.
-    ///
-    /// A transition that is not *detachable* (one with a mutating or a read
-    /// edge, such as a [`MutateEdge`](crate::MutateEdge) or a
-    /// [`ReadEdge`](crate::ReadEdge), whose body borrows a token where it
-    /// lies; [`TransitionInfo::detachable`](crate::TransitionInfo::detachable))
-    /// has its body run inside this call, and the `Firing` comes back with
-    /// [`is_pending`](Firing::is_pending) false.
-    ///
-    /// ```
-    /// # use petritype::{NetBuilder, TakeEdge};
-    /// # let mut b = NetBuilder::new();
-    /// # let inbox = b.place::<u32>("Inbox");
-    /// # b.port(inbox);
-    /// # let out = b.place::<u32>("Out");
-    /// let double = b
-    ///     .transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,))
-    ///     .id();
-    /// let mut net = b.build()?;
-    /// net.put(inbox, 21);
-    ///
-    /// let firing = net.launch(double)?;
-    /// assert_eq!(net.count(inbox.id()), 0, "consumed at launch");
-    /// assert_eq!(net.in_flight(), [double]);
-    /// assert!(!net.is_fireable(double), "in flight, so not fireable");
-    ///
-    /// net.distribute(firing.run())?;
-    /// assert!(net.in_flight().is_empty());
-    /// assert_eq!(net.fired_count(), 1);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// [`NetError::NoSuchTransition`] for an unknown id, and
-    /// [`NetError::NotFireable`] for a transition that cannot fire right now,
-    /// including one that is already in flight. [`NetError::HeldByBody`]
-    /// when a body holds this net, as for [`fire`](Net::fire). The net is untouched in each case.
-    ///
-    /// # Panics
-    ///
-    /// Not for a panicking body, inline firing included: the panic is caught
-    /// here, and the `Firing` comes back carrying the failure exactly as it
-    /// would carry one a body returned. [`distribute`](Net::distribute) is
-    /// where every failure is reported, whichever stage produced it.
-    ///
-    /// A panic of the net's own code that stage one runs, a key extractor,
-    /// a token's or a parameter's `Clone` or
-    /// [`Nested::nets_mut`](crate::Nested::nets_mut), goes on to the
-    /// caller. It takes none of the firing's tokens (since 0.4.0): every
-    /// one of those calls is made before the first token moves, so each is
-    /// where it was, with its id, and the body is back in its slot. The one
-    /// exception is a body that a mutating edge lends a token, which runs
-    /// inside `launch`: should the extractor that reindexes that token, or
-    /// the `nets_mut` that unmarks its nets, panic once the body has run,
-    /// what the body was handed is its own, and is lost.
-    #[must_use = "a Firing that is dropped instead of distributed strands its transition in \
-                  flight for good: the body never comes home"]
-    pub fn launch(&mut self, transition: TransitionId) -> Result<Firing, NetError> {
-        self.admit_knob(LAUNCH)?;
-        self.launch_for_driver(transition, None)
+    /// Launches a firing and hands back the firing with its body in hand,
+    /// for this crate's unit tests, which run the body and land it
+    /// themselves. It refuses as a named [`fire`](Net::fire) does, but for
+    /// the capacity in threads, which it does not count. Public until step
+    /// 7 of stage 3, when the protocol runner moved to `fire`.
+    #[cfg(test)]
+    #[must_use = "a Launched that is dropped instead of landed fails: the net puts its tokens \
+                  back at its next call that changes it"]
+    pub(crate) fn launch(&mut self, transition: TransitionId) -> Result<Launched, NetError> {
+        self.sweep_firings();
+        let priority = self.may_fire(transition)?;
+        Ok(self.launch_now(transition, priority)?)
     }
 
-    /// [`launch`](Net::launch) without the check: the concurrent driver's,
-    /// which a body may run on a net it holds, as it may step one. The
-    /// driver launches what [`fireable_with`](Net::fireable_with) names and
-    /// makes no choice by name, and its edges that take or change a token
-    /// mind the tokens `busy` holds as fireability does.
-    pub(crate) fn launch_for_driver(
+    /// [`launch`](Net::launch) for a driver's step, the body's seat found:
+    /// its worker, or the driver's thread for an inline transition, and the
+    /// priority the step launches at. The driver refuses a run while a
+    /// function the engine abandoned runs before it launches, so this does
+    /// not ask again, and the step chose among what was firable when it
+    /// started, so this does not ask whether it is outranked.
+    pub(crate) fn launch_on(
         &mut self,
         transition: TransitionId,
-        busy: Option<Busy<'_>>,
-    ) -> Result<Firing, NetError> {
-        let slot = self
-            .transitions
-            .get(transition.0 as usize)
-            .ok_or(NetError::NoSuchTransition { transition })?;
-        if !self.slot_is_fireable_with(slot, busy) {
-            return Err(NetError::NotFireable {
-                transition,
-                name: slot.name.clone(),
-            });
+        seat: Seat,
+        priority: f64,
+    ) -> Result<Launched, NetError> {
+        self.sweep_firings();
+        let index = transition.0 as usize;
+        if index >= self.transitions.len() {
+            return Err(NetError::UnknownTransition { transition });
         }
-        Ok(self.launch_now(transition, Report::Staged, busy))
+        self.begin_need();
+        if !self.kept_enabled(index) {
+            return Err(self.not_enabled(transition));
+        }
+        if !self.kept_can_launch(index) {
+            return Err(self.cannot_launch(transition));
+        }
+        Ok(self.launch_seated(transition, seat, priority))
     }
 
-    // ----- the stages, written once ---------------------------------------
+    // ----- the launch, written once ---------------------------------------
 
-    /// Stage one, with fireability already established.
+    /// The launch, with the transition already known to be able to launch:
+    /// the firing gets the net's next id, and its
+    /// [`Launched`](Event::Launched) is logged.
     ///
-    /// `report` is how this firing will describe itself: one
-    /// [`Fired`](Event::Fired) at the end for the sequential path, or
-    /// [`Launched`](Event::Launched) here and
-    /// [`Distributed`](Event::Distributed) at stage three for the staged one.
-    /// It travels with the firing, so the two paths differ in nothing but
-    /// what they log.
-    ///
-    /// Stage one runs code of the net's own: a key extractor, a `Clone` of
+    /// The launch runs code of the net's own: a key function, a `Clone` of
     /// a token or a parameter, [`Nested::nets_mut`](crate::Nested::nets_mut).
     /// It takes all its tokens or none: every one of those calls is made
     /// before the first token moves (since 0.4.0; until then a token taken
     /// before the panic went with the unwind), so should one panic, every
-    /// token is where it was, with its id, and the body goes back to its
-    /// slot (since 2026-11-28; until then the transition was left in
-    /// flight for good) before the panic goes on. The transition is
-    /// fireable again when its places say so. What the inner nets of the
-    /// tokens it was to take had logged is read out of them by then, and
-    /// told here, under the place and the id each still has, as
-    /// [`Net::lift`] tells it of a token at rest.
+    /// token is where it was, with its id, and the transition is not in
+    /// flight (since 2026-11-28; until then it was left in flight for
+    /// good) when the panic goes on: it is put in flight once its tokens
+    /// are taken. Nothing is counted. The transition is
+    /// enabled again when its places say so.
     ///
-    /// An inline body's own work is past that point: once a body that a
-    /// mutating edge lends a token has run, the key extractor that reindexes
-    /// the token and the `nets_mut` that unmarks its nets run after the
-    /// inputs were handed over, and a panic of either still loses what the
-    /// firing took, which the body owns by then.
+    /// Every arc that takes passes over the tokens firings in flight are
+    /// reading, and every arc that takes or reads passes over a token whose
+    /// carried net has a firing in flight, as the check whether it can
+    /// launch did, which let a reset arc go only with none of the tokens it
+    /// takes so held.
     ///
-    /// `busy` is the concurrent driver's: a take or a mutating edge passes
-    /// over the tokens it holds, as fireability did, which let a take-all or
-    /// a drain go only with none of its place's tokens busy.
-    pub(super) fn launch_now(
+    /// `priority` is the one worked out from its binding when it was found
+    /// able to launch, which the firing keeps while it is in flight.
+    #[cfg(test)]
+    pub(crate) fn launch_now(
         &mut self,
         transition: TransitionId,
-        report: Report,
-        busy: Option<Busy<'_>>,
-    ) -> Firing {
-        let index = transition.0 as usize;
-        // Out of its slot until stage three: the body may not borrow the
-        // transition list while it runs, and an empty slot is what "in
-        // flight" means. Held here until the firing packs it, so that a
-        // panic before then can put it back.
-        let mut home = Some(
-            self.transitions[index]
-                .body
-                .take()
-                .expect("a fireable transition has its body in its slot"),
-        );
-        // What the inner nets of the tokens it takes had logged, lifted
-        // under the place and id each token had (DESIGN §6.6, rule 3). Kept
-        // out here, so that a panic after the lifting still tells it.
-        let mut lifted = Vec::new();
-        let staged = catch_unwind(AssertUnwindSafe(|| {
-            self.stage_one(index, &mut home, &mut lifted, busy)
-        }));
-        let (state, consumed, mutated, restore, hold) = match staged {
-            Ok(staged) => staged,
-            Err(payload) => {
-                self.transitions[index].body = home.take();
-                self.emit_all(lifted);
-                resume_unwind(payload)
-            }
-        };
+        priority: f64,
+    ) -> Result<Launched, ThreadUnavailable> {
+        let seat = self.seat_for(transition)?;
+        Ok(self.launch_seated(transition, seat, priority))
+    }
 
-        // Before the firing says anything of its own: these are the last
-        // words of tokens that may never be seen again.
-        self.emit_all(lifted);
-        if report == Report::Staged {
-            self.emit(Event::Launched {
-                transition,
-                consumed: consumed.clone(),
-            });
+    /// Sets what starts the thread each launch of this net hands a body to
+    /// that is not [inline](crate::TransitionBuilder::inline) (since
+    /// 2026-12-06): `start` runs the work it is handed on a new thread and
+    /// returns, or returns the error that says why no thread could be had,
+    /// and the launch is then refused, [`NetError::ThreadUnavailable`],
+    /// before it takes anything. A net is built with the library's own,
+    /// which names its threads `petritype body`.
+    ///
+    /// It holds for this net's own launches, in `fire`, `step`, a press,
+    /// the deep steps and the sequential driver, and not for a net inside
+    /// it, which has its own, nor for the concurrent driver, whose workers
+    /// are its own. A net rebuilt, restored or duplicated has the
+    /// library's.
+    ///
+    /// Not part of the public interface (since 2026-12-07): it exists so
+    /// that the refusal can be tested, in this crate's unit tests and in
+    /// any build inside this repository's workspace, whose
+    /// `.cargo/config.toml` sets `--cfg petritype_workspace`. A program that
+    /// uses the crate shapes its threads with
+    /// [`Mode::ConcurrentWith`](crate::drivers::Mode::ConcurrentWith)'s
+    /// `threads` and [`per_thread`](crate::TransitionBuilder::per_thread)
+    /// alone.
+    #[cfg(any(test, petritype_workspace))]
+    pub fn set_thread_starter(
+        &mut self,
+        start: fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    ) {
+        self.thread_starter = start;
+    }
+
+    /// Where the body of a firing of `transition` will run: here, for an
+    /// inline transition, else on a thread the net's thread starter
+    /// (`Net::set_thread_starter`, for the tests) starts now for it, which
+    /// waits for its job. Asked before anything moves.
+    ///
+    /// # Errors
+    ///
+    /// [`ThreadUnavailable`] when no thread can be started, and in a
+    /// browser, which has no threads, always.
+    pub(crate) fn seat_for(&self, transition: TransitionId) -> Result<Seat, ThreadUnavailable> {
+        let slot = &self.transitions[transition.0 as usize];
+        if slot.inline {
+            return Ok(Seat::Inline);
         }
-        Firing {
+        Seat::own_thread(self.thread_starter).map_err(|error| ThreadUnavailable {
+            transition,
+            name: slot.name.clone(),
+            reason: error.to_string(),
+            path: Vec::new(),
+        })
+    }
+
+    /// [`launch_now`](Net::launch_now), the body's seat found: its own
+    /// thread, the caller's, or a driver's worker.
+    pub(crate) fn launch_seated(
+        &mut self,
+        transition: TransitionId,
+        seat: Seat,
+        priority: f64,
+    ) -> Launched {
+        let index = transition.0 as usize;
+        debug_assert!(
+            self.transitions[index].room() > 0,
+            "an enabled transition has fewer firings in flight than its auto-concurrency"
+        );
+        // Its time counts from here.
+        let watch = Arc::new(BodyWatch::new(
+            self.next_firing,
+            self.transitions[index].limit(),
+        ));
+        watch.set_wake(self.wake.clone());
+        let Launch { args, took, hold } = self.launch_inputs(index, &watch);
+        let Took {
+            observed: _,
+            tokens,
+            consumed,
+            arcs,
+            taken,
+            reads,
+            reading,
+            read_arcs,
+        } = took;
+        let id = self.next_firing;
+        self.next_firing = FiringId(id.0 + 1);
+        // In flight until it lands or fails, which counts against the
+        // transition's auto-concurrency; the net keeps what it took, to put
+        // back should it fail or be dropped, and what it reads, for a
+        // refusal to name it by.
+        let mark = Arc::new(FlightMark);
+        let end = Arc::new(End::default());
+        // What the launch reaches: the places it took from and read, and the
+        // transition's own room.
+        for &(place, _) in consumed.iter().chain(&reading) {
+            self.touch(place);
+        }
+        self.mark_transition(transition);
+        let shares = reads.iter().map(Arc::clone).collect();
+        // One time for the launch: what the net keeps of it, and what its
+        // event tells.
+        let launched_at = crate::clock::SystemTime::now();
+        let slot = &mut self.transitions[index];
+        slot.flights.push(Flight {
+            id,
+            mark: Arc::downgrade(&mark),
+            consumed,
+            arcs,
+            reading,
+            read_arcs,
+            launched_at,
+            shares,
+            watch: Arc::clone(&watch),
+            priority,
+            end: Arc::clone(&end),
+        });
+        slot.counts.launched += 1;
+        let body = Arc::clone(&slot.body);
+        // Told once the firing is in flight and its tokens taken: an
+        // observer reads the net as the launch left it.
+        self.emit(|| Event::Launched {
+            firing: id,
+            transition,
+            launched_at,
+            tokens,
+        });
+        Launched {
             net: self.id,
             transition,
-            consumed,
-            mutated,
-            restore,
-            report,
-            state,
+            id,
+            taken,
+            reads,
+            body,
+            args,
             hold,
+            seat,
+            watch,
+            end,
+            mark,
         }
     }
 
-    /// Stage one's work for [`launch_now`](Net::launch_now): the inputs
-    /// taken, and the body, taken out of `home` as the firing packs it,
-    /// with the arguments or, for an inline firing, the outcome it has
-    /// already produced. Nothing of the net's own code runs after the body
-    /// is packed.
-    ///
-    /// In three passes, so that it takes all its tokens or none: [`plan`]
-    /// reads the net, running every key extractor and `Clone` stage one
-    /// needs, and changes nothing; [`lift_and_mark`] and [`mark_lent`] run
-    /// `nets_mut` on the tokens where they lie, which moves none of them;
-    /// and [`take`] moves the tokens, running none of the net's own code.
-    fn stage_one(
+    /// Launches `transition`, known able to launch, its body on `seat`, and
+    /// starts the body at once: on its thread, or here for an inline
+    /// transition. Its result waits with the net once it has returned, for
+    /// a call to land ([`land_returned`](Net::land_returned)). The firing
+    /// as the program is handed it.
+    pub(crate) fn launch_started(
         &mut self,
-        index: usize,
-        home: &mut Option<ErasedBody>,
-        lifted: &mut Vec<Logged>,
-        busy: Option<Busy<'_>>,
-    ) -> StageOne {
-        let mut consumed = Vec::new();
-        let mut mutated = Vec::new();
-        // Beside `mutated`: for each token a mutating edge will lend the
-        // body, the argument it fills and where it stands in its place.
-        let mut lent = Vec::new();
-        // The same for each token a read edge lends the body to look at,
-        // which is told of in no event (DESIGN §8.3, read edges).
-        let mut looked = Vec::new();
-        // `Some`, empty, for a transition that restores its inputs: the
-        // clones are taken by `plan`, below, before the body sees a thing.
-        // `None` for every other transition, which is also what says that
-        // there is nothing to put back.
-        let mut restore = self.transitions[index]
-            .restore_tokens_on_failure
-            .then(Vec::new);
-        // The mark of this firing, made when it first lends or hands its
-        // body a token's net, and held until the firing ends (DESIGN §6.9).
+        transition: TransitionId,
+        seat: Seat,
+        priority: f64,
+    ) -> Firing {
+        let launched = self.launch_seated(transition, seat, priority);
+        self.start(launched)
+    }
+
+    /// Starts the body of `launched`, which this net launched: its result
+    /// waits with the net once it has returned.
+    pub(crate) fn start(&self, launched: Launched) -> Firing {
+        let end = Arc::clone(&launched.end);
+        let firing = Firing::own(
+            self.id,
+            launched.id(),
+            launched.transition(),
+            Arc::clone(&end),
+        );
+        end.mind();
+        launched.start(move |completed| end.home(completed));
+        firing
+    }
+
+    /// The launch's work for [`launch_now`](Net::launch_now): the inputs
+    /// taken and read, and the arguments packed. Nothing of the net's own
+    /// code runs after the firing is packed.
+    ///
+    /// In three passes, so that it takes all its tokens or none: [`binding`]
+    /// reads the net, running every key function and `Clone` the launch
+    /// needs, and changes nothing but the share counts of the tokens it
+    /// reads; [`mark_taken`] runs `nets_mut` on the tokens to be taken
+    /// where they lie, which moves none of them; and [`take`] moves the
+    /// tokens, running none of the net's own code.
+    fn launch_inputs(&mut self, index: usize, watch: &Arc<BodyWatch>) -> Launch {
+        // Every arc's tokens, as the net keeps them chosen for a launch.
+        let found = self.kept_launch(index).expect(MATCHING);
+        let mut took = Took {
+            observed: self.observed(),
+            ..Took::default()
+        };
+        // The mark of this firing, made when it first lends its body a
+        // token's net, and held until the firing ends (DESIGN §6.9).
         // A panic before the firing is packed drops it, and every net it
         // marked is held by nothing again.
         let mut hold = None;
-        let state = {
-            // Field by field, so that the input places can be emptied while
-            // the edge list and the parameter values are read out of the
-            // net beside them.
-            let Net {
-                places,
-                transitions,
-                params,
-                index: key_index,
-                ..
-            } = &mut *self;
-            let transition = &transitions[index];
-            let planned = plan(
-                places,
-                params,
-                key_index,
-                transition,
-                &mut mutated,
-                &mut lent,
-                &mut looked,
-                restore.as_mut(),
-                busy,
-            );
-            // The keys of the tokens the body is about to change, while
-            // they are still the old ones: the index finds a token's
-            // entries by them (DESIGN §8.3). None for a detachable
-            // transition, which lends nothing.
-            let before = keys_before(places, &mutated, &lent);
-            lift_and_mark(places, transition, &planned, lifted, &mut hold);
-            // The nets of the tokens the body is lent are held by it for as
-            // long as it runs, and no longer (DESIGN §6.9).
-            let marks = mark_lent(places, &lent, &mut hold, &transition.reaches);
-            // Every piece of the net's own code has run: from here on,
-            // nothing but the body can panic before the firing is packed.
-            let args = take(places, key_index, planned, &mut consumed);
-            if transition.detachable {
-                Stage::Airborne {
-                    body: home.take().expect(PACKED_ONCE),
-                    args,
-                }
-            } else {
-                // Stage two, here and now: a mutating or a read edge hands the
-                // body a borrow into a place, which may neither travel with the
-                // `Firing` nor still be alive when stage three writes.
-                let args = borrow_mutated(places, &lent, &looked, args);
-                let outcome = call_body(home.as_mut().expect(PACKED_ONCE), args, hold.as_deref());
-                unmark_lent(places, &lent, marks);
-                // Whatever the body did, done or half done before a panic,
-                // is in the place now, and the index follows it there. The
-                // body could change the token, never the place around it,
-                // so each token is still where it was lent.
-                for (((place, token), lent), before) in mutated.iter().zip(&lent).zip(before) {
-                    let (slot, key_index, at) = resolve_mut(places, key_index, *place);
-                    let (_, value) = &slot.tokens[lent.at];
-                    key_index.changed(&slot.meta, at, *token, before, &**value);
-                }
-                Stage::Ran {
-                    body: home.take().expect(PACKED_ONCE),
-                    outcome,
-                }
-            }
-        };
-        (state, consumed, mutated, restore, hold)
+        // Field by field, so that the input places can be emptied while the
+        // arc list and the parameter values are read out of the net beside
+        // them.
+        let Net {
+            places,
+            transitions,
+            params,
+            index: key_index,
+            ..
+        } = &mut *self;
+        let transition = &transitions[index];
+        let bound = binding(places, params, transition, found);
+        mark_taken(places, transition, &bound, &mut hold, watch);
+        // Every piece of the net's own code has run: from here on, nothing
+        // can panic before the firing is packed.
+        let args = take(places, key_index, bound, &mut took);
+        Launch { args, took, hold }
     }
 }
 
-/// A token a mutating edge lends the body, beside its entry in `mutated`, or
-/// that a read edge lends it to look at: which argument it fills and where
-/// it stands in its place.
-///
-/// The position is taken when the edge chooses its token (the front for a
-/// [`MutateEdge`](crate::MutateEdge), the first its filter accepts for a
-/// [`MutateWhereEdge`](crate::MutateWhereEdge)) and stays good until stage
-/// one is over: the other edges of the transition read other places, and the
-/// body can change the token but never the queue around it.
-#[derive(Debug, Clone, Copy)]
-struct Lent {
-    /// The argument's position in the body's parameter list. Not the
-    /// edge's: a parameter may stand between two edges.
-    arg: usize,
-    /// The edge's position in the transition's input edges, whose
-    /// `reaches` a mark of the token's nets reads.
-    edge: usize,
-    /// The token's position in its place's queue.
-    at: usize,
-    /// The index of this net's slot that holds the token: its place's own,
-    /// or, for a window, its subnet place's.
-    holder: usize,
-    /// For a window, the port's index in that slot's subnet.
-    port: Option<usize>,
-    /// For a [`ReadAllEdge`](crate::ReadAllEdge), every token of the place
-    /// rather than the one at `at`.
-    all: bool,
-}
-
-/// One argument of a firing, as [`plan`] decided it before anything moved:
-/// the token each consuming edge takes, where it stands, and its keys as
-/// they are, or an argument that is ready already.
-enum Planned {
-    /// An argument in hand: a parameter's clone, a snapshot's, a survey's.
+/// One argument of a firing, as [`binding`] decided it before anything moved:
+/// the token each consuming arc takes, where it stands, and its keys as
+/// they are; a share of each token a read arc reads; or an argument that is
+/// ready already.
+enum Bound {
+    /// An argument in hand: a parameter's clone.
     Ready(ErasedInput<'static>),
+    /// The body's own firing, made when the body is called.
+    Firing,
     /// A take: the token `token`, at `at` in `place`, with its keys.
     Take {
-        edge: usize,
+        arc: usize,
         place: PlaceId,
         at: usize,
         token: TokenId,
-        keys: Option<Vec<KeyValue>>,
+        keys: Option<KeyValues>,
     },
-    /// A take-all or a drain: every token of `place`, at `at`, each with
-    /// its keys, in queue order.
-    TakeAll {
-        edge: usize,
+    /// A reset arc or a weighted take: the tokens of `place` at `at`, in
+    /// queue order, each with its keys: every token a reset arc's filter
+    /// accepts, or a weighted take's count of them.
+    TakeMany {
+        arc: usize,
         place: PlaceId,
         at: Vec<usize>,
-        keys: Vec<Option<Vec<KeyValue>>>,
+        keys: Vec<Option<KeyValues>>,
     },
-    /// A token a mutating or a read edge lends where it lies, filled in by
-    /// [`borrow_mutated`].
-    Lent,
+    /// A read or a survey arc: a share of each token it chose, oldest
+    /// first, with its id, which stays in `place`. `one` for an arc of one
+    /// token, which hands its body that token rather than a list.
+    Read {
+        arc: usize,
+        place: PlaceId,
+        tokens: Vec<(TokenId, ErasedToken)>,
+        one: bool,
+    },
 }
 
-/// Stage one's first pass: one argument per input, in declaration order,
+/// The launch's first pass: one argument per input, in declaration order,
 /// decided while nothing moves. It reads the net and changes nothing, and
-/// runs every key extractor and `Clone` stage one needs (the keys of every
-/// token a consuming edge will take, the clones a restoring transition
-/// keeps, a snapshot's, a survey's, a parameter's), so that a panic of any
-/// of them leaves every token where it was. [`take`] then moves them.
+/// runs every key function and `Clone` the launch needs (the keys of every
+/// token a consuming arc will take, a parameter's), so that a panic of any of them leaves every token where it
+/// was. [`take`] then moves them.
 ///
-/// Every argument it produces is **owned** (`ErasedInput<'static>`), which
-/// is what lets a [`Firing`] be `Send` and outlive the call that made it. A
-/// [`MutateEdge`](crate::MutateEdge) or
-/// [`MutateWhereEdge`](crate::MutateWhereEdge) has no owned argument to give,
-/// since its token stays in its place, so it is [`Planned::Lent`] and is
-/// recorded in `mutated`, with where the token stands in `lent`;
-/// [`borrow_mutated`] fills those positions in, for the inline path that is
-/// the only one allowed to hold such a borrow.
+/// No argument it produces borrows the net, which is what lets a
+/// [`Firing`] be `Send` and outlive the call that made it. A
+/// [`ReadArc`](crate::ReadArc) or a [`SurveyArc`](crate::SurveyArc) leaves
+/// its tokens in their place and takes a share of each
+/// ([`Bound::Read`]), which the firing holds until it lands: the token is
+/// being read meanwhile.
 ///
-/// A keyed edge chooses its token with the key index ([`first_match`]): the
-/// first in queue order its filter accepts, which is wherever it is. A
-/// [`TakeWhereEdge`](crate::TakeWhereEdge) takes it out of the middle of the
-/// place, as a [`TakeEdge`](crate::TakeEdge) takes the front, and every
-/// other token stays where it is. A bound edge and its source
-/// ([`Clause::IsInput`](crate::Clause::IsInput)) take the pair
-/// [`pair`] finds, and the takes that share a place the distinct tokens
-/// [`share`] finds. Every edge chooses here, before any edge has moved a
-/// thing, as fireability chose, and every position is the token's in the
-/// marking as it stands: [`take`] counts past the tokens taken before it
-/// from the same place (DESIGN §8.3).
+/// An arc with a filter chooses its token with the key index
+/// ([`first_match`]): the first in queue order its filter accepts, which is
+/// wherever it is. A [`TakeArc`](crate::TakeArc) with one takes it out of
+/// the middle of the place, as one without takes the front, and every other
+/// token stays where it is. Every arc takes what `found` chose, the binding
+/// a launch would take as the net keeps it, before any arc has moved a
+/// thing, and every position is the token's in the marking as it stands:
+/// [`take`] counts past the tokens taken before it from the same place
+/// (DESIGN §8.3).
 ///
-/// A [`DrainEdge`](crate::DrainEdge) takes every token as a
-/// [`TakeAllEdge`](crate::TakeAllEdge) does, which for an empty place is
-/// nothing: an empty argument, nothing in `consumed` or `restore`. A
-/// [`SurveyEdge`](crate::SurveyEdge) clones every token as a
-/// [`SnapshotEdge`](crate::SnapshotEdge) clones the front one, and moves
-/// nothing.
+/// A [`ResetArc`](crate::ResetArc) takes every token, which for an empty
+/// place is nothing: an empty argument, nothing in `consumed`.
 ///
-/// `busy` is the concurrent driver's (DESIGN §13): a take or a mutating
-/// edge passes over the tokens it holds, choosing the first that is not
-/// busy, as fireability chose. A take-all or a drain takes every token of
-/// its place, since fireability let its transition go only with none of
-/// them busy.
-///
-/// `restore` is `Some` for a transition declared with
-/// [`restore_tokens_on_failure`](crate::TransitionBuilder::restore_tokens_on_failure),
-/// and every token a consuming edge takes is cloned into it, with its id, in
-/// the order it will be taken. The clone is taken *here*, before the body is
-/// given anything, because that is the last moment the token is certainly
-/// intact: from the moment it is taken the body owns it.
+/// That binding passes over the tokens in use ([`Busy`](crate::deep::Busy)):
+/// a take arc chose the first token that is neither being read nor
+/// carrying a net with a firing in flight, and a read arc the first that is
+/// not carrying one. A reset arc takes every token its filter accepts,
+/// since its transition could launch only with none of them so held.
 ///
 /// A [`Param<T>`](crate::Param) argument is a clone of the net's current
-/// value, taken here too and for the same reason (DESIGN §10): the body may
-/// run for a long time somewhere else, and a
-/// [`set_param`](Net::set_param) meanwhile must not change what it is working
-/// with. A parameter consumes nothing, so it is in neither `consumed` nor
-/// `restore` and puts nothing in an event.
+/// value, taken here (DESIGN §10): the body may run for a long time
+/// somewhere else, and a [`set_param`](Net::set_param) meanwhile must not
+/// change what it is working with. A parameter takes nothing, so it is not
+/// in `consumed` and puts nothing in an event.
 ///
 /// The transition's `args` are the tuple order (one entry per argument,
-/// saying which input edge or which parameter fills it), because its
-/// `inputs` are the edges alone.
-#[allow(clippy::too_many_arguments)]
-fn plan(
+/// saying which input arc or which parameter fills it), because its
+/// `inputs` are the arcs alone.
+fn binding(
     places: &[PlaceSlot],
     params: &[ParamSlot],
-    index: &KeyIndex,
     transition: &TransitionSlot,
-    mutated: &mut Vec<(PlaceId, TokenId)>,
-    lent: &mut Vec<Lent>,
-    looked: &mut Vec<Lent>,
-    mut restore: Option<&mut Vec<(PlaceId, TokenId, ErasedToken)>>,
-    busy: Option<Busy<'_>>,
-) -> Vec<Planned> {
-    let mut planned = Vec::with_capacity(transition.args.len());
-
-    // The pairs of the bound edges and their sources, and the tokens of the
-    // takes that share a place, each edge's position and token, chosen
-    // before anything moves, as fireability chose them.
-    let mut paired: Vec<(usize, usize, TokenId)> = transition
-        .bindings
-        .iter()
-        .flat_map(|binding| pair(places, params, index, transition, binding, busy).expect(MATCHING))
-        .collect();
-    if !transition.shared.is_empty() {
-        paired.extend(share(places, params, index, transition, busy).expect(MATCHING));
-    }
+    found: Found,
+) -> Vec<Bound> {
+    let mut bound = Vec::with_capacity(transition.args.len());
 
     for source in &transition.args {
-        let edge = match *source {
-            ArgSource::Edge(edge) => edge,
-            ArgSource::Param { type_id, .. } => {
-                let slot = param_slot(params, type_id)
+        let arc = match *source {
+            ArgSource::Arc(arc) => arc,
+            ArgSource::Param { ref name, .. } => {
+                let slot = param_slot(params, name)
                     .expect("build refuses a net whose declared parameter has no value");
-                planned.push(Planned::Ready(ErasedInput::Token(slot.clone_value())));
+                bound.push(Bound::Ready(ErasedInput::Token(slot.clone_value())));
+                continue;
+            }
+            ArgSource::Firing => {
+                bound.push(Bound::Firing);
                 continue;
             }
         };
-        let (place, kind) = transition.inputs[edge];
-        // The busy tokens this edge passes over, if it takes or changes one.
-        let busy = Busy::for_edge(busy, kind);
-        // The token a keyed edge, a bound edge, a source or a take on a
-        // shared place chooses, with where it stands.
-        let pairs = paired.iter().find(|(chosen, _, _)| *chosen == edge);
-        let chooses = kind.is_keyed() || pairs.is_some();
-        let chosen = || {
-            if let Some(&(_, at, token)) = pairs {
-                return (at, token);
-            }
-            let filter = transition.filters[edge]
-                .as_ref()
-                .expect("a keyed edge carries its filter");
-            first_free_match(places, params, index, place, filter, busy).expect(MATCHING)
+        let (place, kind) = transition.inputs[arc];
+        let chosen = &found[arc];
+        // The one token an arc of one token chose, and where it stands.
+        let one = || match *chosen {
+            Chosen::One(at, token) => (at, token),
+            _ => unreachable!("an arc of one token chose one"),
         };
         // The holder's slot: a window's is its port's.
         let slot = || slot_of(places, place).expect(NON_EMPTY);
-        // The front token, or the first that is not busy.
-        let front = || Busy::first_free(busy, slot()).expect(NON_EMPTY);
-        match kind {
-            EdgeKind::Take | EdgeKind::TakeWhere => {
+        match (kind.does, kind.count) {
+            (Does::Take, Count::Number(1)) => {
                 let slot = slot();
-                let at = if chooses { chosen().0 } else { front() };
+                let (at, chosen) = one();
                 let (token, value) = slot.tokens.get(at).expect(NON_EMPTY);
-                debug_assert!(
-                    pairs.is_none_or(|&(_, _, chosen)| chosen == *token),
-                    "a paired token is where it was chosen"
-                );
+                debug_assert_eq!(chosen, *token, "a chosen token is where it was chosen");
                 let keys = KeyIndex::before(&slot.meta, &**value);
-                if let Some(restore) = restore.as_deref_mut() {
-                    restore.push((place, *token, restore_clone(&slot.meta, value)));
-                }
-                planned.push(Planned::Take {
-                    edge,
+                bound.push(Bound::Take {
+                    arc,
                     place,
                     at,
                     token: *token,
                     keys,
                 });
             }
-            // A drain is a take-all that its place cannot hold back, so an
-            // empty place gives it an empty batch through the same code.
-            EdgeKind::TakeAll | EdgeKind::Drain => {
+            // A reset arc with no least is one its place cannot hold back,
+            // so an empty place gives it an empty list through the same
+            // code.
+            (Does::Take, count) => {
                 let slot = slot();
+                let at = chosen.positions();
                 debug_assert!(
-                    !Busy::any_in(busy, slot),
-                    "a take-all or a drain waits for its place's busy tokens"
+                    !matches!(count, Count::Number(n) if at.len() != n as usize),
+                    "{MATCHING}"
                 );
-                let at: Vec<usize> = (0..slot.tokens.len()).collect();
                 let mut keys = Vec::with_capacity(at.len());
                 for &at in &at {
-                    let (token, value) = &slot.tokens[at];
+                    let (_, value) = &slot.tokens[at];
                     keys.push(KeyIndex::before(&slot.meta, &**value));
-                    if let Some(restore) = restore.as_deref_mut() {
-                        restore.push((place, *token, restore_clone(&slot.meta, value)));
-                    }
                 }
-                planned.push(Planned::TakeAll {
-                    edge,
+                bound.push(Bound::TakeMany {
+                    arc,
                     place,
                     at,
                     keys,
                 });
             }
-            EdgeKind::Snapshot => {
+            // A read arc moves nothing and is told of in no event: the
+            // firing takes a share of each token it chose, which stays in
+            // its place, being read, until the firing lands.
+            (Does::Read, count) => {
                 let slot = slot();
-                let clone = slot
-                    .meta
-                    .clone
-                    .expect("build rejects a snapshot of a place that cannot clone its tokens");
-                // The front token, or a source's, wherever it stands.
-                let at = if chooses { chosen().0 } else { 0 };
-                let (_, value) = slot.tokens.get(at).expect(NON_EMPTY);
-                // The clone is taken now, so the body sees a value that
-                // cannot change under it even once firings run elsewhere.
-                planned.push(Planned::Ready(ErasedInput::Token(clone(&**value))));
-            }
-            EdgeKind::Survey => {
-                let slot = slot();
-                let clone = slot
-                    .meta
-                    .clone
-                    .expect("build rejects a survey of a place that cannot clone its tokens");
-                // Every token, oldest first, cloned now for the same reason
-                // as a snapshot's; none at all from an empty place.
-                let values = slot
-                    .tokens
-                    .iter()
-                    .map(|(_, value)| clone(&**value))
+                let tokens = chosen
+                    .positions()
+                    .into_iter()
+                    .map(|at| {
+                        let (token, value) = slot.tokens.get(at).expect(NON_EMPTY);
+                        (*token, Arc::clone(value))
+                    })
                     .collect();
-                planned.push(Planned::Ready(ErasedInput::Tokens(values)));
-            }
-            EdgeKind::Mutate | EdgeKind::MutateWhere => {
-                let (at, token) = if chooses {
-                    chosen()
-                } else {
-                    let at = front();
-                    (at, slot().tokens[at].0)
-                };
-                mutated.push((place, token));
-                let (holder, port) = holder_of(places, place);
-                lent.push(Lent {
-                    arg: planned.len(),
-                    edge,
-                    at,
-                    holder,
-                    port,
-                    all: false,
+                bound.push(Bound::Read {
+                    arc,
+                    place,
+                    tokens,
+                    one: count == Count::Number(1),
                 });
-                planned.push(Planned::Lent);
             }
-            // A read edge moves nothing and is told of in no event: it is
-            // recorded in `looked`, and `borrow_mutated` lends the token, or
-            // every token for a read-all, once the other places are done.
-            EdgeKind::Read | EdgeKind::ReadWhere | EdgeKind::ReadAll => {
-                let all = kind == EdgeKind::ReadAll;
-                let at = if chooses && !all { chosen().0 } else { 0 };
-                let (holder, port) = holder_of(places, place);
-                looked.push(Lent {
-                    arg: planned.len(),
-                    edge,
-                    at,
-                    holder,
-                    port,
-                    all,
-                });
-                planned.push(Planned::Lent);
-            }
+            (Does::Inhibit, _) => unreachable!("an inhibitor arc fills no argument of the body"),
         }
     }
 
-    planned
+    bound
 }
 
-/// The index of this net's slot that holds a place's tokens, and for a
-/// window the port's index in that slot's subnet: where a [`Lent`] token
-/// is found again.
-fn holder_of(places: &[PlaceSlot], place: PlaceId) -> (usize, Option<usize>) {
-    match places[place.0 as usize].meta.window {
-        None => (place.0 as usize, None),
-        Some(window) => (window.subnet.0 as usize, Some(window.port.0 as usize)),
-    }
-}
-
-/// Stage one's second pass, for the tokens the consuming edges will take
-/// from a [nested](crate::NetBuilder::place_nested) place: each one's inner
-/// nets' logs emptied into `lifted`, under the place and the id it has
-/// there, and its nets marked as held by this firing through its edge, all
-/// while it lies in its place. [`Nested::nets_mut`](crate::Nested::nets_mut)
-/// runs here, the last of the net's own code before [`take`] moves a token,
-/// so a panic of it leaves every token where it was, and the events already
-/// lifted are told all the same (DESIGN §6.6, rule 3).
-fn lift_and_mark(
+/// The launch's second pass, for the tokens the consuming arcs will take
+/// from a [nested](crate::NetBuilder::place_nested) place: each one's nets
+/// marked as held by this firing through its arc while it lies in its
+/// place. [`Nested::nets_mut`](crate::Nested::nets_mut) runs here, the last
+/// of the net's own code before [`take`] moves a token, so a panic of it
+/// leaves every token where it was.
+///
+/// Nothing is lifted from a token taken: every call that writes into an
+/// inner net lifts what it logged before it returns, so no inner log holds
+/// anything when a firing launches.
+fn mark_taken(
     places: &mut [PlaceSlot],
     transition: &TransitionSlot,
-    planned: &[Planned],
-    lifted: &mut Vec<Logged>,
+    bound: &[Bound],
     hold: &mut Option<Arc<Hold>>,
+    watch: &Arc<BodyWatch>,
 ) {
-    for step in planned {
-        let (edge, place, taken) = match step {
-            Planned::Take {
-                edge, place, at, ..
-            } => (*edge, *place, std::slice::from_ref(at)),
-            Planned::TakeAll {
-                edge, place, at, ..
-            } => (*edge, *place, &at[..]),
-            Planned::Ready(_) | Planned::Lent => continue,
+    for step in bound {
+        let (arc, place, taken) = match step {
+            Bound::Take { arc, place, at, .. } => (*arc, *place, std::slice::from_ref(at)),
+            Bound::TakeMany { arc, place, at, .. } => (*arc, *place, &at[..]),
+            Bound::Ready(_) | Bound::Firing | Bound::Read { .. } => continue,
         };
         let slot = slot_mut(places, place);
         let Some(nested) = slot.meta.nested else {
             continue;
         };
         for &at in taken {
-            let (token, value) = slot.tokens.get_mut(at).expect(NON_EMPTY);
-            lifted.extend(lift_from(nested, value, place, *token));
-            // The body owns the token's nets once it is taken, and holds
-            // them by this edge until the firing ends.
+            let (_, value) = slot.tokens.get_mut(at).expect(NON_EMPTY);
+            // The body reaches the token's nets by this arc once it is
+            // taken, until the firing ends.
             mark(
                 nested,
                 value,
-                &Mark::by_edge(hold, &transition.reaches, edge),
+                &Mark::by_arc(hold, &transition.reaches, arc, watch),
             );
         }
     }
@@ -687,37 +576,38 @@ fn slot_mut(places: &mut [PlaceSlot], place: PlaceId) -> &mut PlaceSlot {
     }
 }
 
-/// Stage one's last pass: the tokens [`plan`] chose, taken out of their
-/// places in edge order, each leaving the key index with the keys `plan`
-/// read, so that none of the net's own code runs here and every token is
-/// taken once the first is. The arguments come out in declaration order. A
-/// position `plan` gave is the token's before anything moved, so a take
-/// counts past the tokens taken ahead of it from the same place.
+/// The launch's last pass: the tokens [`binding`] chose, taken out of their
+/// places' queues in arc order, each leaving the key index with the keys
+/// `binding` read, so that none of the net's own code runs here and every
+/// token is taken once the first is. The arguments come out in declaration
+/// order, and what `took` gathers in arc order. A position `binding` gave
+/// is the token's before anything moved, so a take counts past the tokens
+/// taken ahead of it from the same place.
 ///
-/// A token taken from a nested place had its inner nets' logs lifted by
-/// [`lift_and_mark`]: the body owns it from here on, and may never put it
-/// back (DESIGN §6.6, rule 3).
+/// Each place keeps what was taken from it ([`PlaceSlot::keep_taken`]):
+/// its share of the token, the firing holding another.
 fn take(
     places: &mut [PlaceSlot],
     index: &mut KeyIndex,
-    planned: Vec<Planned>,
-    consumed: &mut Vec<(PlaceId, TokenId)>,
-) -> Vec<ErasedInput<'static>> {
+    bound: Vec<Bound>,
+    took: &mut Took,
+) -> Vec<Arg> {
     // Where each take found its token, for the takes after it: a token
     // taken from in front of another, out of the same place, moves that
-    // one forward by one. Only takes share a place, so a take-all never
-    // meets a place a take has touched.
+    // one forward by one. Only takes of a number share a place, so a reset
+    // arc never meets a place another arc has touched.
     let mut removed: Vec<(PlaceId, usize)> = Vec::new();
-    planned
+    bound
         .into_iter()
         .map(|step| match step {
-            Planned::Ready(arg) => arg,
-            Planned::Take {
+            Bound::Ready(arg) => Arg::Ready(arg),
+            Bound::Firing => Arg::Firing,
+            Bound::Take {
+                arc,
                 place,
                 at,
                 token,
                 keys,
-                ..
             } => {
                 let ahead = removed
                     .iter()
@@ -725,55 +615,97 @@ fn take(
                     .count();
                 removed.push((place, at));
                 let (slot, index, here) = resolve_mut(places, index, place);
-                let (taken, value) = slot.tokens.remove(at - ahead).expect(NON_EMPTY);
-                debug_assert_eq!(taken, token, "a token is where it was planned");
-                index.left(&slot.meta, here, token, keys);
-                if slot.tokens.is_empty() {
-                    index.emptied(here);
-                }
-                consumed.push((place, token));
-                ErasedInput::Token(value)
+                let (chosen, value, arrival) = slot.tokens.remove(at - ahead).expect(NON_EMPTY);
+                debug_assert_eq!(chosen, token, "a token is where it was bound");
+                let holding = keep(slot, index, here, (token, arrival), value, keys);
+                took.took(arc, place, token, holding);
+                Arg::Take
             }
-            Planned::TakeAll {
-                place, at, keys, ..
+            Bound::TakeMany {
+                arc,
+                place,
+                at,
+                keys,
             } => {
                 let (slot, index, here) = resolve_mut(places, index, place);
-                debug_assert_eq!(at.len(), slot.tokens.len(), "every token is planned");
-                let mut values = Vec::with_capacity(at.len());
-                for ((token, value), keys) in slot.tokens.drain(..).zip(keys) {
-                    index.left(&slot.meta, here, token, keys);
-                    consumed.push((place, token));
-                    values.push(value);
+                let count = at.len();
+                for (at, keys) in at.into_iter().zip(keys) {
+                    let ahead = removed
+                        .iter()
+                        .filter(|&&(from, there)| from == place && there < at)
+                        .count();
+                    removed.push((place, at));
+                    let (token, value, arrival) = slot.tokens.remove(at - ahead).expect(NON_EMPTY);
+                    let holding = keep(slot, index, here, (token, arrival), value, keys);
+                    took.took(arc, place, token, holding);
                 }
-                if slot.tokens.is_empty() {
-                    index.emptied(here);
-                }
-                ErasedInput::Tokens(values)
+                Arg::TakeMany(count)
             }
-            // Overwritten by `borrow_mutated`, which is the only caller
-            // allowed to hold the borrow; a body never sees this.
-            Planned::Lent => ErasedInput::Taken,
+            Bound::Read {
+                arc,
+                place,
+                tokens,
+                one,
+            } => {
+                let count = tokens.len();
+                for (token, share) in tokens {
+                    if took.observed {
+                        took.tokens.push(InputToken {
+                            arc,
+                            place,
+                            id: token,
+                            does: Does::Read,
+                        });
+                    }
+                    took.reading.push((place, token));
+                    took.read_arcs.push(arc);
+                    took.reads.push(share);
+                }
+                if one { Arg::Read } else { Arg::ReadMany(count) }
+            }
         })
         .collect()
 }
 
-/// The key values of each token a mutating edge is about to hand its body,
-/// in edge order, while they are still the old ones; `None` for a token of a
-/// place without keys. See [`KeyIndex::changed`].
-fn keys_before(
-    places: &[PlaceSlot],
-    mutated: &[(PlaceId, TokenId)],
-    lent: &[Lent],
-) -> Vec<Option<Vec<KeyValue>>> {
-    mutated
-        .iter()
-        .zip(lent)
-        .map(|((place, _), lent)| {
-            let slot = slot_of(places, *place).expect(NON_EMPTY);
-            let (_, value) = &slot.tokens[lent.at];
-            KeyIndex::before(&slot.meta, &**value)
-        })
-        .collect()
+impl Took {
+    /// One token taken by the input arc `arc` out of `place`, and the
+    /// firing's hold on it.
+    fn took(&mut self, arc: usize, place: PlaceId, token: TokenId, holding: Holding) {
+        if self.observed {
+            self.tokens.push(InputToken {
+                arc,
+                place,
+                id: token,
+                does: Does::Take,
+            });
+        }
+        self.consumed.push((place, token));
+        self.arcs.push(arc);
+        self.taken.push(holding);
+    }
+}
+
+/// One token out of its place's queue and into the place's keeping, out of
+/// the key index: the firing's hold on it, a share of what the place keeps.
+/// A token that carries nets is kept so too: its body reads the nets and
+/// its writes into them land with the firing, so nothing moves before.
+fn keep(
+    slot: &mut PlaceSlot,
+    index: &mut KeyIndex,
+    here: PlaceId,
+    (token, arrival): (TokenId, Arrival),
+    value: ErasedToken,
+    keys: Option<KeyValues>,
+) -> Holding {
+    index.left(&slot.meta, here, arrival, keys.clone());
+    let carried = slot.meta.nested.is_some();
+    slot.keep_taken(Taken {
+        token,
+        arrival,
+        value: Arc::clone(&value),
+        keys,
+    });
+    Holding { value, carried }
 }
 
 /// The slot that holds a place's tokens, the key index that holds their
@@ -813,157 +745,244 @@ fn resolve_port(
     )
 }
 
-/// The clone a restoring transition takes of one token it consumes, with that
-/// place's cloner.
-///
-/// [`build`](crate::NetBuilder::build) refuses a transition that restores and
-/// consumes a place without a cloner
-/// ([`RestoreOfNoClonePlace`](crate::BuildError::RestoreOfNoClonePlace)), so
-/// by the time a firing runs the question has been answered.
-fn restore_clone(meta: &PlaceMeta, value: &ErasedToken) -> ErasedToken {
-    let clone = meta.clone.expect(
-        "build rejects restoring a transition that consumes a place which cannot clone its tokens",
-    );
-    clone(&**value)
-}
+/// A firing launched with its body in hand, for this crate's tests: what
+/// `launch`, [`Launched::run`] and [`Launched::start`] do that `fire`
+/// does within one call.
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::thread::{self, ThreadId};
+    use std::time::Duration;
 
-/// Marks the nets of each token a mutating edge lends the body as held by
-/// this firing through that edge, whose ports `reaches` keeps, and gives
-/// back what each was marked with before, for [`unmark_lent`]: `None` for a
-/// token that carries no nets.
-fn mark_lent(
-    places: &mut [PlaceSlot],
-    lent: &[Lent],
-    hold: &mut Option<Arc<Hold>>,
-    reaches: &Arc<[Vec<String>]>,
-) -> Vec<Option<Marked>> {
-    lent.iter()
-        .map(|lent| {
-            let slot = lent_slot(places, lent);
-            let nested = slot.meta.nested?;
-            let (_, value) = slot.tokens.get_mut(lent.at).expect(NON_EMPTY);
-            Some(mark(
-                nested,
-                value,
-                &Mark::by_edge(hold, reaches, lent.edge),
-            ))
-        })
-        .collect()
-}
+    use crate::firing::{Completed, Launched};
+    use crate::test_support::Waiting;
+    use crate::{Lent, Net, NetBuilder, Param, TakeArc, ThreadUnavailable};
 
-/// Puts back what [`mark_lent`] found, once the body has returned: a
-/// mutating edge's token never left its place, so it is where it was lent.
-fn unmark_lent(places: &mut [PlaceSlot], lent: &[Lent], marks: Vec<Option<Marked>>) {
-    for (lent, before) in lent.iter().zip(marks) {
-        let Some(before) = before else {
-            continue;
-        };
-        let slot = lent_slot(places, lent);
-        let nested = slot.meta.nested.expect("a marked token carries nets");
-        let (_, value) = slot.tokens.get_mut(lent.at).expect(NON_EMPTY);
-        unmark(nested, value, before);
-    }
-}
-
-/// The slot a lent token lies in: its place's own, or, for a window, its
-/// port's in the subnet.
-fn lent_slot<'a>(places: &'a mut [PlaceSlot], lent: &Lent) -> &'a mut PlaceSlot {
-    let slot = &mut places[lent.holder];
-    match lent.port {
-        None => slot,
-        Some(port) => {
-            &mut slot
-                .subnet
-                .as_deref_mut()
-                .expect("a window's subnet place holds its subnet")
-                .net
-                .places[port]
-        }
-    }
-}
-
-/// Fills in the arguments of the mutating edges and the read edges: the token
-/// each one chose, borrowed where it lies (the front one for a
-/// [`MutateEdge`](crate::MutateEdge) or a [`ReadEdge`](crate::ReadEdge), the
-/// one its filter accepted for a [`MutateWhereEdge`](crate::MutateWhereEdge)
-/// or a [`ReadWhereEdge`](crate::ReadWhereEdge), or every token for a
-/// [`ReadAllEdge`](crate::ReadAllEdge)), mutably for a mutating edge and
-/// shared for a read edge.
-///
-/// The second half of stage one, and inline firing's alone. A `&mut` into a
-/// place may not be taken while [`consume`] is still draining the other
-/// places, and may not outlive the call to the body, so it is taken here,
-/// between the two, by the one path that calls the body inside the net.
-///
-/// `args` comes in owned and goes out borrowing `places` for `'a`: an
-/// `ErasedInput<'static>` is an `ErasedInput<'a>` for any shorter `'a`, which
-/// is what the annotation below says.
-fn borrow_mutated<'a>(
-    places: &'a mut [PlaceSlot],
-    lent: &[Lent],
-    looked: &[Lent],
-    args: Vec<ErasedInput<'static>>,
-) -> Vec<ErasedInput<'a>> {
-    let mut args: Vec<ErasedInput<'a>> = args;
-    if lent.is_empty() && looked.is_empty() {
-        return args;
+    fn no_thread(_: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        Err(io::Error::other("no threads here"))
     }
 
-    // `slice::get_disjoint_mut` wants its indices as a fixed-size array and a
-    // transition's lending edges are only counted at run time, so the same
-    // job is done with `iter_mut`: its items borrow the slice rather than the
-    // iterator, so every borrow this pass takes may be alive at once, a
-    // subnet's ports included, through the subnet's own `iter_mut`. That
-    // they are disjoint is `BuildError::EdgeCannotSharePlace`'s doing: a
-    // place a mutating or a read edge reads is read by no other input edge
-    // of its transition, and a port has one window. A read edge's slot is
-    // taken mutably like the others and then
-    // only read through, so its tokens are lent shared, and nothing can
-    // change them while the body holds them.
-    for (index, slot) in places.iter_mut().enumerate() {
-        let PlaceSlot { tokens, subnet, .. } = slot;
-        if let Some(subnet) = subnet.as_deref_mut() {
-            for (port, slot) in subnet.net.places.iter_mut().enumerate() {
-                lend(
-                    &mut args,
-                    &mut slot.tokens,
-                    (index, Some(port)),
-                    lent,
-                    looked,
-                );
+    /// A `Launched` and a `Completed` are `Send`, whatever the transition,
+    /// since `start` hands the `Completed` over from the body's thread: the
+    /// body is `Send + Sync` and the inputs in flight are owned tokens.
+    /// Checked when this compiles.
+    #[test]
+    fn a_launched_and_a_completed_can_cross_threads() {
+        const fn assert_send<T: Send>() {}
+        assert_send::<Launched>();
+        assert_send::<Completed>();
+    }
+
+    /// `Launched::run` and `Launched::start` run a body where the net
+    /// would: on a thread of its own, or on the caller's for an inline
+    /// transition, `start` then running it within the call.
+    #[test]
+    fn a_firing_run_by_hand_runs_on_another_thread_unless_inline() {
+        for inline in [false, true] {
+            let seen: Arc<Mutex<Vec<ThreadId>>> = Arc::default();
+            let saw = Arc::clone(&seen);
+            let mut b = NetBuilder::new();
+            let inbox = b.place::<u32>("Inbox");
+            let out = b.place::<u32>("Out");
+            b.seed(inbox, [1, 2]);
+            let mut work = b.transition(
+                "Work",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out"),),
+                move |n: Lent<u32>| {
+                    saw.lock().unwrap().push(thread::current().id());
+                    (n.pass_on(),)
+                },
+            );
+            if inline {
+                work.inline();
             }
-            continue;
+            let work = work.id();
+            let mut net = b.build().expect("one transition");
+
+            let firing = net.launch(work).unwrap();
+            net.land(firing.run()).unwrap();
+
+            let (done, came) = mpsc::channel();
+            net.launch(work).unwrap().start(move |completed| {
+                done.send(completed).unwrap();
+            });
+            if inline {
+                assert!(
+                    came.try_recv().is_ok(),
+                    "an inline body runs within `start`"
+                );
+            } else {
+                net.land(came.recv().unwrap()).unwrap();
+            }
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 2, "inline {inline}: each body ran");
+            let here = thread::current().id();
+            assert!(
+                seen.iter().all(|id| (*id == here) == inline),
+                "inline {inline}: {seen:?}"
+            );
         }
-        lend(&mut args, tokens, (index, None), lent, looked);
     }
 
-    args
-}
+    /// The clone of a parameter a body gets is taken at the launch: here
+    /// the parameter changes between the launch and the body's run, which
+    /// keeps the value it was launched with; the next launch sees the new.
+    #[test]
+    fn the_clone_a_body_gets_is_taken_at_launch() {
+        #[derive(Clone, Debug)]
+        struct ApiToken(String);
 
-/// Fills in the argument of the one lending edge, if any, that reads this
-/// slot (`at`: its holder's index and, for a port, the port's): a `&mut`
-/// for a mutating edge, a shared borrow of one token or of every token for
-/// a read edge.
-fn lend<'a>(
-    args: &mut [ErasedInput<'a>],
-    tokens: &'a mut VecDeque<(TokenId, ErasedToken)>,
-    at: (usize, Option<usize>),
-    lent: &[Lent],
-    looked: &[Lent],
-) {
-    let here = |lent: &&Lent| (lent.holder, lent.port) == at;
-    if let Some(lent) = lent.iter().find(here) {
-        let (_, value) = tokens.get_mut(lent.at).expect(NON_EMPTY);
-        args[lent.arg] = ErasedInput::Borrowed(value);
-        return;
+        let mut b = NetBuilder::new();
+        let urls = b.place::<String>("Urls");
+        let pages = b.place::<String>("Pages");
+        b.seed(urls, [String::from("a"), String::from("b")]);
+        b.param("api_token", ApiToken(String::from("first")));
+        let fetch = b
+            .transition(
+                "Fetch",
+                (
+                    TakeArc::new(urls).named("urls"),
+                    Param::<ApiToken>::named("api_token"),
+                ),
+                (pages.named("pages"),),
+                |url: Lent<String>, token: ApiToken| (format!("{url}/{}", token.0),),
+            )
+            .id();
+        let mut net = b.build().expect("a well-formed net");
+        let pages_of = |net: &Net| -> Vec<String> {
+            net.tokens(pages.id())
+                .map(|(_, page)| page.downcast_ref::<String>().unwrap().clone())
+                .collect()
+        };
+
+        let firing = net.launch(fetch).expect("enabled");
+        net.set_param("api_token", ApiToken(String::from("second")))
+            .expect("registered");
+        net.land(firing.run()).expect("in flight");
+        assert_eq!(
+            pages_of(&net),
+            ["a/first"],
+            "the firing kept the value it was launched with"
+        );
+
+        net.step_one().expect("a working body");
+        assert_eq!(pages_of(&net), ["a/first", "b/second"]);
     }
-    let Some(look) = looked.iter().find(here) else {
-        return;
-    };
-    let tokens: &'a VecDeque<(TokenId, ErasedToken)> = tokens;
-    args[look.arg] = if look.all {
-        ErasedInput::LentAll(tokens.iter().map(|(_, value)| value).collect())
-    } else {
-        ErasedInput::Lent(&tokens.get(look.at).expect(NON_EMPTY).1)
-    };
+
+    /// The real-time limit counts from the launch: a firing held before it
+    /// runs is using its time, and one whose time is up before it runs is
+    /// not started.
+    #[test]
+    fn a_firing_held_before_it_runs_is_using_its_time() {
+        let limit = Duration::from_millis(20);
+        let started = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&started);
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.seed(inbox, [7]);
+        let work = b
+            .transition(
+                "Work",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out"),),
+                move |n: Lent<u32>| {
+                    flag.store(true, Ordering::SeqCst);
+                    (n.pass_on(),)
+                },
+            )
+            .real_time_limit(limit)
+            .id();
+        let mut net = b.build().expect("one transition");
+
+        let firing = net.launch(work).unwrap();
+        assert!(firing.watch.time_left() > Duration::ZERO);
+        // The test holds the firing while its limit passes: nothing else
+        // runs it meanwhile, so the sleep only lets the time go by.
+        thread::sleep(limit * 2);
+        assert_eq!(firing.watch.time_left(), Duration::ZERO);
+        let completed = firing.run();
+        assert!(!completed.succeeded());
+        assert!(
+            !started.load(Ordering::SeqCst),
+            "its time was up: not started"
+        );
+        let failed = match crate::NetError::from(net.land(completed).expect_err("out of time")) {
+            crate::NetError::FiringFailed(failed) => failed,
+            other => panic!("{other}"),
+        };
+        assert_eq!(
+            failed
+                .error
+                .downcast_ref::<crate::TimedOut>()
+                .map(|out| out.limit),
+            Some(limit)
+        );
+        assert!(
+            net.abandoned().is_empty(),
+            "nothing ran, so nothing runs on"
+        );
+        assert_eq!(net.count(inbox.id()), 1);
+    }
+
+    /// Where no thread can be had for a body that is not inline, the launch
+    /// is refused before it takes anything: no token moves, no firing is
+    /// made, no id is spent and nothing is logged or counted.
+    #[test]
+    fn without_a_thread_a_launch_takes_nothing_and_spends_no_id() {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.seed(inbox, [7]);
+        let away = b
+            .transition(
+                "Away",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
+            .id();
+        let here = b
+            .transition(
+                "Here",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
+            .inline()
+            .id();
+        let mut net = b.build().unwrap();
+        net.set_thread_starter(no_thread);
+        let (counts, next, version) = (net.counts(), net.next_firing_id(), net.state_counter());
+
+        let refused = net.launch_now(away, 0.0).expect_err("no thread");
+        assert_eq!(
+            (
+                refused.transition,
+                refused.name.as_str(),
+                refused.reason.as_str()
+            ),
+            (away, "Away", "no threads here")
+        );
+        assert_eq!(net.count(inbox.id()), 1, "the token stayed");
+        assert!(net.in_flight().is_empty());
+        assert_eq!(
+            (net.counts(), net.next_firing_id()),
+            (counts, next),
+            "nothing counted, no id spent"
+        );
+        assert_eq!(net.state_counter(), version, "nothing logged");
+        assert!(matches!(
+            crate::NetError::from(refused.clone()),
+            crate::NetError::ThreadUnavailable(ThreadUnavailable { .. })
+        ));
+
+        // An inline transition needs no thread.
+        let firing = net.launch_now(here, 0.0).expect("inline");
+        net.land(firing.run()).unwrap();
+        assert_eq!(net.count(out.id()), 1);
+    }
 }

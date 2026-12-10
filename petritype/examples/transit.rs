@@ -1,11 +1,9 @@
 //! Transit: vehicles that carry Petri nets of their own (DESIGN §6.6), and
 //! a city that runs their journey on its own.
 //!
-//! The example of the nets-as-tokens proposal
-//! (`Cyberpunk2020-Simulation/dev-docs/NETS_AS_TOKENS.md` §2), built as the
-//! conformance net `transit` of the shared protocol (`PROTOCOL.md` §11),
-//! which lives in [`net`] so that a runner can carry the same file. The
-//! outer net, `City`, has four stations (`Depot`, `Central`, `Harbour`,
+//! Built as the conformance net `transit` of the shared protocol
+//! (`PROTOCOL.md` §11), which lives in [`net`] so that a runner can carry
+//! the same file. The outer net, `City`, has four stations (`Depot`, `Central`, `Harbour`,
 //! `Airport`), each holding the vehicles standing there, a
 //! `Platform@<station>` of passengers waiting at each, `In Transit` for the
 //! vehicles between them, and `Arrived` for the passengers who have stepped
@@ -18,22 +16,26 @@
 //! go back to the door when it has arrived somewhere. Nothing inside a
 //! vehicle touches the city. The city reaches in only through the vehicle
 //! token it holds, and only at the cabin's ports, `Door`, `Announcements`,
-//! `Doors Open` and `Doors Closed`, each named by the edge of a body that
-//! reaches it: `Board <station>` and `Alight <station>` put a passenger
-//! into the cabin's `Door` and take one out with a [`MutateEdge`] body;
+//! `Doors Open` and `Doors Closed`, each named by the arc of a body that
+//! reaches it: `Board <station>` and `Alight <station>` take the vehicle,
+//! put a passenger into the cabin's `Door` or take one out, and pass the
+//! vehicle on back to its station, where it keeps its id and its position;
 //! `Depart <station>` and `Arrive` move the vehicle, and `Arrive` puts an
 //! announcement inside and opens the doors. No body sets a cabin's
 //! parameters, as no body may set the knobs of a net it holds. The city's
-//! guards read the cabin through [`Net::nested`].
+//! guards ask for the vehicle of the arc that takes it, and read
+//! its cabin.
 //!
 //! **Step and watch.** A vehicle's state is where its doors are: each door is
 //! a token, its name, in the cabin's `Doors Open` or `Doors Closed`, which
-//! the city's guards count and transitions on both sides move from one to the
+//! the city's guards and the cabin's arcs count and transitions on both
+//! sides move from one to the
 //! other ([`net`] has the cycle). So nothing here switches a transition off
-//! or fires one by name: `main` calls [`Net::step_deep`], which fires the
-//! city's own transition when it has one and otherwise the first one inside a
-//! vehicle, until all seven passengers are in `Arrived`, and prints each
-//! firing under its path as it goes. That is all a viewer's Step does, and
+//! or fires one by name: `main` calls [`Net::fire`] with no transition
+//! named, and waits for each firing, which fires the city's own transition
+//! when it has one and otherwise the first one inside a vehicle, until all
+//! seven passengers are in `Arrived`, and prints each firing under its path
+//! as it goes. That is all a viewer's Step does, and
 //! the net is built so that it is enough: every place that holds vehicles
 //! states the stepping rule [`Stepping::OuterFirst`], so that the city goes
 //! first and a cabin moves when the city cannot.
@@ -44,9 +46,8 @@
 //! city's marking as JSON text (the vehicles' cabins in it, each as the
 //! template that built it with its marking, parameters and switches) the
 //! first time a vehicle is between stations, loads it into a freshly built
-//! city, steps that one to the end too, and compares the two.
+//! city, runs that one to the end too, and compares the two.
 //!
-//! [`MutateEdge`]: petritype::MutateEdge
 //! [`Stepping::OuterFirst`]: petritype::Stepping::OuterFirst
 //! [`Stepping::TakeTurns`]: petritype::Stepping::TakeTurns
 //! [`Stepping::InnerFirst`]: petritype::Stepping::InnerFirst
@@ -57,7 +58,7 @@
 mod net;
 
 use petritype::serde_json;
-use petritype::{DeepStep, Marking, Net, PlaceId, PlaceRef, TransitionId};
+use petritype::{Firing, Launch, Marking, Net, Outcome, PathStep, PlaceId, PlaceRef, TransitionId};
 
 use net::{BoxedError, City, Kind, Location, Vehicle, WAITING, build_city, templates};
 
@@ -93,48 +94,54 @@ fn place_name(net: &Net, place: PlaceId) -> String {
         .map_or_else(|| format!("{place:?}"), |(_, info)| info.name.to_owned())
 }
 
-/// A firing as [`Net::step_deep`] reports it: the city's own transition by
-/// name, or one inside a vehicle under its path, `"Depot / #0 / cabin:
-/// Sit"`. Read straight after the step, while the vehicle is still where it
-/// fired.
-fn firing(net: &Net, step: &DeepStep) -> String {
-    match step {
-        DeepStep::Here { transition } => transition_name(net, *transition),
-        DeepStep::Inside {
+/// A firing as an unnamed [`Net::fire`] reports it: the city's own
+/// transition by name, or one inside a vehicle under its path, `"Depot / #0
+/// / cabin: Sit"`. Read straight after the firing, while the vehicle is
+/// still where it fired.
+fn firing(net: &Net, fired: &Firing) -> String {
+    let mut written = String::new();
+    let mut inner = net;
+    for step in fired.path() {
+        let PathStep::Token {
             place,
             token,
             net: name,
-            step,
-            ..
-        } => {
-            let inside = net
-                .nested(*place, *token)
-                .and_then(|nets| nets.into_iter().find(|(n, _)| *n == name.as_str()))
-                .map_or_else(
-                    || format!("{:?}", step.transition()),
-                    |(_, inner)| firing(inner, step),
-                );
-            format!("{} / #{token} / {name}: {inside}", place_name(net, *place))
-        }
-        other => unreachable!("the city holds no subnet places: {other:?}"),
+        } = step
+        else {
+            unreachable!("the city holds no subnet places: {step:?}");
+        };
+        written += &format!("{} / #{token} / {name}: ", place_name(inner, *place));
+        let Some((_, next)) = inner
+            .nested(*place, *token)
+            .and_then(|nets| nets.into_iter().find(|(n, _)| *n == name.as_str()))
+        else {
+            return format!("{written}{:?}", fired.transition());
+        };
+        inner = next;
     }
+    written + &transition_name(inner, fired.transition())
 }
 
 /// What one of the city's own firings did, read straight after it: who
 /// boarded or stepped off which vehicle, where a vehicle left for, and
 /// where one arrived. `None` for a firing inside a vehicle, whose path says
 /// enough.
-fn what(city: &City, step: &DeepStep) -> Option<String> {
-    let DeepStep::Here { transition } = step else {
+///
+/// A boarding or an alighting is told of the front vehicle at its station.
+/// `Board` and `Alight` are handed the first vehicle their guards accept,
+/// which in this journey is always the front one.
+fn what(city: &City, fired: &Firing) -> Option<String> {
+    if !fired.path().is_empty() {
         return None;
-    };
+    }
+    let transition = fired.transition();
     let newest = |place: PlaceRef<Vehicle>| {
         let (token, _) = city.net.tokens(place.id()).last()?;
         Some((token, place, city.net.token::<Vehicle>(place.id(), token)?))
     };
     if let Some(at) = Location::ALL
         .into_iter()
-        .find(|at| city.board[*at as usize] == *transition)
+        .find(|at| city.board[*at as usize] == transition)
     {
         // The newest at the door of the front vehicle there.
         let (_, vehicle) = city.vehicle(city.stations.at(at))?;
@@ -143,20 +150,20 @@ fn what(city: &City, step: &DeepStep) -> Option<String> {
     }
     if let Some(at) = Location::ALL
         .into_iter()
-        .find(|at| city.alight[*at as usize] == *transition)
+        .find(|at| city.alight[*at as usize] == transition)
     {
         let (_, vehicle) = city.vehicle(city.stations.at(at))?;
         let who = names(&city.net, "Arrived").pop()?;
         return Some(format!("{who} steps off {}", vehicle.name));
     }
-    if city.depart.contains(transition) {
+    if city.depart.contains(&transition) {
         let (_, _, vehicle) = newest(city.in_transit)?;
         return Some(format!(
             "{} leaves for {}",
             vehicle.name, vehicle.destination?
         ));
     }
-    if city.arrive == *transition {
+    if city.arrive == transition {
         // Token ids are never reused, so the one just put down is the
         // newest of the vehicles at the back of a station.
         let (_, place, vehicle) = city
@@ -174,13 +181,14 @@ fn what(city: &City, step: &DeepStep) -> Option<String> {
     None
 }
 
-/// Steps the city with [`Net::step_deep`] until everyone has arrived,
-/// handing each firing to `each`, with its number, as it is made; returns
-/// how many it took. An error if a body fails, if the city stops with
-/// someone still to arrive, or if [`BUDGET`] firings are not enough.
+/// Fires the city's own choice, one unnamed [`Net::fire`] at a time and
+/// each waited for, until everyone has arrived, handing each firing to
+/// `each`, with its number, once it has landed; returns how many it took.
+/// An error if a body fails, if the city stops with someone still to
+/// arrive, or if [`BUDGET`] firings are not enough.
 fn journey(
     city: &mut City,
-    mut each: impl FnMut(&City, usize, &DeepStep) -> Result<(), BoxedError>,
+    mut each: impl FnMut(&City, usize, &Firing) -> Result<(), BoxedError>,
 ) -> Result<usize, BoxedError> {
     let mut fired = 0;
     while !city.all_arrived() {
@@ -191,12 +199,15 @@ fn journey(
             )
             .into());
         }
-        let step = city
+        let next = city
             .net
-            .step_deep()?
+            .fire_with(None, Launch::WAIT)?
             .ok_or("the city stopped with passengers still to arrive")?;
+        if let Some(failed) = next.outcome().and_then(Outcome::failure) {
+            return Err(failed.clone().into());
+        }
         fired += 1;
-        each(city, fired, &step)?;
+        each(city, fired, &next)?;
     }
     Ok(fired)
 }
@@ -238,12 +249,12 @@ fn main() -> Result<(), BoxedError> {
         println!("waiting at {location}: {waiting:?}");
     }
 
-    println!("\nthe journey, one step_deep at a time:");
+    println!("\nthe journey, one unnamed fire at a time:");
     let mut saved = None;
-    let fired = journey(&mut city, |city, n, step| {
-        match what(city, step) {
-            Some(what) => println!("  {n:>3}  {}: {what}", firing(&city.net, step)),
-            None => println!("  {n:>3}  {}", firing(&city.net, step)),
+    let fired = journey(&mut city, |city, n, fired| {
+        match what(city, fired) {
+            Some(what) => println!("  {n:>3}  {}: {what}", firing(&city.net, fired)),
+            None => println!("  {n:>3}  {}", firing(&city.net, fired)),
         }
         if saved.is_none() && city.net.count(city.in_transit.id()) > 0 {
             saved = Some((n, save(city)?));
@@ -295,18 +306,18 @@ mod tests {
 
     use super::*;
     use net::{CONTROL_PLACES, Capacity, Destination, SeatCount};
-    use petritype::drivers::{self, Limits, Mode, OnFailure};
+    use petritype::drivers::{self, Limits, Mode};
     use petritype::{Event, Params, TieBreak, TokenId};
+
+    use crate::net::build_city_tied;
     use serde_json::{Value, json};
 
     /// A firing named for a test: the city's own transition, or one inside
     /// a vehicle after the vehicle's name, `"Bus 1: Sit"`.
-    fn by_vehicle(city: &City, step: &DeepStep) -> String {
-        match step {
-            DeepStep::Here { transition } => transition_name(&city.net, *transition),
-            DeepStep::Inside {
-                place, token, step, ..
-            } => {
+    fn by_vehicle(city: &City, fired: &petritype::Firing) -> String {
+        match fired.path() {
+            [] => transition_name(&city.net, fired.transition()),
+            [PathStep::Token { place, token, .. }] => {
                 let vehicle = city
                     .net
                     .token::<Vehicle>(*place, *token)
@@ -314,32 +325,41 @@ mod tests {
                 format!(
                     "{}: {}",
                     vehicle.name,
-                    transition_name(&vehicle.cabin, step.transition())
+                    transition_name(&vehicle.cabin, fired.transition())
                 )
             }
-            other => unreachable!("the city holds no subnet places: {other:?}"),
+            other => unreachable!("a cabin holds no nets, the city no subnet places: {other:?}"),
         }
     }
 
-    /// `firings` more firings of `step_deep`, named by [`by_vehicle`].
-    fn step(city: &mut City, firings: usize) -> Vec<String> {
+    /// Fires the city's own choice, an unnamed fire, and waits for it to
+    /// land.
+    fn fire_choice(city: &mut City) -> petritype::Firing {
+        let fired = city
+            .net
+            .fire_with(None, Launch::WAIT)
+            .expect("nothing stops the city")
+            .expect("something to fire");
+        assert!(fired.outcome().is_some_and(Outcome::landed), "{fired:?}");
+        fired
+    }
+
+    /// `firings` more firings of the city's own choice, named by
+    /// [`by_vehicle`].
+    fn fire_choices(city: &mut City, firings: usize) -> Vec<String> {
         (0..firings)
             .map(|_| {
-                let step = city
-                    .net
-                    .step_deep()
-                    .expect("no body fails")
-                    .expect("something to fire");
-                by_vehicle(city, &step)
+                let fired = fire_choice(city);
+                by_vehicle(city, &fired)
             })
             .collect()
     }
 
-    /// The city after `firings` firings of `step_deep` from the seed, and
-    /// those firings.
+    /// The city after `firings` firings of its own choice from the seed,
+    /// and those firings.
     fn after(firings: usize) -> (City, Vec<String>) {
         let mut city = build_city().expect("the city builds");
-        let story = step(&mut city, firings);
+        let story = fire_choices(&mut city, firings);
         (city, story)
     }
 
@@ -442,7 +462,7 @@ mod tests {
             .map(|(_, info)| info.name)
             .collect();
         assert_eq!(ports, ["Depot"], "where a vehicle comes into service");
-        assert!(city.net.is_closed());
+        assert!(city.net.is_encapsulated());
         let transitions: Vec<&str> = city.net.transitions().map(|(_, info)| info.name).collect();
         assert_eq!(
             transitions,
@@ -463,20 +483,24 @@ mod tests {
             ],
         );
         assert!(
-            city.net.transitions().all(|(_, info)| info.enabled),
+            city.net.transitions().all(|(_, info)| info.switched_on),
             "every transition starts switched on"
         );
-        assert_eq!(city.net.param::<Destination>(), Some(&Destination(None)));
         assert_eq!(
-            city.net.param_name(std::any::type_name::<Destination>()),
-            Some("destination")
+            city.net.param::<Destination>("destination"),
+            Some(&Destination(None))
+        );
+        assert_eq!(
+            city.net.params().collect::<Vec<_>>(),
+            [("destination", std::any::type_name::<Destination>())],
+            "one parameter, under its wire name"
         );
 
         // The seed, as a save writes it: two vehicles, nobody aboard, every
         // door open, and seven passengers on three platforms.
-        let empty = |template: &str, marking: Value, params: Value, enabled: Value| {
+        let empty = |template: &str, marking: Value, params: Value, switched_on: Value| {
             json!({"template": template, "marking": marking, "params": params,
-                   "enabled": enabled})
+                   "switched_on": switched_on, "counts": {}})
         };
         let switches = |names: &[&str]| {
             Value::Object(names.iter().map(|n| (n.to_string(), json!(true))).collect())
@@ -627,11 +651,11 @@ mod tests {
     }
 
     #[test]
-    fn the_journey_runs_on_its_own_under_plain_step_deep() {
+    fn the_journey_runs_on_its_own_under_unnamed_fires() {
         let mut city = build_city().expect("the city builds");
         let mut story = Vec::new();
-        journey(&mut city, |city, _, step| {
-            story.push(by_vehicle(city, step));
+        journey(&mut city, |city, _, fired| {
+            story.push(by_vehicle(city, fired));
             Ok(())
         })
         .expect("everyone arrives within the budget");
@@ -699,15 +723,24 @@ mod tests {
     /// the city, outer to inner, and the transition.
     type Firing = (Vec<(PlaceId, TokenId, String)>, TransitionId);
 
-    /// One firing in the order every deep step took before places had
-    /// stepping rules: the net's own [`Net::step`] and, when it fired
-    /// nothing, its nested places in declaration order, their tokens oldest
-    /// first, each token's nets in order, each of them in this same order
-    /// one level down. Written on the public API alone and blind to the
-    /// rules, as the reference the rule [`Stepping::OuterFirst`] is held to.
+    /// One firing in the order the net's choice took, here or inside, before
+    /// places had stepping rules: the net's own choice, which a
+    /// [`Net::step`] within a capacity of one thread launches alone, waited
+    /// for, and, when it fired nothing, its nested places in declaration
+    /// order, their tokens oldest first, each token's nets in order, each of
+    /// them in this same order one level down. Written on the public API
+    /// alone and blind to the rules, as the reference the rule
+    /// [`Stepping::OuterFirst`] is held to.
     fn old_default(net: &mut Net) -> Option<Firing> {
-        if let Some(transition) = net.step().expect("no body fails") {
-            return Some((Vec::new(), transition));
+        let one_thread = Launch {
+            threads: std::num::NonZeroUsize::new(1),
+            wait: true,
+        };
+        let own = net.step_with(one_thread).expect("nothing stops the net");
+        assert!(own.len() <= 1, "one thread, one firing: {own:?}");
+        if let Some(fired) = own.first() {
+            assert!(fired.outcome().is_some_and(Outcome::landed), "{fired:?}");
+            return Some((Vec::new(), fired.transition()));
         }
         let places: Vec<PlaceId> = net
             .places()
@@ -725,6 +758,7 @@ mod tests {
                             Some((path, transition))
                         })
                     })
+                    .ok()
                     .flatten();
                 if found.is_some() {
                     return found;
@@ -734,23 +768,17 @@ mod tests {
         None
     }
 
-    /// Where a deep step fired, in [`old_default`]'s terms.
-    fn firing_of(step: &DeepStep) -> Firing {
-        match step {
-            DeepStep::Here { transition } => (Vec::new(), *transition),
-            DeepStep::Inside {
-                place,
-                token,
-                net,
-                step,
-                ..
-            } => {
-                let (mut path, transition) = firing_of(step);
-                path.insert(0, (*place, *token, net.clone()));
-                (path, transition)
-            }
-            other => unreachable!("the city holds no subnet places: {other:?}"),
-        }
+    /// Where an unnamed fire fired, in [`old_default`]'s terms.
+    fn firing_of(fired: &petritype::Firing) -> Firing {
+        let path = fired
+            .path()
+            .iter()
+            .map(|step| match step {
+                PathStep::Token { place, token, net } => (*place, *token, net.clone()),
+                other => unreachable!("the city holds no subnet places: {other:?}"),
+            })
+            .collect();
+        (path, fired.transition())
     }
 
     #[test]
@@ -762,19 +790,12 @@ mod tests {
             TieBreak::LastDeclared,
             TieBreak::RoundRobin,
         ] {
-            let mut ruled = build_city().expect("the city builds");
-            let mut reference = build_city().expect("the city builds");
-            for city in [&mut ruled, &mut reference] {
-                city.net.set_tie_break(tie_break);
-            }
+            let mut ruled = build_city_tied(None, tie_break).expect("the city builds");
+            let mut reference = build_city_tied(None, tie_break).expect("the city builds");
             for n in 0..BUDGET {
-                let step = ruled
-                    .net
-                    .step_deep()
-                    .expect("no body fails")
-                    .expect("something to fire");
+                let fired = fire_choice(&mut ruled);
                 let expected = old_default(&mut reference.net).expect("something to fire");
-                assert_eq!(firing_of(&step), expected, "firing {n}, {tie_break:?}");
+                assert_eq!(firing_of(&fired), expected, "firing {n}, {tie_break:?}");
             }
             assert_eq!(
                 ruled.net.export_marking().expect("a marking"),
@@ -789,7 +810,7 @@ mod tests {
         let mut city = build_city().expect("the city builds");
         let mut boarded_at: BTreeMap<String, Location> = BTreeMap::new();
         let mut arrived: Vec<String> = Vec::new();
-        let fired = journey(&mut city, |city, n, step| {
+        let fired = journey(&mut city, |city, n, last| {
             let found = whereabouts(city);
             assert_eq!(
                 found.keys().cloned().collect::<BTreeSet<_>>(),
@@ -801,15 +822,18 @@ mod tests {
             }
             let now = names(&city.net, "Arrived");
             assert!(now.starts_with(&arrived), "nobody leaves Arrived");
-            if let DeepStep::Here { transition } = step {
+            if last.path().is_empty() {
+                let transition = last.transition();
                 for location in Location::ALL {
-                    if *transition == city.board[location as usize] {
-                        // The newest at the door of the front vehicle there.
+                    if transition == city.board[location as usize] {
+                        // The newest at the door of the front vehicle there,
+                        // which in this journey is the vehicle `Board` was
+                        // handed.
                         let cabin = city.inside(city.stations.at(location)).expect("boarded");
                         let who = names(cabin, "Door").pop().expect("at the door");
                         assert_eq!(boarded_at.insert(who, location), None, "boards once");
                     }
-                    if *transition == city.alight[location as usize] {
+                    if transition == city.alight[location as usize] {
                         let who = now.last().expect("stepped off into Arrived");
                         assert_ne!(
                             boarded_at.get(who),
@@ -839,10 +863,7 @@ mod tests {
         let mut seen = BTreeSet::new();
         let mut half_closed = false;
         for n in 1..=BUDGET {
-            city.net
-                .step_deep()
-                .expect("no body fails")
-                .expect("the vehicles go round for ever");
+            fire_choice(&mut city);
             for (place, _, vehicle) in city.vehicles() {
                 let cabin = &vehicle.cabin;
                 let (open, closed) = doors(cabin);
@@ -878,22 +899,14 @@ mod tests {
 
     #[test]
     fn everyone_arrives_whichever_way_ties_are_broken() {
-        let mut city = build_city().expect("the city builds");
-        city.net.set_tie_break(TieBreak::LastDeclared);
-        let vehicles: Vec<_> = city
-            .vehicles()
-            .map(|(place, token, _)| (place.id(), token))
-            .collect();
-        for (place, token) in vehicles {
-            city.net
-                .nested_scope(place, token, |nets| {
-                    nets[0].1.set_tie_break(TieBreak::LastDeclared);
-                })
-                .expect("a nested place");
+        let mut city = build_city_tied(None, TieBreak::LastDeclared).expect("the city builds");
+        assert_eq!(city.net.tie_break(), TieBreak::LastDeclared);
+        for (_, _, vehicle) in city.vehicles() {
+            assert_eq!(vehicle.cabin.tie_break(), TieBreak::LastDeclared);
         }
         let mut story = Vec::new();
-        journey(&mut city, |city, _, step| {
-            story.push(by_vehicle(city, step));
+        journey(&mut city, |city, _, fired| {
+            story.push(by_vehicle(city, fired));
             Ok(())
         })
         .expect("everyone arrives within the budget");
@@ -909,15 +922,15 @@ mod tests {
     fn a_departure_with_the_override_set_goes_where_it_says() {
         let mut city = build_city().expect("the city builds");
         city.net
-            .set_param(Destination(Some(Location::Airport)))
+            .set_param("destination", Destination(Some(Location::Airport)))
             .expect("the city has a destination");
         assert_eq!(
-            &step(&mut city, 10)[8..],
+            &fire_choices(&mut city, 10)[8..],
             ["Bus 1: Close Doors", "Depart Depot"]
         );
         let (_, bus) = city.vehicle(city.in_transit).expect("in transit");
         assert_eq!(bus.destination, Some(Location::Airport), "not Central");
-        assert_eq!(step(&mut city, 1), ["Arrive"]);
+        assert_eq!(fire_choices(&mut city, 1), ["Arrive"]);
         let cabin = city
             .inside(city.stations.at(Location::Airport))
             .expect("the bus is at the Airport");
@@ -927,11 +940,13 @@ mod tests {
         assert_eq!(city.net.count(city.stations.at(Location::Central).id()), 0);
 
         // Set back, the next departure from the Airport follows the loop.
-        city.net.set_param(Destination(None)).expect("set back");
+        city.net
+            .set_param("destination", Destination(None))
+            .expect("set back");
         let depart = city.depart[Location::Airport as usize];
         for _ in 0..BUDGET {
-            let step = city.net.step_deep().expect("fires").expect("something");
-            if matches!(step, DeepStep::Here { transition } if transition == depart) {
+            let fired = fire_choice(&mut city);
+            if fired.path().is_empty() && fired.transition() == depart {
                 let (_, bus) = city.vehicle(city.in_transit).expect("in transit");
                 assert_eq!(bus.destination, Some(Location::Depot));
                 assert_eq!(names(&city.net, "Arrived"), ["Ada", "Bram", "Cato"]);
@@ -978,8 +993,10 @@ mod tests {
                 let clear = cabin
                     .transition_named("Clear Announcement")
                     .expect("a cabin transition");
-                cabin.disable(clear).expect("disables");
-                cabin.set_param(Capacity(5)).expect("a cabin parameter");
+                cabin.switch_off(clear).expect("switches_off");
+                cabin
+                    .set_param("capacity", Capacity(5))
+                    .expect("a cabin parameter");
             })
             .expect("a nested place");
         let text = save(&city).expect("saves");
@@ -989,15 +1006,22 @@ mod tests {
         let after = loaded.inside(loaded.in_transit).expect("the bus");
         assert_ne!(after.id(), before.id(), "a restored cabin is a new net");
         assert_eq!(after.template(), Some("Cabin"));
-        assert_eq!(after.param::<SeatCount>(), Some(&SeatCount(2)));
-        assert_eq!(after.param::<Capacity>(), Some(&Capacity(5)), "as changed");
+        assert_eq!(after.param::<SeatCount>("seats"), Some(&SeatCount(2)));
+        assert_eq!(
+            after.param::<Capacity>("capacity"),
+            Some(&Capacity(5)),
+            "as changed"
+        );
         assert_eq!(doors(after), (vec![], owned(&["Front"])), "closed");
         for (transition, info) in before.transitions() {
             let same = after.transition_named(info.name).expect("same template");
-            assert_eq!(after.is_enabled(same), before.is_enabled(transition));
+            assert_eq!(
+                after.is_switched_on(same),
+                before.is_switched_on(transition)
+            );
         }
         let clear = after.transition_named("Clear Announcement").expect("there");
-        assert!(!after.is_enabled(clear));
+        assert!(!after.is_switched_on(clear));
         assert_eq!(
             loaded
                 .vehicle(loaded.in_transit)
@@ -1021,19 +1045,22 @@ mod tests {
                                          "Announcements": [], "Doors Open": [],
                                          "Doors Closed": ["Front"]},
                              "params": {"seats": 2, "capacity": 6},
-                             "enabled": {"Sit": true, "Stand": true, "Go To Door": true,
+                             "switched_on": {"Sit": true, "Stand": true, "Go To Door": true,
                                          "Go To Door From Standing": true,
-                                         "Close Doors": true, "Clear Announcement": true}}}),
+                                         "Close Doors": true, "Clear Announcement": true},
+                             "counts": {"Sit": {"landed": 2, "failed": 0},
+                                        "Stand": {"landed": 1, "failed": 0},
+                                        "Close Doors": {"landed": 1, "failed": 0}}}}),
         );
     }
 
     #[test]
-    fn a_snapshot_of_the_city_forks_every_vehicle() {
+    fn a_snapshot_of_the_city_duplicates_every_vehicle() {
         // Both vehicles at Harbour, the ferry in front.
         let (city, _) = after(25);
         let harbour = city.stations.at(Location::Harbour);
         assert_eq!(city.net.count(harbour.id()), 2);
-        let snapshot = city.net.snapshot().expect("the vehicles can be forked");
+        let snapshot = city.net.snapshot().expect("the vehicles can be duplicated");
         let mut seen = 0;
         for (place, token, _) in city.vehicles() {
             let live = city.net.nested(place.id(), token).expect("nested")[0].1;
@@ -1042,7 +1069,7 @@ mod tests {
                 copy.export_marking().expect("saves"),
                 live.export_marking().expect("saves"),
             );
-            assert_ne!(copy.id(), live.id(), "a fork is a new net");
+            assert_ne!(copy.id(), live.id(), "a duplicate is a new net");
             seen += 1;
         }
         assert_eq!(seen, 2, "the bus and the ferry");
@@ -1060,18 +1087,19 @@ mod tests {
         assert_eq!(
             cabin_id(&snapshot.clone()),
             cabin_id(&snapshot),
-            "a clone of a snapshot shares its forks",
+            "a clone of a snapshot shares its duplicates",
         );
     }
 
     #[test]
     fn the_bus_is_followed_by_its_nested_id_across_token_ids() {
         let mut city = build_city().expect("the city builds");
+        city.net.record_events(true);
         let depot = city.stations.at(Location::Depot);
         let (first_token, nested_id) = bus_at(&city, depot);
         // From the seed to the bus's arrival at Central.
         assert_eq!(
-            step(&mut city, 11).last().map(String::as_str),
+            fire_choices(&mut city, 11).last().map(String::as_str),
             Some("Arrive")
         );
         let log: Vec<Event> = city.net.drain_events().collect();
@@ -1123,11 +1151,11 @@ mod tests {
             .expect("a platform")
             .extend(["Dee", "Eli", "Fay", "Gus"].map(Value::from));
         let mut city = load(&saved.to_string()).expect("the saved city loads");
-        let story = step(&mut city, 9);
+        let story = fire_choices(&mut city, 9);
         assert_eq!(story[..6], ["Board Depot"; 6]);
         assert_eq!(story[6..], ["Board Harbour", "Board Harbour", "Bus 1: Sit"]);
         assert!(
-            !city.net.is_fireable(city.board[Location::Depot as usize]),
+            !city.net.is_enabled(city.board[Location::Depot as usize]),
             "the bus is full"
         );
         assert_eq!(names(&city.net, "Platform@Depot"), ["Gus"]);
@@ -1147,8 +1175,7 @@ mod tests {
             );
             let run = |net: &mut Net| {
                 let summary =
-                    drivers::run(net, Mode::Sequential, Limits::default(), OnFailure::Stop)
-                        .expect("no body fails");
+                    drivers::run(net, Mode::Sequential, Limits::default()).expect("no body fails");
                 assert!(summary.quiesced, "{template}");
             };
             let door = net.place_ref::<String>("Door").expect("a door");
@@ -1216,10 +1243,13 @@ mod tests {
         assert_eq!(tram.cabin.template(), Some("Cabin"));
         assert_eq!(ferry.cabin.template(), Some("Deck"));
         assert_eq!(shuttle.cabin.template(), Some("Pod"));
-        assert_eq!(tram.cabin.param::<SeatCount>(), Some(&SeatCount(2)));
-        assert_eq!(shuttle.cabin.param::<Capacity>(), Some(&Capacity(4)));
+        assert_eq!(tram.cabin.param::<SeatCount>("seats"), Some(&SeatCount(2)));
+        assert_eq!(
+            shuttle.cabin.param::<Capacity>("capacity"),
+            Some(&Capacity(4))
+        );
         assert!(ferry.cabin.place_named("Upper Deck").is_some());
-        assert!(ferry.cabin.param::<SeatCount>().is_none());
+        assert!(ferry.cabin.param::<SeatCount>("seats").is_none());
         assert!(shuttle.cabin.place_named("Standing").is_none());
     }
 

@@ -1,0 +1,3916 @@
+{
+ "net": "roll-call",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "describe",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "1",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "runtime_version": "<label>",
+      "nets": [
+       {
+        "name": "roll-call",
+        "description": "A roll call reads the squads in the barracks without taking them",
+        "mode": "manual",
+        "params": []
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "roll-call",
+     "threads": 4
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "2",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "3",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "roll-call",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Barracks",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "stepping": "inner_first",
+         "keys": [
+          {
+           "name": "leader",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Calls",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Checks",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Inspections",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "leader",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Dismissals",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Roll",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Musters",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Call the Roll",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Check the Front",
+         "detail": "<any>",
+         "inline": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 2,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Inspect",
+         "detail": "<any>",
+         "guard": {
+          "function": "same_key",
+          "arcs": [
+           {
+            "arc": "inspection",
+            "key": "leader"
+           },
+           {
+            "arc": "squad",
+            "key": "leader"
+           }
+          ]
+         },
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Dismiss",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 1.0
+        },
+        {
+         "name": "Muster",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": "rank"
+        }
+       ],
+       "arcs": [
+        {
+         "name": "caller",
+         "place": "Calls",
+         "transition": "Call the Roll",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squads",
+         "place": "Barracks",
+         "transition": "Call the Roll",
+         "direction": "in",
+         "does": "read",
+         "count": "all",
+         "at_least": 0
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Call the Roll",
+         "direction": "out"
+        },
+        {
+         "name": "checker",
+         "place": "Checks",
+         "transition": "Check the Front",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squad",
+         "place": "Barracks",
+         "transition": "Check the Front",
+         "direction": "in",
+         "does": "read",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Check the Front",
+         "direction": "out"
+        },
+        {
+         "name": "inspection",
+         "place": "Inspections",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squad",
+         "place": "Barracks",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "read",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Inspect",
+         "direction": "out"
+        },
+        {
+         "name": "order",
+         "place": "Dismissals",
+         "transition": "Dismiss",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squad",
+         "place": "Barracks",
+         "transition": "Dismiss",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "pending",
+         "place": "Calls",
+         "transition": "Dismiss",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Dismiss",
+         "direction": "out"
+        },
+        {
+         "name": "order",
+         "place": "Musters",
+         "transition": "Muster",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Muster",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Call the Roll": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Check the Front": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Inspect": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Dismiss": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Muster": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Barracks": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:squad>",
+           "label": "<label>",
+           "keys": {
+            "leader": "Ada"
+           },
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:squad_2>",
+             "path": [
+              {
+               "place": "Barracks",
+               "token": "<id:squad>",
+               "net": ""
+              }
+             ],
+             "template": "Squad",
+             "count": 2
+            }
+           ]
+          },
+          {
+           "id": "<id:squad_barracks>",
+           "label": "<label>",
+           "keys": {
+            "leader": "Cy"
+           },
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:squad_3>",
+             "path": [
+              {
+               "place": "Barracks",
+               "token": "<id:squad_barracks>",
+               "net": ""
+              }
+             ],
+             "template": "Squad",
+             "count": 1
+            }
+           ]
+          }
+         ]
+        },
+        "Calls": {
+         "count": 0,
+         "tokens": []
+        },
+        "Checks": {
+         "count": 0,
+         "tokens": []
+        },
+        "Inspections": {
+         "count": 0,
+         "tokens": []
+        },
+        "Dismissals": {
+         "count": 0,
+         "tokens": []
+        },
+        "Roll": {
+         "count": 0,
+         "tokens": []
+        },
+        "Musters": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Calls",
+     "token": "Sarge"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Calls",
+      "id": "<id:sarge>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Call the Roll": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "4",
+     "result": {
+      "status": "injected",
+      "id": "<id:sarge>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "Call the Roll",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "caller",
+        "place": "Calls",
+        "id": "<id:sarge>",
+        "does": "take"
+       },
+       {
+        "arc": "squads",
+        "place": "Barracks",
+        "id": "<id:squad>",
+        "does": "read"
+       },
+       {
+        "arc": "squads",
+        "place": "Barracks",
+        "id": "<id:squad_barracks>",
+        "does": "read"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Call the Roll": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Call the Roll",
+      "produced": [
+       {
+        "arc": "entry",
+        "place": "Roll",
+        "id": "<id:sarge_ada_2_cy>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "5",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Call the Roll",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "entry",
+          "place": "Roll",
+          "id": "<id:sarge_ada_2_cy>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Checks",
+     "token": "Corporal"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Checks",
+      "id": "<id:corporal>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Check the Front": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "6",
+     "result": {
+      "status": "injected",
+      "id": "<id:corporal>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "Check the Front",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "checker",
+        "place": "Checks",
+        "id": "<id:corporal>",
+        "does": "take"
+       },
+       {
+        "arc": "squad",
+        "place": "Barracks",
+        "id": "<id:squad>",
+        "does": "read"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "Check the Front",
+      "produced": [
+       {
+        "arc": "entry",
+        "place": "Roll",
+        "id": "<id:corporal_ada>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Check the Front": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Check the Front",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "entry",
+          "place": "Roll",
+          "id": "<id:corporal_ada>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Inspections",
+     "token": {
+      "leader": "Cy"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Inspections",
+      "id": "<id:cy>",
+      "label": "<label>",
+      "keys": {
+       "leader": "Cy"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Inspect": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "8",
+     "result": {
+      "status": "injected",
+      "id": "<id:cy>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 3,
+      "transition": "Inspect",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "inspection",
+        "place": "Inspections",
+        "id": "<id:cy>",
+        "does": "take"
+       },
+       {
+        "arc": "squad",
+        "place": "Barracks",
+        "id": "<id:squad_barracks>",
+        "does": "read"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Inspect": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 3,
+      "transition": "Inspect",
+      "produced": [
+       {
+        "arc": "entry",
+        "place": "Roll",
+        "id": "<id:inspected_cy>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "9",
+     "result": {
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Inspect",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "entry",
+          "place": "Roll",
+          "id": "<id:inspected_cy>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "10",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "roll-call",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Barracks",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "stepping": "inner_first",
+         "keys": [
+          {
+           "name": "leader",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Calls",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Checks",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Inspections",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "leader",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Dismissals",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Roll",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Musters",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Call the Roll",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Check the Front",
+         "detail": "<any>",
+         "inline": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 2,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Inspect",
+         "detail": "<any>",
+         "guard": {
+          "function": "same_key",
+          "arcs": [
+           {
+            "arc": "inspection",
+            "key": "leader"
+           },
+           {
+            "arc": "squad",
+            "key": "leader"
+           }
+          ]
+         },
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Dismiss",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 1.0
+        },
+        {
+         "name": "Muster",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": "rank"
+        }
+       ],
+       "arcs": [
+        {
+         "name": "caller",
+         "place": "Calls",
+         "transition": "Call the Roll",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squads",
+         "place": "Barracks",
+         "transition": "Call the Roll",
+         "direction": "in",
+         "does": "read",
+         "count": "all",
+         "at_least": 0
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Call the Roll",
+         "direction": "out"
+        },
+        {
+         "name": "checker",
+         "place": "Checks",
+         "transition": "Check the Front",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squad",
+         "place": "Barracks",
+         "transition": "Check the Front",
+         "direction": "in",
+         "does": "read",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Check the Front",
+         "direction": "out"
+        },
+        {
+         "name": "inspection",
+         "place": "Inspections",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squad",
+         "place": "Barracks",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "read",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Inspect",
+         "direction": "out"
+        },
+        {
+         "name": "order",
+         "place": "Dismissals",
+         "transition": "Dismiss",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squad",
+         "place": "Barracks",
+         "transition": "Dismiss",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "pending",
+         "place": "Calls",
+         "transition": "Dismiss",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Dismiss",
+         "direction": "out"
+        },
+        {
+         "name": "order",
+         "place": "Musters",
+         "transition": "Muster",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Muster",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Call the Roll": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "Check the Front": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "Inspect": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "Dismiss": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Muster": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Barracks": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:squad>",
+           "label": "<label>",
+           "keys": {
+            "leader": "Ada"
+           },
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:squad_2>",
+             "path": [
+              {
+               "place": "Barracks",
+               "token": "<id:squad>",
+               "net": ""
+              }
+             ],
+             "template": "Squad",
+             "count": 2
+            }
+           ]
+          },
+          {
+           "id": "<id:squad_barracks>",
+           "label": "<label>",
+           "keys": {
+            "leader": "Cy"
+           },
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:squad_3>",
+             "path": [
+              {
+               "place": "Barracks",
+               "token": "<id:squad_barracks>",
+               "net": ""
+              }
+             ],
+             "template": "Squad",
+             "count": 1
+            }
+           ]
+          }
+         ]
+        },
+        "Calls": {
+         "count": 0,
+         "tokens": []
+        },
+        "Checks": {
+         "count": 0,
+         "tokens": []
+        },
+        "Inspections": {
+         "count": 0,
+         "tokens": []
+        },
+        "Dismissals": {
+         "count": 0,
+         "tokens": []
+        },
+        "Roll": {
+         "count": 3,
+         "tokens": [
+          {
+           "id": "<id:sarge_ada_2_cy>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:corporal_ada>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:inspected_cy>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Musters": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 3,
+        "landed": 3,
+        "failed": 0
+       },
+       "last_landed": "Inspect",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "query",
+    "params": {
+     "places": [
+      "Roll"
+     ]
+    }
+   },
+   "expect": [
+    {
+     "id": "11",
+     "result": {
+      "marking_version": "<version>",
+      "count": 3,
+      "matches": [
+       {
+        "place": "Roll",
+        "token": {
+         "id": "<id:sarge_ada_2_cy>",
+         "label": "<label>"
+        },
+        "json": "Sarge: Ada 2, Cy 1"
+       },
+       {
+        "place": "Roll",
+        "token": {
+         "id": "<id:corporal_ada>",
+         "label": "<label>"
+        },
+        "json": "Corporal: Ada 2"
+       },
+       {
+        "place": "Roll",
+        "token": {
+         "id": "<id:inspected_cy>",
+         "label": "<label>"
+        },
+        "json": "Inspected Cy 1"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Checks",
+     "token": "Private"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Checks",
+      "id": "<id:private>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Check the Front": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "12",
+     "result": {
+      "status": "injected",
+      "id": "<id:private>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Checks",
+     "token": "Sergeant"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Checks",
+      "id": "<id:sergeant>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Check the Front": {
+        "enabling_degree": 2,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "13",
+     "result": {
+      "status": "injected",
+      "id": "<id:sergeant>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Dismissals",
+     "token": "Captain"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Dismissals",
+      "id": "<id:captain>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Check the Front": {
+        "enabling_degree": 2,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "outranked_by": {
+         "transition": "Dismiss",
+         "priority": 1.0
+        }
+       },
+       "Dismiss": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "14",
+     "result": {
+      "status": "injected",
+      "id": "<id:captain>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Calls",
+     "token": "Major"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Calls",
+      "id": "<id:major>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Call the Roll": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Check the Front": {
+        "enabling_degree": 2,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Dismiss": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "15",
+     "result": {
+      "status": "injected",
+      "id": "<id:major>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "16",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "roll-call",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Barracks",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "stepping": "inner_first",
+         "keys": [
+          {
+           "name": "leader",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Calls",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Checks",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Inspections",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "leader",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Dismissals",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Roll",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Musters",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Call the Roll",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Check the Front",
+         "detail": "<any>",
+         "inline": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 2,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Inspect",
+         "detail": "<any>",
+         "guard": {
+          "function": "same_key",
+          "arcs": [
+           {
+            "arc": "inspection",
+            "key": "leader"
+           },
+           {
+            "arc": "squad",
+            "key": "leader"
+           }
+          ]
+         },
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Dismiss",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 1.0
+        },
+        {
+         "name": "Muster",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": "rank"
+        }
+       ],
+       "arcs": [
+        {
+         "name": "caller",
+         "place": "Calls",
+         "transition": "Call the Roll",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squads",
+         "place": "Barracks",
+         "transition": "Call the Roll",
+         "direction": "in",
+         "does": "read",
+         "count": "all",
+         "at_least": 0
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Call the Roll",
+         "direction": "out"
+        },
+        {
+         "name": "checker",
+         "place": "Checks",
+         "transition": "Check the Front",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squad",
+         "place": "Barracks",
+         "transition": "Check the Front",
+         "direction": "in",
+         "does": "read",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Check the Front",
+         "direction": "out"
+        },
+        {
+         "name": "inspection",
+         "place": "Inspections",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squad",
+         "place": "Barracks",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "read",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Inspect",
+         "direction": "out"
+        },
+        {
+         "name": "order",
+         "place": "Dismissals",
+         "transition": "Dismiss",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squad",
+         "place": "Barracks",
+         "transition": "Dismiss",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "pending",
+         "place": "Calls",
+         "transition": "Dismiss",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Dismiss",
+         "direction": "out"
+        },
+        {
+         "name": "order",
+         "place": "Musters",
+         "transition": "Muster",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Muster",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Call the Roll": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Check the Front": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 2,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Inspect": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "Dismiss": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Muster": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Barracks": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:squad>",
+           "label": "<label>",
+           "keys": {
+            "leader": "Ada"
+           },
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:squad_2>",
+             "path": [
+              {
+               "place": "Barracks",
+               "token": "<id:squad>",
+               "net": ""
+              }
+             ],
+             "template": "Squad",
+             "count": 2
+            }
+           ]
+          },
+          {
+           "id": "<id:squad_barracks>",
+           "label": "<label>",
+           "keys": {
+            "leader": "Cy"
+           },
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:squad_3>",
+             "path": [
+              {
+               "place": "Barracks",
+               "token": "<id:squad_barracks>",
+               "net": ""
+              }
+             ],
+             "template": "Squad",
+             "count": 1
+            }
+           ]
+          }
+         ]
+        },
+        "Calls": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:major>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Checks": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:private>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:sergeant>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Inspections": {
+         "count": 0,
+         "tokens": []
+        },
+        "Dismissals": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:captain>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Roll": {
+         "count": 3,
+         "tokens": [
+          {
+           "id": "<id:sarge_ada_2_cy>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:corporal_ada>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:inspected_cy>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Musters": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 3,
+        "landed": 3,
+        "failed": 0
+       },
+       "last_landed": "Inspect",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 4,
+      "transition": "Call the Roll",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "caller",
+        "place": "Calls",
+        "id": "<id:major>",
+        "does": "take"
+       },
+       {
+        "arc": "squads",
+        "place": "Barracks",
+        "id": "<id:squad>",
+        "does": "read"
+       },
+       {
+        "arc": "squads",
+        "place": "Barracks",
+        "id": "<id:squad_barracks>",
+        "does": "read"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Call the Roll": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Check the Front": {
+        "enabling_degree": 2,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "outranked_by": {
+         "transition": "Dismiss",
+         "priority": 1.0
+        }
+       },
+       "Dismiss": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": true,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 4,
+      "transition": "Call the Roll",
+      "produced": [
+       {
+        "arc": "entry",
+        "place": "Roll",
+        "id": "<id:major_ada_2_cy>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dismiss": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "17",
+     "result": {
+      "firings": [
+       {
+        "firing": 4,
+        "transition": "Call the Roll",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "entry",
+          "place": "Roll",
+          "id": "<id:major_ada_2_cy>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "18",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "roll-call",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Barracks",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "stepping": "inner_first",
+         "keys": [
+          {
+           "name": "leader",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Calls",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Checks",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Inspections",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "leader",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Dismissals",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Roll",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Musters",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Call the Roll",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Check the Front",
+         "detail": "<any>",
+         "inline": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 2,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Inspect",
+         "detail": "<any>",
+         "guard": {
+          "function": "same_key",
+          "arcs": [
+           {
+            "arc": "inspection",
+            "key": "leader"
+           },
+           {
+            "arc": "squad",
+            "key": "leader"
+           }
+          ]
+         },
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Dismiss",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 1.0
+        },
+        {
+         "name": "Muster",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": "rank"
+        }
+       ],
+       "arcs": [
+        {
+         "name": "caller",
+         "place": "Calls",
+         "transition": "Call the Roll",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squads",
+         "place": "Barracks",
+         "transition": "Call the Roll",
+         "direction": "in",
+         "does": "read",
+         "count": "all",
+         "at_least": 0
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Call the Roll",
+         "direction": "out"
+        },
+        {
+         "name": "checker",
+         "place": "Checks",
+         "transition": "Check the Front",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squad",
+         "place": "Barracks",
+         "transition": "Check the Front",
+         "direction": "in",
+         "does": "read",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Check the Front",
+         "direction": "out"
+        },
+        {
+         "name": "inspection",
+         "place": "Inspections",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squad",
+         "place": "Barracks",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "read",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Inspect",
+         "direction": "out"
+        },
+        {
+         "name": "order",
+         "place": "Dismissals",
+         "transition": "Dismiss",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squad",
+         "place": "Barracks",
+         "transition": "Dismiss",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "pending",
+         "place": "Calls",
+         "transition": "Dismiss",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Dismiss",
+         "direction": "out"
+        },
+        {
+         "name": "order",
+         "place": "Musters",
+         "transition": "Muster",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Muster",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Call the Roll": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        }
+       },
+       "Check the Front": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 2,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        },
+        "priority": 0.0,
+        "outranked_by": {
+         "transition": "Dismiss",
+         "priority": 1.0
+        }
+       },
+       "Inspect": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "Dismiss": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 1.0
+       },
+       "Muster": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Barracks": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:squad>",
+           "label": "<label>",
+           "keys": {
+            "leader": "Ada"
+           },
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:squad_2>",
+             "path": [
+              {
+               "place": "Barracks",
+               "token": "<id:squad>",
+               "net": ""
+              }
+             ],
+             "template": "Squad",
+             "count": 2
+            }
+           ]
+          },
+          {
+           "id": "<id:squad_barracks>",
+           "label": "<label>",
+           "keys": {
+            "leader": "Cy"
+           },
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:squad_3>",
+             "path": [
+              {
+               "place": "Barracks",
+               "token": "<id:squad_barracks>",
+               "net": ""
+              }
+             ],
+             "template": "Squad",
+             "count": 1
+            }
+           ]
+          }
+         ]
+        },
+        "Calls": {
+         "count": 0,
+         "tokens": []
+        },
+        "Checks": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:private>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:sergeant>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Inspections": {
+         "count": 0,
+         "tokens": []
+        },
+        "Dismissals": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:captain>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Roll": {
+         "count": 4,
+         "tokens": [
+          {
+           "id": "<id:sarge_ada_2_cy>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:corporal_ada>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:inspected_cy>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:major_ada_2_cy>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Musters": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 4,
+        "landed": 4,
+        "failed": 0
+       },
+       "last_landed": "Call the Roll",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Check the Front"
+    }
+   },
+   "expect": [
+    {
+     "id": "19",
+     "error": {
+      "message": "<label>",
+      "code": "outranked"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 5,
+      "transition": "Dismiss",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "order",
+        "place": "Dismissals",
+        "id": "<id:captain>",
+        "does": "take"
+       },
+       {
+        "arc": "squad",
+        "place": "Barracks",
+        "id": "<id:squad>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Check the Front": {
+        "enabling_degree": 2,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "outranked_by": {
+         "transition": "Dismiss",
+         "priority": 1.0,
+         "firing": 5
+        }
+       },
+       "Dismiss": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 5,
+      "transition": "Dismiss",
+      "produced": [
+       {
+        "arc": "entry",
+        "place": "Roll",
+        "id": "<id:private_ada>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Check the Front": {
+        "enabling_degree": 2,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "20",
+     "result": {
+      "firings": [
+       {
+        "firing": 5,
+        "transition": "Dismiss",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "entry",
+          "place": "Roll",
+          "id": "<id:private_ada>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "step",
+    "params": {}
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 6,
+      "transition": "Check the Front",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "checker",
+        "place": "Checks",
+        "id": "<id:private>",
+        "does": "take"
+       },
+       {
+        "arc": "squad",
+        "place": "Barracks",
+        "id": "<id:squad_barracks>",
+        "does": "read"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 7,
+      "transition": "Check the Front",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "checker",
+        "place": "Checks",
+        "id": "<id:sergeant>",
+        "does": "take"
+       },
+       {
+        "arc": "squad",
+        "place": "Barracks",
+        "id": "<id:squad_barracks>",
+        "does": "read"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 6,
+      "transition": "Check the Front",
+      "produced": [
+       {
+        "arc": "entry",
+        "place": "Roll",
+        "id": "<id:private_cy>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 7,
+      "transition": "Check the Front",
+      "produced": [
+       {
+        "arc": "entry",
+        "place": "Roll",
+        "id": "<id:sergeant_cy>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Check the Front": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "21",
+     "result": {
+      "firings": [
+       {
+        "firing": 6,
+        "transition": "Check the Front",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "entry",
+          "place": "Roll",
+          "id": "<id:private_cy>",
+          "label": "<label>"
+         }
+        ]
+       },
+       {
+        "firing": 7,
+        "transition": "Check the Front",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "entry",
+          "place": "Roll",
+          "id": "<id:sergeant_cy>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Inspections",
+     "token": {
+      "leader": "Cy"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Inspections",
+      "id": "<id:cy_inspections>",
+      "label": "<label>",
+      "keys": {
+       "leader": "Cy"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Inspect": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "22",
+     "result": {
+      "status": "injected",
+      "id": "<id:cy_inspections>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Checks",
+     "token": "Lance"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Checks",
+      "id": "<id:lance>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Check the Front": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "23",
+     "result": {
+      "status": "injected",
+      "id": "<id:lance>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "step",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 8,
+      "transition": "Check the Front",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "checker",
+        "place": "Checks",
+        "id": "<id:lance>",
+        "does": "take"
+       },
+       {
+        "arc": "squad",
+        "place": "Barracks",
+        "id": "<id:squad_barracks>",
+        "does": "read"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 9,
+      "transition": "Inspect",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "inspection",
+        "place": "Inspections",
+        "id": "<id:cy_inspections>",
+        "does": "take"
+       },
+       {
+        "arc": "squad",
+        "place": "Barracks",
+        "id": "<id:squad_barracks>",
+        "does": "read"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 8,
+      "transition": "Check the Front",
+      "produced": [
+       {
+        "arc": "entry",
+        "place": "Roll",
+        "id": "<id:lance_cy>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Check the Front": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Inspect": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 9,
+      "transition": "Inspect",
+      "produced": [
+       {
+        "arc": "entry",
+        "place": "Roll",
+        "id": "<id:inspected_cy_roll>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "24",
+     "result": {
+      "firings": [
+       {
+        "firing": 8,
+        "transition": "Check the Front",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "entry",
+          "place": "Roll",
+          "id": "<id:lance_cy>",
+          "label": "<label>"
+         }
+        ]
+       },
+       {
+        "firing": 9,
+        "transition": "Inspect",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "entry",
+          "place": "Roll",
+          "id": "<id:inspected_cy_roll>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "query",
+    "params": {
+     "places": [
+      "Roll"
+     ]
+    }
+   },
+   "expect": [
+    {
+     "id": "25",
+     "result": {
+      "marking_version": "<version>",
+      "count": 9,
+      "matches": [
+       {
+        "place": "Roll",
+        "token": {
+         "id": "<id:sarge_ada_2_cy>",
+         "label": "<label>"
+        },
+        "json": "Sarge: Ada 2, Cy 1"
+       },
+       {
+        "place": "Roll",
+        "token": {
+         "id": "<id:corporal_ada>",
+         "label": "<label>"
+        },
+        "json": "Corporal: Ada 2"
+       },
+       {
+        "place": "Roll",
+        "token": {
+         "id": "<id:inspected_cy>",
+         "label": "<label>"
+        },
+        "json": "Inspected Cy 1"
+       },
+       {
+        "place": "Roll",
+        "token": {
+         "id": "<id:major_ada_2_cy>",
+         "label": "<label>"
+        },
+        "json": "Major: Ada 2, Cy 1"
+       },
+       {
+        "place": "Roll",
+        "token": {
+         "id": "<id:private_ada>",
+         "label": "<label>"
+        },
+        "json": "Captain: dismissed Ada 2"
+       },
+       {
+        "place": "Roll",
+        "token": {
+         "id": "<id:private_cy>",
+         "label": "<label>"
+        },
+        "json": "Private: Cy 1"
+       },
+       {
+        "place": "Roll",
+        "token": {
+         "id": "<id:sergeant_cy>",
+         "label": "<label>"
+        },
+        "json": "Sergeant: Cy 1"
+       },
+       {
+        "place": "Roll",
+        "token": {
+         "id": "<id:lance_cy>",
+         "label": "<label>"
+        },
+        "json": "Lance: Cy 1"
+       },
+       {
+        "place": "Roll",
+        "token": {
+         "id": "<id:inspected_cy_roll>",
+         "label": "<label>"
+        },
+        "json": "Inspected Cy 1"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Musters",
+     "token": "parade"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Musters",
+      "id": "<id:parade>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Muster": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "26",
+     "result": {
+      "status": "injected",
+      "id": "<id:parade>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "step",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 10,
+      "transition": "Muster",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "order",
+        "place": "Musters",
+        "id": "<id:parade>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Muster": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 10,
+      "transition": "Muster",
+      "produced": [
+       {
+        "arc": "entry",
+        "place": "Roll",
+        "id": "<id:muster_parade>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "27",
+     "result": {
+      "firings": [
+       {
+        "firing": 10,
+        "transition": "Muster",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "entry",
+          "place": "Roll",
+          "id": "<id:muster_parade>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Musters",
+     "token": "march"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Musters",
+      "id": "<id:march>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Muster": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "priority_failed": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "28",
+     "result": {
+      "status": "injected",
+      "id": "<id:march>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "29",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "roll-call",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Barracks",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "stepping": "inner_first",
+         "keys": [
+          {
+           "name": "leader",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Calls",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Checks",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Inspections",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "leader",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Dismissals",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Roll",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Musters",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Call the Roll",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Check the Front",
+         "detail": "<any>",
+         "inline": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 2,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Inspect",
+         "detail": "<any>",
+         "guard": {
+          "function": "same_key",
+          "arcs": [
+           {
+            "arc": "inspection",
+            "key": "leader"
+           },
+           {
+            "arc": "squad",
+            "key": "leader"
+           }
+          ]
+         },
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Dismiss",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 1.0
+        },
+        {
+         "name": "Muster",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": "rank"
+        }
+       ],
+       "arcs": [
+        {
+         "name": "caller",
+         "place": "Calls",
+         "transition": "Call the Roll",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squads",
+         "place": "Barracks",
+         "transition": "Call the Roll",
+         "direction": "in",
+         "does": "read",
+         "count": "all",
+         "at_least": 0
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Call the Roll",
+         "direction": "out"
+        },
+        {
+         "name": "checker",
+         "place": "Checks",
+         "transition": "Check the Front",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squad",
+         "place": "Barracks",
+         "transition": "Check the Front",
+         "direction": "in",
+         "does": "read",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Check the Front",
+         "direction": "out"
+        },
+        {
+         "name": "inspection",
+         "place": "Inspections",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squad",
+         "place": "Barracks",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "read",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Inspect",
+         "direction": "out"
+        },
+        {
+         "name": "order",
+         "place": "Dismissals",
+         "transition": "Dismiss",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "squad",
+         "place": "Barracks",
+         "transition": "Dismiss",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "pending",
+         "place": "Calls",
+         "transition": "Dismiss",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Dismiss",
+         "direction": "out"
+        },
+        {
+         "name": "order",
+         "place": "Musters",
+         "transition": "Muster",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "entry",
+         "place": "Roll",
+         "transition": "Muster",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Call the Roll": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        }
+       },
+       "Check the Front": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 4,
+         "landed": 4,
+         "failed": 0
+        }
+       },
+       "Inspect": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        }
+       },
+       "Dismiss": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "Muster": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        },
+        "priority_failed": true
+       }
+      },
+      "marking": {
+       "places": {
+        "Barracks": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:squad_barracks>",
+           "label": "<label>",
+           "keys": {
+            "leader": "Cy"
+           },
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:squad_3>",
+             "path": [
+              {
+               "place": "Barracks",
+               "token": "<id:squad_barracks>",
+               "net": ""
+              }
+             ],
+             "template": "Squad",
+             "count": 1
+            }
+           ]
+          }
+         ]
+        },
+        "Calls": {
+         "count": 0,
+         "tokens": []
+        },
+        "Checks": {
+         "count": 0,
+         "tokens": []
+        },
+        "Inspections": {
+         "count": 0,
+         "tokens": []
+        },
+        "Dismissals": {
+         "count": 0,
+         "tokens": []
+        },
+        "Roll": {
+         "count": 10,
+         "tokens": [
+          {
+           "id": "<id:sarge_ada_2_cy>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:corporal_ada>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:inspected_cy>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:major_ada_2_cy>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:private_ada>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:private_cy>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:sergeant_cy>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:lance_cy>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:inspected_cy_roll>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:muster_parade>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Musters": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:march>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 10,
+        "landed": 10,
+        "failed": 0
+       },
+       "last_landed": "Muster",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

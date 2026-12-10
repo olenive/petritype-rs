@@ -1,48 +1,49 @@
-//! Token keys, filters and queries (DESIGN §8.3).
+//! Token keys and queries (DESIGN §8.3); filters are in [`crate::filter`].
 //!
-//! A place may declare **keys**: named attributes of its tokens, derived from
-//! each token's value by an extractor the net's author writes
-//! ([`NetBuilder::keys`](crate::NetBuilder::keys)). A habitat holding
+//! A place may declare **keys**: named attributes of its tokens, each derived
+//! from a token's value by a function the net's author writes
+//! ([`NetBuilder::key`](crate::NetBuilder::key)). A habitat holding
 //! species declares `species`, `class` and `diet`, and then "every bird" is
 //! a question about keys the tokens carry, which the net can answer:
 //!
 //! - [`Net::keys`] reads one token's keys, as its place derives them now;
-//! - [`Net::query`] finds every token a [`Filter`] lets through, each as a
+//! - [`Net::query`] finds every token a [`Query`] keeps, each as a
 //!   [`Match`] with its place, id, keys, label and (for a serializable
 //!   place) JSON, in place order and then token order;
 //! - [`Net::distinct_values`] lists the values one key takes, in order of
 //!   first appearance: what a viewer builds its tabs from.
 //!
-//! Keys are derived, never stored on the token: a [`MutateEdge`] body or a
+//! Keys are derived, never stored on the token: a
 //! [`replace`](Net::replace) that changes the value changes its keys. The
 //! net keeps an **index** from each key's values to the tokens holding them,
 //! updated wherever a token enters a place, leaves one or changes in it, so
 //! that a query costs about as much as what it finds rather than a scan of
 //! the marking. A [`Snapshot`](crate::Snapshot) answers the same three
 //! questions by scanning, having no index of its own.
-//!
-//! [`MutateEdge`]: crate::MutateEdge
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::borrow::Borrow;
 use std::fmt;
 use std::sync::Arc;
 
 use crate::error::NetError;
-use crate::ids::{NetId, PlaceId, TokenId};
+use crate::filter::{Filter, Query, resolve};
+use crate::ids::{PlaceId, TokenId};
 use crate::net::Net;
 use crate::param::ParamSlot;
 use crate::place::PlaceSlot;
 
 // ----- values and keys --------------------------------------------------------
 
-/// The value of one key: a string, an integer or a boolean, and nothing else.
+/// The value of one key: a string, a whole number, true or false, or a
+/// number with a fraction, and nothing else.
 ///
-/// Values compare by variant and then by value, so `Int(1)`, `Str("1")` and
-/// `Bool(true)` are three different values, as they are three different
-/// JSON values on the wire (PROTOCOL.md §13.1). With the `serde` feature a
-/// value is written and read *untagged*, as the bare JSON string, integer or
-/// boolean it is.
+/// Values compare by variant and then by value, so `Int(1)`, `Str("1")`,
+/// `Bool(true)` and `Float(1.0)` are four different values, as they are
+/// different JSON values on the wire (PROTOCOL.md §13.1). With the `serde`
+/// feature a value is written and read *untagged*, as the bare JSON string,
+/// integer, boolean or number it is; a number with a fraction or an
+/// exponent reads as a `Float`.
 ///
 /// ```
 /// use petritype::KeyValue;
@@ -50,14 +51,26 @@ use crate::place::PlaceSlot;
 /// assert_eq!(KeyValue::from("Bird"), KeyValue::Str("Bird".to_owned()));
 /// assert_ne!(KeyValue::from(1), KeyValue::from("1"));
 /// assert_ne!(KeyValue::from(1), KeyValue::from(true));
+/// assert_ne!(KeyValue::from(1), KeyValue::from(1.0));
 /// assert_eq!(KeyValue::from(true).to_string(), "true");
+/// assert_eq!(KeyValue::from(-0.0), KeyValue::from(0.0));
 /// ```
 ///
+/// A `Float` is finite in every token's keys: a key function that gives one
+/// that is not is refused where the token would land
+/// ([`KeyRefused`](crate::KeyRefused)). Equality, hashing and order are
+/// written by hand so that the key index can hold one: `-0.0` and `0.0`
+/// are one value, and every `NaN` one value, which no token's key is. A
+/// key with a fraction is compared by order only; a filter that asks one
+/// for equality is refused
+/// ([`FilterRefusal::EqualityOnFraction`](crate::FilterRefusal::EqualityOnFraction)).
+///
 /// The order (`Ord`) is total but arbitrary across variants (every string
-/// before every integer before every boolean) and exists so that values can
-/// be sorted and kept in ordered sets. [`Net::distinct_values`] lists values
+/// before every integer before every boolean before every fraction) and
+/// exists so that values can be sorted and kept in ordered sets. Within a
+/// variant it is the values' order. [`Net::distinct_values`] lists values
 /// in order of first appearance, not in this order.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum KeyValue {
@@ -67,6 +80,139 @@ pub enum KeyValue {
     Int(i64),
     /// A flag.
     Bool(bool),
+    /// A number with a fraction, finite.
+    Float(f64),
+}
+
+/// What a key is: one of the four kinds of [`KeyValue`], read off the type
+/// its function returns ([`KeyType`]). A reader finds it beside the key's
+/// name, in [`PlaceInfo::keys`](crate::PlaceInfo::keys).
+///
+/// With the `serde` feature it is `Serialize` and `Deserialize` as
+/// `"string"`, `"whole"`, `"boolean"` or `"real"`, the protocol's words for
+/// them, so that a reader of the wire need not map them itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum KeyKind {
+    /// A string: [`KeyValue::Str`].
+    #[cfg_attr(feature = "serde", serde(rename = "string"))]
+    Str,
+    /// A whole number: [`KeyValue::Int`].
+    #[cfg_attr(feature = "serde", serde(rename = "whole"))]
+    Int,
+    /// True or false: [`KeyValue::Bool`].
+    #[cfg_attr(feature = "serde", serde(rename = "boolean"))]
+    Bool,
+    /// A number with a fraction, finite: [`KeyValue::Float`]. Compared by
+    /// order only.
+    #[cfg_attr(feature = "serde", serde(rename = "real"))]
+    Float,
+}
+
+/// One key a place declares: its name, its kind, and whether it may be
+/// absent, as [`PlaceInfo::keys`](crate::PlaceInfo::keys) lists them in
+/// declaration order.
+///
+/// With the `serde` feature it is `Serialize` as the protocol writes a key,
+/// `{"name": "table", "kind": "whole"}`, with `"optional": true` added for
+/// a key that may be absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[non_exhaustive]
+pub struct KeyInfo {
+    /// The key's name, unique among its place's keys.
+    pub name: &'static str,
+    /// What its values are.
+    pub kind: KeyKind,
+    /// Whether a token may have no value for it: a key function that
+    /// returns an `Option`.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::ops::Not::not"))]
+    pub optional: bool,
+}
+
+impl fmt::Display for KeyKind {
+    /// The kind in words, for a message: "a string", "a whole number",
+    /// "true or false", "a number with a fraction".
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            KeyKind::Str => "a string",
+            KeyKind::Int => "a whole number",
+            KeyKind::Bool => "true or false",
+            KeyKind::Float => "a number with a fraction",
+        })
+    }
+}
+
+impl KeyValue {
+    /// Which of the four kinds this value is.
+    pub fn kind(&self) -> KeyKind {
+        match self {
+            KeyValue::Str(_) => KeyKind::Str,
+            KeyValue::Int(_) => KeyKind::Int,
+            KeyValue::Bool(_) => KeyKind::Bool,
+            KeyValue::Float(_) => KeyKind::Float,
+        }
+    }
+
+    /// The variant's place in the order across variants.
+    fn rank(&self) -> u8 {
+        match self {
+            KeyValue::Str(_) => 0,
+            KeyValue::Int(_) => 1,
+            KeyValue::Bool(_) => 2,
+            KeyValue::Float(_) => 3,
+        }
+    }
+}
+
+/// The value a fraction is compared, hashed and ordered as: `-0.0` as
+/// `0.0`, and every `NaN` as one, so that the three agree.
+fn settled(value: f64) -> f64 {
+    if value == 0.0 {
+        0.0
+    } else if value.is_nan() {
+        f64::NAN
+    } else {
+        value
+    }
+}
+
+impl PartialEq for KeyValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for KeyValue {}
+
+impl std::hash::Hash for KeyValue {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.rank().hash(state);
+        match self {
+            KeyValue::Str(value) => value.hash(state),
+            KeyValue::Int(value) => value.hash(state),
+            KeyValue::Bool(value) => value.hash(state),
+            KeyValue::Float(value) => settled(*value).to_bits().hash(state),
+        }
+    }
+}
+
+impl PartialOrd for KeyValue {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for KeyValue {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (KeyValue::Str(a), KeyValue::Str(b)) => a.cmp(b),
+            (KeyValue::Int(a), KeyValue::Int(b)) => a.cmp(b),
+            (KeyValue::Bool(a), KeyValue::Bool(b)) => a.cmp(b),
+            (KeyValue::Float(a), KeyValue::Float(b)) => settled(*a).total_cmp(&settled(*b)),
+            _ => self.rank().cmp(&other.rank()),
+        }
+    }
 }
 
 impl From<&str> for KeyValue {
@@ -87,42 +233,48 @@ impl From<i64> for KeyValue {
     }
 }
 
+/// The whole number types a key may be, beside `i64`, each a whole number
+/// without loss, so that a literal such as `7` stands for one.
+macro_rules! whole_numbers {
+    ($($t:ty),*) => {$(
+        impl From<$t> for KeyValue {
+            fn from(value: $t) -> Self {
+                KeyValue::Int(i64::from(value))
+            }
+        }
+    )*};
+}
+
+whole_numbers!(i32, i16, i8, u32, u16, u8);
+
 impl From<bool> for KeyValue {
     fn from(value: bool) -> Self {
         KeyValue::Bool(value)
     }
 }
 
+impl From<f64> for KeyValue {
+    fn from(value: f64) -> Self {
+        KeyValue::Float(value)
+    }
+}
+
 /// The value alone, as a tab or a label shows it: a string without quotes, a
-/// number, `true` or `false`. `Str("1")` and `Int(1)` therefore print alike;
-/// `Debug` tells them apart.
+/// number, `true` or `false`. `Str("1")`, `Int(1)` and `Float(1.0)`
+/// therefore print alike; `Debug` tells them apart.
 impl fmt::Display for KeyValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             KeyValue::Str(value) => f.write_str(value),
             KeyValue::Int(value) => fmt::Display::fmt(value, f),
             KeyValue::Bool(value) => fmt::Display::fmt(value, f),
-        }
-    }
-}
-
-impl KeyValue {
-    /// A JSON value as a key value: a string, an integer that fits an `i64`,
-    /// or a boolean; `None` for anything else (a float, a null, an array, an
-    /// object). What a [`Clause::IsParam`] reads a net parameter's value as.
-    #[cfg(feature = "serde")]
-    pub(crate) fn from_json(value: &serde_json::Value) -> Option<KeyValue> {
-        match value {
-            serde_json::Value::String(value) => Some(KeyValue::Str(value.clone())),
-            serde_json::Value::Number(number) => number.as_i64().map(KeyValue::Int),
-            serde_json::Value::Bool(value) => Some(KeyValue::Bool(*value)),
-            _ => None,
+            KeyValue::Float(value) => fmt::Display::fmt(value, f),
         }
     }
 }
 
 /// One token's keys: each key its place declares, by name, with the value
-/// the place's extractor gave, in the order the names were declared.
+/// the key function gave, in the order the keys were declared.
 ///
 /// Returned by value from [`Net::keys`] and carried by every [`Match`]: keys
 /// are derived from the token whenever they are asked for, never stored on
@@ -163,8 +315,8 @@ impl Keys {
         self.entries.iter().map(|(name, value)| (*name, value))
     }
 
-    /// The key names, in declaration order: the place's
-    /// [`key_names`](crate::PlaceInfo::key_names).
+    /// The key names, in declaration order, as the place's
+    /// [`keys`](crate::PlaceInfo::keys) name them.
     pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.entries.iter().map(|(name, _)| *name)
     }
@@ -202,63 +354,255 @@ impl serde::Serialize for Keys {
     }
 }
 
-/// Derives one token's key values, in the order of the declared names. See
-/// [`KeysVtable`].
-pub(crate) type ExtractFn = Arc<dyn Fn(&dyn Any) -> Vec<KeyValue> + Send + Sync>;
-
-/// The keys half of a place's vtable (DESIGN §4.2): the names declared with
-/// [`NetBuilder::keys`](crate::NetBuilder::keys) and the extractor that gives
-/// their values.
+/// What can be a key: a type whose values are one [`KeyKind`] of key,
+/// which is read off the type of a key function
+/// ([`NetBuilder::key`](crate::NetBuilder::key)).
 ///
-/// The extractor is a closure the author wrote, so unlike `debug` and
-/// `clone` it cannot be a plain `fn` pointer: it is boxed, in an `Arc` so
-/// that [`PlaceMeta`](crate::place::PlaceMeta) stays `Clone` and a
-/// [`Snapshot`](crate::Snapshot) shares it. The wrapper around it is
-/// monomorphised for `T` where the builder knows `T`, as the other entries
-/// are.
-#[derive(Clone)]
+/// Sealed. The key types are those that turn into a key value without
+/// loss, and show as what they are:
+///
+/// | type | kind |
+/// |---|---|
+/// | `String`, `&'static str` | [`KeyKind::Str`] |
+/// | `i64`, `i32`, `i16`, `i8`, `u32`, `u16`, `u8` | [`KeyKind::Int`] |
+/// | `bool` | [`KeyKind::Bool`] |
+/// | `f64` | [`KeyKind::Float`], finite where its token lands |
+///
+/// An `Option` of any of these is a key that may be absent (since
+/// 2026-12-02), of the kind of what it holds: [`KeyInfo::optional`] says
+/// so, `None` leaves the key off the token's [`Keys`], and a missing key is
+/// equal to nothing and has no order, so [`Filter::not_equal`] and
+/// [`Filter::absent`] are the standard filters that accept such a token.
+/// Any other key always has a value. An `Option` of an `Option` is not a
+/// key type. Nor is `u64` or `usize`, which an `i64` cannot always hold, or
+/// `f32`, whose `0.1` is `0.10000000149011612` as an `f64`: convert one in
+/// the function, with `i64::try_from` or `f64::from`, saying what to do
+/// with what does not fit. A function cannot return a `&str` borrowed from
+/// the token, since a key outlives the call that read it: return an owned
+/// `String`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a key type",
+    label = "a key function returns a string, a whole number, true or false, or a number with a \
+             fraction, or an `Option` of one for a key that may be absent",
+    note = "a key type is `String` or `&'static str`; `i64`, `i32`, `i16`, `i8`, `u32`, `u16` or \
+            `u8`; `bool`; or `f64`; or an `Option` of one of these"
+)]
+pub trait KeyType: crate::sealed::KeyTypeSealed {}
+
+macro_rules! key_types {
+    ($($t:ty => $kind:ident, |$v:ident| $into:expr;)*) => {
+        $(
+            impl crate::sealed::KeyTypeSealed for $t {
+                const KIND: KeyKind = KeyKind::$kind;
+                const OPTIONAL: bool = false;
+
+                fn into_key(self) -> Option<KeyValue> {
+                    let $v = self;
+                    Some($into)
+                }
+            }
+
+            impl crate::sealed::KeyTypeSealed for Option<$t> {
+                const KIND: KeyKind = KeyKind::$kind;
+                const OPTIONAL: bool = true;
+
+                fn into_key(self) -> Option<KeyValue> {
+                    self.and_then(crate::sealed::KeyTypeSealed::into_key)
+                }
+            }
+
+            // Not recommended, so that a type that is not a key type is told
+            // the note's plain list of them rather than rustc's own, which
+            // spells a type by a path that depends on the crates around it.
+            #[diagnostic::do_not_recommend]
+            impl KeyType for $t {}
+
+            #[diagnostic::do_not_recommend]
+            impl KeyType for Option<$t> {}
+        )*
+
+        /// The key type, or `Option` of one, whose `TypeId` this is, erased;
+        /// `None` for any other type. Written from the same list as the
+        /// [`KeyType`] impls, so that the two cannot disagree.
+        pub(crate) fn erased_key_type(type_id: TypeId) -> Option<ErasedKeyType> {
+            $(
+                if type_id == TypeId::of::<$t>() {
+                    return Some(ErasedKeyType::of::<$t>());
+                }
+                if type_id == TypeId::of::<Option<$t>>() {
+                    return Some(ErasedKeyType::of::<Option<$t>>());
+                }
+            )*
+            None
+        }
+    };
+}
+
+key_types! {
+    String => Str, |v| KeyValue::Str(v);
+    &'static str => Str, |v| KeyValue::Str(v.to_owned());
+    i64 => Int, |v| KeyValue::Int(v);
+    i32 => Int, |v| KeyValue::Int(i64::from(v));
+    i16 => Int, |v| KeyValue::Int(i64::from(v));
+    i8 => Int, |v| KeyValue::Int(i64::from(v));
+    u32 => Int, |v| KeyValue::Int(i64::from(v));
+    u16 => Int, |v| KeyValue::Int(i64::from(v));
+    u8 => Int, |v| KeyValue::Int(i64::from(v));
+    bool => Bool, |v| KeyValue::Bool(v);
+    f64 => Float, |v| KeyValue::Float(v);
+}
+
+/// A [key type](KeyType), or an `Option` of one, with the type erased: its
+/// kind, and how a value of it, as `dyn Any`, is read as a key value. What
+/// a net parameter's type is to a standard filter, read off the type when
+/// the parameter is given ([`erased_key_type`]), so that one that holds
+/// `None` still has a kind.
+#[derive(Clone, Copy)]
+pub(crate) struct ErasedKeyType {
+    /// The kind of every value of the type.
+    pub(crate) kind: KeyKind,
+    read: fn(&(dyn Any + Send + Sync)) -> Option<KeyValue>,
+}
+
+impl ErasedKeyType {
+    fn of<K: crate::sealed::KeyTypeSealed + Clone + 'static>() -> ErasedKeyType {
+        ErasedKeyType {
+            kind: K::KIND,
+            read: read_as::<K>,
+        }
+    }
+
+    /// A value of the type as a key value; `None` for an `Option` that
+    /// holds `None`.
+    ///
+    /// # Panics
+    ///
+    /// For a value of another type, which a parameter never holds:
+    /// [`Net::set_param`] refuses one.
+    pub(crate) fn read(&self, value: &(dyn Any + Send + Sync)) -> Option<KeyValue> {
+        (self.read)(value)
+    }
+}
+
+fn read_as<K: crate::sealed::KeyTypeSealed + Clone + 'static>(
+    value: &(dyn Any + Send + Sync),
+) -> Option<KeyValue> {
+    let value = value
+        .downcast_ref::<K>()
+        .expect("a parameter's value is of the type it was given with");
+    crate::sealed::KeyTypeSealed::into_key(value.clone())
+}
+
+/// Works out one key of a token, `None` for a key that is absent. See
+/// [`KeysVtable`].
+pub(crate) type ExtractFn = Arc<dyn Fn(&dyn Any) -> Option<KeyValue> + Send + Sync>;
+
+/// The keys half of a place's vtable (DESIGN §4.2): the keys declared with
+/// [`NetBuilder::key`](crate::NetBuilder::key), in the order of the calls,
+/// each with its name, its kind and its function.
+///
+/// A key function is a closure the author wrote, so unlike `debug` and
+/// `clone` it cannot be a plain `fn` pointer: it is boxed in an `Arc`, and
+/// the vtable itself is kept in one by [`PlaceMeta`](crate::place::PlaceMeta),
+/// so that cloning the metadata (a [`Snapshot`](crate::Snapshot) does)
+/// shares it. The wrapper around each function is monomorphised for `T`
+/// and the key type where the builder knows them, as the other entries are.
+#[derive(Clone, Default)]
 pub(crate) struct KeysVtable {
     /// The declared names, in order. Static, so that they are known (and on
-    /// the wire as `key_names`) before any token exists.
-    pub(crate) names: Arc<[&'static str]>,
-    /// The values for those names, in the same order.
-    pub(crate) extract: ExtractFn,
+    /// the wire as `keys`) before any token exists.
+    pub(crate) names: Vec<&'static str>,
+    /// Each name with its kind, in the same order: its function's type's.
+    /// What the read API lists.
+    pub(crate) declared: Vec<KeyInfo>,
+    /// The function of each name, in the same order.
+    pub(crate) extract: Vec<ExtractFn>,
 }
 
 impl KeysVtable {
-    /// The vtable for a place of `T`: the names, and the extractor wrapped
-    /// so that it takes an erased token.
-    ///
-    /// The extractor returns an array of exactly as many values as there are
-    /// names, so the two cannot drift apart.
-    pub(crate) fn of<T, const N: usize>(
-        names: [&'static str; N],
-        extractor: impl Fn(&T) -> [KeyValue; N] + Send + Sync + 'static,
-    ) -> KeysVtable
-    where
+    /// Adds a key of a place of `T`, its function wrapped so that it takes
+    /// an erased token; its kind is `K`'s.
+    pub(crate) fn add<T, K>(
+        &mut self,
+        name: &'static str,
+        key: impl Fn(&T) -> K + Send + Sync + 'static,
+    ) where
         T: 'static,
+        K: KeyType,
     {
-        KeysVtable {
-            names: Arc::from(names.as_slice()),
-            extract: Arc::new(move |value: &dyn Any| {
-                let value = value
-                    .downcast_ref::<T>()
-                    .expect("token in a place is always of the place's type");
-                Vec::from(extractor(value))
-            }),
-        }
+        self.names.push(name);
+        self.declared.push(KeyInfo {
+            name,
+            kind: <K as crate::sealed::KeyTypeSealed>::KIND,
+            optional: <K as crate::sealed::KeyTypeSealed>::OPTIONAL,
+        });
+        self.extract.push(Arc::new(move |value: &dyn Any| {
+            let value = value
+                .downcast_ref::<T>()
+                .expect("token in a place is always of the place's type");
+            crate::sealed::KeyTypeSealed::into_key(key(value))
+        }));
     }
 
-    /// One token's values, in declaration order.
-    pub(crate) fn values(&self, value: &dyn Any) -> Vec<KeyValue> {
-        (self.extract)(value)
+    /// The first of one token's values that its place refuses, with its
+    /// key's name: a number with a fraction that is not finite. `None` when
+    /// every value is finite. Every value is of its key's kind, since each
+    /// function's type gives that kind.
+    pub(crate) fn refused(&self, values: &[Option<KeyValue>]) -> Option<(&'static str, KeyValue)> {
+        self.names
+            .iter()
+            .zip(values)
+            .find_map(|(name, value)| match value {
+                Some(KeyValue::Float(fraction)) if !fraction.is_finite() => {
+                    Some((*name, KeyValue::Float(*fraction)))
+                }
+                _ => None,
+            })
     }
 
-    /// One token's keys: the names zipped with its values.
+    /// One token's values, in declaration order, `None` for a key it lacks.
+    pub(crate) fn values(&self, value: &dyn Any) -> Vec<Option<KeyValue>> {
+        self.extract.iter().map(|key| key(value)).collect()
+    }
+
+    /// One token's value for the key at `position`, its function alone
+    /// asked; `None` for a key it lacks.
+    pub(crate) fn value(&self, position: usize, value: &dyn Any) -> Option<KeyValue> {
+        (self.extract[position])(value)
+    }
+
+    /// One token's keys: the names zipped with its values, a key it lacks
+    /// left off.
     pub(crate) fn keys(&self, value: &dyn Any) -> Keys {
         Keys {
-            entries: self.names.iter().copied().zip(self.values(value)).collect(),
+            entries: self
+                .names
+                .iter()
+                .copied()
+                .zip(self.values(value))
+                .filter_map(|(name, value)| Some((name, value?)))
+                .collect(),
         }
+    }
+
+    /// A token's keys from the values read of it before, in declared
+    /// order, as [`keys`](KeysVtable::keys) gives them, asking no key
+    /// function.
+    pub(crate) fn keys_of(&self, values: &crate::index::KeyValues) -> Keys {
+        Keys {
+            entries: self
+                .names
+                .iter()
+                .copied()
+                .zip(values.iter().cloned())
+                .filter_map(|(name, value)| Some((name, value?)))
+                .collect(),
+        }
+    }
+
+    /// The key of this name, as declared, if the place declares it.
+    pub(crate) fn info(&self, name: &str) -> Option<&KeyInfo> {
+        self.declared.iter().find(|key| key.name == name)
     }
 }
 
@@ -266,460 +610,9 @@ impl fmt::Debug for KeysVtable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KeysVtable")
             .field("names", &self.names)
+            .field("declared", &self.declared)
             .finish_non_exhaustive()
     }
-}
-
-// ----- filters ----------------------------------------------------------------
-
-/// Which tokens to keep: those that pass every [`Clause`], in the places
-/// [`places`](Filter::places) names (if it names any) whose name begins with
-/// [`prefix`](Filter::prefix) (if there is one).
-///
-/// AND across clauses, OR within one: `class in {Bird, Mammal} and diet in
-/// {Insectivore}` is two clauses, the first with two values. A token in a
-/// place that does not declare a clause's key passes no such clause, so a
-/// filter with a clause never keeps a token of a place without keys; a
-/// filter with no clauses keeps every token of the places it covers, and the
-/// default filter, with no clauses and no restriction, keeps everything.
-///
-/// ```
-/// use petritype::{Filter, KeyValue, Keys};
-///
-/// let birds = Filter::new().key_in("class", ["Bird"]);
-/// let robin: Keys = [("species", KeyValue::from("Robin")), ("class", "Bird".into())]
-///     .into_iter()
-///     .collect();
-/// assert!(birds.matches(&robin));
-/// assert!(!birds.clone().key_in("diet", ["Insectivore"]).matches(&robin), "robin has no diet key");
-/// assert!(Filter::new().matches(&Keys::default()), "no clauses, so everything");
-/// ```
-///
-/// The restriction is by place: [`places`](Filter::places) by id and
-/// [`prefix`](Filter::prefix) by the start of a place's name, the way a
-/// viewer names a subsystem (PROTOCOL.md §13.2). It never mentions
-/// transitions, which carry no tokens.
-///
-/// Plain data, built with the chainable methods below or as a struct. A
-/// [`Clause::IsParam`] compares a key with the current value of a net
-/// parameter, which a filter alone does not know: [`Net::query`] and
-/// [`Net::matches`] read it from the net, and [`matches`](Filter::matches)
-/// on its own passes no such clause.
-///
-/// A filter is also what a keyed input edge carries
-/// ([`TakeWhereEdge`](crate::TakeWhereEdge),
-/// [`MutateWhereEdge`](crate::MutateWhereEdge),
-/// [`ReadWhereEdge`](crate::ReadWhereEdge)): there it is asked of the
-/// tokens of the edge's one place, and its `places` and `prefix` are not
-/// consulted.
-///
-/// With the `serde` feature it is `Serialize` and `Deserialize` in the
-/// protocol's shape (PROTOCOL.md §13.2): `{"clauses": [{"key", "values"} |
-/// {"key", "param"} | {"key", "input"}], "places"?, "prefix"?}`, `clauses` defaulting to none
-/// and the two restrictions written only when set. The one difference is
-/// that `places` holds the core's [`PlaceId`]s, as everything the core
-/// serialises does. The protocol names places by name; a runner maps one to
-/// the other, as it does for every edge and event.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Filter {
-    /// Every one of these must pass.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub clauses: Vec<Clause>,
-    /// The places to look in, by id, or `None` for every place.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
-    pub places: Option<Vec<PlaceId>>,
-    /// The start of the name of every place to look in, or `None` for any
-    /// name.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
-    pub prefix: Option<String>,
-}
-
-/// One condition on one key of a token.
-///
-/// `#[non_exhaustive]`: match with a `_` arm.
-///
-/// With the `serde` feature a clause is written untagged, as the protocol
-/// writes it: `{"key": "class", "values": ["Bird"]}`, `{"key": "class",
-/// "param": "season"}` or `{"key": "name", "input": {"place": 1, "key":
-/// "courier"}}` (the place by the core's id, as everything the core
-/// serialises names one). An object with none of `values`, `param` and
-/// `input` reads as none of them and is an error.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(untagged))]
-#[non_exhaustive]
-pub enum Clause {
-    /// The token's value for `key` is one of `values`, compared by variant
-    /// and value. Empty `values` accept nothing.
-    In {
-        /// The key's name.
-        key: String,
-        /// The accepted values.
-        values: Vec<KeyValue>,
-    },
-    /// The token's value for `key` equals the current value of the net
-    /// parameter whose wire name is `param` (the name given to
-    /// `NetBuilder::serializable_param`), read as a [`KeyValue`] from its
-    /// JSON form.
-    ///
-    /// A parameter whose JSON is not a string, an integer or a boolean, or a
-    /// name the net has no parameter under, accepts nothing. Wire names are a
-    /// `serde` facility, so without that feature this clause accepts nothing
-    /// at all.
-    ///
-    /// The JSON is written once per value, when a clause first asks, and
-    /// kept until the value is set again (since 2026-11-28): a value changed
-    /// behind the net's back, by interior mutability, is one the clause
-    /// does not see, as a key is not.
-    ///
-    /// `IsParam` rather than `Param`: a variant of that name beside
-    /// [`Param`](crate::Param) makes the compiler spell out
-    /// `petritype::Param<T>` in every error that mentions a parameter input.
-    IsParam {
-        /// The key's name.
-        key: String,
-        /// The wire name of the net parameter whose value is accepted.
-        param: String,
-    },
-    /// The token's value for `key` equals the value of the key
-    /// `input.key` of the token that the same firing gets from the place
-    /// `input.place`: "the unit this order names" (since 2026-11-23).
-    ///
-    /// It has a meaning only in the filter of a keyed edge
-    /// ([`TakeWhereEdge`](crate::TakeWhereEdge),
-    /// [`MutateWhereEdge`](crate::MutateWhereEdge),
-    /// [`ReadWhereEdge`](crate::ReadWhereEdge)), whose transition reads
-    /// `input.place` through another edge, the *source*, which gives one
-    /// token. The edge whose filter holds such a clause is *bound* to its
-    /// source, and the firing chooses the two tokens as a pair: the oldest
-    /// source token that has a match, with the oldest match for it.
-    /// [`build`](crate::NetBuilder::build) checks the rest
-    /// ([`BuildError::BoundSourceNotAnInput`](crate::BuildError::BoundSourceNotAnInput)
-    /// and the four after it).
-    ///
-    /// Outside a firing there is no source token, so a query, a filter on
-    /// its own and [`Net::first_match`] accept nothing through it.
-    IsInput {
-        /// The key's name, on the bound edge's place.
-        key: String,
-        /// The source place, and its key whose value is accepted.
-        input: InputKey,
-    },
-}
-
-/// A key of the token a firing gets from one of its input places: what a
-/// [`Clause::IsInput`] compares with.
-///
-/// With the `serde` feature it is `{"place": 1, "key": "courier"}`, the
-/// place by the core's id; a runner names it as the protocol does,
-/// `{"place": "Orders", "key": "courier"}`. The net is not written, and
-/// reads back as `None`.
-///
-/// Two keys compare, and hash, by `place` and `key` alone: `net` is what a
-/// build checks the handle by, not part of what the key names, so a key
-/// read back from JSON equals the one [`Filter::key_is_input`] made.
-#[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct InputKey {
-    /// The source place: another input place of the same transition.
-    pub place: PlaceId,
-    /// The key the source place declares, whose value is accepted.
-    pub key: String,
-    /// The net whose handle named the place, as
-    /// [`Filter::key_is_input`] records it (since 2026-11-28), or `None`
-    /// for a key made otherwise, such as one read from JSON, which a build
-    /// takes to be its own net's. A build refuses a key of another net's
-    /// place ([`BoundSourceNotAnInput`](crate::BuildError::BoundSourceNotAnInput)),
-    /// whatever the place's id names in the net being built.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub net: Option<NetId>,
-}
-
-impl PartialEq for InputKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.place == other.place && self.key == other.key
-    }
-}
-
-impl Eq for InputKey {}
-
-impl std::hash::Hash for InputKey {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.place.hash(state);
-        self.key.hash(state);
-    }
-}
-
-impl Filter {
-    /// The filter that keeps everything: no clauses, every place.
-    pub fn new() -> Filter {
-        Filter::default()
-    }
-
-    /// Adds a clause: the token's `key` has one of `values`.
-    pub fn key_in<V: Into<KeyValue>>(
-        mut self,
-        key: impl Into<String>,
-        values: impl IntoIterator<Item = V>,
-    ) -> Filter {
-        self.clauses.push(Clause::In {
-            key: key.into(),
-            values: values.into_iter().map(Into::into).collect(),
-        });
-        self
-    }
-
-    /// Adds a clause: the token's `key` equals the net parameter registered
-    /// under the wire name `param` (see [`Clause::IsParam`]).
-    pub fn key_is_param(mut self, key: impl Into<String>, param: impl Into<String>) -> Filter {
-        self.clauses.push(Clause::IsParam {
-            key: key.into(),
-            param: param.into(),
-        });
-        self
-    }
-
-    /// Adds a clause: the token's `key` equals the key `input_key` of the
-    /// token the same firing gets from `input`, another input place of the
-    /// transition (see [`Clause::IsInput`]). For the filter of a keyed edge:
-    /// "the unit this order names".
-    ///
-    /// ```
-    /// use petritype::{Filter, MutateWhereEdge, NetBuilder, TakeEdge};
-    ///
-    /// let mut b = NetBuilder::new();
-    /// // An order names the unit it is for.
-    /// let orders = b.place::<(String, String)>("Orders");
-    /// let units = b.place::<(String, u32)>("Units");
-    /// let done = b.place::<(String, String)>("Done");
-    /// b.keys(orders, ["unit"], |(_, unit): &(String, String)| [unit.as_str().into()]);
-    /// b.keys(units, ["name"], |(name, _): &(String, u32)| [name.as_str().into()]);
-    /// b.seed(orders, [("Hold".into(), "Bravo".into())]);
-    /// b.seed(units, [("Alpha".into(), 0), ("Bravo".into(), 0)]);
-    /// b.transition(
-    ///     "Order",
-    ///     (TakeEdge(orders), MutateWhereEdge(units, Filter::new().key_is_input("name", orders, "unit"))),
-    ///     (done,),
-    ///     |order: (String, String), unit: &mut (String, u32)| {
-    ///         unit.1 += 1;
-    ///         (order,)
-    ///     },
-    /// );
-    /// let mut net = b.build()?;
-    ///
-    /// net.step()?;
-    /// let orders_given: Vec<u32> = net
-    ///     .tokens(units.id())
-    ///     .map(|(id, _)| net.token::<(String, u32)>(units.id(), id).unwrap().1)
-    ///     .collect();
-    /// assert_eq!(orders_given, [0, 1], "Bravo, the unit the order named");
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// The clause keeps the net `input` came from ([`InputKey::net`]), so
-    /// that [`build`](crate::NetBuilder::build) refuses a handle from
-    /// another builder with
-    /// [`BoundSourceNotAnInput`](crate::BuildError::BoundSourceNotAnInput)
-    /// rather than reading whichever place of its own has that id.
-    pub fn key_is_input<T>(
-        mut self,
-        key: impl Into<String>,
-        input: crate::PlaceRef<T>,
-        input_key: impl Into<String>,
-    ) -> Filter {
-        self.clauses.push(Clause::IsInput {
-            key: key.into(),
-            input: InputKey {
-                place: input.id(),
-                key: input_key.into(),
-                net: Some(input.net()),
-            },
-        });
-        self
-    }
-
-    /// The source each [`Clause::IsInput`] of this filter names, in clause
-    /// order: what a build checks and a firing pairs by.
-    pub(crate) fn inputs(&self) -> impl Iterator<Item = (&str, &InputKey)> {
-        self.clauses.iter().filter_map(|clause| match clause {
-            Clause::IsInput { key, input } => Some((key.as_str(), input)),
-            _ => None,
-        })
-    }
-
-    /// Restricts the filter to these places. A place that is not in the net
-    /// makes [`Net::query`] fail with [`NetError::NoSuchPlace`].
-    pub fn in_places(mut self, places: impl IntoIterator<Item = PlaceId>) -> Filter {
-        self.places = Some(places.into_iter().collect());
-        self
-    }
-
-    /// Restricts the filter to the places whose name begins with `prefix`.
-    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Filter {
-        self.prefix = Some(prefix.into());
-        self
-    }
-
-    /// Whether a token with these keys passes every clause, the token being
-    /// in a place the filter covers. A [`Clause::IsParam`] passes nothing here,
-    /// since a filter alone knows no parameters; [`Net::matches`] and
-    /// [`Net::query`] read them from the net. A [`Clause::IsInput`] passes
-    /// nothing anywhere outside a firing.
-    pub fn matches(&self, keys: &Keys) -> bool {
-        self.matches_with(keys, |_| None)
-    }
-
-    /// Whether a token with these keys passes every clause, a
-    /// [`Clause::IsParam`] reading the parameter's value from `param` (by wire
-    /// name; `None` accepts nothing). A [`Clause::IsInput`] passes nothing.
-    pub fn matches_with(&self, keys: &Keys, param: impl Fn(&str) -> Option<KeyValue>) -> bool {
-        self.resolve(param).accepts(keys)
-    }
-
-    /// Whether the filter looks in this place at all, by its id and name.
-    pub(crate) fn covers(&self, place: PlaceId, name: &str) -> bool {
-        self.places
-            .as_ref()
-            .is_none_or(|places| places.contains(&place))
-            && self
-                .prefix
-                .as_deref()
-                .is_none_or(|prefix| name.starts_with(prefix))
-    }
-
-    /// The clauses with every [`Clause::IsParam`] replaced by the value it
-    /// reads now: the form a filter is evaluated in, token after token.
-    ///
-    /// This is the primitive a query and a keyed edge share: a filter,
-    /// resolved against the net's parameters once, then asked of one
-    /// token's keys at a time. A [`Clause::IsInput`] accepts nothing until a
-    /// firing [binds](Resolved::bind) it to a source token.
-    pub(crate) fn resolve(&self, param: impl Fn(&str) -> Option<KeyValue>) -> Resolved<'_> {
-        self.resolve_with(|name| Accepts::One(param(name)))
-    }
-
-    /// [`resolve`](Filter::resolve) against a net's (or a snapshot's)
-    /// parameters, by wire name, each read as its slot keeps it.
-    pub(crate) fn resolve_in<'f>(&'f self, params: &'f [ParamSlot]) -> Resolved<'f> {
-        self.resolve_with(|name| Accepts::Param(param_key(params, name)))
-    }
-
-    /// The clauses resolved, `param` saying what a [`Clause::IsParam`]
-    /// naming a parameter accepts.
-    fn resolve_with<'f>(&'f self, param: impl Fn(&str) -> Accepts<'f>) -> Resolved<'f> {
-        Resolved {
-            clauses: self
-                .clauses
-                .iter()
-                .map(|clause| match clause {
-                    Clause::In { key, values } => ResolvedClause {
-                        key,
-                        accepts: Accepts::Values(values),
-                        input: None,
-                    },
-                    Clause::IsParam { key, param: name } => ResolvedClause {
-                        key,
-                        accepts: param(name),
-                        input: None,
-                    },
-                    Clause::IsInput { key, input } => ResolvedClause {
-                        key,
-                        accepts: Accepts::One(None),
-                        input: Some(input),
-                    },
-                })
-                .collect(),
-        }
-    }
-}
-
-/// A [`Filter`]'s clauses, every parameter read: see [`Filter::resolve`].
-#[derive(Debug)]
-pub(crate) struct Resolved<'f> {
-    pub(crate) clauses: Vec<ResolvedClause<'f>>,
-}
-
-/// One clause, resolved: a key and the values it accepts.
-#[derive(Debug)]
-pub(crate) struct ResolvedClause<'f> {
-    pub(crate) key: &'f str,
-    accepts: Accepts<'f>,
-    /// The source key of a [`Clause::IsInput`], which
-    /// [`bind`](Resolved::bind) reads; `None` for the other clauses.
-    input: Option<&'f InputKey>,
-}
-
-/// What a resolved clause accepts: the values written in it, or the one
-/// value a parameter had (or nothing, for a parameter that could not be
-/// read as a key value), or the one a source token has for its key.
-#[derive(Debug)]
-enum Accepts<'f> {
-    Values(&'f [KeyValue]),
-    One(Option<KeyValue>),
-    /// A net parameter's value, as its slot keeps it read.
-    Param(Option<&'f KeyValue>),
-}
-
-impl ResolvedClause<'_> {
-    /// The accepted values, as a slice: what the index is asked about.
-    pub(crate) fn values(&self) -> &[KeyValue] {
-        match &self.accepts {
-            Accepts::Values(values) => values,
-            Accepts::One(value) => value.as_slice(),
-            Accepts::Param(value) => value.map_or(&[], std::slice::from_ref),
-        }
-    }
-
-    /// Whether a token with these keys passes.
-    fn accepts(&self, keys: &Keys) -> bool {
-        keys.get(self.key)
-            .is_some_and(|value| self.values().contains(value))
-    }
-}
-
-impl Resolved<'_> {
-    /// Whether a token with these keys passes every clause.
-    pub(crate) fn accepts(&self, keys: &Keys) -> bool {
-        self.clauses.iter().all(|clause| clause.accepts(keys))
-    }
-
-    /// Gives every [`Clause::IsInput`] the value its source token has for
-    /// the key it names, from that token's keys (`None`, accepting nothing,
-    /// for a key the token lacks). The other clauses keep what they were
-    /// resolved to, so a firing resolves a bound edge's filter once and
-    /// binds it again for each source token it tries.
-    pub(crate) fn bind(&mut self, source: &Keys) {
-        for clause in &mut self.clauses {
-            if let Some(input) = clause.input {
-                clause.accepts = Accepts::One(source.get(&input.key).cloned());
-            }
-        }
-    }
-}
-
-/// The current value of the parameter registered under this wire name, as a
-/// key value; `None` for no such name, or a value whose JSON is not a
-/// string, an integer or a boolean. Without the `serde` feature there are no
-/// wire names, and the answer is always `None`.
-#[cfg(feature = "serde")]
-fn param_key<'p>(params: &'p [ParamSlot], name: &str) -> Option<&'p KeyValue> {
-    params
-        .iter()
-        .find(|slot| slot.name.as_deref() == Some(name))?
-        .key()
-}
-
-/// Without `serde`, no parameter has a wire name: see [`Clause::IsParam`].
-#[cfg(not(feature = "serde"))]
-fn param_key<'p>(_params: &'p [ParamSlot], _name: &str) -> Option<&'p KeyValue> {
-    None
 }
 
 // ----- matches ----------------------------------------------------------------
@@ -756,10 +649,10 @@ impl Net {
     /// One token's keys, as its place derives them from the token now.
     ///
     /// `None` if the place declares no keys
-    /// ([`NetBuilder::keys`](crate::NetBuilder::keys)), or does not exist,
+    /// ([`NetBuilder::key`](crate::NetBuilder::key)), or does not exist,
     /// or holds no such token. By value: keys are computed from the token
-    /// each time, never stored on it, which is what lets a mutation change
-    /// them.
+    /// each time, never stored on it, which is what lets a
+    /// [`replace`](Net::replace) change them.
     ///
     /// ```
     /// use petritype::{KeyValue, NetBuilder};
@@ -767,9 +660,8 @@ impl Net {
     /// let mut b = NetBuilder::new();
     /// let names = b.place::<String>("Names");
     /// b.port(names);
-    /// b.keys(names, ["initial", "long"], |name: &String| {
-    ///     [name[..1].into(), (name.len() > 4).into()]
-    /// });
+    /// b.key(names, "initial", |name: &String| name[..1].to_owned());
+    /// b.key(names, "long", |name: &String| name.len() > 4);
     /// let mut net = b.build()?;
     ///
     /// let ada = net.put(names, "Ada".to_owned());
@@ -782,26 +674,25 @@ impl Net {
         keys_in(&self.places, place, token)
     }
 
-    /// Every token `filter` lets through, in place order and then token
-    /// order (oldest first, the order [`tokens`](Net::tokens) gives), each as
-    /// a [`Match`].
+    /// Every token `query` keeps, in place order and then token order
+    /// (oldest first, the order [`tokens`](Net::tokens) gives), each as a
+    /// [`Match`].
     ///
     /// ```
-    /// use petritype::{Filter, NetBuilder};
+    /// use petritype::{Filter, NetBuilder, Query};
     ///
     /// let mut b = NetBuilder::new();
     /// let forest = b.place::<(String, String)>("Forest");
     /// let wetland = b.place::<(String, String)>("Wetland");
     /// for place in [forest, wetland] {
-    ///     b.keys(place, ["species", "class"], |(species, class): &(String, String)| {
-    ///         [species.as_str().into(), class.as_str().into()]
-    ///     });
+    ///     b.key(place, "species", |(species, _): &(String, String)| species.clone());
+    ///     b.key(place, "class", |(_, class): &(String, String)| class.clone());
     /// }
     /// b.seed(forest, [("Robin".into(), "Bird".into()), ("Fox".into(), "Mammal".into())]);
     /// b.seed(wetland, [("Heron".into(), "Bird".into())]);
     /// let net = b.build()?;
     ///
-    /// let birds = net.query(&Filter::new().key_in("class", ["Bird"]))?;
+    /// let birds = net.query(&Query::from(Filter::equal("class", "Bird")))?;
     /// let found: Vec<_> = birds
     ///     .iter()
     ///     .map(|m| (m.place, m.keys.get("species").unwrap().to_string()))
@@ -810,61 +701,76 @@ impl Net {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
-    /// A filter with clauses is answered from the net's index: the clause
-    /// whose values the fewest tokens hold gives the candidates, and only
-    /// they are read, so the cost follows what is found rather than the size
-    /// of the marking. A filter without clauses keeps every token of the
-    /// places it covers, which are read in full. A key no place declares
-    /// finds nothing and is not an error. A [`Clause::IsParam`] reads the
-    /// parameter's current value (with the `serde` feature; see there).
+    /// A place the query covers that does not declare a key its filter
+    /// names, or holds another type of token than a designer's filter in it
+    /// is asked of, contributes nothing, and is not an error. A filter that
+    /// asks keys for equality alone is answered from the net's index: the
+    /// key whose values the fewest tokens hold gives the candidates, and
+    /// only they are read; any other filter reads the places it covers. A
+    /// parameter a filter names is read now.
     ///
     /// # Errors
     ///
-    /// [`NetError::NoSuchPlace`] if [`Filter::places`] names a place this net
-    /// does not have.
-    pub fn query(&self, filter: &Filter) -> Result<Vec<Match>, NetError> {
-        check_places(&self.places, filter)?;
-        Ok(self.query_indexed(filter))
+    /// [`NetError::NoSuchPlace`] if [`Query::places`] names a place this
+    /// net does not have, and [`NetError::FilterRefused`] for what a filter
+    /// is refused on a place it is asked of ([`FilterRefusal`](crate::FilterRefusal)),
+    /// a filter over all among them, which has no meaning in a query.
+    /// Nothing is read in either case.
+    pub fn query(&self, query: &Query) -> Result<Vec<Match>, NetError> {
+        check_query(&self.places, &self.params, query)?;
+        Ok(self.query_indexed(query))
     }
 
-    /// The tokens `filter` lets through, as [`query`](Net::query) finds them
-    /// and in the same order, as `(place, token)` pairs alone: nothing is
+    /// The tokens `query` keeps, as [`query`](Net::query) finds them and in
+    /// the same order, as `(place, token)` pairs alone: nothing is
     /// rendered, so no label and no JSON is made for a token the caller
     /// will not show.
     ///
     /// For a reader that counts matches, pages them or keeps a set of them
     /// (a protocol runner's projection of the net through a client's filter,
-    /// PROTOCOL.md §13.4) and renders only the tokens it writes. Answered
-    /// from the index, as `query` is.
+    /// PROTOCOL.md §13.4) and renders only the tokens it writes.
     ///
     /// ```
-    /// use petritype::{Filter, NetBuilder};
+    /// use petritype::{Filter, NetBuilder, Query};
     ///
     /// let mut b = NetBuilder::new();
     /// let names = b.place::<String>("Names");
     /// b.port(names);
-    /// b.keys(names, ["initial"], |name: &String| [name[..1].into()]);
+    /// b.key(names, "initial", |name: &String| name[..1].to_owned());
     /// let mut net = b.build()?;
     /// net.put(names, "Ada".to_owned());
     /// let bram = net.put(names, "Bram".to_owned());
     ///
-    /// let b_names = Filter::new().key_in("initial", ["B"]);
+    /// let b_names = Query::from(Filter::equal("initial", "B"));
     /// assert_eq!(net.query_ids(&b_names)?, [(names.id(), bram)]);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
     /// # Errors
     ///
-    /// [`NetError::NoSuchPlace`] if [`Filter::places`] names a place this net
-    /// does not have.
-    pub fn query_ids(&self, filter: &Filter) -> Result<Vec<(PlaceId, TokenId)>, NetError> {
-        check_places(&self.places, filter)?;
-        Ok(self.query_ids_indexed(filter))
+    /// As for [`query`](Net::query).
+    pub fn query_ids(&self, query: &Query) -> Result<Vec<(PlaceId, TokenId)>, NetError> {
+        check_query(&self.places, &self.params, query)?;
+        Ok(self.query_ids_indexed(query))
+    }
+
+    /// The refusal [`query`](Net::query) would give, asked without running
+    /// it, for a reader that keeps a query to apply later (a runner's
+    /// connection filter, PROTOCOL.md §13.4).
+    ///
+    /// # Errors
+    ///
+    /// As for [`query`](Net::query).
+    pub fn check_query(&self, query: &Query) -> Result<(), NetError> {
+        check_query(&self.places, &self.params, query)
     }
 
     /// The distinct values of `key` over the tokens of the net, or of
     /// `places`, in order of first appearance: place order, then token
-    /// order. Empty for a key no place declares.
+    /// order. Empty for a key no place declares. A key that is a number
+    /// with a fraction is listed by its values as any other, and a token
+    /// that lacks a key that may be absent adds nothing: only values are
+    /// listed.
     ///
     /// What a viewer builds one tab per value from: for a habitat net,
     /// `distinct_values("class", None)` is `Bird, Mammal, Reptile, Fish` if
@@ -874,32 +780,35 @@ impl Net {
         self.distinct_indexed(key, places)
     }
 
-    /// Whether one token passes `filter`: it is in a place the filter
-    /// covers, and its keys pass every clause, a [`Clause::IsParam`] reading
-    /// the net's parameter now. False for a place or a token that is not
-    /// there.
+    /// Whether `query` keeps one token: it is in a place the query covers,
+    /// and its filter, if it has one, accepts it there, a parameter read
+    /// now. A token a firing in flight took from the place is judged as it
+    /// was taken, by its value and the keys it was taken with, so that a
+    /// filtered view of the firing shows what it would show of the token in
+    /// its place. False for a place or a token that is not there.
     ///
     /// The check a reader makes of one token at a time (whether a token
     /// that has just been added, or has just changed, is one a filtered view
     /// should show), where [`query`](Net::query) finds them all.
-    pub fn matches(&self, filter: &Filter, place: PlaceId, token: TokenId) -> bool {
-        matches_in(&self.places, &self.params, filter, place, token)
+    ///
+    /// # Errors
+    ///
+    /// What [`query`](Net::query) refuses the query for, asked first: a
+    /// refused filter is refused, never answered with a no.
+    pub fn matches(&self, query: &Query, place: PlaceId, token: TokenId) -> Result<bool, NetError> {
+        check_query(&self.places, &self.params, query)?;
+        Ok(matches_in(&self.places, &self.params, query, place, token))
     }
 
-    /// The token a keyed edge with this filter would choose from `place`
-    /// now: the first, in queue order, whose keys pass every clause. That is
-    /// the oldest, unless a failed firing has put a token back at the front.
+    /// The token an arc with this filter would choose from `place` now:
+    /// the first, in queue order, that the filter accepts. That is the
+    /// oldest, unless a failed firing has put a token back at the front.
     /// `None` when no token of the place passes, or there is no such place.
     ///
-    /// What a [`TakeWhereEdge`](crate::TakeWhereEdge) takes and a
-    /// [`MutateWhereEdge`](crate::MutateWhereEdge) hands over, so a guard on
-    /// such a transition reads it where a guard on a plain edge reads the
-    /// front token. Asked as the edge asks it: of this one place, so the
-    /// filter's [`places`](Filter::places) and [`prefix`](Filter::prefix)
-    /// are not consulted, a [`Clause::IsParam`] reading the parameter now,
-    /// and answered from the index. A filter with a [`Clause::IsInput`]
-    /// chooses its token only within a firing, paired with its source's,
-    /// so here it finds none.
+    /// What a [`TakeArc`](crate::TakeArc) with the filter takes and a
+    /// [`ReadArc`](crate::ReadArc) with it lends when nothing else of its
+    /// transition decides otherwise. Asked as the arc asks it, a parameter
+    /// read now.
     ///
     /// ```
     /// use petritype::{Filter, NetBuilder};
@@ -907,19 +816,37 @@ impl Net {
     /// let mut b = NetBuilder::new();
     /// let names = b.place::<String>("Names");
     /// b.port(names);
-    /// b.keys(names, ["initial"], |name: &String| [name[..1].into()]);
+    /// b.key(names, "initial", |name: &String| name[..1].to_owned());
     /// let mut net = b.build()?;
     /// net.put(names, "Ada".to_owned());
     /// let bram = net.put(names, "Bram".to_owned());
     ///
-    /// let b_names = Filter::new().key_in("initial", ["B"]);
-    /// assert_eq!(net.first_match(names.id(), &b_names), Some(bram));
-    /// assert_eq!(net.first_match(names.id(), &Filter::new().key_in("initial", ["C"])), None);
-    /// # Ok::<(), petritype::BuildError>(())
+    /// assert_eq!(net.first_match(names.id(), &Filter::equal("initial", "B"))?, Some(bram));
+    /// assert_eq!(net.first_match(names.id(), &Filter::equal("initial", "C"))?, None);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn first_match(&self, place: PlaceId, filter: &Filter) -> Option<TokenId> {
-        crate::index::first_match(&self.places, &self.params, &self.index, place, filter)
-            .map(|(_, token)| token)
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::FilterRefused`] for what the filter would be refused on
+    /// an arc on this place when the net is built, a filter over all among
+    /// them.
+    pub fn first_match(
+        &self,
+        place: PlaceId,
+        filter: &Filter,
+    ) -> Result<Option<TokenId>, NetError> {
+        let Some(slot) = self.places.get(place.0 as usize) else {
+            return Ok(None);
+        };
+        filter
+            .refusal(false)
+            .and_then(|()| filter.refusal_on(&slot.meta, &self.params, false))
+            .map_err(|refusal| NetError::FilterRefused(Box::new(refusal)))?;
+        Ok(
+            crate::index::first_match(&self.places, &self.params, &self.index, place, filter)
+                .map(|(_, token)| token),
+        )
     }
 }
 
@@ -948,16 +875,36 @@ pub(crate) fn keys_or_none(slot: &PlaceSlot, value: &dyn Any) -> Keys {
         .map_or_else(Keys::default, |keys| keys.keys(value))
 }
 
-/// [`NetError::NoSuchPlace`] for the first place a filter names that is not
-/// there.
-pub(crate) fn check_places(
+/// What a query is refused for, before it reads a token:
+/// [`NetError::NoSuchPlace`] for the first place it names that is not
+/// there; then [`NetError::FilterRefused`] for what its filter is refused
+/// whatever place it is asked of, and then for what it is refused on the
+/// first place, in place order, that it covers, each part of the filter
+/// checked only on a place that declares its key: a key no covered place
+/// declares is no error, and matches nothing.
+pub(crate) fn check_query(
     places: &[impl Borrow<PlaceSlot>],
-    filter: &Filter,
+    params: &[ParamSlot],
+    query: &Query,
 ) -> Result<(), NetError> {
-    if let Some(named) = &filter.places
+    if let Some(named) = &query.places
         && let Some(&place) = named.iter().find(|place| place.0 as usize >= places.len())
     {
         return Err(NetError::NoSuchPlace { place });
+    }
+    let Some(filter) = &query.filter else {
+        return Ok(());
+    };
+    filter
+        .refusal(false)
+        .map_err(|refusal| NetError::FilterRefused(Box::new(refusal)))?;
+    for (index, slot) in places.iter().enumerate() {
+        let meta = &slot.borrow().meta;
+        if query.covers(PlaceId(index as u32), &meta.name) {
+            filter
+                .refusal_on(meta, params, true)
+                .map_err(|refusal| NetError::FilterRefused(Box::new(refusal)))?;
+        }
     }
     Ok(())
 }
@@ -984,59 +931,61 @@ pub(crate) fn match_of(
     }
 }
 
-/// Every token a filter lets through, by scanning every place it covers.
+/// Every token a query keeps, by scanning every place it covers.
 pub(crate) fn query_scan(
     places: &[impl Borrow<PlaceSlot>],
     params: &[ParamSlot],
     label_limit: usize,
-    filter: &Filter,
+    query: &Query,
 ) -> Result<Vec<Match>, NetError> {
     let mut found = Vec::new();
-    scan(places, params, filter, |slot, place, token, value, keys| {
+    scan(places, params, query, |slot, place, token, value, keys| {
         found.push(match_of(slot, place, token, value, keys, label_limit));
     })?;
     Ok(found)
 }
 
-/// The tokens a filter lets through, as ids, by scanning.
+/// The tokens a query keeps, as ids, by scanning.
 pub(crate) fn query_ids_scan(
     places: &[impl Borrow<PlaceSlot>],
     params: &[ParamSlot],
-    filter: &Filter,
+    query: &Query,
 ) -> Result<Vec<(PlaceId, TokenId)>, NetError> {
     let mut found = Vec::new();
-    scan(places, params, filter, |_, place, token, _, _| {
+    scan(places, params, query, |_, place, token, _, _| {
         found.push((place, token));
     })?;
     Ok(found)
 }
 
-/// Calls `found` with each token a filter lets through, in place order then
-/// token order, by reading every place it covers.
+/// Calls `found` with each token a query keeps, in place order then token
+/// order, by reading every place it covers.
 fn scan(
     places: &[impl Borrow<PlaceSlot>],
     params: &[ParamSlot],
-    filter: &Filter,
+    query: &Query,
     mut found: impl FnMut(&PlaceSlot, PlaceId, TokenId, &dyn Any, Keys),
 ) -> Result<(), NetError> {
-    check_places(places, filter)?;
-    let resolved = filter.resolve_in(params);
+    check_query(places, params, query)?;
+    let resolved = resolve(query.filter.as_ref(), params);
     for (index, slot) in places.iter().enumerate() {
         let place = PlaceId(index as u32);
-        if !filter.covers(place, &slot.borrow().meta.name) {
+        let meta = &slot.borrow().meta;
+        if !query.covers(place, &meta.name)
+            || query
+                .filter
+                .as_ref()
+                .is_some_and(|filter| !filter.takes_part(meta))
+        {
             continue;
         }
         // A window's tokens are its port's.
         let Some(slot) = crate::net::slot_of(places, place) else {
             continue;
         };
-        // A clause asks for a key, which a place without keys never has.
-        if !filter.clauses.is_empty() && slot.meta.keys.is_none() {
-            continue;
-        }
         for (token, value) in &slot.tokens {
             let keys = keys_or_none(slot, &**value);
-            if resolved.accepts(&keys) {
+            if resolved.accepts(&keys, &**value) {
                 found(slot, place, *token, &**value, keys);
             }
         }
@@ -1067,7 +1016,10 @@ pub(crate) fn distinct_scan(
             continue;
         };
         for (_, value) in &slot.tokens {
-            let value = keys.values(&**value).swap_remove(position);
+            // A token that lacks the key has no value to list.
+            let Some(value) = keys.value(position, &**value) else {
+                continue;
+            };
             if !seen.contains(&value) {
                 seen.push(value);
             }
@@ -1076,37 +1028,50 @@ pub(crate) fn distinct_scan(
     seen
 }
 
-/// Whether one token passes a filter, the parameters read from `params`.
+/// Whether a query keeps one token, the parameters read from `params`;
+/// the query already checked.
 pub(crate) fn matches_in(
     places: &[impl Borrow<PlaceSlot>],
     params: &[ParamSlot],
-    filter: &Filter,
+    query: &Query,
     place: PlaceId,
     token: TokenId,
 ) -> bool {
+    let Some(own) = places.get(place.0 as usize) else {
+        return false;
+    };
+    let meta = &own.borrow().meta;
     let Some(slot) = crate::net::slot_of(places, place) else {
         return false;
     };
-    let Some(index) = slot.position(token) else {
-        return false;
+    // A token a firing in flight took is judged as it was taken: its value
+    // as the place keeps it, and the keys it was taken with.
+    let (value, taken_keys) = match slot.position(token) {
+        Some(index) => (&*slot.tokens[index].1, None),
+        None => match slot.taken.binary_search_by_key(&token, |each| each.token) {
+            Ok(at) => (&*slot.taken[at].value, slot.taken[at].keys.as_ref()),
+            Err(_) => return false,
+        },
     };
-    if !filter.covers(place, &slot.meta.name) {
+    if !query.covers(place, &meta.name) {
         return false;
     }
-    if filter.clauses.is_empty() {
+    let Some(filter) = &query.filter else {
         return true;
+    };
+    if !filter.takes_part(meta) {
+        return false;
     }
-    let keys = keys_or_none(slot, &*slot.tokens[index].1);
-    filter.resolve_in(params).accepts(&keys)
+    let keys = match (&slot.meta.keys, taken_keys) {
+        (Some(keys), Some(values)) => keys.keys_of(values),
+        _ => keys_or_none(slot, value),
+    };
+    filter.resolve_in(params).accepts(&keys, value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn keys(pairs: &[(&'static str, KeyValue)]) -> Keys {
-        pairs.iter().cloned().collect()
-    }
 
     #[test]
     fn a_value_compares_by_variant_and_value() {
@@ -1114,42 +1079,35 @@ mod tests {
         assert_ne!(KeyValue::Int(1), KeyValue::Bool(true));
         assert_ne!(KeyValue::Str("true".into()), KeyValue::Bool(true));
         assert_eq!(KeyValue::from(7), KeyValue::Int(7));
+        assert_eq!(KeyValue::from(7_u8), KeyValue::Int(7));
     }
 
+    /// A key that may be absent is of the kind of what its `Option` holds,
+    /// and a token that lacks it has it left off its keys.
     #[test]
-    fn within_a_clause_any_value_and_across_clauses_every_clause() {
-        let robin = keys(&[("class", "Bird".into()), ("diet", "Insectivore".into())]);
-        let heron = keys(&[("class", "Bird".into()), ("diet", "Carnivore".into())]);
-        let filter = Filter::new()
-            .key_in("class", ["Bird", "Mammal"])
-            .key_in("diet", ["Insectivore"]);
-        assert!(filter.matches(&robin));
-        assert!(!filter.matches(&heron));
-        assert!(
-            !Filter::new()
-                .key_in("class", Vec::<KeyValue>::new())
-                .matches(&robin),
-            "no values accept nothing"
+    fn a_key_that_may_be_absent_is_left_off_a_token_that_lacks_it() {
+        let mut keys = KeysVtable::default();
+        keys.add("courier", |p: &(u32, Option<String>)| p.1.clone());
+        keys.add("zone", |p: &(u32, Option<String>)| p.0);
+        assert_eq!(
+            keys.declared,
+            [
+                KeyInfo {
+                    name: "courier",
+                    kind: KeyKind::Str,
+                    optional: true
+                },
+                KeyInfo {
+                    name: "zone",
+                    kind: KeyKind::Int,
+                    optional: false
+                }
+            ]
         );
-    }
-
-    #[test]
-    fn a_param_clause_reads_its_value_from_outside() {
-        let robin = keys(&[("class", "Bird".into())]);
-        let filter = Filter::new().key_is_param("class", "season");
-        assert!(!filter.matches(&robin), "no parameters, no match");
-        assert!(filter.matches_with(&robin, |name| (name == "season").then(|| "Bird".into())));
-        assert!(!filter.matches_with(&robin, |_| Some(KeyValue::Int(1))));
-    }
-
-    #[test]
-    fn covers_is_by_place_and_by_name_prefix() {
-        let filter = Filter::new()
-            .in_places([PlaceId(1), PlaceId(2)])
-            .with_prefix("Plat");
-        assert!(filter.covers(PlaceId(1), "Platform@Depot"));
-        assert!(!filter.covers(PlaceId(0), "Platform@Depot"));
-        assert!(!filter.covers(PlaceId(2), "Depot"));
-        assert!(Filter::new().covers(PlaceId(9), "anything"));
+        let claimed = keys.keys(&(7_u32, Some("Ann".to_owned())));
+        assert_eq!(claimed.names().collect::<Vec<_>>(), ["courier", "zone"]);
+        let unclaimed = keys.keys(&(7_u32, None::<String>));
+        assert_eq!(unclaimed.names().collect::<Vec<_>>(), ["zone"]);
+        assert_eq!(unclaimed.get("courier"), None);
     }
 }

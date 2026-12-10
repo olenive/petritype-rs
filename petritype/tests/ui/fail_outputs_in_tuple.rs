@@ -1,7 +1,7 @@
 //! A struct of outputs inside a tuple of outputs: it is the whole of the
 //! outputs, never one position among them.
 
-use petritype::{NetBuilder, Outputs, TakeEdge};
+use petritype::{Lent, NetBuilder, Outputs, PassOn, TakeArc};
 
 #[derive(Debug, Clone)]
 struct Order(u32);
@@ -14,7 +14,7 @@ struct Log(String);
 
 #[derive(Outputs)]
 struct Priced {
-    order: Order,
+    order: PassOn<Order>,
     note: Option<Note>,
 }
 
@@ -27,8 +27,8 @@ fn main() {
 
     b.transition(
         "Price Order",
-        (TakeEdge(orders),),
-        (PricedEdges { order: priced, note: notes }, log),
-        |order: Order| (Priced { order, note: None }, Log(String::from("priced"))),
+        (TakeArc::new(orders).named("order"),),
+        (PricedArcs { order: priced, note: notes }, log.named("log")),
+        |order: Lent<Order>| (Priced { order: order.pass_on(), note: None }, Log(String::from("priced"))),
     );
 }

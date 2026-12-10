@@ -1,0 +1,2390 @@
+{
+ "net": "kitchen",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "describe"
+   },
+   "expect": [
+    {
+     "id": "1",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "runtime_version": "<label>",
+      "nets": [
+       {
+        "name": "kitchen",
+        "description": "A kitchen waits for enough eggs, crates and staff, and for fewer urgent orders",
+        "mode": "manual",
+        "params": []
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "kitchen",
+     "threads": 4
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "2",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "3",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "kitchen",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Closed",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Eggs",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Recipes",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Orders",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "priority",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Crates",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Scraps",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "kind",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Notices",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Staff",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Log",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Open",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Cook",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Serve Routine",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Serve Urgent",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Clear Crates",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Compost",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Brief Staff",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        }
+       ],
+       "arcs": [
+        {
+         "name": "sign",
+         "place": "Closed",
+         "transition": "Open",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "opening",
+         "place": "Log",
+         "transition": "Open",
+         "direction": "out"
+        },
+        {
+         "name": "eggs",
+         "place": "Eggs",
+         "transition": "Cook",
+         "direction": "in",
+         "does": "take",
+         "count": 3
+        },
+        {
+         "name": "recipes",
+         "place": "Recipes",
+         "transition": "Cook",
+         "direction": "in",
+         "does": "read",
+         "count": 2
+        },
+        {
+         "name": "closed",
+         "place": "Closed",
+         "transition": "Cook",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 1
+        },
+        {
+         "name": "omelette",
+         "place": "Log",
+         "transition": "Cook",
+         "direction": "out"
+        },
+        {
+         "name": "order",
+         "place": "Orders",
+         "transition": "Serve Routine",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "equal",
+          "key": "priority",
+          "value": "routine"
+         }
+        },
+        {
+         "name": "urgent",
+         "place": "Orders",
+         "transition": "Serve Routine",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 2,
+         "filter": {
+          "function": "equal",
+          "key": "priority",
+          "value": "urgent"
+         }
+        },
+        {
+         "name": "meal",
+         "place": "Log",
+         "transition": "Serve Routine",
+         "direction": "out"
+        },
+        {
+         "name": "order",
+         "place": "Orders",
+         "transition": "Serve Urgent",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "equal",
+          "key": "priority",
+          "value": "urgent"
+         }
+        },
+        {
+         "name": "meal",
+         "place": "Log",
+         "transition": "Serve Urgent",
+         "direction": "out"
+        },
+        {
+         "name": "crates",
+         "place": "Crates",
+         "transition": "Clear Crates",
+         "direction": "in",
+         "does": "take",
+         "count": "all",
+         "at_least": 2
+        },
+        {
+         "name": "stack",
+         "place": "Log",
+         "transition": "Clear Crates",
+         "direction": "out"
+        },
+        {
+         "name": "food",
+         "place": "Scraps",
+         "transition": "Compost",
+         "direction": "in",
+         "does": "take",
+         "count": "all",
+         "at_least": 1,
+         "filter": {
+          "function": "equal",
+          "key": "kind",
+          "value": "food"
+         }
+        },
+        {
+         "name": "compost",
+         "place": "Log",
+         "transition": "Compost",
+         "direction": "out"
+        },
+        {
+         "name": "notice",
+         "place": "Notices",
+         "transition": "Brief Staff",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "staff",
+         "place": "Staff",
+         "transition": "Brief Staff",
+         "direction": "in",
+         "does": "read",
+         "count": "all",
+         "at_least": 1
+        },
+        {
+         "name": "briefing",
+         "place": "Log",
+         "transition": "Brief Staff",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared",
+       "selector": "prefer_urgent"
+      },
+      "transitions": {
+       "Open": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Cook": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Serve Routine": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Serve Urgent": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Clear Crates": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Compost": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Brief Staff": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Closed": {
+         "count": 0,
+         "tokens": []
+        },
+        "Eggs": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:egg>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:egg_eggs>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Recipes": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:basque>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Orders": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:toast>",
+           "label": "<label>",
+           "keys": {
+            "priority": "routine"
+           }
+          },
+          {
+           "id": "<id:soup>",
+           "label": "<label>",
+           "keys": {
+            "priority": "urgent"
+           }
+          }
+         ]
+        },
+        "Crates": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:crate>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Scraps": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:wrapper>",
+           "label": "<label>",
+           "keys": {
+            "kind": "plastic"
+           }
+          }
+         ]
+        },
+        "Notices": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:fire_drill>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Staff": {
+         "count": 0,
+         "tokens": []
+        },
+        "Log": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Orders",
+     "token": {
+      "dish": "stew",
+      "priority": "urgent"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Orders",
+      "id": "<id:stew>",
+      "label": "<label>",
+      "keys": {
+       "priority": "urgent"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Serve Routine": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "4",
+     "result": {
+      "status": "injected",
+      "id": "<id:stew>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Recipes",
+     "token": "French"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Recipes",
+      "id": "<id:french>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "5",
+     "result": {
+      "status": "injected",
+      "id": "<id:french>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Eggs",
+     "token": "egg 3"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Eggs",
+      "id": "<id:egg_eggs_2>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Cook": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "6",
+     "result": {
+      "status": "injected",
+      "id": "<id:egg_eggs_2>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Closed",
+     "token": "closed"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Closed",
+      "id": "<id:closed>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Open": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Cook": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "status": "injected",
+      "id": "<id:closed>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "Serve Urgent",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "order",
+        "place": "Orders",
+        "id": "<id:soup>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Serve Routine": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Serve Urgent": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Serve Urgent",
+      "produced": [
+       {
+        "arc": "meal",
+        "place": "Log",
+        "id": "<id:closed_sign_taken_down>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Serve Urgent": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "8",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Serve Urgent",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "meal",
+          "place": "Log",
+          "id": "<id:closed_sign_taken_down>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "Serve Urgent",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "order",
+        "place": "Orders",
+        "id": "<id:stew>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Serve Urgent": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "Serve Urgent",
+      "produced": [
+       {
+        "arc": "meal",
+        "place": "Log",
+        "id": "<id:omelette_of_egg_1_egg_2_egg_3_by>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "9",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Serve Urgent",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "meal",
+          "place": "Log",
+          "id": "<id:omelette_of_egg_1_egg_2_egg_3_by>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 3,
+      "transition": "Open",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "sign",
+        "place": "Closed",
+        "id": "<id:closed>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Open": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Cook": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 3,
+      "transition": "Open",
+      "produced": [
+       {
+        "arc": "opening",
+        "place": "Log",
+        "id": "<id:soup_served>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "10",
+     "result": {
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Open",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "opening",
+          "place": "Log",
+          "id": "<id:soup_served>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 4,
+      "transition": "Cook",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "eggs",
+        "place": "Eggs",
+        "id": "<id:egg>",
+        "does": "take"
+       },
+       {
+        "arc": "eggs",
+        "place": "Eggs",
+        "id": "<id:egg_eggs>",
+        "does": "take"
+       },
+       {
+        "arc": "eggs",
+        "place": "Eggs",
+        "id": "<id:egg_eggs_2>",
+        "does": "take"
+       },
+       {
+        "arc": "recipes",
+        "place": "Recipes",
+        "id": "<id:basque>",
+        "does": "read"
+       },
+       {
+        "arc": "recipes",
+        "place": "Recipes",
+        "id": "<id:french>",
+        "does": "read"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Cook": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 4,
+      "transition": "Cook",
+      "produced": [
+       {
+        "arc": "omelette",
+        "place": "Log",
+        "id": "<id:toast_served>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "11",
+     "result": {
+      "firings": [
+       {
+        "firing": 4,
+        "transition": "Cook",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "omelette",
+          "place": "Log",
+          "id": "<id:toast_served>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 5,
+      "transition": "Serve Routine",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "order",
+        "place": "Orders",
+        "id": "<id:toast>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Serve Routine": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 5,
+      "transition": "Serve Routine",
+      "produced": [
+       {
+        "arc": "meal",
+        "place": "Log",
+        "id": "<id:stew_served>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "12",
+     "result": {
+      "firings": [
+       {
+        "firing": 5,
+        "transition": "Serve Routine",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "meal",
+          "place": "Log",
+          "id": "<id:stew_served>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Crates",
+     "token": "crate 2"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Crates",
+      "id": "<id:crate_crates>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Clear Crates": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "13",
+     "result": {
+      "status": "injected",
+      "id": "<id:crate_crates>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 6,
+      "transition": "Clear Crates",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "crates",
+        "place": "Crates",
+        "id": "<id:crate>",
+        "does": "take"
+       },
+       {
+        "arc": "crates",
+        "place": "Crates",
+        "id": "<id:crate_crates>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Clear Crates": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 6,
+      "transition": "Clear Crates",
+      "produced": [
+       {
+        "arc": "stack",
+        "place": "Log",
+        "id": "<id:2_crates_stacked>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "14",
+     "result": {
+      "firings": [
+       {
+        "firing": 6,
+        "transition": "Clear Crates",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "stack",
+          "place": "Log",
+          "id": "<id:2_crates_stacked>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Scraps",
+     "token": {
+      "name": "peel",
+      "kind": "food"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Scraps",
+      "id": "<id:peel>",
+      "label": "<label>",
+      "keys": {
+       "kind": "food"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Compost": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "15",
+     "result": {
+      "status": "injected",
+      "id": "<id:peel>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 7,
+      "transition": "Compost",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "food",
+        "place": "Scraps",
+        "id": "<id:peel>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Compost": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 7,
+      "transition": "Compost",
+      "produced": [
+       {
+        "arc": "compost",
+        "place": "Log",
+        "id": "<id:composted_peel>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "16",
+     "result": {
+      "firings": [
+       {
+        "firing": 7,
+        "transition": "Compost",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "compost",
+          "place": "Log",
+          "id": "<id:composted_peel>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Staff",
+     "token": "Ann"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Staff",
+      "id": "<id:ann>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Brief Staff": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "17",
+     "result": {
+      "status": "injected",
+      "id": "<id:ann>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 8,
+      "transition": "Brief Staff",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "notice",
+        "place": "Notices",
+        "id": "<id:fire_drill>",
+        "does": "take"
+       },
+       {
+        "arc": "staff",
+        "place": "Staff",
+        "id": "<id:ann>",
+        "does": "read"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Brief Staff": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 8,
+      "transition": "Brief Staff",
+      "produced": [
+       {
+        "arc": "briefing",
+        "place": "Log",
+        "id": "<id:fire_drill_read_to_ann>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "18",
+     "result": {
+      "firings": [
+       {
+        "firing": 8,
+        "transition": "Brief Staff",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "briefing",
+          "place": "Log",
+          "id": "<id:fire_drill_read_to_ann>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "id": "19",
+     "result": {
+      "firings": [],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "20",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "kitchen",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Closed",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Eggs",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Recipes",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Orders",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "priority",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Crates",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Scraps",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "kind",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Notices",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Staff",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Log",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Open",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Cook",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Serve Routine",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Serve Urgent",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Clear Crates",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Compost",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Brief Staff",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        }
+       ],
+       "arcs": [
+        {
+         "name": "sign",
+         "place": "Closed",
+         "transition": "Open",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "opening",
+         "place": "Log",
+         "transition": "Open",
+         "direction": "out"
+        },
+        {
+         "name": "eggs",
+         "place": "Eggs",
+         "transition": "Cook",
+         "direction": "in",
+         "does": "take",
+         "count": 3
+        },
+        {
+         "name": "recipes",
+         "place": "Recipes",
+         "transition": "Cook",
+         "direction": "in",
+         "does": "read",
+         "count": 2
+        },
+        {
+         "name": "closed",
+         "place": "Closed",
+         "transition": "Cook",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 1
+        },
+        {
+         "name": "omelette",
+         "place": "Log",
+         "transition": "Cook",
+         "direction": "out"
+        },
+        {
+         "name": "order",
+         "place": "Orders",
+         "transition": "Serve Routine",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "equal",
+          "key": "priority",
+          "value": "routine"
+         }
+        },
+        {
+         "name": "urgent",
+         "place": "Orders",
+         "transition": "Serve Routine",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 2,
+         "filter": {
+          "function": "equal",
+          "key": "priority",
+          "value": "urgent"
+         }
+        },
+        {
+         "name": "meal",
+         "place": "Log",
+         "transition": "Serve Routine",
+         "direction": "out"
+        },
+        {
+         "name": "order",
+         "place": "Orders",
+         "transition": "Serve Urgent",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "equal",
+          "key": "priority",
+          "value": "urgent"
+         }
+        },
+        {
+         "name": "meal",
+         "place": "Log",
+         "transition": "Serve Urgent",
+         "direction": "out"
+        },
+        {
+         "name": "crates",
+         "place": "Crates",
+         "transition": "Clear Crates",
+         "direction": "in",
+         "does": "take",
+         "count": "all",
+         "at_least": 2
+        },
+        {
+         "name": "stack",
+         "place": "Log",
+         "transition": "Clear Crates",
+         "direction": "out"
+        },
+        {
+         "name": "food",
+         "place": "Scraps",
+         "transition": "Compost",
+         "direction": "in",
+         "does": "take",
+         "count": "all",
+         "at_least": 1,
+         "filter": {
+          "function": "equal",
+          "key": "kind",
+          "value": "food"
+         }
+        },
+        {
+         "name": "compost",
+         "place": "Log",
+         "transition": "Compost",
+         "direction": "out"
+        },
+        {
+         "name": "notice",
+         "place": "Notices",
+         "transition": "Brief Staff",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "staff",
+         "place": "Staff",
+         "transition": "Brief Staff",
+         "direction": "in",
+         "does": "read",
+         "count": "all",
+         "at_least": 1
+        },
+        {
+         "name": "briefing",
+         "place": "Log",
+         "transition": "Brief Staff",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared",
+       "selector": "prefer_urgent"
+      },
+      "transitions": {
+       "Open": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "Cook": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "Serve Routine": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "Serve Urgent": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        }
+       },
+       "Clear Crates": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "Compost": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "Brief Staff": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Closed": {
+         "count": 0,
+         "tokens": []
+        },
+        "Eggs": {
+         "count": 0,
+         "tokens": []
+        },
+        "Recipes": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:basque>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:french>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Orders": {
+         "count": 0,
+         "tokens": []
+        },
+        "Crates": {
+         "count": 0,
+         "tokens": []
+        },
+        "Scraps": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:wrapper>",
+           "label": "<label>",
+           "keys": {
+            "kind": "plastic"
+           }
+          }
+         ]
+        },
+        "Notices": {
+         "count": 0,
+         "tokens": []
+        },
+        "Staff": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:ann>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Log": {
+         "count": 8,
+         "tokens": [
+          {
+           "id": "<id:closed_sign_taken_down>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:omelette_of_egg_1_egg_2_egg_3_by>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:soup_served>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:toast_served>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:stew_served>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:2_crates_stacked>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:composted_peel>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:fire_drill_read_to_ann>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 8,
+        "landed": 8,
+        "failed": 0
+       },
+       "last_landed": "Brief Staff",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:omelette_of_egg_1_egg_2_egg_3_by>"
+    }
+   },
+   "expect": [
+    {
+     "id": "21",
+     "result": {
+      "id": "<id:omelette_of_egg_1_egg_2_egg_3_by>",
+      "place": "Log",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": "stew served"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:2_crates_stacked>"
+    }
+   },
+   "expect": [
+    {
+     "id": "22",
+     "result": {
+      "id": "<id:2_crates_stacked>",
+      "place": "Log",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": "2 crates stacked"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:composted_peel>"
+    }
+   },
+   "expect": [
+    {
+     "id": "23",
+     "result": {
+      "id": "<id:composted_peel>",
+      "place": "Log",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": "composted peel"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:fire_drill_read_to_ann>"
+    }
+   },
+   "expect": [
+    {
+     "id": "24",
+     "result": {
+      "id": "<id:fire_drill_read_to_ann>",
+      "place": "Log",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": "fire drill read to Ann"
+     }
+    }
+   ]
+  }
+ ]
+}

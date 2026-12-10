@@ -1,18 +1,16 @@
 //! Events lifted out of inner nets, each told as one `nested` line around
 //! the inner net's own notification (PROTOCOL.md §12.4).
 
-use std::collections::HashMap;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use petritype::{Event, Net, NetId, PlaceId, TokenId};
+use petritype::{Event, Net, NetId, PlaceId, SystemTime, TokenId};
 
 use crate::protocol::{LogEntry, Notification, PathStep};
 use crate::time::iso8601;
 use crate::translate;
 
-use super::address::Pairs;
-use super::events::{Telling, changed_places, is_state_event};
-use super::{Around, Inner, Loaded, millis};
+use super::events::{Telling, changed_places, is_state_event, pairs, taken};
+use super::{Around, Inner, InnerFlight, Loaded, millis};
 
 /// Whether an event was lifted out of an inner net: out of a token's net
 /// (`Event::Nested`) or out of a subnet (`Event::Subnet`).
@@ -109,15 +107,6 @@ impl<'e> Lifted<'e> {
     }
 }
 
-/// A firing inside an inner net, as a flush reported it: what a `step`
-/// that made it answers with.
-#[derive(Debug, Clone)]
-pub(super) struct InnerFiring {
-    pub(super) transition: String,
-    pub(super) path: Vec<PathStep>,
-    pub(super) nested_id: String,
-}
-
 impl Loaded {
     /// The wire path of a lifted event: one step per level, the place's name
     /// in the net above, and for a token's net the token and the net's name
@@ -157,7 +146,7 @@ impl Loaded {
                         _ => Around::Inner(lifted.levels[depth - 1].id),
                     });
                     self.inner
-                        .insert(level.id, Inner::new(live, path.clone(), false, around));
+                        .insert(level.id, Inner::new(live, path.clone(), None, around));
                 }
             }
         }
@@ -169,9 +158,8 @@ impl Loaded {
     /// send on its own, with its own names and version, inside one wrapper
     /// with the full path and the loaded net's version. An inner firing also
     /// gets its log entry and its net's progress here. `took` is how long
-    /// the firing this event ends took, when the owner timed it (a deep
-    /// step's own firing, [`Timed`](super::firing::Timed)); a firing it did
-    /// not time, one a body made inside the tokens it holds or one of the
+    /// the firing this event ends took, when the owner timed it (one an
+    /// unnamed `fire` made inside); a firing it did not time, one of the
     /// host program's, carries 0.
     ///
     /// A change of a port place (§12.7) moves the versions on its far side
@@ -184,8 +172,6 @@ impl Loaded {
         loaded_version: &mut u64,
         now: SystemTime,
         took: Option<Duration>,
-        launched: &mut HashMap<NetId, Pairs>,
-        firings: &mut Vec<InnerFiring>,
     ) -> Notification {
         let lifted = Lifted::of(event).expect("lift is given a lifted event");
         let path = self.lifted_path(&lifted);
@@ -207,10 +193,9 @@ impl Loaded {
             net: live,
             generation: 1,
             running,
-            flight_ms: 0.0,
-            param: None,
         };
-        let mut notification = telling.line(&mut lens, lifted.event, inner.marking_version, took);
+        let mut notification =
+            telling.line(&mut lens, lifted.event, inner.marking_version, took, None);
         self.restore(Some(nested_id), lens);
         // The quiet path (`note_lifted`) raises versions by this rule
         // without building the notification: the two must agree.
@@ -227,7 +212,7 @@ impl Loaded {
             );
             notification.across(subnets, outer);
         }
-        self.log_lifted(&lifted, &path, now, took, launched, firings);
+        self.log_lifted(&lifted, &path, now, took);
         Notification::Nested {
             path,
             nested_id: nested_id.to_string(),
@@ -241,14 +226,7 @@ impl Loaded {
     /// listening to a hosted net: what [`lift`](Loaded::lift) keeps (the
     /// net's record, its version and the versions across its ports, its log
     /// entry and its progress), with no notification built.
-    pub(super) fn note_lifted(
-        &mut self,
-        event: &Event,
-        loaded_version: &mut u64,
-        now: SystemTime,
-        launched: &mut HashMap<NetId, Pairs>,
-        firings: &mut Vec<InnerFiring>,
-    ) {
+    pub(super) fn note_lifted(&mut self, event: &Event, loaded_version: &mut u64, now: SystemTime) {
         let lifted = Lifted::of(event).expect("note_lifted is given a lifted event");
         let path = self.lifted_path(&lifted);
         let nested_id = lifted.nested_id();
@@ -265,57 +243,63 @@ impl Loaded {
             );
         }
         // The host program fired it, and the owner timed nothing.
-        self.log_lifted(&lifted, &path, now, None, launched, firings);
+        self.log_lifted(&lifted, &path, now, None);
     }
 
     /// The log entry and the progress of an inner firing, when the lifted
-    /// event ends one (`Fired`, `Distributed` or `Failed`): the entry, a
-    /// count in its net's progress unless it failed, and a place in
-    /// `firings`. A `Launched` is kept in `launched` until the `Distributed`
-    /// that ends it, for what it took. Any other event does nothing. The
-    /// entry starts at `now` and lasts `took`, or 0 for a firing the owner
-    /// did not time.
+    /// event ends one (`Landed` or `Failed`): the entry, and a count in its
+    /// net's progress unless it failed. What a `Launched` took, and when
+    /// the library launched it, is kept in [`Loaded::inner_flights`], by
+    /// its net and its firing id, until the event that ends it, whichever
+    /// batch brings that. Any other event does nothing. The entry starts at
+    /// its launch, or at `now` for a firing whose launch the owner never
+    /// saw, and lasts `took`, or 0 for a firing the owner did not time.
     fn log_lifted(
         &mut self,
         lifted: &Lifted<'_>,
         path: &[PathStep],
         now: SystemTime,
         took: Option<Duration>,
-        launched: &mut HashMap<NetId, Pairs>,
-        firings: &mut Vec<InnerFiring>,
     ) {
         let nested_id = lifted.nested_id();
-        let (transition, consumed, made, failure) = match lifted.event {
-            Event::Fired {
-                transition,
-                consumed,
-                produced,
-            } => (*transition, consumed.clone(), produced.clone(), None),
-            Event::Launched { consumed, .. } => {
-                launched.insert(nested_id, consumed.clone());
+        let (firing, transition, ended) = match lifted.event {
+            Event::Launched {
+                firing,
+                launched_at,
+                tokens,
+                ..
+            } => {
+                let flight = InnerFlight {
+                    consumed: taken(tokens),
+                    launched_at: *launched_at,
+                };
+                self.inner_flights.insert((nested_id, *firing), flight);
                 return;
             }
-            Event::Distributed {
+            Event::Landed {
+                firing,
                 transition,
                 produced,
-            } => (
-                *transition,
-                launched.remove(&nested_id).unwrap_or_default(),
-                produced.clone(),
-                None,
-            ),
+            } => (*firing, *transition, Ok(produced)),
             Event::Failed {
+                firing,
                 transition,
-                consumed,
-                restored,
+                put_back,
                 error,
-            } => (
-                *transition,
-                consumed.clone(),
-                Vec::new(),
-                Some((error.clone(), *restored)),
-            ),
+                ..
+            } => (*firing, *transition, Err((put_back, error))),
             _ => return,
+        };
+        let flight = self.inner_flights.remove(&(nested_id, firing));
+        let started_at = flight.as_ref().map_or(now, |flight| flight.launched_at);
+        // A landing names what it took, kept from its launch; a failure what
+        // it put back, which is what it took.
+        let (consumed, made, failure) = match ended {
+            Ok(produced) => {
+                let consumed = flight.map(|flight| flight.consumed).unwrap_or_default();
+                (consumed, pairs(produced), None)
+            }
+            Err((put_back, error)) => (pairs(put_back), Vec::new(), Some(error.clone())),
         };
         let inner = self
             .inner
@@ -323,27 +307,22 @@ impl Loaded {
             .expect("lifted_path made the record");
         let transition = inner.names.transition(transition);
         if failure.is_none() {
-            inner.progress.fired(&transition, now);
+            inner.progress.landed(&transition, now);
         }
         self.log_seq += 1;
         let entry = LogEntry {
             seq: self.log_seq,
+            firing: firing.get(),
             transition: transition.clone(),
-            started_at: iso8601(now),
+            started_at: iso8601(started_at),
             duration_ms: took.map_or(0.0, millis),
             outcome: if failure.is_some() { "failed" } else { "fired" }.to_owned(),
             consumed: inner.names.pairs(&consumed),
             produced: inner.names.pairs(&made),
-            error: failure.as_ref().map(|(error, _)| error.clone()),
-            restored: failure.as_ref().map(|&(_, restored)| restored),
+            error: failure.clone(),
             path: Some(path.to_vec()),
             nested_id: Some(nested_id.to_string()),
         };
         self.push_log(entry, lifted.chain());
-        firings.push(InnerFiring {
-            transition,
-            path: path.to_vec(),
-            nested_id: nested_id.to_string(),
-        });
     }
 }

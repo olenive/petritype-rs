@@ -10,22 +10,34 @@
 //! *and* the id.
 //!
 //! Three of the variants are not reachable from out here and are tested
-//! beside the code that raises them: [`NetError::NoClonePlace`] in `slice11`,
-//! and `NetError::NotInFlight` and `DistributionError::WrongType` in the
-//! crate's own `firing` tests, both of which need a handle or a `Completed`
-//! only the crate can mint.
+//! beside the code that raises them: [`NetError::NoClonePlace`] in
+//! `parameters_and_snapshots.rs`, and `NetError::NotInFlight` and
+//! `DistributionError::WrongType` in the crate's own `firing` tests, both of
+//! which need a handle or a `Completed` only the crate can mint.
 //!
 //! A not-found error ([`NetError::NoSuchPlace`],
-//! [`NetError::NoSuchTransition`], [`NetError::ForeignFiring`]) carries its
+//! [`NetError::UnknownTransition`], [`NetError::ForeignFiring`]) carries its
 //! id alone, and is not tested here: there is no name to carry.
 
 use std::any::Any;
 
-use petritype::drivers::{self, Limits, Mode, OnFailure};
+use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    BodyPanicked, BuildError, Command, CommandError, Distribution, DistributionError, NetBuilder,
-    NetError, TakeEdge,
+    BodyPanicked, BuildError, Command, CommandError, Distribution, DistributionError, FiringFailed,
+    Lent, Net, NetBuilder, NetError, NotEnabledReason, TakeArc, TransitionId,
 };
+
+mod support;
+use support::Waiting;
+use support::gate::Gate;
+
+/// The failure of a firing waited for, which failed.
+fn failed_firing(waited: Result<Option<TransitionId>, NetError>) -> FiringFailed {
+    match waited {
+        Err(NetError::FiringFailed(failed)) => failed,
+        other => panic!("a failed firing, not {other:?}"),
+    }
+}
 
 /// The error a failing body returns, so that the failure has something to
 /// say for itself.
@@ -46,19 +58,103 @@ fn a_transition_that_cannot_fire_is_named() {
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
     let double = b
-        .transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,))
+        .transition(
+            "Double",
+            (TakeArc::new(inbox).named("inbox"),),
+            (out.named("out"),),
+            |n: Lent<u32>| (*n * 2,),
+        )
         .id();
     let mut net = b.build().expect("a one-transition net");
 
     let error = net.fire(double).expect_err("Inbox is empty");
     assert!(
-        matches!(error, NetError::NotFireable { transition, .. } if transition == double),
+        matches!(
+            error,
+            NetError::NotEnabled {
+                transition,
+                reason: NotEnabledReason::NoBinding,
+                ..
+            } if transition == double
+        ),
         "{error:?}",
     );
     assert_eq!(
         error.to_string(),
-        format!("transition \"Double\" ({double:?}) is not fireable"),
+        "transition \"Double\" is not enabled: no binding",
     );
+}
+
+/// A transition asked to fire that is not enabled says why, for each of
+/// the three reasons there are: switched off, its auto-concurrency
+/// reached, or no binding.
+#[test]
+fn a_transition_that_is_not_enabled_says_why() {
+    let gate = Gate::new();
+    let held = gate.clone();
+    let mut b = NetBuilder::new();
+    let inbox = b.place::<u32>("Inbox");
+    let out = b.place::<u32>("Out");
+    let empty = b.place::<u32>("Empty");
+    b.seed(inbox, [1, 2]);
+    let weigh = b
+        .transition(
+            "Weigh",
+            (TakeArc::new(inbox).named("inbox"),),
+            (out.named("out"),),
+            move |n: Lent<u32>| {
+                held.pass();
+                (n.pass_on(),)
+            },
+        )
+        .id();
+    let sort = b
+        .transition(
+            "Sort",
+            (TakeArc::new(empty).named("empty"),),
+            (out.named("out"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        )
+        .id();
+    let mut net = b.build().expect("two transitions");
+    let refusal = |net: &mut Net, transition| {
+        let error = net.fire(transition).expect_err("not enabled");
+        let NetError::NotEnabled { reason, .. } = &error else {
+            panic!("not enabled, not {error:?}");
+        };
+        (*reason, error.to_string())
+    };
+
+    net.switch_off(weigh).expect("a switch");
+    assert_eq!(
+        refusal(&mut net, weigh),
+        (
+            NotEnabledReason::SwitchedOff,
+            "transition \"Weigh\" is not enabled: switched off".to_owned()
+        )
+    );
+    net.switch_on(weigh).expect("a switch");
+
+    let firing = net.fire(weigh).unwrap().expect("named");
+    assert_eq!(
+        refusal(&mut net, weigh),
+        (
+            NotEnabledReason::AutoConcurrencyReached {
+                auto_concurrency: 1
+            },
+            "transition \"Weigh\" is not enabled: its auto-concurrency, 1, is reached".to_owned()
+        )
+    );
+
+    assert_eq!(
+        refusal(&mut net, sort),
+        (
+            NotEnabledReason::NoBinding,
+            "transition \"Sort\" is not enabled: no binding".to_owned()
+        )
+    );
+    gate.open();
+    net.wait(&[firing]).expect("its own");
 }
 
 #[test]
@@ -127,18 +223,14 @@ fn a_failed_firing_names_its_transition() {
     let weigh = b
         .transition(
             "Weigh",
-            (TakeEdge(inbox),),
-            (out,),
-            |_n: u32| -> Result<(u32,), Broken> { Err(Broken) },
+            (TakeArc::new(inbox).named("inbox"),),
+            (out.named("out"),),
+            |_n: Lent<u32>| -> Result<(u32,), Broken> { Err(Broken) },
         )
         .id();
     let mut net = b.build().expect("a one-transition net");
 
-    let failure = net
-        .step()
-        .expect_err("the body returns Err")
-        .into_firing()
-        .unwrap();
+    let failure = failed_firing(net.step_one());
     assert_eq!(failure.transition, weigh);
     assert_eq!(
         failure.to_string(),
@@ -153,7 +245,12 @@ fn a_spent_fuse_names_the_transition_it_refused() {
     let out = b.place::<u32>("Out");
     b.seed(inbox, [1]);
     let double = b
-        .transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,))
+        .transition(
+            "Double",
+            (TakeArc::new(inbox).named("inbox"),),
+            (out.named("out"),),
+            |n: Lent<u32>| (*n * 2,),
+        )
         .id();
     let mut net = b.build().expect("a one-transition net");
 
@@ -161,8 +258,8 @@ fn a_spent_fuse_names_the_transition_it_refused() {
         error_after_n_firings: Some(0),
         ..Limits::default()
     };
-    let error = drivers::run(&mut net, Mode::Sequential, limits, OnFailure::Stop)
-        .expect_err("a spent fuse and a fireable transition");
+    let error = drivers::run(&mut net, Mode::Sequential, limits)
+        .expect_err("a spent fuse and an enabled transition");
     assert_eq!(
         error.to_string(),
         format!(
@@ -180,17 +277,16 @@ fn a_distribution_outside_the_declaration_names_both_ends() {
     let elsewhere = b.place::<u32>("Elsewhere");
     b.seed(inbox, [1]);
     let weigh = b
-        .transition("Weigh", (TakeEdge(inbox),), (uploads,), move |n: u32| {
-            Distribution::new().to(elsewhere, n)
-        })
+        .transition(
+            "Weigh",
+            (TakeArc::new(inbox).named("inbox"),),
+            (uploads.named("uploads"),),
+            move |n: Lent<u32>| Distribution::new().to(elsewhere, n.pass_on()),
+        )
         .id();
     let mut net = b.build().expect("a distribution needs no routing table");
 
-    let failure = net
-        .step()
-        .expect_err("the pair names a place it may not")
-        .into_firing()
-        .unwrap();
+    let failure = failed_firing(net.step_one());
     let refused = failure
         .error
         .downcast_ref::<DistributionError>()
@@ -239,19 +335,27 @@ fn the_build_distribution_and_panic_errors_compare_and_copy() {
     let uploads = b.place::<u32>("Uploads");
     let elsewhere = b.place::<u32>("Elsewhere");
     b.seed(inbox, [1, 2]);
-    b.transition("Weigh", (TakeEdge(inbox),), (uploads,), move |n: u32| {
-        assert_ne!(n, 2, "the scales broke");
-        Distribution::new().to(elsewhere, n)
-    });
+    b.port(inbox);
+    b.transition(
+        "Weigh",
+        (TakeArc::new(inbox).named("inbox"),),
+        (uploads.named("uploads"),),
+        move |n: Lent<u32>| {
+            assert_ne!(*n, 2, "the scales broke");
+            Distribution::new().to(elsewhere, n.pass_on())
+        },
+    );
     let mut net = b.build().expect("a net");
-    let failed = net.step().expect_err("outside").into_firing().unwrap();
+    let failed = failed_firing(net.step_one());
     clone_eq(
         failed
             .error
             .downcast_ref::<DistributionError>()
             .expect("a distribution error"),
     );
-    let failed = net.step().expect_err("a panic").into_firing().unwrap();
+    // The failed firing's token is back; the next is the one that breaks.
+    net.set_tokens(inbox, [2]);
+    let failed = failed_firing(net.step_one());
     let panicked = failed
         .error
         .downcast_ref::<BodyPanicked>()

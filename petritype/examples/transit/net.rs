@@ -2,13 +2,11 @@
 //! which runs its journey on its own.
 //!
 //! This is the conformance net `transit` of the shared protocol
-//! (`../petritype/PROTOCOL.md` §11), which the nets-as-tokens proposal's
-//! example (`Cyberpunk2020-Simulation/dev-docs/NETS_AS_TOKENS.md` §2)
-//! became: places, transitions, guards, parameters, seed and JSON exactly as
-//! §11 fixes them, so that a transcript recorded against the Python runner
-//! replays against this one. It depends on `petritype`, `serde` and
-//! `serde_json` only, so that a runner's example binary can include this
-//! file as it is.
+//! (`../petritype/PROTOCOL.md` §11): its places, transitions, guards,
+//! parameters, seed and JSON match its Python twin's,
+//! `../petritype/examples/tokens_as_nets/transit.py`, so that both runners
+//! replay the transcript over it. It depends on `petritype`, `serde` and `serde_json` only, so that a
+//! runner's example binary can include this file as it is.
 //!
 //! **A vehicle's state is where its doors are.** Every template has two
 //! control places, `Doors Open` and `Doors Closed`, holding one token per
@@ -16,16 +14,20 @@
 //! `Stern` on a ferry, every door open as built. With the announcement they
 //! make the vehicle's phase: a door open and no announcement standing is
 //! boarding, a door open and an announcement standing is alighting, every
-//! door closed is under way. The city's guards count them, and transitions
-//! on both sides move the doors from one place to the other: `Board` wants
+//! door closed is under way. A cabin's own transitions say so with arcs (a
+//! read arc on `Doors Open` and an inhibitor arc on `Announcements` for
+//! boarding, a read arc on `Announcements` for alighting); the city's
+//! guards ask for the vehicle of the arc that takes it and read
+//! its cabin; and transitions on both sides move the doors from one place to
+//! the other: `Board` wants
 //! a door open and no announcement; the cabin closes its doors one at a
 //! time once everyone aboard has settled (`Close Doors`); `Depart` takes
 //! only a vehicle with no door open; `Arrive` opens every door and puts the
 //! announcement up in its own body; `Alight` wants the announcement; and
 //! the cabin takes it down once everyone has gone (`Clear Announcement`),
-//! which leaves it boarding. So the journey runs under plain
-//! [`Net::step_deep`], with nothing switched off and no transition picked
-//! by name: the city fires whatever it can, and a cabin gets its turn when
+//! which leaves it boarding. So the journey runs under unnamed
+//! [`Net::fire`]s, with nothing switched off and no transition picked by
+//! name: the city fires whatever it can, and a cabin gets its turn when
 //! the city can fire nothing, which is exactly when a vehicle is waiting on
 //! what happens inside it. That is the stepping rule
 //! [`Stepping::OuterFirst`], stated on every place that holds vehicles; a
@@ -37,33 +39,26 @@
 //! vehicle closes up and moves on, so once everyone has arrived the vehicles
 //! go on circulating.
 //!
-//! **The city reaches a cabin only at its ports.** Every net is closed
-//! unless its definition declares it open, so from outside it takes tokens
+//! **The city reaches a cabin only at its ports.** Every net is encapsulated
+//! unless its definition declares it exposed, so from outside it takes tokens
 //! only at the places it marks as ports. A cabin's ports are `Door`, where
 //! `Board` puts a passenger in and `Alight` takes one out, and
 //! `Announcements`, `Doors Open` and `Doors Closed`, where `Arrive` opens
-//! the doors and puts the announcement up. Each edge of the city that hands
+//! the doors and puts the announcement up. Each arc of the city that hands
 //! a body a vehicle names the ports that body reaches, so a drawing of the
-//! city shows every way it reaches into a cabin. The city is closed too: its
+//! city shows every way it reaches into a cabin. The city is encapsulated too: its
 //! one port is `Depot`, where a vehicle comes into service from outside.
-//! Since 2026-11-28 no body sets a cabin's parameters, as no body may set
-//! the knobs of a net it holds; the parameter `stopped` that `Depart` and
-//! `Arrive` used to set, and nothing read, went with that.
 //!
-//! The net was built this way on 2026-10-10. Before, the city held back its
-//! own transitions under a script that fired them by hand; stepped with
-//! nothing held back, it boarded and alighted the same passengers for ever
-//! and never gave the cabins a turn (DESIGN §6.6, and §18 for the story).
-//! The doors were one token holding a word at first, the same day; as two
-//! places they show the phase on a drawing of the cabin, and a vehicle with
-//! more doors has more tokens.
+//! As two places, the doors show the phase on a drawing of the cabin, and a
+//! vehicle with more doors has more tokens.
 
 use std::error::Error;
 use std::fmt;
 
 use petritype::{
-    Distribution, MutateEdge, Nested, Net, NetBuilder, NetError, Param, Params, PlaceRef, Stepping,
-    TakeEdge, TemplateError, Templates, TokenId, TransitionId,
+    Distribution, Guard, InhibitorArc, Lent, NamedArc, Nested, Net, NetBuilder, NetError,
+    OutputArc, Param, Params, PassOn, PlaceRef, ReadArc, Stepping, SurveyArc, TakeArc,
+    TemplateError, Templates, TieBreak, TokenId, TransitionId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -140,7 +135,7 @@ impl Kind {
 ///
 /// Its JSON form is `{"name", "kind", "destination", "cabin"}`, the cabin
 /// in the saved form of a [`Net`] (`{"template", "marking", "params",
-/// "enabled"}`), which is how a saved city carries what is inside its
+/// "switched_on"}`), which is how a saved city carries what is inside its
 /// vehicles.
 #[derive(Serialize, Deserialize)]
 pub struct Vehicle {
@@ -165,7 +160,7 @@ impl fmt::Debug for Vehicle {
     }
 }
 
-/// One inner net, `cabin`, and a fork that rebuilds it from its template:
+/// One inner net, `cabin`, and a duplicate that rebuilds it from its template:
 /// what lets the city be snapshotted.
 impl Nested for Vehicle {
     fn nets(&self) -> Vec<(&str, &Net)> {
@@ -176,12 +171,12 @@ impl Nested for Vehicle {
         vec![("cabin", &mut self.cabin)]
     }
 
-    fn fork(&self) -> Result<Self, NetError> {
+    fn duplicate(&self) -> Result<Self, NetError> {
         Ok(Vehicle {
             name: self.name.clone(),
             kind: self.kind,
             destination: self.destination,
-            cabin: self.cabin.fork()?,
+            cabin: self.cabin.duplicate()?,
         })
     }
 }
@@ -191,12 +186,34 @@ impl Vehicle {
     /// boarding, its cabin built from its kind's template with the
     /// template's defaults.
     pub fn new(name: &str, kind: Kind, templates: &Templates) -> Result<Vehicle, TemplateError> {
+        Vehicle::with_params(name, kind, templates, &Params::new())
+    }
+
+    /// [`Vehicle::new`], its cabin built with `params`.
+    pub fn with_params(
+        name: &str,
+        kind: Kind,
+        templates: &Templates,
+        params: &Params,
+    ) -> Result<Vehicle, TemplateError> {
         Ok(Vehicle {
             name: name.to_owned(),
             kind,
             destination: None,
-            cabin: templates.build(kind.template(), &Params::new())?,
+            cabin: templates.build(kind.template(), params)?,
         })
+    }
+
+    /// The vehicle round a stand-in cabin ([`Net::stand_in`]): what a body
+    /// that changes its data builds the new vehicle from, to carry the
+    /// cabin on ([`Lent::carry_on`]).
+    pub fn with_stand_in(&self) -> Vehicle {
+        Vehicle {
+            name: self.name.clone(),
+            kind: self.kind,
+            destination: self.destination,
+            cabin: Net::stand_in(),
+        }
     }
 
     /// A place of the cabin by name, typed: a body that reaches inside knows
@@ -238,6 +255,33 @@ pub fn templates() -> Templates {
     templates
 }
 
+/// The template parameter `tie_break`, `"first_declared"` (the default),
+/// `"last_declared"` or `"round_robin"`: how the cabin breaks ties, fixed
+/// when it is built.
+fn tie_break(params: &Params) -> Result<TieBreak, String> {
+    let Some(value) = params.get("tie_break") else {
+        return Ok(TieBreak::FirstDeclared);
+    };
+    match value.as_str() {
+        Some("first_declared") => Ok(TieBreak::FirstDeclared),
+        Some("last_declared") => Ok(TieBreak::LastDeclared),
+        Some("round_robin") => Ok(TieBreak::RoundRobin),
+        _ => Err(format!(
+            "template parameter \"tie_break\" must be first_declared, last_declared or \
+             round_robin, not {value}"
+        )),
+    }
+}
+
+/// The name [`tie_break`] reads for `tie_break`.
+fn tie_break_name(tie_break: TieBreak) -> &'static str {
+    match tie_break {
+        TieBreak::LastDeclared => "last_declared",
+        TieBreak::RoundRobin => "round_robin",
+        _ => "first_declared",
+    }
+}
+
 /// A whole number from a template's parameters, or its default when the
 /// parameter is not given.
 fn number(params: &Params, name: &str, default: usize) -> Result<usize, String> {
@@ -265,6 +309,18 @@ fn port(b: &mut NetBuilder, name: &str) -> PlaceRef<String> {
     let place = place(b, name);
     b.port(place);
     place
+}
+
+/// An inhibitor arc that holds its transition back while `place`, named
+/// `name`, holds anyone, named after the place in lower case with
+/// underscores; on `Seats` it is `seated`, since `seats` names a parameter.
+fn empty(place: PlaceRef<String>, name: &str) -> NamedArc<InhibitorArc<String>> {
+    let arc = if name == "Seats" {
+        String::from("seated")
+    } else {
+        name.to_lowercase().replace(' ', "_")
+    };
+    InhibitorArc::new(place).named(arc)
 }
 
 /// The places a template's phase is read from: `Announcements`, and the
@@ -295,62 +351,104 @@ impl Control {
             closed,
         }
     }
-
-    /// A door open and no announcement standing.
-    fn boarding(self, net: &Net) -> bool {
-        net.count(self.open.id()) > 0 && net.count(self.announcements.id()) == 0
-    }
-
-    /// An announcement standing, which it only does while the doors are
-    /// open: `Arrive` opens them as it puts one up, and `Close Doors`
-    /// refuses while one stands.
-    fn alighting(self, net: &Net) -> bool {
-        net.count(self.announcements.id()) > 0
-    }
 }
 
 /// The parameters of a template, each saved under its wire name: `seats`
 /// where the template has seats, and `capacity`.
 fn parameters(b: &mut NetBuilder, seats: Option<usize>, capacity: usize) {
     if let Some(seats) = seats {
-        b.param(SeatCount(seats));
-        b.serializable_param::<SeatCount>("seats");
+        b.serializable_param("seats", SeatCount(seats));
     }
-    b.param(Capacity(capacity));
-    b.serializable_param::<Capacity>("capacity");
+    b.serializable_param("capacity", Capacity(capacity));
 }
 
-fn seat_count(net: &Net) -> usize {
-    net.param::<SeatCount>().map_or(0, |seats| seats.0)
+/// `Sit`'s guard: fewer are seated than the cabin has seats.
+fn seat_free(seated: &[&String], seats: &SeatCount) -> bool {
+    seated.len() < seats.0
+}
+
+/// `Stand`'s guard: every seat is taken.
+fn seats_full(seated: &[&String], seats: &SeatCount) -> bool {
+    seated.len() >= seats.0
+}
+
+/// `Sit` or `Stand`, at the cabin's `Door`: a passenger from the door,
+/// everyone seated for the guard to count, a door open (a read arc) and no
+/// announcement standing (an inhibitor arc), towards `to` as `output`.
+fn find_a_place(
+    b: &mut NetBuilder,
+    name: &str,
+    door: PlaceRef<String>,
+    seated: PlaceRef<String>,
+    control: Control,
+    to: OutputArc<String>,
+    guard: Guard,
+) {
+    b.transition(
+        name,
+        (
+            TakeArc::new(door).named("passenger"),
+            SurveyArc::new(seated).named("seated"),
+            ReadArc::new(control.open).named("doors_open"),
+        ),
+        (to,),
+        |who: Lent<String>, _seated: Vec<&String>, _doors_open: &String| (who.pass_on(),),
+    )
+    .inhibitor(empty(control.announcements, "Announcements"))
+    .guard(guard);
+}
+
+/// A passenger from `from` makes for the door while an announcement stands
+/// (a read arc).
+fn make_for_the_door(
+    b: &mut NetBuilder,
+    name: &str,
+    from: PlaceRef<String>,
+    door: PlaceRef<String>,
+    control: Control,
+) {
+    b.transition(
+        name,
+        (
+            TakeArc::new(from).named("passenger"),
+            ReadArc::new(control.announcements).named("announcements"),
+        ),
+        (door.named("door"),),
+        |who: Lent<String>, _announcement: &String| (who.pass_on(),),
+    );
 }
 
 /// `Close Doors` and `Clear Announcement`, declared last in every template.
 /// `Close Doors` moves one door from `Doors Open` to `Doors Closed`, its
-/// name passing through, once nobody is left at the `Door` and no
-/// announcement stands, so it fires once per open door; an empty vehicle
-/// closes too, and moves on. `Clear Announcement` takes the announcement
-/// down once nobody is left in any of `aboard`, which leaves the vehicle
+/// name passing through, while nobody is at the `Door` and no
+/// announcement stands (two inhibitor arcs), so it fires once per open
+/// door; an empty vehicle closes too, and moves on. `Clear Announcement`
+/// takes the announcement down while nobody is in any of `aboard`, each
+/// place with its name (an inhibitor arc each), which leaves the vehicle
 /// boarding, its doors still open.
 fn door_transitions(
     b: &mut NetBuilder,
     door: PlaceRef<String>,
     control: Control,
-    aboard: Vec<PlaceRef<String>>,
+    aboard: Vec<(PlaceRef<String>, &str)>,
 ) {
     b.transition(
         "Close Doors",
-        (TakeEdge(control.open),),
-        (control.closed,),
-        |name: String| (name,),
+        (TakeArc::new(control.open).named("open_door"),),
+        (control.closed.named("doors_closed"),),
+        |open_door: Lent<String>| (open_door.pass_on(),),
     )
-    .guard(move |net| net.count(door.id()) == 0 && net.count(control.announcements.id()) == 0);
-    b.transition(
+    .inhibitor(empty(door, "Door"))
+    .inhibitor(empty(control.announcements, "Announcements"));
+    let mut clear = b.transition(
         "Clear Announcement",
-        (TakeEdge(control.announcements),),
+        (TakeArc::new(control.announcements).named("announcement"),),
         (),
-        |_announcement: String| {},
-    )
-    .guard(move |net| aboard.iter().all(|place| net.count(place.id()) == 0));
+        |_announcement: Lent<String>| {},
+    );
+    for (place, name) in aboard {
+        clear.inhibitor(empty(place, name));
+    }
 }
 
 /// `Cabin`, for a bus or a tram: `Door`, `Seats`, `Standing`,
@@ -368,35 +466,31 @@ pub fn cabin(params: &Params) -> Result<Net, BoxedError> {
     let seats = number(params, "seats", 2)?;
     let capacity = number(params, "capacity", 6)?;
     let mut b = NetBuilder::new();
+    b.tie_break(tie_break(params)?);
     let door = port(&mut b, "Door");
     let seated = place(&mut b, "Seats");
     let standing = place(&mut b, "Standing");
     let control = Control::declare(&mut b, FRONT_DOOR);
     parameters(&mut b, Some(seats), capacity);
 
-    let boarding = move |net: &Net| control.boarding(net);
-    let alighting = move |net: &Net| control.alighting(net);
-    b.transition("Sit", (TakeEdge(door),), (seated,), |who: String| (who,))
-        .guard(move |net| net.count(seated.id()) < seat_count(net) && boarding(net));
-    b.transition(
+    let seat_free = Guard::function("seat_free", ("seated", "seats"), seat_free);
+    let seats_full = Guard::function("seats_full", ("seated", "seats"), seats_full);
+    let seats = seated.named("seats");
+    find_a_place(&mut b, "Sit", door, seated, control, seats, seat_free);
+    let standing_out = standing.named("standing");
+    find_a_place(
+        &mut b,
         "Stand",
-        (TakeEdge(door),),
-        (standing,),
-        |who: String| (who,),
-    )
-    .guard(move |net| net.count(seated.id()) >= seat_count(net) && boarding(net));
-    b.transition("Go To Door", (TakeEdge(seated),), (door,), |who: String| {
-        (who,)
-    })
-    .guard(alighting);
-    b.transition(
-        "Go To Door From Standing",
-        (TakeEdge(standing),),
-        (door,),
-        |who: String| (who,),
-    )
-    .guard(alighting);
-    door_transitions(&mut b, door, control, vec![door, seated, standing]);
+        door,
+        seated,
+        control,
+        standing_out,
+        seats_full,
+    );
+    make_for_the_door(&mut b, "Go To Door", seated, door, control);
+    make_for_the_door(&mut b, "Go To Door From Standing", standing, door, control);
+    let aboard = vec![(door, "Door"), (seated, "Seats"), (standing, "Standing")];
+    door_transitions(&mut b, door, control, aboard);
     Ok(b.build()?)
 }
 
@@ -409,33 +503,33 @@ pub fn cabin(params: &Params) -> Result<Net, BoxedError> {
 pub fn deck(params: &Params) -> Result<Net, BoxedError> {
     let capacity = number(params, "capacity", 40)?;
     let mut b = NetBuilder::new();
+    b.tie_break(tie_break(params)?);
     let door = port(&mut b, "Door");
     let lower = place(&mut b, "Lower Deck");
     let upper = place(&mut b, "Upper Deck");
     let control = Control::declare(&mut b, BOW_AND_STERN);
     parameters(&mut b, None, capacity);
 
-    let alighting = move |net: &Net| control.alighting(net);
     b.transition(
         "Go Below",
-        (TakeEdge(door),),
-        (lower,),
-        |who: String| (who,),
+        (
+            TakeArc::new(door).named("passenger"),
+            ReadArc::new(control.open).named("doors_open"),
+        ),
+        (lower.named("lower_deck"),),
+        |who: Lent<String>, _doors_open: &String| (who.pass_on(),),
     )
-    .guard(move |net| control.boarding(net));
-    b.transition("Go Up", (TakeEdge(lower),), (upper,), |who: String| (who,));
-    b.transition("Go To Door", (TakeEdge(lower),), (door,), |who: String| {
-        (who,)
-    })
-    .guard(alighting);
+    .inhibitor(empty(control.announcements, "Announcements"));
     b.transition(
-        "Go To Door From Upper Deck",
-        (TakeEdge(upper),),
-        (door,),
-        |who: String| (who,),
-    )
-    .guard(alighting);
-    door_transitions(&mut b, door, control, vec![door, lower, upper]);
+        "Go Up",
+        (TakeArc::new(lower).named("passenger"),),
+        (upper.named("upper_deck"),),
+        |who: Lent<String>| (who.pass_on(),),
+    );
+    make_for_the_door(&mut b, "Go To Door", lower, door, control);
+    make_for_the_door(&mut b, "Go To Door From Upper Deck", upper, door, control);
+    let aboard = vec![(door, "Door"), (lower, "Lower Deck"), (upper, "Upper Deck")];
+    door_transitions(&mut b, door, control, aboard);
     Ok(b.build()?)
 }
 
@@ -447,18 +541,22 @@ pub fn pod(params: &Params) -> Result<Net, BoxedError> {
     let seats = number(params, "seats", 4)?;
     let capacity = number(params, "capacity", seats)?;
     let mut b = NetBuilder::new();
+    b.tie_break(tie_break(params)?);
     let door = port(&mut b, "Door");
     let seated = place(&mut b, "Seats");
     let control = Control::declare(&mut b, FRONT_DOOR);
     parameters(&mut b, Some(seats), capacity);
 
-    b.transition("Sit", (TakeEdge(door),), (seated,), |who: String| (who,))
-        .guard(move |net| net.count(seated.id()) < seat_count(net) && control.boarding(net));
-    b.transition("Go To Door", (TakeEdge(seated),), (door,), |who: String| {
-        (who,)
-    })
-    .guard(move |net| control.alighting(net));
-    door_transitions(&mut b, door, control, vec![door, seated]);
+    let seat_free = Guard::function("seat_free", ("seated", "seats"), seat_free);
+    let seats = seated.named("seats");
+    find_a_place(&mut b, "Sit", door, seated, control, seats, seat_free);
+    make_for_the_door(&mut b, "Go To Door", seated, door, control);
+    door_transitions(
+        &mut b,
+        door,
+        control,
+        vec![(door, "Door"), (seated, "Seats")],
+    );
     Ok(b.build()?)
 }
 
@@ -570,16 +668,44 @@ pub struct City {
     pub arrive: TransitionId,
 }
 
-/// The front vehicle at a station or in transit: the one a `MutateEdge` on
-/// that place is handed, its cabin read through [`Net::nested`] as a guard
-/// sees it.
+/// The cabin of the front vehicle at a station or in transit, read through
+/// [`Net::nested`].
 pub fn front_cabin(net: &Net, place: PlaceRef<Vehicle>) -> Option<&Net> {
     let (token, _) = net.tokens(place.id()).next()?;
     let mut nets = net.nested(place.id(), token)?;
     (!nets.is_empty()).then(|| nets.remove(0).1)
 }
 
-/// The city as PROTOCOL §11 seeds it: one bus at `Depot` and one ferry at
+// The city's guards: each asks for the vehicle its arc would hand the body,
+// and reads its cabin.
+
+/// `Board`'s guard: the vehicle is boarding (a door open, no announcement
+/// standing) and has room (everyone in the cabin, door included, below
+/// capacity).
+fn can_board(vehicle: &Vehicle) -> bool {
+    let cabin = &vehicle.cabin;
+    occupied(cabin, "Doors Open") == Some(true)
+        && occupied(cabin, "Announcements") == Some(false)
+        && aboard(cabin)
+            < cabin
+                .param::<Capacity>("capacity")
+                .map_or(0, |capacity| capacity.0)
+}
+
+/// `Alight`'s guard: the vehicle is alighting (an announcement standing)
+/// and someone is at its door.
+fn can_alight(vehicle: &Vehicle) -> bool {
+    occupied(&vehicle.cabin, "Announcements") == Some(true)
+        && occupied(&vehicle.cabin, "Door") == Some(true)
+}
+
+/// `Depart`'s guard: every door of the vehicle is closed, so everyone who
+/// boarded has settled.
+fn can_depart(vehicle: &Vehicle) -> bool {
+    occupied(&vehicle.cabin, "Doors Open") == Some(false)
+}
+
+/// The city: one bus at `Depot` and one ferry at
 /// `Harbour`, each with nobody aboard and every door open, the
 /// passengers of [`WAITING`] on their platforms, `destination` unset and
 /// every transition switched on. `Depot` is its one port, where a vehicle
@@ -590,11 +716,26 @@ pub fn build_city() -> Result<City, BoxedError> {
 
 /// [`build_city`] with the net parameter `destination` set as built: the
 /// runner's `transit` entry takes it as a load parameter, as the Python
-/// factory takes it as a keyword (PROTOCOL.md §11).
+/// factory takes it as a keyword.
 pub fn build_city_with(destination: Option<Location>) -> Result<City, BoxedError> {
+    build_city_tied(destination, TieBreak::FirstDeclared)
+}
+
+/// [`build_city_with`], the city and the cabins of its vehicles breaking
+/// ties by `tie_break`, fixed as they are built (the template parameter
+/// `tie_break` of each cabin).
+pub fn build_city_tied(
+    destination: Option<Location>,
+    tie_break: TieBreak,
+) -> Result<City, BoxedError> {
     let templates = templates();
+    let mut cabins = Params::new();
+    if tie_break != TieBreak::FirstDeclared {
+        cabins.insert("tie_break".into(), tie_break_name(tie_break).into());
+    }
     let mut b = NetBuilder::new();
     b.templates(&templates);
+    b.tie_break(tie_break);
     let stations = ByLocation {
         places: Location::ALL.map(|location| b.place_nested::<Vehicle>(location.to_string())),
     };
@@ -613,16 +754,25 @@ pub fn build_city_with(destination: Option<Location>) -> Result<City, BoxedError
         b.serializable(place);
     }
     b.port(stations.at(Location::Depot));
-    b.param(Destination(destination));
-    b.serializable_param::<Destination>("destination");
+    b.serializable_param("destination", Destination(destination));
 
     b.seed(
         stations.at(Location::Depot),
-        [Vehicle::new("Bus 1", Kind::Bus, &templates)?],
+        [Vehicle::with_params(
+            "Bus 1",
+            Kind::Bus,
+            &templates,
+            &cabins,
+        )?],
     );
     b.seed(
         stations.at(Location::Harbour),
-        [Vehicle::new("Ferry 1", Kind::Ferry, &templates)?],
+        [Vehicle::with_params(
+            "Ferry 1",
+            Kind::Ferry,
+            &templates,
+            &cabins,
+        )?],
     );
     for (location, passengers) in WAITING {
         b.seed(
@@ -636,87 +786,87 @@ pub fn build_city_with(destination: Option<Location>) -> Result<City, BoxedError
         b.transition(
             format!("Board {location}"),
             (
-                TakeEdge(platforms.at(location)),
-                MutateEdge(station).reaching(["Door"]),
+                TakeArc::new(platforms.at(location)).named("passenger"),
+                TakeArc::new(station).reaching(["Door"]).named("vehicle"),
             ),
-            (),
-            |passenger: String, vehicle: &mut Vehicle| -> Result<(), TransitError> {
+            (station.named("vehicle"),),
+            // The passenger steps in at the door, and the vehicle is passed
+            // on where it stands.
+            |passenger: Lent<String>,
+             vehicle: Lent<Vehicle>|
+             -> Result<(PassOn<Vehicle>,), TransitError> {
                 let door = vehicle.place("Door")?;
-                vehicle.cabin.put(door, passenger);
-                Ok(())
+                vehicle.nets()[0].1.put_lent(door, passenger)?;
+                Ok((vehicle.pass_on(),))
             },
         )
-        // Room aboard (everyone in the cabin, door included, below
-        // capacity), and boarding: a door open, no announcement standing.
-        .guard(move |net| {
-            front_cabin(net, station).is_some_and(|cabin| {
-                aboard(cabin) < cabin.param::<Capacity>().map_or(0, |capacity| capacity.0)
-                    && occupied(cabin, "Doors Open") == Some(true)
-                    && occupied(cabin, "Announcements") == Some(false)
-            })
-        })
+        .guard(Guard::function("can_board", ("vehicle",), can_board))
         .id()
     });
     let alight = Location::ALL.map(|location| {
         let station = stations.at(location);
         b.transition(
             format!("Alight {location}"),
-            (MutateEdge(station).reaching(["Door"]),),
-            (arrived,),
-            |vehicle: &mut Vehicle| -> Result<(Option<String>,), TransitError> {
+            (TakeArc::new(station).reaching(["Door"]).named("vehicle"),),
+            (arrived.named("arrived"), station.named("vehicle")),
+            // The passenger nearest the door steps out, and has arrived; the
+            // vehicle is passed on where it stands.
+            |vehicle: Lent<Vehicle>| -> Result<(Option<String>, PassOn<Vehicle>), TransitError> {
                 let door = vehicle.place("Door")?;
-                let Some((token, _)) = vehicle.cabin.tokens(door.id()).next() else {
-                    return Ok((None,));
+                let passenger = {
+                    let nets = vehicle.nets();
+                    let cabin = &nets[0].1;
+                    match cabin.tokens(door.id()).next() {
+                        Some((token, _)) => Some(cabin.remove(door, token)?.clone()),
+                        None => None,
+                    }
                 };
-                let passenger = vehicle.cabin.token::<String>(door.id(), token).cloned();
-                vehicle.cabin.remove(door.id(), token)?;
-                Ok((passenger,))
+                Ok((passenger, vehicle.pass_on()))
             },
         )
-        // Someone at the door to step off, and an announcement standing.
-        .guard(move |net| {
-            front_cabin(net, station).is_some_and(|cabin| {
-                occupied(cabin, "Door") == Some(true)
-                    && occupied(cabin, "Announcements") == Some(true)
-            })
-        })
+        .guard(Guard::function("can_alight", ("vehicle",), can_alight))
         .id()
     });
     let depart = Location::ALL.map(|location| {
         let station = stations.at(location);
         b.transition(
             format!("Depart {location}"),
-            (TakeEdge(station), Param::<Destination>::new()),
-            (in_transit,),
+            (
+                TakeArc::new(station).named("vehicle"),
+                Param::<Destination>::named("destination"),
+            ),
+            (in_transit.named("in_transit"),),
             // The cabin is left as it is: every door is closed already,
-            // which is what lets it depart.
-            move |mut vehicle: Vehicle, to: Destination| {
-                vehicle.destination = Some(to.0.unwrap_or(location.next()));
-                (vehicle,)
+            // which is what lets it depart. The vehicle with a destination
+            // is a new token that carries the cabin on.
+            move |vehicle: Lent<Vehicle>, to: Destination| {
+                let destination = Some(to.0.unwrap_or(location.next()));
+                let leaving = Vehicle {
+                    destination,
+                    ..vehicle.with_stand_in()
+                };
+                (vehicle.carry_on(leaving),)
             },
         )
-        // Every door closed: everyone who boarded has settled.
-        .guard(move |net| {
-            front_cabin(net, station)
-                .is_some_and(|cabin| occupied(cabin, "Doors Open") == Some(false))
-        })
+        .guard(Guard::function("can_depart", ("vehicle",), can_depart))
         .id()
     });
     let arrive = b
         .transition(
             "Arrive",
-            (TakeEdge(in_transit).reaching(["Doors Closed", "Doors Open", "Announcements"]),),
+            (TakeArc::new(in_transit)
+                .reaching(["Doors Closed", "Doors Open", "Announcements"])
+                .named("vehicle"),),
             (
-                stations.at(Location::Depot),
-                stations.at(Location::Central),
-                stations.at(Location::Harbour),
-                stations.at(Location::Airport),
+                stations.at(Location::Depot).named("depot"),
+                stations.at(Location::Central).named("central"),
+                stations.at(Location::Harbour).named("harbour"),
+                stations.at(Location::Airport).named("airport"),
             ),
-            move |mut vehicle: Vehicle| -> Result<Distribution, TransitError> {
+            move |vehicle: Lent<Vehicle>| -> Result<Distribution, TransitError> {
                 let destination =
                     vehicle
                         .destination
-                        .take()
                         .ok_or_else(|| TransitError::NoDestination {
                             vehicle: vehicle.name.clone(),
                         })?;
@@ -724,20 +874,31 @@ pub fn build_city_with(destination: Option<Location>) -> Result<City, BoxedError
                 let open = vehicle.place("Doors Open")?;
                 let closed = vehicle.place("Doors Closed")?;
                 // The doors open here, in the city's own firing: opened by a
-                // transition inside, they would leave `Depart` fireable
+                // transition inside, they would leave `Depart` enabled
                 // until the cabin had its turn, and the city goes first.
-                // Every closed door, in order, taken out and put back open.
-                let doors: Vec<String> = vehicle
-                    .cabin
-                    .tokens(closed.id())
-                    .filter_map(|(_, door)| door.downcast_ref::<String>().cloned())
-                    .collect();
-                vehicle.cabin.set_tokens(closed, std::iter::empty());
-                vehicle.cabin.extend(open, doors);
-                vehicle
-                    .cabin
-                    .put(announcements, format!("Arrived at {destination}"));
-                Ok(Distribution::new().to(stations.at(destination), vehicle))
+                // Every closed door, in order, taken out and put back open,
+                // as the firing lands.
+                {
+                    let nets = vehicle.nets();
+                    let cabin = &nets[0].1;
+                    let shut: Vec<TokenId> = cabin.tokens(closed.id()).map(|(id, _)| id).collect();
+                    let mut doors = Vec::with_capacity(shut.len());
+                    for door in shut {
+                        doors.push(cabin.remove(closed, door)?.clone());
+                    }
+                    for door in doors {
+                        cabin.put(open, door)?;
+                    }
+                    cabin.put(announcements, format!("Arrived at {destination}"))?;
+                }
+                // Arrived, it is going nowhere: a new token that carries the
+                // cabin on.
+                let standing = Vehicle {
+                    destination: None,
+                    ..vehicle.with_stand_in()
+                };
+                let arrived = vehicle.carry_on(standing);
+                Ok(Distribution::new().to(stations.at(destination), arrived))
             },
         )
         .id();

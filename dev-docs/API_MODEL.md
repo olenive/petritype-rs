@@ -1,7 +1,9 @@
 # The Petritype API model: decisions so far
 
 Oleg's decisions of 2026-12-01, in the order they build on each other, each
-with its reason. Nothing here is built yet. Open questions are at the end.
+with its reason. The names and the arcs, stages 1 and 2 of
+`API_BUILD_PLAN.md`, are built; the rest is not, and that file says
+what comes when. Open questions are at the end.
 Later additions he wants are in `FUTURE.md`; the format of a net's
 definition as data is in `API_DEFINITION.md` and the operations and events
 in `API_OPERATIONS.md`.
@@ -64,11 +66,16 @@ in `API_OPERATIONS.md`.
   present unless an inhibitor arc or a limit says so. When several
   bindings would do, the engine takes the one with the oldest tokens, arcs
   in declaration order: a fixed choice, so that runs repeat and nothing
-  waits forever behind newer tokens. Without a guard this is the greedy
-  choice decided on 2026-11-28.
+  waits forever behind newer tokens. The engine searches whether or not
+  there is a guard (Oleg, 2026-12-03, in place of the greedy choice of
+  2026-11-28, which could leave a transition waiting though a binding
+  existed, where two filtered arcs share a place).
 - **Auto-concurrency** is declared per transition: the most of its firings
-  that may be in flight at once. 1 by default, n, or no limit. It is part
-  of the definition and is drawn. Above 1, no order is promised between
+  that may be in flight at once: a number, 1 by default. There is no
+  "no limit" (Oleg, 2026-12-06): a transition that takes no token could
+  then start firings without end, and one that does would start a body
+  for every token; it can be added later without breaking a net. It is
+  part of the definition and is drawn. Above 1, no order is promised between
   firings of the transition.
 - **Enabled** means the transition's conditions hold: switched on, its
   arcs satisfied, its guard passing, and fewer firings in flight than its
@@ -78,8 +85,23 @@ in `API_OPERATIONS.md`.
   and no priorities the two are one. The **enabling degree** is how many more it could
   start. The manual switch is **switched on / switched off**.
 - **Readers share, takers are alone.** Any number of firings may read one
-  token at once; a firing that takes a token needs it alone; a waiting
-  taker is not overtaken indefinitely by new readers.
+  token at once; a firing that takes a token needs it alone. A taker
+  passes over a token that is being read and takes the oldest free one
+  (Oleg, 2026-12-02), as a bag requires. A token being read is still in
+  its place, so a taker that fits only such tokens stays enabled and
+  firable and launches when one is free; a taker that must not be
+  overtaken by readers is given a higher priority, which holds them
+  back (Oleg, 2026-12-05). A token whose own net has a firing in flight
+  is in use too, and a firable transition that waits for it holds that
+  net still, which launches nothing new until the transition has been
+  offered to the selector, so that a net which never rests cannot keep
+  its token for good (Oleg, 2026-12-07). A reset arc waits while any token its filter
+  accepts is being read, so that once it fires its place holds none of
+  them, as the literature's reset arc means. Not taken: waiting for the
+  oldest, which lets one long read of the front token stop every taker;
+  and barring new readers from a token a taker waits for, which overrode
+  the selector, made a concurrent run differ from one firing at a time,
+  and had no clear meaning beside a guard.
 - **An input arc declares three things**, in place of a list of kinds:
   what it does with tokens (take them or read them), how many (a number,
   the literature's arc weight, 1 unless declared; or all of them, with "at
@@ -108,16 +130,27 @@ in `API_OPERATIONS.md`.
   landing, a failed firing always has its tokens to put back, a save in
   mid-flight has them to write, and a taken token keeps its room because
   it is still there. The body cannot change what it was lent: to hand on
-  a changed token it builds a new one, and it may pass a token it took on to an output
-  arc as it is, which is how a token that carries a net moves between
-  places with its net's id kept. Python cannot prevent a change, so
+  a changed token it builds a new one, and it may pass a token it took on
+  to an output arc as it is. Passing on is said outright, and the engine
+  moves the token it kept, so the token keeps its id (Oleg, 2026-12-02)
+  and, passed on to the place it came from, the position it had there
+  (Oleg, 2026-12-04); in any other place it is the newest. A token keeps
+  its id for as long as its value is the same, and a changed token is a
+  new token. This is how a token that carries a
+  net moves between places. Python cannot prevent a change, so
   it copies a token at launch unless its type is frozen. In Rust every
-  token type must be safe to share between threads, checked at build. The
-  exception is a token that carries a net, which the body must be able to
-  fire and write: what a failed body did to that net stays, and a save
-  waits for such a firing to land. Not taken: giving the body the token
-  and keeping a copy made at launch, a copy on every firing; and losing
-  tokens whose type cannot be copied.
+  token type must be safe to share between threads, checked at build;
+  Rust cannot refuse a type that holds a lock or an atomic, which a body
+  could change through a loan, so for those the rule is stated, as in
+  Python. A token that carries a net is no exception (Oleg, 2026-12-04,
+  where a body could fire the net and what a failed body did to it
+  stayed): the body reads the net and writes at the ports its arc
+  reaches, its writes land with its firing, and the net fires on its
+  own turn, so a failed body leaves the net as it was. So in Rust a
+  carrier is lent like any token and stays in its place, and a save in
+  mid-flight writes it where it stood. Not taken: giving the body the
+  token and keeping a copy made at launch, a copy on every firing; and
+  losing tokens whose type cannot be copied.
 - **One kind of arc leaves a token and looks at it: the read arc.** The
   token is held, shared, until the firing lands, so what a firing read is
   still true when it lands. Whether the body gets the token on loan or a
@@ -131,10 +164,13 @@ in `API_OPERATIONS.md`.
   reading body holds a share of the token while in flight and a taker
   waits until the shares are back; every token type must be safe to share
   between threads, as lending requires (above). With no arc changing a
-  token in place, Rust then has
-  no body that runs inside one call, so the runner is never silent for the
-  length of a body. To design with care: a token that carries a net, whose
-  net must not run while a reader holds it.
+  token in place, no body of a net's own runs inside a launch, so the
+  Rust runner is not silent for the length of such a body. It still is
+  for two: a firing inside a net within the net, which a deep step runs
+  within the call, and a firing a control's press makes. Those go with
+  the stages that own them (Oleg, 2026-12-05): the first with nets
+  inside nets (stage 6), the second with `fire` (stage 3). A net a
+  token carries does not run while a reader holds the token.
 - **A priority holds lower transitions back**, the literature's meaning
   (Oleg, 2026-12-01): a transition may fire only while no transition of
   higher priority in its net could fire now or is in flight. So "apply changes before
@@ -266,7 +302,17 @@ in `API_OPERATIONS.md`.
   for the same inputs.
 - **The library ships standard filter functions that take their arguments
   from the definition**: equal, not equal, less than, at most, greater
-  than, at least, over a key and a fixed value or a net parameter. Every
+  than, at least, over a key and a fixed value or a net parameter; `one_of`
+  for a set of values; and `all_of`, which joins several filters or
+  several guards (the last two added on 2026-12-02, so that a caller
+  with no registered code can still say all that the declared clauses
+  did; "any of" and "not" were not added, since nothing in use needs
+  them); and `absent` and `present`, for a key that may be absent. A key
+  may be absent only where its declaration says so, and a missing key is
+  equal to nothing and has no order (Oleg, 2026-12-02): "not equal"
+  accepts the token, every other comparison rejects it, and "same key"
+  never pairs it. Not taken: a stand-in value, which shows as if it
+  were real. Every
   runner has them, so a caller who sends a definition, a caller's query
   and a viewer need no registered code for the common cases, and the
   engine may recognise them and look tokens up directly, which changes no
@@ -473,6 +519,8 @@ repository's `AGENTS.md`).
 | distributed | landed | "Distributed" will be read as spread over machines |
 | a token's `color` | `fill` | In coloured Petri nets a token's colour is its value |
 | plan | binding | The literature's word |
+| binding (Rust: a struct's fields tied to arcs) | wiring | "Binding" keeps the literature's sense alone |
+| Python's `FunctionTransitionNode`, `ListPlaceNode`, `SubnetPlaceNode`, `ExecutableGraph` | `Transition`, `Place`, `SubnetPlace`, `Net` | The Petri net's words, shared with Rust, in place of the graph library's |
 | fork | duplicate | A fork in the literature is a split into parallel branches |
 | step (fire one transition) | fire | In the literature a step is a set of firings that happen together |
 | the concurrent sweep (unnamed) | step | A maximal step: every firing that can start now |

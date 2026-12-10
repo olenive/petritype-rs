@@ -1,0 +1,130 @@
+error[E0277]: `NamedArc<TakeArc<u32>>` cannot fill a field of type `Lent<'a, u32>`
+  --> tests/ui/fail_wiring_arc_named.rs:17:29
+   |
+17 |         (OrderArcs { order: TakeArc::new(orders).named("order") },),
+   |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this input does not read `Lent<'a, u32>`
+   |
+   = help: the trait `for<'a> Reads<Lent<'a, u32>>` is not implemented for `NamedArc<TakeArc<u32>>`
+   = note: each input reads one shape: `Lent<T>` from `TakeArc`; `Vec<Lent<T>>` from `ResetArc` or `TakeArc::count`; `T` from `Param::<T>::named(..)`; `&T` from `ReadArc`; `Vec<&T>` from `SurveyArc` or `ReadArc::count`; `FiringInfo` from `AskFiring`; an `InhibitorArc` reads nothing and is added on the transition
+   = note: in a wiring the field names its arc, so the arc has no name of its own: `TakeArc::new(p)`, without `.named(..)`
+   = help: the following other types implement trait `Reads<V>`:
+             `AskFiring` implements `Reads<FiringInfo>`
+             `Param<T>` implements `Reads<T>`
+             `ReadArc<T>` implements `Reads<&T>`
+             `ResetArc<T>` implements `Reads<Vec<Lent<'_, T>>>`
+             `SurveyArc<T>` implements `Reads<Vec<&T>>`
+             `TakeArc<T>` implements `Reads<Lent<'_, T>>`
+             `Weighted<ReadArc<T>>` implements `Reads<Vec<&T>>`
+             `Weighted<TakeArc<T>>` implements `Reads<Vec<Lent<'_, T>>>`
+note: required by a bound in `OrderArcs`
+  --> tests/ui/fail_wiring_arc_named.rs:8:5
+   |
+ 7 | struct Order<'a> {
+ 8 |     order: Lent<'a, u32>,
+   |     ^^^^^ required by this bound in `OrderArcs`
+
+error[E0277]: `NamedArc<TakeArc<u32>>` cannot fill a field of type `Lent<'a, u32>`
+  --> tests/ui/fail_wiring_arc_named.rs:15:5
+   |
+15 | /     b.transition(
+16 | |         "Ship",
+17 | |         (OrderArcs { order: TakeArc::new(orders).named("order") },),
+18 | |         (out.named("shipped"),),
+19 | |         |o: Order<'_>| (*o.order,),
+20 | |     );
+   | |_____^ this input does not read `Lent<'a, u32>`
+   |
+   = help: the trait `for<'a> Reads<Lent<'a, u32>>` is not implemented for `NamedArc<TakeArc<u32>>`
+   = note: each input reads one shape: `Lent<T>` from `TakeArc`; `Vec<Lent<T>>` from `ResetArc` or `TakeArc::count`; `T` from `Param::<T>::named(..)`; `&T` from `ReadArc`; `Vec<&T>` from `SurveyArc` or `ReadArc::count`; `FiringInfo` from `AskFiring`; an `InhibitorArc` reads nothing and is added on the transition
+   = note: in a wiring the field names its arc, so the arc has no name of its own: `TakeArc::new(p)`, without `.named(..)`
+   = help: the following other types implement trait `Reads<V>`:
+             `AskFiring` implements `Reads<FiringInfo>`
+             `Param<T>` implements `Reads<T>`
+             `ReadArc<T>` implements `Reads<&T>`
+             `ResetArc<T>` implements `Reads<Vec<Lent<'_, T>>>`
+             `SurveyArc<T>` implements `Reads<Vec<&T>>`
+             `TakeArc<T>` implements `Reads<Lent<'_, T>>`
+             `Weighted<ReadArc<T>>` implements `Reads<Vec<&T>>`
+             `Weighted<TakeArc<T>>` implements `Reads<Vec<Lent<'_, T>>>`
+note: required by a bound in `OrderArcs`
+  --> tests/ui/fail_wiring_arc_named.rs:8:5
+   |
+ 7 | struct Order<'a> {
+ 8 |     order: Lent<'a, u32>,
+   |     ^^^^^ required by this bound in `OrderArcs`
+
+error[E0277]: `NamedArc<TakeArc<u32>>` cannot fill a field of type `Lent<'a, u32>`
+  --> tests/ui/fail_wiring_arc_named.rs:17:29
+   |
+15 |     b.transition(
+   |       ---------- required by a bound introduced by this call
+16 |         "Ship",
+17 |         (OrderArcs { order: TakeArc::new(orders).named("order") },),
+   |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this input does not read `Lent<'a, u32>`
+   |
+   = help: the trait `for<'a> petritype::wiring::Extract<'a, Lent<'a, u32>>` is not implemented for `NamedArc<TakeArc<u32>>`
+   = note: each input reads one shape: `Lent<T>` from `TakeArc`; `Vec<Lent<T>>` from `ResetArc` or `TakeArc::count`; `T` from `Param::<T>::named(..)`; `&T` from `ReadArc`; `Vec<&T>` from `SurveyArc` or `ReadArc::count`; `FiringInfo` from `AskFiring`; an `InhibitorArc` reads nothing and is added on the transition
+   = help: the following other types implement trait `petritype::wiring::Extract<'a, V>`:
+             `AskFiring` implements `petritype::wiring::Extract<'a, FiringInfo>`
+             `Param<T>` implements `petritype::wiring::Extract<'a, T>`
+             `ReadArc<T>` implements `petritype::wiring::Extract<'a, &'a T>`
+             `ResetArc<T>` implements `petritype::wiring::Extract<'a, Vec<Lent<'a, T>>>`
+             `SurveyArc<T>` implements `petritype::wiring::Extract<'a, Vec<&'a T>>`
+             `TakeArc<T>` implements `petritype::wiring::Extract<'a, Lent<'a, T>>`
+             `Weighted<ReadArc<T>>` implements `petritype::wiring::Extract<'a, Vec<&'a T>>`
+             `Weighted<TakeArc<T>>` implements `petritype::wiring::Extract<'a, Vec<Lent<'a, T>>>`
+note: required for `OrderArcs<NamedArc<TakeArc<u32>>>` to implement `InputArc`
+  --> tests/ui/fail_wiring_arc_named.rs:7:8
+   |
+ 7 | struct Order<'a> {
+   |        ^^^^^
+ 8 |     order: Lent<'a, u32>,
+   |     ----- unsatisfied trait bound introduced here
+   = note: required for `(OrderArcs<NamedArc<TakeArc<u32>>>,)` to implement `InputArcs`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, Body, Marker>(
+...
+   |         Arcs: InputArcs,
+   |               ^^^^^^^^^ required by this bound in `NetBuilder::transition`
+
+error[E0277]: `NamedArc<TakeArc<u32>>` cannot fill a field of type `Lent<'a, u32>`
+  --> tests/ui/fail_wiring_arc_named.rs:19:9
+   |
+15 |     b.transition(
+   |       ---------- required by a bound introduced by this call
+...
+19 |         |o: Order<'_>| (*o.order,),
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^ this input does not read `Lent<'a, u32>`
+   |
+   = help: the trait `for<'a> petritype::wiring::Extract<'a, Lent<'a, u32>>` is not implemented for `NamedArc<TakeArc<u32>>`
+   = note: each input reads one shape: `Lent<T>` from `TakeArc`; `Vec<Lent<T>>` from `ResetArc` or `TakeArc::count`; `T` from `Param::<T>::named(..)`; `&T` from `ReadArc`; `Vec<&T>` from `SurveyArc` or `ReadArc::count`; `FiringInfo` from `AskFiring`; an `InhibitorArc` reads nothing and is added on the transition
+   = help: the following other types implement trait `petritype::wiring::Extract<'a, V>`:
+             `AskFiring` implements `petritype::wiring::Extract<'a, FiringInfo>`
+             `Param<T>` implements `petritype::wiring::Extract<'a, T>`
+             `ReadArc<T>` implements `petritype::wiring::Extract<'a, &'a T>`
+             `ResetArc<T>` implements `petritype::wiring::Extract<'a, Vec<Lent<'a, T>>>`
+             `SurveyArc<T>` implements `petritype::wiring::Extract<'a, Vec<&'a T>>`
+             `TakeArc<T>` implements `petritype::wiring::Extract<'a, Lent<'a, T>>`
+             `Weighted<ReadArc<T>>` implements `petritype::wiring::Extract<'a, Vec<&'a T>>`
+             `Weighted<TakeArc<T>>` implements `petritype::wiring::Extract<'a, Vec<Lent<'a, T>>>`
+note: required for `OrderArcs<NamedArc<TakeArc<u32>>>` to implement `petritype::wiring::ArcSealed`
+  --> tests/ui/fail_wiring_arc_named.rs:7:8
+   |
+ 7 | struct Order<'a> {
+   |        ^^^^^
+ 8 |     order: Lent<'a, u32>,
+   |     ----- unsatisfied trait bound introduced here
+   = note: required for `{closure@$DIR/tests/ui/fail_wiring_arc_named.rs:19:9: 19:23}` to implement `TransitionBody<(OrderArcs<NamedArc<TakeArc<u32>>>,), (OutputArc<u32>,), (Positional, (u32,))>`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, Body, Marker>(
+...
+   |         Body: TransitionBody<Arcs, Outputs, Marker>,
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`

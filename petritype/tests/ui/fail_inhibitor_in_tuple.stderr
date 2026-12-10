@@ -1,0 +1,65 @@
+error[E0277]: `InhibitorArc<u32>` is no input of the body
+  --> tests/ui/fail_inhibitor_in_tuple.rs:15:13
+   |
+11 |     b.transition(
+   |       ---------- required by a bound introduced by this call
+...
+15 |             InhibitorArc::new(alarms).named("no_alarm"),
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not an input the body is handed
+   |
+   = help: the trait `petritype::wiring::ArcSealed` is not implemented for `InhibitorArc<u32>`
+   = note: an `InhibitorArc` hands the body nothing, so it is no input: add it on the transition, `.inhibitor(InhibitorArc::new(p).named("none_waiting"))`
+   = help: the following other types implement trait `petritype::wiring::ArcSealed`:
+             AskFiring
+             NamedArc<A>
+             Param<T>
+             ReadArc<T>
+             ResetArc<T>
+             SurveyArc<T>
+             TakeArc<T>
+             Weighted<ReadArc<T>>
+             Weighted<TakeArc<T>>
+   = note: required for `NamedArc<InhibitorArc<u32>>` to implement `InputArc`
+   = note: required for `(NamedArc<TakeArc<u32>>, NamedArc<InhibitorArc<u32>>)` to implement `InputArcs`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, Body, Marker>(
+...
+   |         Arcs: InputArcs,
+   |               ^^^^^^^^^ required by this bound in `NetBuilder::transition`
+
+error[E0277]: `InhibitorArc<u32>` is no input of the body
+  --> tests/ui/fail_inhibitor_in_tuple.rs:18:9
+   |
+11 |     b.transition(
+   |       ---------- required by a bound introduced by this call
+...
+18 |         |order: Lent<u32>, _alarm: ()| (*order,),
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not an input the body is handed
+   |
+   = help: the trait `petritype::wiring::ArcSealed` is not implemented for `InhibitorArc<u32>`
+   = note: an `InhibitorArc` hands the body nothing, so it is no input: add it on the transition, `.inhibitor(InhibitorArc::new(p).named("none_waiting"))`
+   = help: the following other types implement trait `petritype::wiring::ArcSealed`:
+             AskFiring
+             NamedArc<A>
+             Param<T>
+             ReadArc<T>
+             ResetArc<T>
+             SurveyArc<T>
+             TakeArc<T>
+             Weighted<ReadArc<T>>
+             Weighted<TakeArc<T>>
+   = note: required for `NamedArc<InhibitorArc<u32>>` to implement `petritype::wiring::ArcSealed`
+   = note: required for `{closure@$DIR/tests/ui/fail_inhibitor_in_tuple.rs:18:9: 18:39}` to implement `TransitionBody<(NamedArc<TakeArc<u32>>, NamedArc<InhibitorArc<u32>>), (OutputArc<u32>,), (Positional, (u32,))>`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, Body, Marker>(
+...
+   |         Body: TransitionBody<Arcs, Outputs, Marker>,
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`

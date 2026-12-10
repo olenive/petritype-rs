@@ -1,27 +1,29 @@
 //! [`Net::snapshot`]: a consistent, owned copy of everything a reader can see.
 
 use std::any::Any;
-use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::edge::EdgeInfo;
+use crate::arc::ArcInfo;
 use crate::error::NetError;
+use crate::filter::Query;
+use crate::firing::TieBreak;
 use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
 use crate::keys::{
-    Filter, KeyValue, Keys, Match, distinct_scan, keys_in, matches_in, query_ids_scan, query_scan,
+    KeyValue, Keys, Match, check_query, distinct_scan, keys_in, matches_in, query_ids_scan,
+    query_scan,
 };
 use crate::nested::nested_in;
 #[cfg(feature = "serde")]
 use crate::net::json_in;
 use crate::net::{
-    Net, PlaceInfo, count_in, debug_in, edges_of, group_name, label_in, place_named_in, places_of,
+    Net, PlaceInfo, arcs_of, count_in, debug_in, group_name, label_in, place_named_in, places_of,
     slot_of, token_in, tokens_in,
 };
 use crate::param::{ParamSlot, param_of};
-use crate::place::{ErasedToken, PlaceSlot};
+use crate::place::{PlaceSlot, Queue};
 use crate::topology::Topology;
-use crate::transition::TransitionInfo;
+use crate::transition::{Counts, TransitionInfo};
 
 impl Net {
     /// A consistent, owned copy of everything a reader can see: the marking,
@@ -32,20 +34,20 @@ impl Net {
     /// change.
     ///
     /// ```
-    /// # use petritype::{NetBuilder, TakeEdge};
+    /// # use petritype::{Launch, Lent, NetBuilder, TakeArc};
     /// # let mut b = NetBuilder::new();
     /// # let inbox = b.place::<u32>("Inbox");
     /// # let out = b.place::<u32>("Out");
     /// # b.seed(inbox, [21]);
-    /// # b.transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,));
+    /// # b.transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,));
     /// # let mut net = b.build()?;
     /// let before = net.snapshot()?;
-    /// net.step()?;
+    /// net.fire_with(None, Launch::WAIT)?;
     ///
     /// assert_eq!(before.count(inbox.id()), 1, "the copy did not move with the net");
     /// assert_eq!(net.count(inbox.id()), 0);
-    /// assert_eq!(before.fired_count(), 0);
-    /// assert_eq!(net.fired_count(), 1);
+    /// assert_eq!(before.counts().landed, 0);
+    /// assert_eq!(net.counts().landed, 1);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
@@ -54,7 +56,7 @@ impl Net {
     /// A [nested](crate::NetBuilder::place_nested) place has no cloner (a
     /// token that owns a [`Net`] cannot be cloned), so without the `serde`
     /// feature it is refused like any no-clone place. With it, each of its
-    /// tokens is copied with `Nested::fork`, which rebuilds the token's
+    /// tokens is copied with `Nested::duplicate`, which rebuilds the token's
     /// inner nets from their templates and gives them their markings,
     /// parameters and switches, under this net's `templates` in scope. The
     /// copies keep the live token ids, and [`Snapshot::nested`] reads their
@@ -75,27 +77,26 @@ impl Net {
     /// [`NetError::NoClonePlace`] if any place was declared with
     /// [`place_no_clone`](crate::NetBuilder::place_no_clone) (or, without
     /// `serde`, with `place_nested`), since its tokens cannot be copied, and
-    /// half a state is no state. With `serde`, `NetError::CannotFork` naming
-    /// the place and the first token whose fork failed, and why: a token
-    /// type that keeps the default `fork`, an inner net that no template
+    /// half a state is no state. With `serde`, `NetError::CannotDuplicate` naming
+    /// the place and the first token whose duplicate failed, and why: a token
+    /// type that keeps the default `duplicate`, an inner net that no template
     /// built. A subnet's own refusal is either of these, naming the
     /// subnet's place.
     ///
     /// Every place of this net is checked before anything is cloned, so a
     /// `NoClonePlace` of its own costs nothing. A subnet's places are
     /// checked by the subnet's own snapshot, once this net's places have
-    /// been copied, and a fork fails as it is made, after the places before
+    /// been copied, and a duplicate fails as it is made, after the places before
     /// it have been copied: those refusals come after that work, which is
     /// then dropped.
     pub fn snapshot(&self) -> Result<Snapshot, NetError> {
         // Checked first, all of it, so that a net with a `no_clone` place in
         // the middle does not pay for copying the places before it. A subnet
         // place holds no tokens: its subnet is checked by its own snapshot.
-        if let Some((index, slot)) = self
-            .places
-            .iter()
-            .enumerate()
-            .find(|(_, slot)| slot.meta.clone.is_none() && !forks(slot) && !slot.meta.subnet)
+        if let Some((index, slot)) =
+            self.places.iter().enumerate().find(|(_, slot)| {
+                slot.meta.clone.is_none() && !duplicates(slot) && !slot.meta.subnet
+            })
         {
             return Err(NetError::NoClonePlace {
                 place: PlaceId(index as u32),
@@ -103,7 +104,7 @@ impl Net {
             });
         }
 
-        // A nested token is forked under this net's templates, in a subnet
+        // A nested token is duplicated under this net's templates, in a subnet
         // as well as here, so that a template is found as an import finds it.
         #[cfg(feature = "serde")]
         let (places, subnets) = self
@@ -117,18 +118,24 @@ impl Net {
             .map(|slot| SnapshotTransition {
                 name: slot.name.clone(),
                 inputs: slot.inputs.clone(),
+                input_names: slot.input_names.clone(),
                 filters: slot.filters.clone(),
                 reaches: slot.reaches.clone(),
                 params: slot.params.clone(),
+                param_names: slot.param_names.clone(),
                 outputs: slot.outputs.clone(),
-                positional: slot.positional,
-                enabled: slot.enabled,
-                // An empty body slot is the in-flight mark, here as in the
-                // net: what the snapshot keeps is the answer, since the body
-                // itself is exactly what cannot be copied.
-                in_flight: slot.body.is_none(),
-                detachable: slot.detachable,
+                output_names: slot.output_names.clone(),
+                switched_on: slot.switched_on,
+                in_flight: slot.in_flight(),
+                auto_concurrency: slot.auto_concurrency,
+                per_thread: slot.per_thread,
+                counts: slot.counts,
                 group: slot.group,
+                guard: slot.guard.clone(),
+                priority: slot.priority.clone(),
+                inline: slot.inline,
+                real_time_limit: slot.limit(),
+                external: slot.external.clone(),
             })
             .collect();
 
@@ -138,12 +145,16 @@ impl Net {
             subnets,
             transitions,
             groups: self.groups.clone(),
-            open: self.open,
+            exposed: self.exposed,
+            tie_break: self.tie_break,
+            selector: self
+                .selector
+                .as_ref()
+                .map(|selector| selector.name().to_owned()),
             params: self.params.clone(),
             label_limit: self.label_limit,
             topology_counter: self.topology_counter,
             state_counter: self.state_counter,
-            fired_count: self.fired_count,
         })
     }
 }
@@ -162,7 +173,7 @@ impl Net {
             .map(|(index, slot)| {
                 let place = PlaceId(index as u32);
                 let tokens = if slot.meta.subnet {
-                    VecDeque::new()
+                    Queue::default()
                 } else {
                     // The port's slot, in the subnet, for a window.
                     let holder = slot_of(&self.places, place).expect("a place of this net");
@@ -171,6 +182,7 @@ impl Net {
                 Ok(Arc::new(PlaceSlot {
                     meta: Clone::clone(&slot.meta),
                     tokens,
+                    taken: Vec::new(),
                     subnet: None,
                 }))
             })
@@ -196,15 +208,11 @@ impl Net {
 }
 
 /// The tokens of one place copied, keeping their ids: cloned, or, for a
-/// nested place, each forked.
+/// nested place, each duplicated.
 ///
 /// The place has already been checked for a way to copy it.
 #[cfg(not(feature = "serde"))]
-fn copy_tokens(
-    slot: &PlaceSlot,
-    _place: PlaceId,
-    _name: &str,
-) -> Result<VecDeque<(TokenId, ErasedToken)>, NetError> {
+fn copy_tokens(slot: &PlaceSlot, _place: PlaceId, _name: &str) -> Result<Queue, NetError> {
     Ok(slot
         .try_clone()
         .expect("every place was just checked for a cloner")
@@ -212,30 +220,26 @@ fn copy_tokens(
 }
 
 /// The tokens of one place copied, keeping their ids: cloned, or, for a
-/// nested place, each forked, under the templates in scope. `place` and
-/// `name` are what a failed fork is reported under.
+/// nested place, each duplicated, under the templates in scope. `place` and
+/// `name` are what a failed duplicate is reported under.
 ///
 /// The place has already been checked for a way to copy it.
 #[cfg(feature = "serde")]
-fn copy_tokens(
-    slot: &PlaceSlot,
-    place: PlaceId,
-    name: &str,
-) -> Result<VecDeque<(TokenId, ErasedToken)>, NetError> {
+fn copy_tokens(slot: &PlaceSlot, place: PlaceId, name: &str) -> Result<Queue, NetError> {
     if let Some(copy) = slot.try_clone() {
         return Ok(copy.tokens);
     }
-    let fork = slot
+    let duplicate = slot
         .meta
         .nested
-        .expect("every place was just checked for a cloner or a fork")
-        .fork;
+        .expect("every place was just checked for a cloner or a duplicate")
+        .duplicate;
     slot.tokens
         .iter()
         .map(|(token, value)| {
-            fork(&**value)
+            duplicate(&**value)
                 .map(|copy| (*token, copy))
-                .map_err(|source| NetError::CannotFork {
+                .map_err(|source| NetError::CannotDuplicate {
                     place,
                     name: name.to_owned(),
                     token: *token,
@@ -245,9 +249,9 @@ fn copy_tokens(
         .collect()
 }
 
-/// Whether a place without a cloner can still be copied, by forking its
+/// Whether a place without a cloner can still be copied, by duplicating its
 /// tokens: a nested place, with the `serde` feature.
-fn forks(slot: &PlaceSlot) -> bool {
+fn duplicates(slot: &PlaceSlot) -> bool {
     cfg!(feature = "serde") && slot.meta.nested.is_some()
 }
 
@@ -259,17 +263,33 @@ fn forks(slot: &PlaceSlot) -> bool {
 /// than needing the `Net` for the wiring and the snapshot for the marking.
 struct SnapshotTransition {
     name: String,
-    inputs: Vec<(PlaceId, crate::EdgeKind)>,
-    filters: Vec<Option<crate::Filter>>,
+    inputs: Vec<(PlaceId, crate::ArcKind)>,
+    input_names: Vec<String>,
+    filters: Vec<Option<crate::filter::Filter>>,
     reaches: Arc<[Vec<String>]>,
     params: Vec<&'static str>,
+    param_names: Vec<String>,
     outputs: Vec<PlaceId>,
-    positional: bool,
-    enabled: bool,
+    output_names: Vec<String>,
+    switched_on: bool,
     in_flight: bool,
-    detachable: bool,
+    /// Its auto-concurrency, as on the net.
+    auto_concurrency: u32,
+    /// How many of its bodies share a thread, as on the net.
+    per_thread: u32,
+    counts: Counts,
     /// The group's position among [`Snapshot::groups`], as on the net.
     group: Option<u32>,
+    /// The transition's guard, as on the net.
+    guard: Option<crate::guard::GuardInfo>,
+    /// Its priority, as on the net.
+    priority: crate::priority::PriorityInfo,
+    /// Whether its body runs inline, as on the net.
+    inline: bool,
+    /// Its real-time limit, as on the net.
+    real_time_limit: std::time::Duration,
+    /// What it declared it reads beyond the net, as on the net.
+    external: Option<crate::transition::ExternalState>,
 }
 
 /// The state of a net at one moment, owned and independent of it.
@@ -290,26 +310,26 @@ struct SnapshotTransition {
 /// # Why it is not a `Net`
 ///
 /// The obvious design, `snapshot() -> Result<Net, NetError>`, a deep copy
-/// of the net, cannot be built. A transition's body is a
-/// `Box<dyn FnMut ..>`, which has no `Clone`, and the body of a transition
-/// that is [in flight](Net::in_flight) is not in the net at all. It is
-/// travelling with a [`Firing`](crate::Firing) somewhere else. So a snapshot
-/// is the net's *state*, not the net. A what-if copy that can be run is a
+/// of the net, cannot be built. A transition's guard and priority are boxed
+/// closures, which have no `Clone`, and the body of a firing
+/// [in flight](Net::in_flight) runs elsewhere, lent the tokens it took,
+/// which a copy could not share. So a snapshot is the net's *state*, not
+/// the net. A what-if copy that can be run is a
 /// second `build()` from the builder that declared the first.
 ///
 /// # What it holds
 ///
 /// The marking with the tokens' ids and their places' metadata, so labels and
 /// JSON read exactly as they do on the net; each transition's name, wiring,
-/// switch, in-flight mark, detachability and declared parameter types; the
-/// net's groups and which group each node is in; the parameter *values*,
-/// cloned; the label limit; the three counters; and each subnet place's
-/// subnet, as a snapshot of its own.
+/// switch, in-flight mark, [`Counts`], detachability and declared parameter
+/// types; the net's groups and which group each node is in; the parameter
+/// *values*, cloned; the label limit; the two change counters; and each
+/// subnet place's subnet, as a snapshot of its own.
 ///
-/// What is **not** here is the fireable set. Fireability depends on guards,
+/// What is **not** here is the enabled set. Whether a transition is enabled depends on guards,
 /// which are closures over the live net (`Fn(&Net) -> bool`): they cannot be
 /// cloned and cannot be asked a question about a snapshot. Ask
-/// [`Net::fireable`](Net::fireable) of the net itself. For the same reason
+/// [`Net::enabled`](Net::enabled) of the net itself. For the same reason
 /// there is no `step`, no `priority_of` and no selector here: a snapshot is
 /// something to read, not something to run.
 ///
@@ -318,8 +338,8 @@ struct SnapshotTransition {
 /// no `Debug` bound at all.
 pub struct Snapshot {
     id: NetId,
-    /// Each place in an `Arc`: a nested place's tokens were forked once,
-    /// fallibly, and a clone of the snapshot shares them rather than fork
+    /// Each place in an `Arc`: a nested place's tokens were duplicated once,
+    /// fallibly, and a clone of the snapshot shares them rather than duplicate
     /// again. Nothing reads a snapshot mutably, so sharing is copying. A
     /// subnet place's slot holds no subnet, and a port's place holds the
     /// port's tokens itself.
@@ -330,14 +350,17 @@ pub struct Snapshot {
     /// The net's group names, in declared order: part of the definition,
     /// carried so that the snapshot reads and draws as the net does.
     groups: Vec<String>,
-    /// Whether the net's definition declared it open, carried for the same
+    /// Whether the net's definition declared it exposed, carried for the same
     /// reason.
-    open: bool,
+    exposed: bool,
+    /// How the net breaks ties, and its selector's name: part of the
+    /// definition, carried for the same reason.
+    tie_break: TieBreak,
+    selector: Option<String>,
     params: Vec<ParamSlot>,
     label_limit: usize,
     topology_counter: u64,
     state_counter: u64,
-    fired_count: u64,
 }
 
 impl Snapshot {
@@ -361,9 +384,20 @@ impl Snapshot {
         self.groups.iter().map(String::as_str)
     }
 
-    /// Whether the net's definition declared it open: [`Net::is_open`].
-    pub fn is_open(&self) -> bool {
-        self.open
+    /// Whether the net's definition declared it exposed: [`Net::is_exposed`].
+    pub fn is_exposed(&self) -> bool {
+        self.exposed
+    }
+
+    /// How the net breaks ties: [`Net::tie_break`] (since 2026-12-07).
+    pub fn tie_break(&self) -> TieBreak {
+        self.tie_break
+    }
+
+    /// The name of the net's selector, `None` for a net without one:
+    /// [`Net::selector_name`] (since 2026-12-07).
+    pub fn selector_name(&self) -> Option<&str> {
+        self.selector.as_deref()
     }
 
     /// Every transition, in declaration order: [`Net::transitions`].
@@ -378,24 +412,33 @@ impl Snapshot {
             let info = TransitionInfo {
                 name: &slot.name,
                 inputs: &slot.inputs,
+                input_names: &slot.input_names,
                 filters: &slot.filters,
                 reaches: &slot.reaches,
                 params: &slot.params,
+                param_names: &slot.param_names,
                 outputs: &slot.outputs,
-                positional: slot.positional,
-                enabled: slot.enabled,
+                output_names: &slot.output_names,
+                switched_on: slot.switched_on,
                 in_flight: slot.in_flight,
-                detachable: slot.detachable,
+                auto_concurrency: slot.auto_concurrency,
+                per_thread: slot.per_thread,
+                counts: slot.counts,
                 group: group_name(&self.groups, slot.group),
+                guard: slot.guard.as_ref(),
+                priority: &slot.priority,
+                inline: slot.inline,
+                real_time_limit: slot.real_time_limit,
+                reads_external_state: slot.external.as_ref(),
             };
             (id, info)
         })
     }
 
-    /// Every edge, as it was: [`Net::edges`], in the same order
+    /// Every arc, as it was: [`Net::arcs`], in the same order
     /// (transition by transition, inputs and then outputs).
-    pub fn edges(&self) -> impl Iterator<Item = EdgeInfo> {
-        edges_of(self.transitions())
+    pub fn arcs(&self) -> impl Iterator<Item = ArcInfo> {
+        arcs_of(self.transitions())
     }
 
     /// The shape of the net, owned: [`Net::topology`], and equal to it for
@@ -404,8 +447,9 @@ impl Snapshot {
         Topology::from_read_api(
             self.places(),
             self.transitions(),
-            self.edges(),
+            self.arcs(),
             self.groups(),
+            (self.tie_break, self.selector.clone()),
             self.topology_counter,
         )
     }
@@ -466,7 +510,7 @@ impl Snapshot {
     /// The inner nets of one token of a nested place, as they were:
     /// [`Net::nested`]. Read-only, as everything on a snapshot is.
     ///
-    /// They are the forks [`Net::snapshot`] made of the live ones, so they
+    /// They are the duplicates [`Net::snapshot`] made of the live ones, so they
     /// have their own [`NetId`]s; their markings, parameters
     /// and switches are the live nets' at that moment. Without the `serde`
     /// feature a net with a nested place cannot be snapshotted, and this is
@@ -494,7 +538,7 @@ impl Snapshot {
     /// let mut b = NetBuilder::new();
     /// let level_3 = b.subnet_place("Level 3", level);
     /// let door = b.port_of::<String>(level_3, "Lobby");
-    /// b.open(); // so that the program may put a hero at the door
+    /// b.exposed(); // so that the program may put a hero at the door
     /// let mut world = b.build()?;
     /// let ada = world.put(door, "Ada".to_owned());
     ///
@@ -517,30 +561,27 @@ impl Snapshot {
         keys_in(&self.places, place, token)
     }
 
-    /// Every token `filter` let through, in place order then token order:
+    /// Every token `query` kept, in place order then token order:
     /// [`Net::query`], and the same answer for the same moment.
     ///
-    /// A snapshot carries no index, so this reads every place the filter
-    /// covers; a [`Clause::IsParam`](crate::Clause::IsParam) reads the
-    /// parameter's value as it was.
+    /// A snapshot carries no index, so this reads every place the query
+    /// covers; a parameter a filter names is read as it was.
     ///
     /// # Errors
     ///
-    /// [`NetError::NoSuchPlace`] if [`Filter::places`] names a place the net
-    /// does not have.
-    pub fn query(&self, filter: &Filter) -> Result<Vec<Match>, NetError> {
-        query_scan(&self.places, &self.params, self.label_limit, filter)
+    /// As for [`Net::query`].
+    pub fn query(&self, query: &Query) -> Result<Vec<Match>, NetError> {
+        query_scan(&self.places, &self.params, self.label_limit, query)
     }
 
-    /// The tokens `filter` let through, as ids: [`Net::query_ids`], by
-    /// reading every place the filter covers.
+    /// The tokens `query` kept, as ids: [`Net::query_ids`], by reading
+    /// every place the query covers.
     ///
     /// # Errors
     ///
-    /// [`NetError::NoSuchPlace`] if [`Filter::places`] names a place the net
-    /// does not have.
-    pub fn query_ids(&self, filter: &Filter) -> Result<Vec<(PlaceId, TokenId)>, NetError> {
-        query_ids_scan(&self.places, &self.params, filter)
+    /// As for [`query`](Snapshot::query).
+    pub fn query_ids(&self, query: &Query) -> Result<Vec<(PlaceId, TokenId)>, NetError> {
+        query_ids_scan(&self.places, &self.params, query)
     }
 
     /// The distinct values of a key, in order of first appearance:
@@ -549,9 +590,14 @@ impl Snapshot {
         distinct_scan(&self.places, key, places)
     }
 
-    /// Whether one token passed `filter`: [`Net::matches`].
-    pub fn matches(&self, filter: &Filter, place: PlaceId, token: TokenId) -> bool {
-        matches_in(&self.places, &self.params, filter, place, token)
+    /// Whether `query` kept one token: [`Net::matches`].
+    ///
+    /// # Errors
+    ///
+    /// As for [`Net::matches`].
+    pub fn matches(&self, query: &Query, place: PlaceId, token: TokenId) -> Result<bool, NetError> {
+        check_query(&self.places, &self.params, query)?;
+        Ok(matches_in(&self.places, &self.params, query, place, token))
     }
 
     /// The maximum number of characters [`label`](Snapshot::label) returns:
@@ -560,15 +606,15 @@ impl Snapshot {
         self.label_limit
     }
 
-    /// Whether a transition's switch was on: [`Net::is_enabled`]. An unknown
-    /// id is not enabled.
-    pub fn is_enabled(&self, transition: TransitionId) -> bool {
+    /// Whether a transition's switch was on: [`Net::is_switched_on`]. An unknown
+    /// id is not switched on.
+    pub fn is_switched_on(&self, transition: TransitionId) -> bool {
         self.transitions
             .get(transition.0 as usize)
-            .is_some_and(|slot| slot.enabled)
+            .is_some_and(|slot| slot.switched_on)
     }
 
-    /// Whether a transition's body was out of its slot:
+    /// Whether a firing of a transition was in flight:
     /// [`Net::is_in_flight`]. An unknown id is not in flight.
     pub fn is_in_flight(&self, transition: TransitionId) -> bool {
         self.transitions
@@ -587,12 +633,13 @@ impl Snapshot {
             .collect()
     }
 
-    /// The value the parameter of type `T` had: [`Net::param`].
+    /// The value the parameter named `name` had, if it is of type `T`:
+    /// [`Net::param`].
     ///
     /// The snapshot owns its own copy, so a later
     /// [`set_param`](Net::set_param) on the net does not reach it.
-    pub fn param<T: 'static>(&self) -> Option<&T> {
-        param_of::<T>(&self.params)
+    pub fn param<T: 'static>(&self, name: &str) -> Option<&T> {
+        param_of::<T>(&self.params, name)
     }
 
     /// The net's [`topology_counter`](Net::topology_counter) at that moment.
@@ -607,17 +654,28 @@ impl Snapshot {
         self.state_counter
     }
 
-    /// The net's [`fired_count`](Net::fired_count) at that moment.
-    pub fn fired_count(&self) -> u64 {
-        self.fired_count
+    /// The net's [`counts`](Net::counts) at that moment: its
+    /// transitions' added up.
+    pub fn counts(&self) -> Counts {
+        self.transitions
+            .iter()
+            .fold(Counts::default(), |sum, slot| sum.plus(slot.counts))
+    }
+
+    /// One transition's counts at that moment:
+    /// [`Net::transition_counts`]. An unknown id counts zero.
+    pub fn transition_counts(&self, transition: TransitionId) -> Counts {
+        self.transitions
+            .get(transition.0 as usize)
+            .map_or_else(Counts::default, |slot| slot.counts)
     }
 }
 
 /// Cloning re-clones every token through its place's recorded cloner, and
 /// every parameter through its own: the copy is as independent of this
 /// snapshot as this snapshot is of the net. A nested place, whose tokens
-/// were forked rather than cloned, is shared between the two instead of
-/// forked again (a fork is fallible and `clone` is not), which no reader
+/// were duplicated rather than cloned, is shared between the two instead of
+/// duplicated again (a duplicate is fallible and `clone` is not), which no reader
 /// can tell apart, since a snapshot is never written to.
 impl Clone for Snapshot {
     fn clone(&self) -> Self {
@@ -638,24 +696,34 @@ impl Clone for Snapshot {
                 .map(|slot| SnapshotTransition {
                     name: slot.name.clone(),
                     inputs: slot.inputs.clone(),
+                    input_names: slot.input_names.clone(),
                     filters: slot.filters.clone(),
                     reaches: slot.reaches.clone(),
                     params: slot.params.clone(),
+                    param_names: slot.param_names.clone(),
                     outputs: slot.outputs.clone(),
-                    positional: slot.positional,
-                    enabled: slot.enabled,
+                    output_names: slot.output_names.clone(),
+                    switched_on: slot.switched_on,
                     in_flight: slot.in_flight,
-                    detachable: slot.detachable,
+                    auto_concurrency: slot.auto_concurrency,
+                    per_thread: slot.per_thread,
+                    counts: slot.counts,
                     group: slot.group,
+                    guard: slot.guard.clone(),
+                    priority: slot.priority.clone(),
+                    inline: slot.inline,
+                    real_time_limit: slot.real_time_limit,
+                    external: slot.external.clone(),
                 })
                 .collect(),
             groups: self.groups.clone(),
-            open: self.open,
+            exposed: self.exposed,
+            tie_break: self.tie_break,
+            selector: self.selector.clone(),
             params: self.params.clone(),
             label_limit: self.label_limit,
             topology_counter: self.topology_counter,
             state_counter: self.state_counter,
-            fired_count: self.fired_count,
         }
     }
 }
@@ -685,11 +753,11 @@ impl fmt::Debug for Snapshot {
                     .collect::<Vec<_>>(),
             )
             .field("groups", &self.groups)
-            .field("open", &self.open)
+            .field("exposed", &self.exposed)
             .field("params", &self.params)
             .field("state_counter", &self.state_counter)
             .field("topology_counter", &self.topology_counter)
-            .field("fired_count", &self.fired_count)
+            .field("counts", &self.counts())
             .finish()
     }
 }
@@ -703,9 +771,9 @@ impl fmt::Debug for SnapshotTransition {
             .field("reaches", &self.reaches)
             .field("params", &self.params)
             .field("outputs", &self.outputs)
-            .field("enabled", &self.enabled)
+            .field("switched_on", &self.switched_on)
             .field("in_flight", &self.in_flight)
-            .field("detachable", &self.detachable)
+            .field("counts", &self.counts)
             .field("group", &self.group)
             .finish()
     }
@@ -713,7 +781,7 @@ impl fmt::Debug for SnapshotTransition {
 
 #[cfg(test)]
 mod tests {
-    use crate::{NetBuilder, Snapshot, TakeEdge};
+    use crate::{Lent, NetBuilder, Snapshot, TakeArc};
 
     /// The whole point of the type: it can be handed to another thread and
     /// shared there.
@@ -730,7 +798,12 @@ mod tests {
         let out = b.place::<u32>("Out");
         b.port(inbox);
         b.seed(inbox, [1]);
-        b.transition("Copy", (TakeEdge(inbox),), (out,), |n: u32| (n,));
+        b.transition(
+            "Copy",
+            (TakeArc::new(inbox).named("inbox"),),
+            (out.named("out"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
         let mut net = b.build().expect("a one-transition net");
 
         let taken = net.snapshot().expect("every place can clone");

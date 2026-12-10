@@ -1,10 +1,10 @@
-//! A struct of edges passed as the inputs without the tuple around it. It
+//! A struct of arcs passed as the inputs without the tuple around it. It
 //! is one input position like any other, so it goes in the tuple:
-//! `(PricingEdges { .. },)`. (Accepting it alone would take a blanket impl
+//! `(PricingArcs { .. },)`. (Accepting it alone would take a blanket impl
 //! that makes every wrong input tuple ambiguous, and its message wrong;
 //! DESIGN §4.4.)
 
-use petritype::{Inputs, NetBuilder, SurveyEdge, TakeEdge};
+use petritype::{Inputs, Lent, NetBuilder, SurveyArc, TakeArc};
 
 #[derive(Debug, Clone)]
 struct Order(u32);
@@ -13,12 +13,12 @@ struct Order(u32);
 struct Promo(u32);
 
 #[derive(Inputs)]
-struct Pricing {
-    order: Order,
-    promos: Vec<Promo>,
+struct Pricing<'a> {
+    order: Lent<'a, Order>,
+    promos: Vec<&'a Promo>,
 }
 
-fn price(p: Pricing) -> (Order,) {
+fn price(p: Pricing<'_>) -> (Order,) {
     (Order(p.order.0 - p.promos.len() as u32),)
 }
 
@@ -30,8 +30,8 @@ fn main() {
 
     b.transition(
         "Price Order",
-        PricingEdges { order: TakeEdge(orders), promos: SurveyEdge(promos) },
-        (priced,),
+        PricingArcs { order: TakeArc::new(orders), promos: SurveyArc::new(promos) },
+        (priced.named("priced"),),
         price,
     );
 }

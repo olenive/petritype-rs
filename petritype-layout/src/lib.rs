@@ -1,17 +1,17 @@
 //! Where a net's places and transitions go when it is drawn: a layered
-//! layout in the manner of Graphviz `dot`, computed from the net's edges.
+//! layout in the manner of Graphviz `dot`, computed from the net's arcs.
 //!
 //! The net is read as a bipartite digraph. Places and transitions are the
-//! nodes, each input edge runs place → transition and each output edge
+//! nodes, each input arc runs place → transition and each output arc
 //! transition → place, and the graph is laid out in four passes:
 //!
 //! 1. **Break cycles.** A depth-first search from the sources, in declaration
-//!    order, marks every edge that reaches a node still on the search stack
-//!    as a *back-edge*. Back-edges are drawn, but ignored for ranking, which
+//!    order, marks every arc that reaches a node still on the search stack
+//!    as a *back-arc*. Back-arcs are drawn, but ignored for ranking, which
 //!    is what turns a loop such as `Dispatch Truck -> Staging Area` into one
 //!    curved arrow instead of a tangle.
 //! 2. **Rank.** A node's rank is the longest forward path from a source to
-//!    it, so every forward edge points to a strictly higher rank.
+//!    it, so every forward arc points to a strictly higher rank.
 //! 3. **Order.** Within a rank, nodes are sorted by the barycentre of their
 //!    neighbours in the ranks already placed, sweeping down and then up a few
 //!    times to reduce crossings. Ties keep their previous order, so the
@@ -19,8 +19,8 @@
 //! 4. **Coordinates.** Rank along the main axis, order centred along the
 //!    cross axis, and the whole drawing centred on the origin.
 //!
-//! There are no dummy nodes for edges that span several ranks, so such an
-//! edge is drawn straight and may pass close to a node in between. That is
+//! There are no dummy nodes for arcs that span several ranks, so such an
+//! arc is drawn straight and may pass close to a node in between. That is
 //! the main simplification against `dot`, and it costs nothing on the nets
 //! this crate has been shown so far.
 //!
@@ -37,7 +37,7 @@
 //!
 //! A group is drawn **open** unless [`Layout::closed`] names it. An open
 //! group is laid out on its own, by the four passes above over only the
-//! edges *inside* it, with a frame and room along its top for its title.
+//! arcs *inside* it, with a frame and room along its top for its title.
 //! The nodes in no group are laid out together as one more block, with no
 //! frame. The block comes first and the open groups follow in declared
 //! order, packed in rows with [`Layout::group_gap`] between them. The row
@@ -47,36 +47,36 @@
 //! origin, so a net with no groups lays out exactly as it did before groups
 //! came.
 //!
-//! Edges between blocks take no part in the layout, so they are drawn
-//! straight across the gaps, and no edge between blocks is ever a
-//! back-edge. [`Layout::group_names`], [`Layout::group_bounds`] and
+//! Arcs between blocks take no part in the layout, so they are drawn
+//! straight across the gaps, and no arc between blocks is ever a
+//! back-arc. [`Layout::group_names`], [`Layout::group_bounds`] and
 //! [`Layout::group_of`] say where each group is; the renderer draws a frame
 //! and a title from them.
 //!
 //! A **closed** group is one node of the block: a box with the group's name
 //! and the count of the tokens inside, sized for them as a subnet place's
-//! box is, which ranks and orders as a place would. An edge between one of
-//! its members and a node of the block counts as an edge of the box, and an
-//! edge wholly inside the group is not drawn. Every edge in one direction
+//! box is, which ranks and orders as a place would. An arc between one of
+//! its members and a node of the block counts as an arc of the box, and an
+//! arc wholly inside the group is not drawn. Every arc in one direction
 //! between the box and one node, or between two boxes, is drawn as one
 //! *merged arrow*; one that ends in an open group crosses its frame and
 //! takes no part in the layout. The members have no node of their own while
 //! the group is closed, so the position questions answer `None` for them.
 //! [`Layout::group_box`], [`Layout::hidden_in`] and
 //! [`Layout::merged_arrows`] say where the box is, which nodes it hides and
-//! which arrows stand for which edges. With every group closed the layout is
+//! which arrows stand for which arcs. With every group closed the layout is
 //! one layered drawing of the boxes and the nodes in no group.
 //!
 //! # Ghosts
 //!
 //! A hub place, read or written by dozens of transitions, drags every one
-//! of its edges across the drawing and pulls the layout out of shape. List
-//! it in [`Layout::ghosting`] (by name, or by a minimum number of edges) and
-//! its edges leave the graph the four passes work on. The place stays, with
+//! of its arcs across the drawing and pulls the layout out of shape. List
+//! it in [`Layout::ghosting`] (by name, or by a minimum number of arcs) and
+//! its arcs leave the graph the four passes work on. The place stays, with
 //! its tokens and its count, but each transition it was joined to gets a
 //! small *ghost* of it instead: on the side the ranks come from for an input
-//! edge and the other side for an output edge, spread along the transition
-//! when there are several, and the edge runs between the two. The layout
+//! arc and the other side for an output arc, spread along the transition
+//! when there are several, and the arc runs between the two. The layout
 //! makes room for them: a transition with many ghosts takes a wider slot in
 //! its rank, and the gap to the next rank grows to hold them. An isolated
 //! home node lands in the first rank of its block.
@@ -88,8 +88,8 @@
 //! members, so that a hub grows no long arrow to a box:
 //! [`Layout::group_ghosts`] and [`Layout::group_ghost_position`] say where.
 //! A ghosted place hidden in a closed group has no home node and no ghosts.
-//! Its edges to the rest of the net are its box's merged arrows, drawn
-//! straight, and take no part in the layout, as a ghosted place's edges
+//! Its arcs to the rest of the net are its box's merged arrows, drawn
+//! straight, and take no part in the layout, as a ghosted place's arcs
 //! never do.
 //!
 //! The gaps within a rank are wide enough for the names drawn beside the
@@ -115,7 +115,7 @@
 //! A subnet place is drawn closed, as a box with rounded corners that holds
 //! a small circle for each port, with the place's name as its title and the
 //! count of tokens inside under it. It takes part in the four passes as
-//! **one node**: an edge to or from one of its ports counts as an edge to or
+//! **one node**: an arc to or from one of its ports counts as an arc to or
 //! from the box, so the box ranks and orders as a place would. The box is
 //! as large as its circles, its title and its count need, and the layout
 //! keeps its neighbours as clear of it as of a place: its slot in its rank
@@ -142,15 +142,15 @@
 //! A net with no subnet places lays out exactly as it did before subnet
 //! places came.
 //!
-//! # Two edges between the same two nodes
+//! # Two arcs between the same two nodes
 //!
-//! A transition may read one place through two or more take edges, each
+//! A transition may read one place through two or more take arcs, each
 //! taking a token of its own (since petritype 0.4.0). The layout ranks and
-//! orders such a pair as it would for one edge, and says how many edges
-//! join it ([`Layout::edges_between`]); [`Layout::fan`] gives each of them a
+//! orders such a pair as it would for one arc, and says how many arcs
+//! join it ([`Layout::arcs_between`]); [`Layout::fan`] gives each of them a
 //! control point to one side of the chord or the other, so that a renderer
 //! that draws each as a curve through its point shows two arrows where two
-//! straight lines would show one. A lone edge's point is its chord's
+//! straight lines would show one. A lone arc's point is its chord's
 //! midpoint, and it is drawn straight as before.
 //!
 //! A renderer gets positions from [`Layout`] as [`Point`]s and frames as
@@ -172,7 +172,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub use geometry::{Bounds, Point};
 pub use pack::pack;
-use petritype::{EdgeInfo, Net, PlaceId, TransitionId};
+use petritype::{ArcInfo, Net, PlaceId, TransitionId};
 pub use types::{
     ArrowEnd, Direction, GhostSide, Ghosting, GroupBox, LayoutNode, LayoutPlace, LayoutTransition,
     MergedArrow, PlaceKind, Placement, PortCircle, SubnetBox,
@@ -242,7 +242,7 @@ enum Where {
     Hidden { drawn: usize, at: usize },
 }
 
-/// What an edge of the net is drawn as, once the closed groups are boxes.
+/// What an arc of the net is drawn as, once the closed groups are boxes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fate {
     /// Itself: neither end is hidden.
@@ -253,11 +253,11 @@ enum Fate {
     Inside,
 }
 
-/// What one edge of a block's graph stands for.
+/// What one arc of a block's graph stands for.
 #[derive(Debug, Clone, Copy)]
 enum Source {
-    /// An edge of the net, by its index.
-    Edge(usize),
+    /// An arc of the net, by its index.
+    Arc(usize),
     /// A merged arrow, by its index.
     Arrow(usize),
 }
@@ -312,13 +312,17 @@ pub struct Layout {
     /// The distance between neighbouring ghosts on one side of a
     /// transition. A transition with many ghosts gets more room in its rank.
     pub ghost_sep: f32,
+    /// The distance between a transition's box, or a closed group's, and
+    /// its ghosts, along the main axis: the room the arc between them is
+    /// drawn in. The gap to the neighbouring rank grows with it.
+    pub ghost_gap: f32,
     /// The radius of a port's circle inside its subnet place's box: a
     /// ghost's by default.
     pub port_radius: f32,
     /// Every node the last [`compute`](Layout::compute) placed.
     nodes: HashMap<LayoutNode, Placement>,
-    /// The edges the cycle-breaking pass set aside, as `(from, to)`.
-    back_edges: HashSet<(LayoutNode, LayoutNode)>,
+    /// The arcs the cycle-breaking pass set aside, as `(from, to)`.
+    back_arcs: HashSet<(LayoutNode, LayoutNode)>,
     /// How many ranks the last computation produced.
     ranks: usize,
     /// The groups the last computation drew, open or closed, in order.
@@ -327,22 +331,22 @@ pub struct Layout {
     group_index: HashMap<LayoutNode, usize>,
     /// The ghosted places of the last computation.
     ghosted: HashSet<PlaceId>,
-    /// Every ghost beside a transition, in declaration order of the edges,
+    /// Every ghost beside a transition, in declaration order of the arcs,
     /// and where it is.
     ghosts: Vec<((PlaceId, TransitionId, GhostSide), Point)>,
     /// Every ghost beside a closed group's box, by the group's index in
-    /// `groups`, in declaration order of the edges, and where it is.
+    /// `groups`, in declaration order of the arcs, and where it is.
     group_ghosts: Vec<((PlaceId, usize, GhostSide), Point)>,
     /// The box of each subnet place of the last computation.
     subnets: HashMap<PlaceId, SubnetBox>,
     /// The centre of each port's circle, for the ports drawn in a box.
     ports: HashMap<PlaceId, Point>,
     /// The arrows of the closed groups' boxes, in the order of their first
-    /// edges.
+    /// arcs.
     arrows: Vec<MergedArrow>,
-    /// Which of `arrows` each edge of the net is drawn as, by its ends.
+    /// Which of `arrows` each arc of the net is drawn as, by its ends.
     arrow_index: HashMap<(LayoutNode, LayoutNode), usize>,
-    /// How many of the edges given run from one node to another, by their
+    /// How many of the arcs given run from one node to another, by their
     /// ends, a port named by the port.
     joining: HashMap<(LayoutNode, LayoutNode), usize>,
 }
@@ -362,9 +366,10 @@ impl Default for Layout {
             fit_labels: true,
             ghost_radius: 14.0,
             ghost_sep: 80.0,
+            ghost_gap: 24.0,
             port_radius: 14.0,
             nodes: HashMap::new(),
-            back_edges: HashSet::new(),
+            back_arcs: HashSet::new(),
             ranks: 0,
             groups: Vec::new(),
             group_index: HashMap::new(),
@@ -430,6 +435,7 @@ impl Layout {
         self.group_gap = keep(self.group_gap, defaults.group_gap);
         self.ghost_radius = keep(self.ghost_radius, defaults.ghost_radius);
         self.ghost_sep = keep(self.ghost_sep, defaults.ghost_sep);
+        self.ghost_gap = keep(self.ghost_gap, defaults.ghost_gap);
         self.port_radius = keep(self.port_radius, defaults.port_radius);
     }
 
@@ -442,16 +448,16 @@ impl Layout {
         self.compute_named(
             net.places().map(LayoutPlace::from),
             net.transitions().map(LayoutTransition::from),
-            net.edges(),
+            net.arcs(),
             &groups,
         );
     }
 
-    /// Lays out the given places, transitions and edges, replacing whatever
+    /// Lays out the given places, transitions and arcs, replacing whatever
     /// was computed before and keeping the configuration.
     ///
     /// The nodes are taken in the order given, which should be declaration
-    /// order: ties in the layout keep it. An edge naming a node not given is
+    /// order: ties in the layout keep it. An arc naming a node not given is
     /// left out. Without names there is nothing to ghost by name, so only
     /// [`Ghosting::min_degree`] applies, every place is an ordinary one, and
     /// every node is in no group: use
@@ -460,7 +466,7 @@ impl Layout {
         &mut self,
         places: impl IntoIterator<Item = PlaceId>,
         transitions: impl IntoIterator<Item = TransitionId>,
-        edges: impl IntoIterator<Item = EdgeInfo>,
+        arcs: impl IntoIterator<Item = ArcInfo>,
     ) {
         self.run(
             places
@@ -471,7 +477,7 @@ impl Layout {
                 .into_iter()
                 .map(|id| LayoutTransition::new(id, String::new()))
                 .collect(),
-            edges.into_iter().collect(),
+            arcs.into_iter().collect(),
             None,
             &[],
             None,
@@ -482,10 +488,10 @@ impl Layout {
     /// those of the groups it was taken for, so there is no packing of what
     /// was left out.
     ///
-    /// `edges` are the edges of the part. `whole` are the edges of the net it
+    /// `arcs` are the arcs of the part. `whole` are the arcs of the net it
     /// was taken from, and decide which places [`Ghosting::min_degree`]
     /// ghosts, so a hub is a hub in every part of the net and not only where
-    /// all its edges happen to be shown.
+    /// all its arcs happen to be shown.
     ///
     /// The places, the transitions and `groups` are given as for
     /// [`compute_named`](Layout::compute_named). `focus` is the set of
@@ -505,15 +511,15 @@ impl Layout {
         &mut self,
         places: impl IntoIterator<Item = impl Into<LayoutPlace>>,
         transitions: impl IntoIterator<Item = impl Into<LayoutTransition>>,
-        edges: impl IntoIterator<Item = EdgeInfo>,
-        whole: impl IntoIterator<Item = EdgeInfo>,
+        arcs: impl IntoIterator<Item = ArcInfo>,
+        whole: impl IntoIterator<Item = ArcInfo>,
         groups: &[&str],
         focus: Option<&[&str]>,
     ) {
         self.run(
             places.into_iter().map(Into::into).collect(),
             transitions.into_iter().map(Into::into).collect(),
-            edges.into_iter().collect(),
+            arcs.into_iter().collect(),
             Some(whole.into_iter().collect()),
             groups,
             focus,
@@ -542,13 +548,13 @@ impl Layout {
         &mut self,
         places: impl IntoIterator<Item = impl Into<LayoutPlace>>,
         transitions: impl IntoIterator<Item = impl Into<LayoutTransition>>,
-        edges: impl IntoIterator<Item = EdgeInfo>,
+        arcs: impl IntoIterator<Item = ArcInfo>,
         groups: &[&str],
     ) {
         self.run(
             places.into_iter().map(Into::into).collect(),
             transitions.into_iter().map(Into::into).collect(),
-            edges.into_iter().collect(),
+            arcs.into_iter().collect(),
             None,
             groups,
             None,
@@ -556,14 +562,14 @@ impl Layout {
     }
 
     /// The whole computation. `whole` is given for a part of a net, and is
-    /// the edges the ghosting degrees are counted over; `order` is the order
+    /// the arcs the ghosting degrees are counted over; `order` is the order
     /// of the groups, and `focus` the groups a part was taken for.
     fn run(
         &mut self,
         places: Vec<LayoutPlace>,
         transitions: Vec<LayoutTransition>,
-        given: Vec<EdgeInfo>,
-        whole: Option<Vec<EdgeInfo>>,
+        given: Vec<ArcInfo>,
+        whole: Option<Vec<ArcInfo>>,
         order: &[&str],
         focus: Option<&[&str]>,
     ) {
@@ -612,23 +618,23 @@ impl Layout {
         let n = nodes.len();
         let mut index: HashMap<LayoutNode, usize> =
             nodes.iter().enumerate().map(|(i, &n)| (n, i)).collect();
-        // An edge on a port is an edge on its box.
+        // An arc on a port is an arc on its box.
         for (port, _, subnet) in &ports {
             if let Some(&at) = index.get(&LayoutNode::Place(*subnet)) {
                 index.insert(LayoutNode::Place(*port), at);
             }
         }
 
-        let mut edges: Vec<Edge> = Vec::new();
-        for edge in given {
-            let (place, transition, side) = match edge {
-                EdgeInfo::Input {
+        let mut arcs: Vec<GraphArc> = Vec::new();
+        for arc in given {
+            let (place, transition, side) = match arc {
+                ArcInfo::Input {
                     place, transition, ..
                 } => (place, transition, GhostSide::Input),
-                EdgeInfo::Output {
+                ArcInfo::Output {
                     transition, place, ..
                 } => (place, transition, GhostSide::Output),
-                // `EdgeInfo` is `#[non_exhaustive]`: an unknown direction
+                // `ArcInfo` is `#[non_exhaustive]`: an unknown direction
                 // does not shape the layout.
                 _ => continue,
             };
@@ -638,7 +644,7 @@ impl Layout {
                     GhostSide::Input => (p, t),
                     GhostSide::Output => (t, p),
                 };
-                edges.push(Edge {
+                arcs.push(GraphArc {
                     a,
                     b,
                     place,
@@ -650,7 +656,7 @@ impl Layout {
         }
 
         self.nodes.clear();
-        self.back_edges.clear();
+        self.back_arcs.clear();
         self.groups.clear();
         self.group_index.clear();
         self.ghosted.clear();
@@ -663,31 +669,31 @@ impl Layout {
         self.joining.clear();
         self.ranks = 0;
 
-        // How many edges join each two nodes in each direction: two for two
-        // input edges of one transition on one place (since petritype
+        // How many arcs join each two nodes in each direction: two for two
+        // input arcs of one transition on one place (since petritype
         // 0.4.0), each drawn as an arrow of its own (`fan`).
-        for edge in &edges {
-            *self.joining.entry(edge.ends()).or_default() += 1;
+        for arc in &arcs {
+            *self.joining.entry(arc.ends()).or_default() += 1;
         }
 
-        // Ghosted places: their edges leave the graph the layout works on
+        // Ghosted places: their arcs leave the graph the layout works on
         // and become ghosts beside the transitions.
         let mut degree: HashMap<PlaceId, usize> = HashMap::new();
         match &whole {
             Some(whole) => {
-                for edge in whole {
-                    if let EdgeInfo::Input { place, .. } | EdgeInfo::Output { place, .. } = edge {
+                for arc in whole {
+                    if let ArcInfo::Input { place, .. } | ArcInfo::Output { place, .. } = arc {
                         *degree.entry(*place).or_default() += 1;
                     }
                 }
             }
             None => {
-                for edge in &edges {
-                    *degree.entry(edge.place).or_default() += 1;
+                for arc in &arcs {
+                    *degree.entry(arc.place).or_default() += 1;
                 }
             }
         }
-        // A subnet place has no edges of its own to ghost; a port in a box
+        // A subnet place has no arcs of its own to ghost; a port in a box
         // is ghosted as any place, and its circle is its home.
         for (i, node) in nodes.iter().enumerate() {
             if let LayoutNode::Place(id) = *node
@@ -797,21 +803,21 @@ impl Layout {
         // group has none; one joined to the members of a closed group has
         // one beside the box on each side it needs.
         let mut slots: HashMap<usize, Slots> = HashMap::new();
-        for edge in &mut edges {
-            edge.ghosted = self.ghosted.contains(&edge.place);
-            if !edge.ghosted {
+        for arc in &mut arcs {
+            arc.ghosted = self.ghosted.contains(&arc.place);
+            if !arc.ghosted {
                 continue;
             }
-            let (at_place, at_transition) = match edge.side {
-                GhostSide::Input => (edge.a, edge.b),
-                GhostSide::Output => (edge.b, edge.a),
+            let (at_place, at_transition) = match arc.side {
+                GhostSide::Input => (arc.a, arc.b),
+                GhostSide::Output => (arc.b, arc.a),
             };
             if hidden(at_place).is_some() {
                 continue;
             }
             let holder = match hidden(at_transition) {
                 Some((drawn, at)) => {
-                    let key = (edge.place, drawn, edge.side);
+                    let key = (arc.place, drawn, arc.side);
                     if self.group_ghosts.iter().any(|(k, _)| *k == key) {
                         continue;
                     }
@@ -819,7 +825,7 @@ impl Layout {
                     at
                 }
                 None => {
-                    let key = (edge.place, edge.transition, edge.side);
+                    let key = (arc.place, arc.transition, arc.side);
                     if self.ghosts.iter().any(|(k, _)| *k == key) {
                         continue;
                     }
@@ -828,27 +834,27 @@ impl Layout {
                 }
             };
             let slot = slots.entry(holder).or_default();
-            match edge.side {
-                GhostSide::Input => slot.inputs.push(edge.place),
-                GhostSide::Output => slot.outputs.push(edge.place),
+            match arc.side {
+                GhostSide::Input => slot.inputs.push(arc.place),
+                GhostSide::Output => slot.outputs.push(arc.place),
             }
         }
 
-        // What each edge is drawn as. The edges in one direction between a
+        // What each arc is drawn as. The arcs in one direction between a
         // closed group's box and one node, or two boxes, are one merged
         // arrow. It takes part in the layout of the block through any of
-        // its edges that is not ghosted, unless it crosses a frame.
-        let mut fates: Vec<Fate> = Vec::with_capacity(edges.len());
+        // its arcs that is not ghosted, unless it crosses a frame.
+        let mut fates: Vec<Fate> = Vec::with_capacity(arcs.len());
         let mut arrow_ends: Vec<(usize, usize)> = Vec::new();
         let mut takes_part: Vec<bool> = Vec::new();
         let mut arrow_at: HashMap<(ArrowEnd, ArrowEnd), usize> = HashMap::new();
-        for edge in &edges {
-            let (hidden_a, hidden_b) = (hidden(edge.a), hidden(edge.b));
+        for arc in &arcs {
+            let (hidden_a, hidden_b) = (hidden(arc.a), hidden(arc.b));
             let fate = match (hidden_a, hidden_b) {
                 (None, None) => Fate::Plain,
                 (Some((x, _)), Some((y, _))) if x == y => Fate::Inside,
                 _ => {
-                    let (from, to) = edge.ends();
+                    let (from, to) = arc.ends();
                     let end = |node: LayoutNode, in_box: Option<(usize, usize)>| match in_box {
                         Some((drawn, _)) => ArrowEnd::Group(drawn_names[drawn].clone()),
                         None => ArrowEnd::Node(node),
@@ -862,23 +868,23 @@ impl Layout {
                             self.arrows.push(MergedArrow {
                                 from: key.0,
                                 to: key.1,
-                                edges: Vec::new(),
+                                arcs: Vec::new(),
                                 back: false,
                             });
                             arrow_ends.push((
-                                hidden_a.map_or(edge.a, |(_, at)| at),
-                                hidden_b.map_or(edge.b, |(_, at)| at),
+                                hidden_a.map_or(arc.a, |(_, at)| at),
+                                hidden_b.map_or(arc.b, |(_, at)| at),
                             ));
                             takes_part.push(false);
                             k
                         }
                     };
-                    if !self.arrows[k].edges.contains(&(from, to)) {
-                        self.arrows[k].edges.push((from, to));
+                    if !self.arrows[k].arcs.contains(&(from, to)) {
+                        self.arrows[k].arcs.push((from, to));
                         self.arrow_index.insert((from, to), k);
                     }
                     let (a, b) = arrow_ends[k];
-                    if !edge.ghosted && block_of(a) == 0 && block_of(b) == 0 {
+                    if !arc.ghosted && block_of(a) == 0 && block_of(b) == 0 {
                         takes_part[k] = true;
                     }
                     Fate::Arrow(k)
@@ -909,7 +915,7 @@ impl Layout {
         let mut labels = names;
         labels.extend(boxes.iter().map(|&drawn| drawn_names[drawn].clone()));
 
-        // Each block on its own, from its own edges.
+        // Each block on its own, from its own arcs.
         let mut arranged: Vec<Arranged> = Vec::with_capacity(blocks);
         // The box of each subnet place and of each closed group, by node
         // index.
@@ -917,17 +923,15 @@ impl Layout {
         for (k, block) in members.iter().enumerate() {
             let local: HashMap<usize, usize> =
                 block.iter().enumerate().map(|(l, &i)| (i, l)).collect();
-            // The edges inside it, by local index, and what each stands for.
+            // The arcs inside it, by local index, and what each stands for.
             let mut inside: Vec<(usize, usize)> = Vec::new();
             let mut sources: Vec<Source> = Vec::new();
             let mut linked = vec![false; self.arrows.len()];
-            for (e, edge) in edges.iter().enumerate() {
+            for (e, arc) in arcs.iter().enumerate() {
                 match fates[e] {
-                    Fate::Plain
-                        if !edge.ghosted && block_of(edge.a) == k && block_of(edge.b) == k =>
-                    {
-                        inside.push((local[&edge.a], local[&edge.b]));
-                        sources.push(Source::Edge(e));
+                    Fate::Plain if !arc.ghosted && block_of(arc.a) == k && block_of(arc.b) == k => {
+                        inside.push((local[&arc.a], local[&arc.b]));
+                        sources.push(Source::Arc(e));
                     }
                     Fate::Arrow(a) if k == 0 && takes_part[a] && !linked[a] => {
                         linked[a] = true;
@@ -944,8 +948,8 @@ impl Layout {
                 if layers.back[s] {
                     match *source {
                         // Named by its own ends, a port's included.
-                        Source::Edge(e) => {
-                            self.back_edges.insert(edges[e].ends());
+                        Source::Arc(e) => {
+                            self.back_arcs.insert(arcs[e].ends());
                         }
                         Source::Arrow(a) => self.arrows[a].back = true,
                     }
@@ -979,7 +983,7 @@ impl Layout {
                         let (mut before, mut after) = (0_usize, 0_usize);
                         for (s, source) in sources.iter().enumerate() {
                             let touches = match *source {
-                                Source::Edge(e) => edges[e].place == port,
+                                Source::Arc(e) => arcs[e].place == port,
                                 Source::Arrow(a) => {
                                     self.arrows[a].from == own || self.arrows[a].to == own
                                 }
@@ -987,7 +991,7 @@ impl Layout {
                             if !touches {
                                 continue;
                             }
-                            // Never the same rank: an edge inside a block
+                            // Never the same rank: an arc inside a block
                             // joins two ranks.
                             let (x, y) = inside[s];
                             let other = if x == l { y } else { x };
@@ -1145,20 +1149,20 @@ impl Layout {
                 Direction::TopDown => at.x,
                 Direction::LeftRight => -at.y,
             };
-            // Where the other end of a port's edge is: its transition, or
+            // Where the other end of a port's arc is: its transition, or
             // the box that hides it.
-            let other_end = |edge: &Edge| {
-                let transition = match edge.side {
-                    GhostSide::Input => edge.b,
-                    GhostSide::Output => edge.a,
+            let other_end = |arc: &GraphArc| {
+                let transition = match arc.side {
+                    GhostSide::Input => arc.b,
+                    GhostSide::Output => arc.a,
                 };
                 match place[transition] {
                     Where::Hidden { at, .. } => box_centres[at - n],
-                    _ => self.position_of_transition(edge.transition),
+                    _ => self.position_of_transition(arc.transition),
                 }
             };
             let key = |port: PlaceId| {
-                let (sum, count) = edges
+                let (sum, count) = arcs
                     .iter()
                     .filter(|e| e.place == port && !e.ghosted)
                     .filter_map(other_end)
@@ -1217,7 +1221,7 @@ impl Layout {
             .collect();
     }
 
-    /// The side a back-edge bows out to: the side the ranks do not grow
+    /// The side a back-arc bows out to: the side the ranks do not grow
     /// toward.
     pub fn bow_side(&self) -> Point {
         match self.direction {
@@ -1226,30 +1230,30 @@ impl Layout {
         }
     }
 
-    /// How far the control point of a back-edge between `a` and `b` lies
+    /// How far the control point of a back-arc between `a` and `b` lies
     /// from the midpoint, to the [`bow_side`](Layout::bow_side).
     pub fn bow(&self, a: Point, b: Point) -> f32 {
         0.8 * self.node_sep + 0.2 * a.distance(b)
     }
 
-    /// How many of the edges the last computation was given run from
+    /// How many of the arcs the last computation was given run from
     /// `from` to `to`, in that direction, a port named by the port as
-    /// [`is_back_edge`](Layout::is_back_edge) names it: one for most pairs,
-    /// two or more for the input edges of one transition that read one
+    /// [`is_back_arc`](Layout::is_back_arc) names it: one for most pairs,
+    /// two or more for the input arcs of one transition that read one
     /// place, each taking a token of its own (since petritype 0.4.0), and
-    /// zero for a pair no edge joins.
-    pub fn edges_between(&self, from: LayoutNode, to: LayoutNode) -> usize {
+    /// zero for a pair no arc joins.
+    pub fn arcs_between(&self, from: LayoutNode, to: LayoutNode) -> usize {
         self.joining.get(&(from, to)).copied().unwrap_or(0)
     }
 
-    /// The control point of the `nth` (from zero) of `count` edges drawn
+    /// The control point of the `nth` (from zero) of `count` arcs drawn
     /// from `a` to `b`, so that each is drawn as an arrow of its own: the
-    /// midpoint of the chord for a lone edge, which is drawn straight, and
+    /// midpoint of the chord for a lone arc, which is drawn straight, and
     /// for several, points spread evenly to both sides of the chord, a
     /// quarter of [`node_sep`](Layout::node_sep) apart, the middle one of an
-    /// odd count on it. [`edges_between`](Layout::edges_between) gives the
-    /// count; a renderer draws each edge as a quadratic curve through its
-    /// point, where straight lines would draw two edges as one.
+    /// odd count on it. [`arcs_between`](Layout::arcs_between) gives the
+    /// count; a renderer draws each arc as a quadratic curve through its
+    /// point, where straight lines would draw two arcs as one.
     pub fn fan(&self, a: Point, b: Point, nth: usize, count: usize) -> Point {
         let middle = (a + b) / 2.0;
         let length = a.distance(b);
@@ -1315,7 +1319,7 @@ impl Layout {
     /// circles of its ports. `None` for any other place.
     ///
     /// ```
-    /// use petritype::{NetBuilder, TakeEdge};
+    /// use petritype::{Lent, NetBuilder, TakeArc};
     /// use petritype_layout::Layout;
     ///
     /// // A level whose lobby is its port.
@@ -1328,7 +1332,7 @@ impl Layout {
     /// let door = b.place::<u32>("Door");
     /// let level_3 = b.subnet_place("Level 3", level);
     /// let lobby = b.port_of::<u32>(level_3, "Lobby");
-    /// b.transition("Enter", (TakeEdge(door),), (lobby,), |n: u32| (n,));
+    /// b.transition("Enter", (TakeArc::new(door).named("door"),), (lobby.named("lobby"),), |n: Lent<u32>| (n.pass_on(),));
     /// let world = b.build()?;
     ///
     /// let mut layout = Layout::default();
@@ -1373,28 +1377,28 @@ impl Layout {
         Some(Point::new(angle.cos(), angle.sin()) * radius)
     }
 
-    /// Whether the edge `from -> to` was set aside to break a cycle, and is
+    /// Whether the arc `from -> to` was set aside to break a cycle, and is
     /// therefore drawn curved.
-    pub fn is_back_edge(&self, from: LayoutNode, to: LayoutNode) -> bool {
-        self.back_edges.contains(&(from, to))
+    pub fn is_back_arc(&self, from: LayoutNode, to: LayoutNode) -> bool {
+        self.back_arcs.contains(&(from, to))
     }
 
-    /// Every back-edge, as `(from, to)`, in no particular order.
-    pub fn back_edges(&self) -> impl Iterator<Item = (LayoutNode, LayoutNode)> + '_ {
-        self.back_edges.iter().copied()
+    /// Every back-arc, as `(from, to)`, in no particular order.
+    pub fn back_arcs(&self) -> impl Iterator<Item = (LayoutNode, LayoutNode)> + '_ {
+        self.back_arcs.iter().copied()
     }
 
-    /// Whether the last computation ghosted `place`: its edges take no part
+    /// Whether the last computation ghosted `place`: its arcs take no part
     /// in the layout, and run to the ghosts beside its transitions and the
     /// boxes of closed groups instead of to the place itself. A ghosted
-    /// place hidden in a closed group has no ghosts, and its edges to the
+    /// place hidden in a closed group has no ghosts, and its arcs to the
     /// rest of the net are its box's merged arrows.
     pub fn is_ghosted(&self, place: PlaceId) -> bool {
         self.ghosted.contains(&place)
     }
 
     /// Every ghost beside a transition of the last computation as
-    /// `(place, transition, side)`, in the order the edges were declared.
+    /// `(place, transition, side)`, in the order the arcs were declared.
     /// The ghosts beside closed groups' boxes are
     /// [`group_ghosts`](Layout::group_ghosts).
     pub fn ghosts(&self) -> impl Iterator<Item = (PlaceId, TransitionId, GhostSide)> + '_ {
@@ -1416,8 +1420,8 @@ impl Layout {
     }
 
     /// Every ghost beside a closed group's box of the last computation as
-    /// `(place, group, side)`, in the order the edges were declared: one on
-    /// each side the place needs, for all its edges to the group's members.
+    /// `(place, group, side)`, in the order the arcs were declared: one on
+    /// each side the place needs, for all its arcs to the group's members.
     /// An input ghost stands for the place read inside the group, on the
     /// side the ranks come from, and an output ghost for the place written
     /// there, on the other side.
@@ -1453,7 +1457,7 @@ impl Layout {
     }
 
     /// The frame of an open group, in world coordinates: its nodes, their
-    /// labels and ghosts, the curve of its back-edges and a strip along the
+    /// labels and ghosts, the curve of its back-arcs and a strip along the
     /// top for its title. `None` for a closed group, whose box is
     /// [`group_box`](Layout::group_box), and for a name that is no group
     /// drawn.
@@ -1476,7 +1480,7 @@ impl Layout {
     /// and for a name that is no group drawn.
     ///
     /// ```
-    /// use petritype::{NetBuilder, TakeEdge};
+    /// use petritype::{Lent, NetBuilder, TakeArc};
     /// use petritype_layout::{ArrowEnd, Layout, LayoutNode};
     ///
     /// // `Trail -> Hike -> Summit`, with the hike and the summit in `Walk`.
@@ -1486,7 +1490,7 @@ impl Layout {
     /// let summit = b.place::<u32>("Summit");
     /// b.in_group(walk, summit);
     /// let hike = b
-    ///     .transition("Hike", (TakeEdge(trail),), (summit,), |n: u32| (n,))
+    ///     .transition("Hike", (TakeArc::new(trail).named("trail"),), (summit.named("summit"),), |n: Lent<u32>| (n.pass_on(),))
     ///     .group(walk)
     ///     .id();
     /// let net = b.build()?;
@@ -1499,7 +1503,7 @@ impl Layout {
     /// let hike = LayoutNode::Transition(hike);
     /// assert_eq!(layout.hidden_in(hike), Some("Walk"));
     /// assert_eq!(layout.position_of(hike), None);
-    /// // The edge from the trail is drawn as an arrow to the box; the one
+    /// // The arc from the trail is drawn as an arrow to the box; the one
     /// // from the hike to the summit is inside it, and not drawn.
     /// let arrow = layout
     ///     .merged_arrow_for(LayoutNode::Place(trail.id()), hike)
@@ -1530,8 +1534,8 @@ impl Layout {
     /// The closed group whose box hides a node, or `None` for a node drawn
     /// on its own or not seen. A port of a hidden subnet place is hidden
     /// with it. A hidden node has no [`placement`](Layout::placement) and
-    /// no position. Its edges to the rest of the net are drawn as the box's
-    /// [merged arrows](Layout::merged_arrows), and an edge with both ends in
+    /// no position. Its arcs to the rest of the net are drawn as the box's
+    /// [merged arrows](Layout::merged_arrows), and an arc with both ends in
     /// one closed group is not drawn at all.
     pub fn hidden_in(&self, node: LayoutNode) -> Option<&str> {
         let &index = self.group_index.get(&node)?;
@@ -1540,18 +1544,18 @@ impl Layout {
     }
 
     /// Every merged arrow of the last computation, in the order of the
-    /// first edge each stands for: one per direction between a closed
-    /// group's box and one node, or between two boxes. Every edge of the net
+    /// first arc each stands for: one per direction between a closed
+    /// group's box and one node, or between two boxes. Every arc of the net
     /// with one end hidden, or with its ends hidden in two different closed
     /// groups, is in exactly one of them.
     pub fn merged_arrows(&self) -> impl Iterator<Item = &MergedArrow> + '_ {
         self.arrows.iter()
     }
 
-    /// The merged arrow the edge `from -> to` of the net is drawn as, named
-    /// by its own ends as [`is_back_edge`](Layout::is_back_edge) names it,
-    /// or `None` for an edge drawn as itself, an edge inside one closed
-    /// group, or no edge: what a token crossing that edge travels along.
+    /// The merged arrow the arc `from -> to` of the net is drawn as, named
+    /// by its own ends as [`is_back_arc`](Layout::is_back_arc) names it,
+    /// or `None` for an arc drawn as itself, an arc inside one closed
+    /// group, or no arc: what a token crossing that arc travels along.
     pub fn merged_arrow_for(&self, from: LayoutNode, to: LayoutNode) -> Option<&MergedArrow> {
         self.arrow_index.get(&(from, to)).map(|&k| &self.arrows[k])
     }
@@ -1591,7 +1595,7 @@ impl Layout {
 
     /// The box around every node's shape, every closed group's box and
     /// every ghost, or `None` before anything was laid out. Labels and
-    /// curved edges are outside it; whoever frames the drawing adds a margin
+    /// curved arcs are outside it; whoever frames the drawing adds a margin
     /// for them (a layout with open groups has their frames for that).
     pub fn bounds(&self) -> Option<Bounds> {
         let mut out: Option<Bounds> = None;
@@ -1633,8 +1637,8 @@ fn bounding(points: &[Point]) -> Option<Bounds> {
     )
 }
 
-/// An edge of the graph being laid out.
-struct Edge {
+/// An arc of the graph being laid out.
+struct GraphArc {
     /// Where it starts and ends, by node index.
     a: usize,
     b: usize,
@@ -1647,7 +1651,7 @@ struct Edge {
     ghosted: bool,
 }
 
-impl Edge {
+impl GraphArc {
     /// Its ends as nodes, `(from, to)`: a port's own, not its box's.
     fn ends(&self) -> (LayoutNode, LayoutNode) {
         let (place, transition) = (
@@ -1674,7 +1678,7 @@ fn position_or_push(list: &mut Vec<String>, name: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use petritype::{GroupRef, NetBuilder, PlaceRef, TakeEdge};
+    use petritype::{GroupRef, Lent, NetBuilder, PlaceRef, TakeArc};
 
     use super::*;
 
@@ -1687,6 +1691,7 @@ mod tests {
             transition_size: Point::new(f32::NEG_INFINITY, 0.0),
             group_gap: -0.0,
             ghost_sep: f32::NAN,
+            ghost_gap: f32::NAN,
             ..Layout::default()
         };
         layout.compute(&net());
@@ -1695,6 +1700,7 @@ mod tests {
         assert_eq!(layout.node_sep, defaults.node_sep);
         assert_eq!(layout.place_radius, defaults.place_radius);
         assert_eq!(layout.ghost_sep, defaults.ghost_sep);
+        assert_eq!(layout.ghost_gap, defaults.ghost_gap);
         assert_eq!(
             layout.transition_size,
             Point::new(defaults.transition_size.x, 0.0),
@@ -1722,8 +1728,18 @@ mod tests {
         let a_out = b.place::<u32>("A/Out");
         let b_out = b.place::<u32>("B/Out");
         let _lone = b.place::<u32>("Lone");
-        b.transition("A/Go", (TakeEdge(a_in),), (a_out,), |n: u32| (n,));
-        b.transition("B/Go", (TakeEdge(a_out),), (b_out,), |n: u32| (n,));
+        b.transition(
+            "A/Go",
+            (TakeArc::new(a_in).named("a_in"),),
+            (a_out.named("a_out"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
+        b.transition(
+            "B/Go",
+            (TakeArc::new(a_out).named("a_out"),),
+            (b_out.named("b_out"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
         b.build().expect("the net builds")
     }
 
@@ -1741,10 +1757,20 @@ mod tests {
         b.in_group(group_a, a_in);
         b.in_group(group_a, a_out);
         b.in_group(group_b, b_out);
-        b.transition("Go", (TakeEdge(a_in),), (a_out,), |n: u32| (n,))
-            .group(group_a);
-        b.transition("Go B", (TakeEdge(a_out),), (b_out,), |n: u32| (n,))
-            .group(group_b);
+        b.transition(
+            "Go",
+            (TakeArc::new(a_in).named("a_in"),),
+            (a_out.named("a_out"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        )
+        .group(group_a);
+        b.transition(
+            "Go B",
+            (TakeArc::new(a_out).named("a_out"),),
+            (b_out.named("b_out"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        )
+        .group(group_b);
         b.build().expect("the net builds")
     }
 
@@ -1776,7 +1802,7 @@ mod tests {
         nameless.compute_from(
             net.places().map(|(id, _)| id),
             net.transitions().map(|(id, _)| id),
-            net.edges(),
+            net.arcs(),
         );
         assert_eq!(nameless.group_names().count(), 0);
         assert_eq!(nameless.position_of_place(id), plain.position_of_place(id));
@@ -1799,7 +1825,7 @@ mod tests {
     }
 
     #[test]
-    fn each_open_group_is_ranked_by_its_own_edges_and_frames_its_nodes() {
+    fn each_open_group_is_ranked_by_its_own_arcs_and_frames_its_nodes() {
         let net = grouped();
         let layout = laid_out_open(&net);
         for (id, info) in net.places() {
@@ -1876,7 +1902,7 @@ mod tests {
                     None => transition,
                 }
             }),
-            net.edges(),
+            net.arcs(),
             &["B", "A"],
         );
         assert_eq!(by_name, by_net);
@@ -1893,21 +1919,25 @@ mod tests {
         let out = b.place::<u32>("Out");
         b.transition(
             "T1",
-            (TakeEdge(h), TakeEdge(x)),
-            (out,),
-            |a: u32, _: u32| (a,),
+            (TakeArc::new(h).named("h"), TakeArc::new(x).named("x")),
+            (out.named("out"),),
+            |a: Lent<u32>, _: Lent<u32>| (a.pass_on(),),
         );
         b.transition(
             "T2",
-            (TakeEdge(h), TakeEdge(y)),
-            (out,),
-            |a: u32, _: u32| (a,),
+            (TakeArc::new(h).named("h"), TakeArc::new(y).named("y")),
+            (out.named("out"),),
+            |a: Lent<u32>, _: Lent<u32>| (a.pass_on(),),
         );
         b.transition(
             "Wide",
-            (TakeEdge(h), TakeEdge(h2), TakeEdge(h3)),
-            (out,),
-            |a: u32, _: u32, _: u32| (a,),
+            (
+                TakeArc::new(h).named("h"),
+                TakeArc::new(h2).named("h2"),
+                TakeArc::new(h3).named("h3"),
+            ),
+            (out.named("out"),),
+            |a: Lent<u32>, _: Lent<u32>, _: Lent<u32>| (a.pass_on(),),
         );
         b.build().expect("the net builds")
     }
@@ -1924,7 +1954,7 @@ mod tests {
     }
 
     #[test]
-    fn a_ghost_sits_beside_its_transition_on_the_side_of_its_edge() {
+    fn a_ghost_sits_beside_its_transition_on_the_side_of_its_arc() {
         let net = hubs();
         let mut layout = Layout::default().with_ghosting(Ghosting::named(["H", "Out"]));
         layout.compute(&net);
@@ -1947,7 +1977,7 @@ mod tests {
     }
 
     #[test]
-    fn ghosted_edges_do_not_rank_or_order() {
+    fn ghosted_arcs_do_not_rank_or_order() {
         let net = hubs();
         let plain = {
             let mut l = Layout::default();
@@ -1962,7 +1992,7 @@ mod tests {
         let t1 = LayoutNode::Transition(transition_of(&net, "T1"));
         let wide = LayoutNode::Transition(transition_of(&net, "Wide"));
         // Through the hub, T1 is one rank below it; without the hub's
-        // edges it is read from X alone, which is a source too.
+        // arcs it is read from X alone, which is a source too.
         assert_eq!(plain.placement(t1).unwrap().rank, 1);
         assert_eq!(ghosted.placement(t1).unwrap().rank, 1);
         // `Wide` reads nothing but hubs: a source of its own.
@@ -2009,16 +2039,87 @@ mod tests {
     }
 
     #[test]
+    fn a_larger_ghost_gap_moves_the_ghosts_and_the_rank_before_them_out_by_as_much() {
+        let net = hubs();
+        let more = 40.0;
+        for direction in [Direction::TopDown, Direction::LeftRight] {
+            // Ranks only as far apart as the ghosts need, so that the gap
+            // between them is the ghosts' doing.
+            let laid = |ghost_gap: f32| {
+                let mut layout = Layout {
+                    rank_sep: 0.0,
+                    ghost_gap,
+                    ..Layout::default()
+                        .with_direction(direction)
+                        .with_ghosting(Ghosting::named(["H", "Out"]))
+                };
+                layout.compute(&net);
+                layout
+            };
+            let gap = Layout::default().ghost_gap;
+            let (near, far) = (laid(gap), laid(gap + more));
+            // How far along the main axis, the way the ranks grow.
+            let main = |p: Point| match direction {
+                Direction::TopDown => -p.y,
+                Direction::LeftRight => p.x,
+            };
+            // Every transition reads `H` and writes `Out`: each ghost is as
+            // much further from its transition, on either side.
+            for name in ["T1", "T2", "Wide"] {
+                let t = transition_of(&net, name);
+                for (place, side) in [("H", GhostSide::Input), ("Out", GhostSide::Output)] {
+                    let away = |layout: &Layout| {
+                        let at = layout.position_of_transition(t).unwrap();
+                        let ghost = layout.ghost_position(id_of(&net, place), t, side).unwrap();
+                        (main(ghost) - main(at)).abs()
+                    };
+                    assert!(
+                        (away(&far) - away(&near) - more).abs() < 0.01,
+                        "{direction:?} {name} {place}: {} {}",
+                        away(&near),
+                        away(&far)
+                    );
+                }
+            }
+            // The transitions' rank moves as much further from the rank of
+            // `X` before it, and the input ghosts between the two stay clear
+            // of `X`.
+            let (t1, h, x) = (
+                transition_of(&net, "T1"),
+                id_of(&net, "H"),
+                id_of(&net, "X"),
+            );
+            let rank_gap = |layout: &Layout| {
+                main(layout.position_of_transition(t1).unwrap())
+                    - main(layout.position_of_place(x).unwrap())
+            };
+            assert!(
+                (rank_gap(&far) - rank_gap(&near) - more).abs() < 0.01,
+                "{direction:?}: {} {}",
+                rank_gap(&near),
+                rank_gap(&far)
+            );
+            for layout in [&near, &far] {
+                let ghost = layout.ghost_position(h, t1, GhostSide::Input).unwrap();
+                let place = layout.position_of_place(x).unwrap();
+                let clear =
+                    (main(ghost) - layout.ghost_radius) - (main(place) + layout.place_radius);
+                assert!(clear >= GHOST_CLEARANCE - 0.01, "{direction:?}: {clear}");
+            }
+        }
+    }
+
+    #[test]
     fn a_subgraph_is_one_drawing_and_counts_degrees_over_the_whole() {
         let net = grouped();
         let a_out = id_of(&net, "Out");
         let go_b = transition_of(&net, "Go B");
         let b_out = id_of(&net, "Out B");
-        let edges: Vec<EdgeInfo> = net
-            .edges()
-            .filter(|e| matches!(e, EdgeInfo::Input { transition, .. } | EdgeInfo::Output { transition, .. } if *transition == go_b))
+        let arcs: Vec<ArcInfo> = net
+            .arcs()
+            .filter(|e| matches!(e, ArcInfo::Input { transition, .. } | ArcInfo::Output { transition, .. } if *transition == go_b))
             .collect();
-        // Out has two edges in the whole net (written by Go, read by Go B)
+        // Out has two arcs in the whole net (written by Go, read by Go B)
         // but only one in the part.
         let mut layout = Layout::default().with_ghosting(Ghosting::default().with_min_degree(2));
         layout.compute_subgraph(
@@ -2028,8 +2129,8 @@ mod tests {
             net.transitions()
                 .filter(|(id, _)| *id == go_b)
                 .map(LayoutTransition::from),
-            edges,
-            net.edges(),
+            arcs,
+            net.arcs(),
             &["B", "A"],
             None,
         );
@@ -2081,9 +2182,12 @@ mod tests {
         }
         b.transition(
             "Def/Play",
-            (TakeEdge(one), TakeEdge(two)),
-            (out,),
-            |a: u32, _: u32| (a,),
+            (
+                TakeArc::new(one).named("one"),
+                TakeArc::new(two).named("two"),
+            ),
+            (out.named("out"),),
+            |a: Lent<u32>, _: Lent<u32>| (a.pass_on(),),
         )
         .group(def);
         let net = b.build().expect("the net builds");
@@ -2120,9 +2224,12 @@ mod tests {
         b.in_group(a, a_out);
         b.transition(
             "Go",
-            (TakeEdge(a_in), TakeEdge(hub)),
-            (a_out,),
-            |n: u32, _: u32| (n,),
+            (
+                TakeArc::new(a_in).named("a_in"),
+                TakeArc::new(hub).named("hub"),
+            ),
+            (a_out.named("a_out"),),
+            |n: Lent<u32>, _: Lent<u32>| (n.pass_on(),),
         )
         .group(a);
         b.build().expect("the net builds")
@@ -2134,8 +2241,8 @@ mod tests {
         layout.compute_subgraph(
             net.places().map(LayoutPlace::from),
             net.transitions().map(LayoutTransition::from),
-            net.edges(),
-            net.edges(),
+            net.arcs(),
+            net.arcs(),
             &groups,
             Some(focus),
         );
@@ -2180,13 +2287,13 @@ mod tests {
         b.transition(
             "Go",
             (
-                TakeEdge(a_in),
-                TakeEdge(hub),
-                TakeEdge(spare),
-                TakeEdge(side),
+                TakeArc::new(a_in).named("a_in"),
+                TakeArc::new(hub).named("hub"),
+                TakeArc::new(spare).named("spare"),
+                TakeArc::new(side).named("side"),
             ),
-            (a_out,),
-            |n: u32, _: u32, _: u32, _: u32| (n,),
+            (a_out.named("a_out"),),
+            |n: Lent<u32>, _: Lent<u32>, _: Lent<u32>, _: Lent<u32>| (n.pass_on(),),
         )
         .group(a);
         b.build().expect("the net builds")
@@ -2231,9 +2338,9 @@ mod tests {
         let out = b.place::<u32>("Out");
         b.transition(
             "T",
-            (TakeEdge(p1), TakeEdge(p2)),
-            (out,),
-            |a: u32, _: u32| (a,),
+            (TakeArc::new(p1).named("p1"), TakeArc::new(p2).named("p2")),
+            (out.named("out"),),
+            |a: Lent<u32>, _: Lent<u32>| (a.pass_on(),),
         );
         let net = b.build().expect("the net builds");
         let gap = |layout: &mut Layout| {
@@ -2253,21 +2360,31 @@ mod tests {
     }
 
     /// `Queue -> Dispatch -> Staging -> Return -> Queue`: one loop, so one
-    /// back-edge, and `Lone` beside it.
+    /// back-arc, and `Lone` beside it.
     fn a_loop() -> Net {
         let mut b = NetBuilder::new();
         let queue = b.place::<u32>("Queue");
         let staging = b.place::<u32>("Staging Area");
         let _lone = b.place::<u32>("Lone");
-        b.transition("Dispatch", (TakeEdge(queue),), (staging,), |n: u32| (n,));
-        b.transition("Return", (TakeEdge(staging),), (queue,), |n: u32| (n,));
+        b.transition(
+            "Dispatch",
+            (TakeArc::new(queue).named("queue"),),
+            (staging.named("staging"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
+        b.transition(
+            "Return",
+            (TakeArc::new(staging).named("staging"),),
+            (queue.named("queue"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
         b.build().expect("the net builds")
     }
 
     /// Every number a layout of `net` answers with, in a fixed order: each
     /// place's and each transition's rank, order and centre, each ghost's
     /// centre, each open group's frame, the bounds, the number of ranks and
-    /// of back-edges. A node with no placement counts as `-1e9`.
+    /// of back-arcs. A node with no placement counts as `-1e9`.
     fn fingerprint(layout: &Layout, net: &Net) -> Vec<f32> {
         let mut out = Vec::new();
         let nodes = net
@@ -2294,7 +2411,7 @@ mod tests {
         }
         out.extend([
             layout.rank_count() as f32,
-            layout.back_edges().count() as f32,
+            layout.back_arcs().count() as f32,
         ]);
         out
     }
@@ -2370,21 +2487,24 @@ mod tests {
         }
     }
 
-    /// Two input edges of one transition on one place (since petritype
-    /// 0.4.0) are two edges between one pair of nodes: the layout counts
+    /// Two input arcs of one transition on one place (since petritype
+    /// 0.4.0) are two arcs between one pair of nodes: the layout counts
     /// them, ranks and orders the pair as for one, and fans them out to
     /// either side of their chord, so that a renderer draws two arrows.
     #[test]
-    fn two_edges_between_one_place_and_one_transition_fan_out_as_two_arrows() {
+    fn two_arcs_between_one_place_and_one_transition_fan_out_as_two_arrows() {
         let mut b = NetBuilder::new();
         let radicals = b.place::<u32>("Radicals");
         let molecules = b.place::<u32>("Molecules");
         let bond = b
             .transition(
                 "Bond",
-                (TakeEdge(radicals), TakeEdge(radicals)),
-                (molecules,),
-                |a: u32, c: u32| (a + c,),
+                (
+                    TakeArc::new(radicals).named("radicals"),
+                    TakeArc::new(radicals).named("radicals_2"),
+                ),
+                (molecules.named("molecules"),),
+                |a: Lent<u32>, c: Lent<u32>| (*a + *c,),
             )
             .id();
         let net = b.build().expect("two takes share a place");
@@ -2393,21 +2513,21 @@ mod tests {
             LayoutNode::Place(radicals.id()),
             LayoutNode::Transition(bond),
         );
-        assert_eq!(layout.edges_between(place, transition), 2);
-        assert_eq!(layout.edges_between(transition, place), 0, "one way only");
+        assert_eq!(layout.arcs_between(place, transition), 2);
+        assert_eq!(layout.arcs_between(transition, place), 0, "one way only");
         assert_eq!(
-            layout.edges_between(transition, LayoutNode::Place(molecules.id())),
+            layout.arcs_between(transition, LayoutNode::Place(molecules.id())),
             1
         );
         let ranks: Vec<usize> = [place, transition]
             .map(|node| layout.placement(node).unwrap().rank)
             .to_vec();
-        assert_eq!(ranks, [0, 1], "ranked as for one edge");
+        assert_eq!(ranks, [0, 1], "ranked as for one arc");
 
         let a = layout.position_of_place(radicals.id()).unwrap();
         let c = layout.position_of_transition(bond).unwrap();
         let middle = (a + c) / 2.0;
-        assert_eq!(layout.fan(a, c, 0, 1), middle, "a lone edge is straight");
+        assert_eq!(layout.fan(a, c, 0, 1), middle, "a lone arc is straight");
         let (first, second) = (layout.fan(a, c, 0, 2), layout.fan(a, c, 1, 2));
         assert!(first != second, "two arrows, not one drawn twice");
         let off = |p: Point| p.distance(middle);

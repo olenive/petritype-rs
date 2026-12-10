@@ -1,120 +1,122 @@
-error[E0277]: `TakeEdge<Promo>` cannot fill a field of type `Vec<Promo>`
-  --> tests/ui/fail_inputs_wrong_kind.rs:36:58
+error[E0277]: `TakeArc<Promo>` cannot fill a field of type `Vec<Lent<'a, Promo>>`
+  --> tests/ui/fail_inputs_wrong_kind.rs:36:61
    |
-36 |         (PricingEdges { order: TakeEdge(orders), promos: TakeEdge(promos), prices: Param::new() },),
-   |                                                          ^^^^^^^^^^^^^^^^ this input does not read `Vec<Promo>`
+36 |         (PricingArcs { order: TakeArc::new(orders), promos: TakeArc::new(promos), prices: Param::named("prices") },),
+   |                                                             ^^^^^^^^^^^^^^^^^^^^ this input does not read `Vec<Lent<'a, Promo>>`
    |
-   = note: each kind of input reads one shape: `T` from `TakeEdge`, `SnapshotEdge`, `TakeWhereEdge` or `Param::<T>::new()`; `Vec<T>` from `TakeAllEdge`, `DrainEdge` or `SurveyEdge`; `&mut T` from `MutateEdge` or `MutateWhereEdge`; `&T` from `ReadEdge` or `ReadWhereEdge`; `Vec<&T>` from `ReadAllEdge`
-help: the trait `Reads<Vec<Promo>>` is not implemented for `TakeEdge<Promo>`
-      but trait `Reads<Promo>` is implemented for it
-  --> src/edge.rs
+   = note: each input reads one shape: `Lent<T>` from `TakeArc`; `Vec<Lent<T>>` from `ResetArc` or `TakeArc::count`; `T` from `Param::<T>::named(..)`; `&T` from `ReadArc`; `Vec<&T>` from `SurveyArc` or `ReadArc::count`; `FiringInfo` from `AskFiring`; an `InhibitorArc` reads nothing and is added on the transition
+   = note: in a wiring the field names its arc, so the arc has no name of its own: `TakeArc::new(p)`, without `.named(..)`
+help: the trait `Reads<Vec<Lent<'a, Promo>>>` is not implemented for `TakeArc<Promo>`
+      but trait `Reads<Lent<'_, Promo>>` is implemented for it
+  --> src/arc.rs
    |
-   | impl<T: Send + Sync + 'static> Reads<T> for TakeEdge<T> {}
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   = help: for that trait implementation, expected `Promo`, found `Vec<Promo>`
-note: required by a bound in `PricingEdges`
+   | impl<T: Send + Sync + 'static> Reads<Lent<'_, T>> for TakeArc<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `Lent<'_, Promo>`, found `Vec<Lent<'a, Promo>>`
+note: required by a bound in `PricingArcs`
   --> tests/ui/fail_inputs_wrong_kind.rs:18:5
    |
-16 | struct Pricing {
-17 |     order: Order,
-18 |     promos: Vec<Promo>,
-   |     ^^^^^^ required by this bound in `PricingEdges`
+16 | struct Pricing<'a> {
+17 |     order: Lent<'a, Order>,
+18 |     promos: Vec<Lent<'a, Promo>>,
+   |     ^^^^^^ required by this bound in `PricingArcs`
 
-error[E0277]: `TakeEdge<Promo>` cannot fill a field of type `Vec<Promo>`
+error[E0277]: `TakeArc<Promo>` cannot fill a field of type `Vec<Lent<'a, Promo>>`
   --> tests/ui/fail_inputs_wrong_kind.rs:34:5
    |
 34 | /     b.transition(
 35 | |         "Price Order",
-36 | |         (PricingEdges { order: TakeEdge(orders), promos: TakeEdge(promos), prices: Param::new() },),
-37 | |         (priced,),
+36 | |         (PricingArcs { order: TakeArc::new(orders), promos: TakeArc::new(promos), prices: Param::named("prices") },),
+37 | |         (priced.named("priced"),),
 38 | |         price,
 39 | |     );
-   | |_____^ this input does not read `Vec<Promo>`
+   | |_____^ this input does not read `Vec<Lent<'a, Promo>>`
    |
-   = note: each kind of input reads one shape: `T` from `TakeEdge`, `SnapshotEdge`, `TakeWhereEdge` or `Param::<T>::new()`; `Vec<T>` from `TakeAllEdge`, `DrainEdge` or `SurveyEdge`; `&mut T` from `MutateEdge` or `MutateWhereEdge`; `&T` from `ReadEdge` or `ReadWhereEdge`; `Vec<&T>` from `ReadAllEdge`
-help: the trait `Reads<Vec<Promo>>` is not implemented for `TakeEdge<Promo>`
-      but trait `Reads<Promo>` is implemented for it
-  --> src/edge.rs
+   = note: each input reads one shape: `Lent<T>` from `TakeArc`; `Vec<Lent<T>>` from `ResetArc` or `TakeArc::count`; `T` from `Param::<T>::named(..)`; `&T` from `ReadArc`; `Vec<&T>` from `SurveyArc` or `ReadArc::count`; `FiringInfo` from `AskFiring`; an `InhibitorArc` reads nothing and is added on the transition
+   = note: in a wiring the field names its arc, so the arc has no name of its own: `TakeArc::new(p)`, without `.named(..)`
+help: the trait `Reads<Vec<Lent<'a, Promo>>>` is not implemented for `TakeArc<Promo>`
+      but trait `Reads<Lent<'_, Promo>>` is implemented for it
+  --> src/arc.rs
    |
-   | impl<T: Send + Sync + 'static> Reads<T> for TakeEdge<T> {}
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   = help: for that trait implementation, expected `Promo`, found `Vec<Promo>`
-note: required by a bound in `PricingEdges`
+   | impl<T: Send + Sync + 'static> Reads<Lent<'_, T>> for TakeArc<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `Lent<'_, Promo>`, found `Vec<Lent<'a, Promo>>`
+note: required by a bound in `PricingArcs`
   --> tests/ui/fail_inputs_wrong_kind.rs:18:5
    |
-16 | struct Pricing {
-17 |     order: Order,
-18 |     promos: Vec<Promo>,
-   |     ^^^^^^ required by this bound in `PricingEdges`
+16 | struct Pricing<'a> {
+17 |     order: Lent<'a, Order>,
+18 |     promos: Vec<Lent<'a, Promo>>,
+   |     ^^^^^^ required by this bound in `PricingArcs`
 
-error[E0277]: `TakeEdge<Promo>` cannot fill a field of type `Vec<Promo>`
-  --> tests/ui/fail_inputs_wrong_kind.rs:36:58
+error[E0277]: `TakeArc<Promo>` cannot fill a field of type `Vec<Lent<'a, Promo>>`
+  --> tests/ui/fail_inputs_wrong_kind.rs:36:61
    |
 34 |     b.transition(
    |       ---------- required by a bound introduced by this call
 35 |         "Price Order",
-36 |         (PricingEdges { order: TakeEdge(orders), promos: TakeEdge(promos), prices: Param::new() },),
-   |                                                          ^^^^^^^^^^^^^^^^ this input does not read `Vec<Promo>`
+36 |         (PricingArcs { order: TakeArc::new(orders), promos: TakeArc::new(promos), prices: Param::named("prices") },),
+   |                                                             ^^^^^^^^^^^^^^^^^^^^ this input does not read `Vec<Lent<'a, Promo>>`
    |
-   = note: each kind of input reads one shape: `T` from `TakeEdge`, `SnapshotEdge`, `TakeWhereEdge` or `Param::<T>::new()`; `Vec<T>` from `TakeAllEdge`, `DrainEdge` or `SurveyEdge`; `&mut T` from `MutateEdge` or `MutateWhereEdge`; `&T` from `ReadEdge` or `ReadWhereEdge`; `Vec<&T>` from `ReadAllEdge`
-help: the trait `Extract<'a, Vec<Promo>>` is not implemented for `TakeEdge<Promo>`
-      but trait `Extract<'_, Promo>` is implemented for it
-  --> src/edge.rs
+   = note: each input reads one shape: `Lent<T>` from `TakeArc`; `Vec<Lent<T>>` from `ResetArc` or `TakeArc::count`; `T` from `Param::<T>::named(..)`; `&T` from `ReadArc`; `Vec<&T>` from `SurveyArc` or `ReadArc::count`; `FiringInfo` from `AskFiring`; an `InhibitorArc` reads nothing and is added on the transition
+help: the trait `Extract<'a, Vec<Lent<'a, Promo>>>` is not implemented for `TakeArc<Promo>`
+      but trait `Extract<'_, Lent<'_, Promo>>` is implemented for it
+  --> src/arc.rs
    |
-   | impl<'a, T: Send + Sync + 'static> Extract<'a, T> for TakeEdge<T> {
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   = help: for that trait implementation, expected `Promo`, found `Vec<Promo>`
-note: required for `PricingEdges<TakeEdge<Order>, TakeEdge<Promo>, Param<Prices>>` to implement `InputEdge`
+   | impl<'a, T: Send + Sync + 'static> Extract<'a, Lent<'a, T>> for TakeArc<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `Lent<'_, Promo>`, found `Vec<Lent<'a, Promo>>`
+note: required for `PricingArcs<TakeArc<Order>, TakeArc<Promo>, Param<Prices>>` to implement `InputArc`
   --> tests/ui/fail_inputs_wrong_kind.rs:16:8
    |
-16 | struct Pricing {
+16 | struct Pricing<'a> {
    |        ^^^^^^^
-17 |     order: Order,
-18 |     promos: Vec<Promo>,
+17 |     order: Lent<'a, Order>,
+18 |     promos: Vec<Lent<'a, Promo>>,
    |     ------ unsatisfied trait bound introduced here
-   = note: required for `(PricingEdges<TakeEdge<Order>, TakeEdge<Promo>, Param<Prices>>,)` to implement `InputEdges`
+   = note: required for `(PricingArcs<TakeArc<Order>, TakeArc<Promo>, Param<Prices>>,)` to implement `InputArcs`
 note: required by a bound in `NetBuilder::transition`
   --> src/builder/mod.rs
    |
    | impl NetBuilder {
 ...
-   |     pub fn transition<Edges, Outputs, Body, Marker>(
+   |     pub fn transition<Arcs, Outputs, Body, Marker>(
 ...
-   |         Edges: InputEdges,
-   |                ^^^^^^^^^^ required by this bound in `NetBuilder::transition`
+   |         Arcs: InputArcs,
+   |               ^^^^^^^^^ required by this bound in `NetBuilder::transition`
 
-error[E0277]: `TakeEdge<Promo>` cannot fill a field of type `Vec<Promo>`
+error[E0277]: `TakeArc<Promo>` cannot fill a field of type `Vec<Lent<'a, Promo>>`
   --> tests/ui/fail_inputs_wrong_kind.rs:38:9
    |
 34 |     b.transition(
    |       ---------- required by a bound introduced by this call
 ...
 38 |         price,
-   |         ^^^^^ this input does not read `Vec<Promo>`
+   |         ^^^^^ this input does not read `Vec<Lent<'a, Promo>>`
    |
-   = note: each kind of input reads one shape: `T` from `TakeEdge`, `SnapshotEdge`, `TakeWhereEdge` or `Param::<T>::new()`; `Vec<T>` from `TakeAllEdge`, `DrainEdge` or `SurveyEdge`; `&mut T` from `MutateEdge` or `MutateWhereEdge`; `&T` from `ReadEdge` or `ReadWhereEdge`; `Vec<&T>` from `ReadAllEdge`
-help: the trait `Extract<'a, Vec<Promo>>` is not implemented for `TakeEdge<Promo>`
-      but trait `Extract<'_, Promo>` is implemented for it
-  --> src/edge.rs
+   = note: each input reads one shape: `Lent<T>` from `TakeArc`; `Vec<Lent<T>>` from `ResetArc` or `TakeArc::count`; `T` from `Param::<T>::named(..)`; `&T` from `ReadArc`; `Vec<&T>` from `SurveyArc` or `ReadArc::count`; `FiringInfo` from `AskFiring`; an `InhibitorArc` reads nothing and is added on the transition
+help: the trait `Extract<'a, Vec<Lent<'a, Promo>>>` is not implemented for `TakeArc<Promo>`
+      but trait `Extract<'_, Lent<'_, Promo>>` is implemented for it
+  --> src/arc.rs
    |
-   | impl<'a, T: Send + Sync + 'static> Extract<'a, T> for TakeEdge<T> {
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   = help: for that trait implementation, expected `Promo`, found `Vec<Promo>`
-note: required for `PricingEdges<TakeEdge<Order>, TakeEdge<Promo>, Param<Prices>>` to implement `petritype::binding::EdgeSealed`
+   | impl<'a, T: Send + Sync + 'static> Extract<'a, Lent<'a, T>> for TakeArc<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `Lent<'_, Promo>`, found `Vec<Lent<'a, Promo>>`
+note: required for `PricingArcs<TakeArc<Order>, TakeArc<Promo>, Param<Prices>>` to implement `petritype::wiring::ArcSealed`
   --> tests/ui/fail_inputs_wrong_kind.rs:16:8
    |
-16 | struct Pricing {
+16 | struct Pricing<'a> {
    |        ^^^^^^^
-17 |     order: Order,
-18 |     promos: Vec<Promo>,
+17 |     order: Lent<'a, Order>,
+18 |     promos: Vec<Lent<'a, Promo>>,
    |     ------ unsatisfied trait bound introduced here
-   = note: required for `fn(Pricing) -> (Order,) {price}` to implement `TransitionBody<(PricingEdges<TakeEdge<Order>, TakeEdge<Promo>, Param<Prices>>,), (PlaceRef<Order>,), (Positional, (Order,))>`
+   = note: required for `for<'a> fn(Pricing<'a>) -> (Order,) {price}` to implement `TransitionBody<(PricingArcs<TakeArc<Order>, TakeArc<Promo>, Param<Prices>>,), (OutputArc<Order>,), (Positional, (Order,))>`
 note: required by a bound in `NetBuilder::transition`
   --> src/builder/mod.rs
    |
    | impl NetBuilder {
 ...
-   |     pub fn transition<Edges, Outputs, Body, Marker>(
+   |     pub fn transition<Arcs, Outputs, Body, Marker>(
 ...
-   |         Body: TransitionBody<Edges, Outputs, Marker>,
-   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`
+   |         Body: TransitionBody<Arcs, Outputs, Marker>,
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`

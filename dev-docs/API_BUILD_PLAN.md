@@ -3,10 +3,17 @@
 Agreed with Oleg on 2026-12-01. What is to be built is in `API_MODEL.md`,
 `API_DEFINITION.md` and `API_OPERATIONS.md`. This file says in what order,
 and what the people who depend on the libraries are told. The decisions,
-**P1** to **P11**, are listed at the end and all made. Two reviews by
+**P1** to **P14**, are listed at the end and all made. Two reviews by
 another agent were checked against the code and the documents; their
-corrections are written in, and the details they asked for are listed
-under "For each stage's specification".
+corrections are written in, and the details they asked for are listed,
+with what stage 2 left open, under "For each stage's specification".
+
+**Where it stands (2026-12-06).** Stages 1 and 2 are built in all three
+repositories, stage 2's steps 1 to 8 included. The specification files of
+finished work are removed from `dev-docs` (Oleg, 2026-12-05), what they
+left open is listed below, and five wait for stage 9. Python's leftover
+public names are cleared. Stage 3 is specified (`STAGE_3_FIRING.md`)
+and is built next.
 
 ## How the work is done
 
@@ -21,14 +28,13 @@ under "For each stage's specification".
   while Python can still move; the viewer's agent follows the Rust one.
   Python records the transcripts and Rust replays them, and where the two
   differ the specification says which is right.
-- **Three proofs in Rust come before stage 2**, since they test whether
-  the design holds: read tokens shared between threads; a read token that
+- **Three proofs in Rust came before stage 2** and the design held
+  (2026-12-01): read tokens shared between threads; a read token that
   carries a net; and a taken token lent to its body while the engine
-  keeps it (P7). The third must show a token that carries a net moved
-  from one place to another with its net's id kept, and put back when
-  the body fails or panics, trying both a token that owns its net and one
-  that holds a handle to a net the engine owns; the choice between those
-  two is made on what the proof finds.
+  keeps it (P7). On them Oleg chose that a token owns the net it
+  carries, over a handle to a net the engine owns (`DESIGN.md` §6.6 has
+  the reasons). What they left open is listed below; their branch and
+  worktree were deleted on 2026-12-05.
 - **A stage is done when Python and Rust pass every gate on the
   branches** and the viewer compiles with its in-process tests passing
   (**P6**). The viewer's client for the wire moves once, at Operations,
@@ -55,7 +61,7 @@ under "For each stage's specification".
 |---|---|---|
 | 1. Names | The renames that last, mechanically, in the three repositories and the protocol text. No change of behaviour. Drain and path wait for stages 2 and 6, which replace what they name | Every later stage is then written in the final words |
 | 2. Arcs | Input arcs by what they declare; every arc named; filters as functions with the standard set; no mutate and no snapshot; a place as a bag with the oldest binding that satisfies arcs and guard; inhibitor arcs and arc weights; keys that are numbers with a fraction; the standard "same key" guard; a waiting taker not overtaken by new readers; readers overlap in Rust | Rust cannot give every firing two moments while a body is lent a token inside the net |
-| 3. Firing | Two moments recorded by both libraries for every firing; firing ids; the three counts; `fire` and `step`; enabled, enabling degree, switched on and off; auto-concurrency | Needs stage 2 in Rust |
+| 3. Firing | Two moments recorded by both libraries for every firing; firing ids; the three counts; a real-time limit on every firing, and bodies on another thread; `fire` and `step`, on the wire too; enabled, enabling degree, switched on and off; auto-concurrency; priority that holds back | Needs stage 2 in Rust |
 | Timed transitions (unnumbered, to spare the references below) | A transition's timing function with the standard `after`, `every` and `daily_at`; enabled and firable; a net that is waiting; the clock, real or simulated, and `advance`; what a save keeps | After stage 3, on which it rests. Oleg's monitors and the parcel example cannot move without it |
 | 4. Places | Capacity, minimum, room reserved at launch and kept until landing, an output arc's most | Needs firing ids and two moments |
 | 5. Quantitative places | Places that hold a whole or real number in place of a bag of tokens; arcs that move an amount or read it without taking (read, inhibitor and survey arcs, which rates will need later, `FUTURE.md`); the amounts function. With them (Oleg): an example net in both libraries, a reaction whose gas dissolves or escapes according to the room left, written to teach how such a transition works; the viewer drawing a quantitative place as a level that fills; and the user documentation of quantitative places saying plainly that the amounts function holds the logic and only calculates, that the engine does the moving, and that a body is only for something extra | Rests on stages 2 to 4; Definitions and Operations are then written once with these places in them |
@@ -68,15 +74,20 @@ under "For each stage's specification".
 
 ## For each stage's specification
 
-Details the second review asked for. Each is settled when its stage is
-specified, with Oleg's word where it is a decision.
+Details the second review asked for, and what building stage 2 left
+open. Each is settled when its stage is specified, with Oleg's word where
+it is a decision.
 
-- **Arcs.** What a body does to pass a taken token on unchanged, in each
-  language. A Python token whose type allows changes and cannot be
-  copied: the launch fails and the tokens stay.
-- **Firing.** A priority given by a function is asked of the binding the
-  engine would use, the oldest.
-- **Timed transitions.** One firing each time a transition comes due,
+- **Firing (3).** Specified in `STAGE_3_FIRING.md` (2026-12-06), which
+  settles what was listed here and adds a time limit on every firing.
+- **Timed transitions.** A firing's deadline on the net's clock, a
+  duration or an instant written with the standard timing functions,
+  beside the real-time limit that stage 3 builds (`STAGE_3_FIRING.md`;
+  Oleg, 2026-12-06). Its name says the net's time, as
+  `net_time_deadline` would, never "simulated": one definition runs on
+  a real clock in production and a simulated one in a test. How the two
+  limits are declared together, and which ends a firing when a deadline
+  on a real clock is further off than the real-time default. One firing each time a transition comes due,
   whatever its auto-concurrency, since the delay starts over. The grid of
   `every`: anchored at the Unix epoch unless an anchor is given, and due
   strictly after the instant of enabling. `firable` is sent when a
@@ -85,17 +96,120 @@ specified, with Oleg's word where it is a decision.
   again from the instant of enabling. `advance` to the next due time
   looks across the net and the nets inside it. `get_state` reports
   firable, the due time, waiting and the clock.
-- **Quantitative places.** A number in the initial marking. What read,
+- **Places (4).**
+  - An output arc's most and least, and the room it reserves.
+  - Whether an output arc declares that it passes on the token of a
+    named input arc, so that a token passed back to its place and a new
+    token put there, drawn alike since mutate arcs went, can be told
+    apart and the declaration enforced (Oleg, 2026-12-05). For want of
+    it, every arc of the levels net does one thing.
+- **Quantitative places (5).** A number in the initial marking. What read,
   inhibit and survey mean for an amount, and whether a read holds its
   amount while in flight. `inject`, `remove` and the events in amounts;
   the token operations refused. Amounts taken and room reserved by
   firings in flight are kept beside the place's number and never
   subtracted and added back, so that a failure or a save is exact in
   floating point.
-- **Nets inside nets.** The event that tells a viewer a token's keys
-  changed because the net it carries did.
-- **Definitions.** How Rust produces the JSON Schema of a type that
-  travels: a library behind a feature, or the derive crate itself.
+- **Nets inside nets (6).**
+  - The event that tells a viewer a token's keys changed because the net
+    it carries did.
+  - Keys from a carried net (P11), which Rust reads before a body's
+    writes land and again after, where a failure of the second reading
+    cannot undo the firing.
+  - A read arc on a subnet place (P11). The Rust proofs found that it
+    holds the subnet's ports too, so every outer arc on them waits for
+    the reader, unless the ports are kept outside the share.
+  - A subnet that keeps running while an outer firing holds a token of
+    its port.
+  - A firing inside a net within the net, which Rust's deep step runs
+    within the call, so that its runner answers only its heartbeat
+    meanwhile (Oleg, 2026-12-05).
+  - Whether Rust refuses a token whose two listings of its nets disagree,
+    such as one that keeps a net behind a lock, which a body can then
+    change unseen; until then the documentation of `Nested` states the
+    contract (Oleg, 2026-12-05).
+  - A body writes only in the net its own token carries, never in one
+    inside it: decided for now (Oleg, 2026-12-05) and looked at again in
+    this stage (Oleg, 2026-12-06). Meanwhile what goes deeper is put at
+    a port and moved on by the carried net's own transitions.
+  - A failure on the other side of a port, logged there as a removal
+    and an addition, so that net's history shows the token at the back
+    (found by the viewer; moved here from stage 3 with the events of a
+    net inside a net).
+  - How far a net's refusal to launch reaches while an abandoned
+    function runs: the whole tree since stage 3 (`STAGE_3_FIRING.md`),
+    looked at again here (Oleg, 2026-12-06).
+  - A launch that fails before taking anything, in a net inside a net,
+    after that net's turn in the rotation has already moved on (Python,
+    found in stage 3).
+  - Finding the net an event names. Python has it by path
+    (`NestedNets.resolve`, which goes stale once the carrying token
+    moves) and by id (`NestedNets.find`); a Rust program walks one level
+    at a time. Python keeps both, and Rust gets them here, once the shape
+    of a path step is settled (Oleg, 2026-12-06).
+- **Definitions (7).**
+  - How Rust produces the JSON Schema of a type that travels: a library
+    behind a feature, or the derive crate itself.
+  - One name for `Param` and `Parameter`.
+  - How a Rust body's name is stated (P12), moved here from stage 3 so
+    that the macro and the registry it feeds are designed together
+    (Oleg, 2026-12-06).
+  - What a Rust body may carry beside its inputs (P14's Rust part),
+    moved here with it (Oleg, 2026-12-06): a closure's captures cannot
+    be checked at build. To weigh: a body that captures nothing, with
+    declared constants.
+  - No singletons (Oleg, 2026-12-06): what a definition names is
+    registered in a value the program makes and hands to whatever needs
+    it, as Rust's `Templates` is, never in a table shared by the whole
+    program. Python's templates are such a table today, so two nets
+    cannot give one name to two templates, a load depends on what else
+    was imported, and the tests need `Templates.forget` to clean up. It
+    goes when this stage builds one registry for bodies, guards, key
+    functions, token types and templates. Python's counter of net ids
+    is program-wide too, and is looked at with it.
+  - A parameter declared as an input in Python.
+  - Whether a parameter a standard filter names may be one of a set of
+    named values, an enum, which a fixed value may be in Rust and neither
+    may be in Python (Oleg, 2026-12-04: decided with the definition's
+    parameter types).
+  - Python's parameters, which have no declared type yet: Python accepts
+    a parameter set to a value of another kind, after which a filter
+    naming it treats it as a missing key, where its runner and Rust
+    refuse the change; and it refuses at build a parameter holding `None`
+    that a standard filter names, where Rust allows one that may be
+    absent, an `Option` of a key type.
+  - Whether Python's drawing lists the parameters a body is handed by
+    name, `<paused>`, as Rust's does.
+- **Operations (8).**
+  - A Python save that writes a firing's taken tokens back, as Rust's
+    does (Oleg, 2026-12-05); and telling a view of a net from a save of
+    it, where Python uses one JSON form for both.
+  - The one list of refusals for both libraries. Python's own errors for
+    a token being read, a transition that cannot launch and a busy
+    carrier were to wait for this stage (Oleg, 2026-12-05) and are built
+    with stage 3's named `fire` instead (Oleg, 2026-12-06); this stage
+    may still rename them.
+  - Whether a caller may replace a token where it lies, keeping its id.
+    Rust has it (`Net::replace`, told as `mutated`); Python has no such
+    function and only describes the message; the model's operations on
+    tokens are `inject` and `remove` alone and list `mutated` as gone.
+    The function, its name and the message are settled together here, in
+    all three repositories at once (Oleg, 2026-12-06).
+  - Changing a net's structure is a step of its own in this stage:
+    replacing the definition, the structure version, the `replaced`
+    event and the carry-over of tokens are specified together and built
+    together, never a function at a time beside other work. Python's
+    `structure_changed`, which let a built net be edited in place
+    unchecked, was removed for that reason (Oleg, 2026-12-06).
+- **Release (9).**
+  - The dated notes in doc comments.
+  - Five specification files of built work stay in `dev-docs` until
+    then: `group-spec.md`, `subnet-place-spec.md`,
+    `subnet-place-concept.md`, `net-controls-spec.md` and
+    `activity-thumbnail-spec.md`. Rust's and the viewer's `DESIGN.md`,
+    and Python's `PROPOSED_DESIGN_GOALS.md`, cite them by section and
+    step, and those sections are rewritten in this stage (Oleg,
+    2026-12-05).
 
 ## What breaks for a net written today
 
@@ -114,6 +228,9 @@ specified, with Oleg's word where it is a decision.
 | `step` (fire one) | `fire`; `step` now launches everything that can start | 3 |
 | Counts of finished firings | Launched, landed, failed | 3 |
 | The events `fired`, `mutated` | `launched` and `landed`; none | 3 |
+| A body that may run for ever | Every firing has a `real_time_limit`, five minutes unless declared; one that runs out fails, and its net refuses to launch until the function returns | 3 |
+| A Python body that runs on the engine's thread | On another thread unless the transition declares it inline | 3 |
+| A selector that may decline, and reads the net | It picks one of the firable transitions it is handed | 3 |
 | A body that owns the tokens it takes; a failed firing that loses them unless told to restore them | A body is lent them and builds a new token to change one; a failed firing always puts them back (P7) | 2 |
 | An output that may produce any number into a place with capacity | Refused when the net is built, unless the arc declares its most | 4 |
 | The four stepping rules | Autonomous or driven, and an arc that filters on `quiescent` | 6 |
@@ -139,8 +256,9 @@ specified, with Oleg's word where it is a decision.
   arc hands them, and `quiescent` at every depth; all three are in the
   model. One game has 153 guards that take the whole net and 162 mutate
   edges, so its move is large though mechanical. All ask whether a token
-  taken and returned keeps its id and its position: it does not, which is
-  the cost of removing the mutate edge that was not measured before. The
+  taken and returned keeps its id and its position: a changed one keeps
+  neither and one passed on unchanged keeps its id only, which is the
+  cost of removing the mutate edge that was not measured before. The
   worked examples must show finding a thing by a key or by its net's id,
   and a queue whose front is changed without losing its turn.
 - **At stage 9:** each gets the table above with the versions, and the
@@ -209,3 +327,42 @@ decided).
   at a subnet place itself and filter on `quiescent`; and a place that
   holds nets may declare keys worked out from the carried net
   (`API_MODEL.md`).
+- **P12. Decided 2026-12-04: a Rust body's name is stated by the
+  designer, never read from the function's type**, whose text Rust does
+  not promise to keep. Both drawings then show a transition's body by
+  name. How it is written (a macro that takes the name from the function
+  as it is written, so the two cannot differ; one function, one name,
+  checked at build; whether filters and guards take their names the same
+  way) is specified with Definitions (moved from Firing, Oleg,
+  2026-12-06).
+- **P13. Decided 2026-12-04: only the controls a net declares are the
+  net's own.** A control map that an application or a notebook writes
+  beside a net is an outside writer, held to the net's ports like any
+  other. Today the Python library trusts both alike, so an encapsulated
+  net can be written anywhere through an application's own map. Specified
+  with Definitions, where what a net declares is settled.
+- **P14. Decided 2026-12-04: what a transition hands its body beside
+  tokens and parameters is a constant.** Python's `kwargs` stay, as plain
+  data that JSON can hold, fixed when the net is built; anything else is
+  refused at build. So one function can serve two transitions with two
+  values, and no dictionary or handle reaches a body to be changed between
+  firings, as the removed caching notebook's did. Not taken: removing
+  them, since a Python body asks for a parameter by its argument's name
+  and would need a wrapper function per value. Specified with Firing,
+  beside P12: a Rust closure that captures a value raises the same
+  question.
+- **Python, decided in stage 2 (Oleg, 2026-12-04 and 2026-12-05).** A
+  body gives its result by arc name as `Results(priced=order)`, which the
+  library makes and no token can be mistaken for. Not taken: a plain
+  dict, which a place of dicts makes ambiguous; a class of the
+  designer's own per transition, as Rust's struct is, can be added later.
+  A bare value goes by type only where exactly one output place fits, so
+  nothing is copied unasked and a second output place of one type cannot
+  change where results go. Large data is shared by the token's type, a
+  `Shared[...]` field, as a Rust token holds an `Arc`. Not taken: a place
+  declaring how its tokens are handed over, said again on every place of
+  the type; and Python's own copy hook, which is obscure and changes what
+  a copy means everywhere. A save made while a firing is in flight
+  leaves its taken tokens out until stage 8. Not taken: refusing such a
+  save meanwhile, since a net's JSON form is also what views read, so a
+  query lost a working carrier's content.

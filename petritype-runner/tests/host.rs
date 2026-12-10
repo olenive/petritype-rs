@@ -1,13 +1,23 @@
 //! A net the host program owns: `Host` driven directly with a fixed clock,
 //! and `HostServer` over a real TCP connection.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
+use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use petritype::{Firing, Nested, Net, NetBuilder, NetId, TakeEdge};
+use petritype::{
+    Firing, Lent, Nested, Net, NetBuilder, NetError, NetId, Outcome, TakeArc, TransitionId,
+};
 use petritype_runner::{Host, HostServer, HostServerConfig};
 use serde_json::{Value, json};
+
+#[path = "common/gate.rs"]
+#[allow(dead_code)]
+mod gate;
+
+use gate::{Gate, PATIENCE};
 
 // ----- the nets ----------------------------------------------------------------
 
@@ -33,12 +43,17 @@ fn doubler() -> Net {
     b.port(inbox);
     b.port(bad);
     b.seed(inbox, [1, 2]);
-    b.transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,));
+    b.transition(
+        "Double",
+        (TakeArc::new(inbox).named("inbox"),),
+        (out.named("out"),),
+        |n: Lent<u32>| (*n * 2,),
+    );
     b.transition(
         "Fail",
-        (TakeEdge(bad),),
-        (out,),
-        |_: u32| -> Result<(u32,), Refused> { Err(Refused) },
+        (TakeArc::new(bad).named("bad"),),
+        (out.named("out"),),
+        |_: Lent<u32>| -> Result<(u32,), Refused> { Err(Refused) },
     );
     b.build().expect("the net builds")
 }
@@ -52,7 +67,12 @@ fn bin(items: &[u32]) -> Net {
     b.port(input);
     b.port(output);
     b.seed(input, items.iter().copied());
-    b.transition("Move", (TakeEdge(input),), (output,), |n: u32| (n,));
+    b.transition(
+        "Move",
+        (TakeArc::new(input).named("input"),),
+        (output.named("output"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     b.build().expect("the bin builds")
 }
 
@@ -79,6 +99,34 @@ fn parsed(lines: Vec<String>) -> Vec<Value> {
         .collect()
 }
 
+/// Fires `transition`, or the net's choice for `None`, and waits for it to
+/// end, as a program does in one change: the transition that fired, `None`
+/// when nothing could, and a body's failure as the error.
+fn fire_and_wait(
+    net: &mut Net,
+    transition: impl Into<Option<TransitionId>>,
+) -> Result<Option<TransitionId>, NetError> {
+    let Some(firing) = net.fire_with(transition, petritype::Launch::WAIT)? else {
+        return Ok(None);
+    };
+    match firing.outcome() {
+        Some(Outcome::Failed(failed)) => Err(NetError::FiringFailed(failed.clone())),
+        _ => Ok(Some(firing.transition())),
+    }
+}
+
+/// Waits for `firing` to end.
+///
+/// # Panics
+///
+/// Unless it lands.
+fn land(net: &mut Net, firing: &Firing) {
+    let outcomes = net
+        .wait(std::slice::from_ref(firing))
+        .expect("a firing of this net");
+    assert!(outcomes[0].landed(), "{outcomes:?}");
+}
+
 /// What `change` did, as the lines that told of it.
 fn changed<R>(host: &mut Host, change: impl FnOnce(&mut Net) -> R) -> (R, Vec<Value>) {
     let (result, lines) = host.change(now(), change);
@@ -97,6 +145,43 @@ fn result(host: &mut Host, method: &str, params: Value) -> Value {
     let line = ask(host, method, params);
     assert!(line.get("result").is_some(), "{line}");
     line["result"].clone()
+}
+
+/// Takes the `duration_ms` out of a notification's params and returns it:
+/// the time a body took, read off a real clock, which a test bounds from
+/// below and never pins.
+fn took(params: &mut Value) -> f64 {
+    let ms = params
+        .as_object_mut()
+        .and_then(|params| params.remove("duration_ms"))
+        .and_then(|ms| ms.as_f64())
+        .unwrap_or_else(|| panic!("no duration_ms in {params}"));
+    assert!(ms >= 0.0, "{ms}");
+    ms
+}
+
+/// Takes the `launched_at` out of a `launched` line's params and returns it:
+/// the time the library launched the firing, by the wall clock, which a
+/// test does not set.
+fn launched_at(params: &mut Value) -> String {
+    params
+        .as_object_mut()
+        .and_then(|params| params.remove("launched_at"))
+        .and_then(|at| at.as_str().map(str::to_owned))
+        .unwrap_or_else(|| panic!("no launched_at in {params}"))
+}
+
+/// `line` with the `duration_ms` of a `landed`, lifted or not, written as
+/// `0`: the time a body took, read off a real clock, differs between two
+/// runs of the same firing.
+fn timeless(line: &str) -> String {
+    let mut value: Value = serde_json::from_str(line).expect("every line is JSON");
+    for at in ["/params/duration_ms", "/params/event/params/duration_ms"] {
+        if let Some(ms) = value.pointer_mut(at) {
+            *ms = json!(0);
+        }
+    }
+    value.to_string()
 }
 
 /// Each line's method.
@@ -126,31 +211,60 @@ fn the_net_is_loaded_from_the_start_and_running() {
 #[test]
 fn what_the_host_fires_is_told_logged_and_counted() {
     let mut host = Host::new("doubler", doubler());
-    let (fired, lines) = changed(&mut host, |net| net.step());
+    let (fired, lines) = changed(&mut host, |net| fire_and_wait(net, None));
     assert!(fired.expect("the body does not fail").is_some());
-    assert_eq!(methods(&lines), ["fired"]);
-    assert_eq!(lines[0]["params"]["transition"], "Double");
-    assert_eq!(lines[0]["params"]["marking_version"], 1);
-    assert_eq!(lines[0]["params"]["running"], true);
+    // The enabled set is compared once, after the change: Double is in
+    // flight between the two lines, and enabled again at the end.
+    assert_eq!(methods(&lines), ["launched", "landed"]);
+    let mut launched = lines[0]["params"].clone();
+    let first_launched = launched_at(&mut launched);
+    assert_eq!(
+        launched,
+        json!({"firing": 1, "transition": "Double",
+               "tokens": [{"arc": "inbox", "place": "Inbox", "id": "0", "does": "take"}],
+               "marking_version": 1, "running": true})
+    );
+    let mut landed = lines[1]["params"].clone();
+    took(&mut landed);
+    assert_eq!(
+        landed,
+        json!({"firing": 1, "transition": "Double",
+               "produced": [{"arc": "out", "place": "Out", "id": "2", "label": "2"}],
+               "marking_version": 2, "running": true})
+    );
 
-    // The second firing empties Inbox, so nothing is fireable any more.
-    let (_, lines) = changed(&mut host, |net| net.step());
-    assert_eq!(methods(&lines), ["fired", "fireable"]);
-    assert_eq!(lines[1]["params"]["transitions"], json!([]));
+    // The second firing empties Inbox, so nothing is enabled any more.
+    let (_, lines) = changed(&mut host, |net| fire_and_wait(net, None));
+    assert_eq!(methods(&lines), ["launched", "landed", "enabled"]);
+    assert_eq!(lines[0]["params"]["firing"], 2);
+    assert_eq!(lines[1]["params"]["firing"], 2);
+    assert_eq!(
+        lines[2]["params"]["transitions"],
+        json!({"Double": degree(0, false)})
+    );
 
     let state = result(&mut host, "get_state", json!({}));
-    assert_eq!(state["marking_version"], 2);
+    assert_eq!(state["marking_version"], 4);
     assert_eq!(state["marking"]["places"]["Out"]["count"], 2);
-    assert_eq!(state["progress"]["step_count"], 2);
-    assert_eq!(state["progress"]["last_fired"], "Double");
+    assert_eq!(
+        state["progress"]["counts"],
+        json!({"launched": 2, "landed": 2, "failed": 0})
+    );
+    assert_eq!(state["progress"]["last_landed"], "Double");
 
     let log = result(&mut host, "get_log", json!({}));
     let entries = log["entries"].as_array().expect("entries");
     assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["firing"], 1);
+    assert_eq!(entries[1]["firing"], 2);
     assert_eq!(entries[0]["transition"], "Double");
     assert_eq!(entries[0]["outcome"], "fired");
     assert_eq!(entries[0]["consumed"].as_array().map(Vec::len), Some(1));
     assert_eq!(entries[0]["produced"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        entries[0]["started_at"], first_launched,
+        "it started when the library launched it"
+    );
 }
 
 #[test]
@@ -158,15 +272,37 @@ fn several_firings_in_one_change_are_told_in_order() {
     let mut host = Host::new("doubler", doubler());
     let (count, lines) = changed(&mut host, |net| {
         let mut count = 0;
-        while net.step().expect("the body does not fail").is_some() {
+        while fire_and_wait(net, None)
+            .expect("the body does not fail")
+            .is_some()
+        {
             count += 1;
         }
         count
     });
     assert_eq!(count, 2);
-    assert_eq!(methods(&lines), ["fired", "fired", "fireable"]);
-    assert_eq!(lines[0]["params"]["marking_version"], 1);
-    assert_eq!(lines[1]["params"]["marking_version"], 2);
+    assert_eq!(
+        methods(&lines),
+        ["launched", "landed", "launched", "landed", "enabled"]
+    );
+    let told: Vec<(&Value, &Value)> = lines[..4]
+        .iter()
+        .map(|line| {
+            (
+                &line["params"]["firing"],
+                &line["params"]["marking_version"],
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (&json!(1), &json!(1)),
+            (&json!(1), &json!(2)),
+            (&json!(2), &json!(3)),
+            (&json!(2), &json!(4)),
+        ]
+    );
 }
 
 #[test]
@@ -199,32 +335,162 @@ fn a_token_the_host_puts_in_is_told_as_added() {
 }
 
 #[test]
-fn a_staged_firing_is_logged_when_it_lands_with_what_it_took() {
+fn a_launched_firing_is_logged_when_it_lands_with_what_it_took() {
     let mut host = Host::new("doubler", doubler());
     let (firing, lines) = changed(&mut host, |net| {
         let double = net.transition_named("Double").expect("Double");
-        net.launch(double).expect("Double is fireable")
+        net.fire(double)
+            .expect("Double is enabled")
+            .expect("named, so launched")
     });
-    assert_eq!(methods(&lines), ["launched"]);
+    // Double is in flight, and not enabled until it lands.
+    assert_eq!(methods(&lines), ["launched", "enabled"]);
+    assert_eq!(lines[0]["params"]["firing"], 1);
+    assert_eq!(
+        lines[1]["params"]["transitions"],
+        json!({"Double": degree(0, false)})
+    );
     assert_eq!(
         result(&mut host, "get_log", json!({}))["entries"],
         json!([])
     );
 
-    let completed = firing.run();
-    let (landed, lines) = changed(&mut host, |net| net.distribute(completed));
-    landed.expect("the firing lands");
-    assert_eq!(methods(&lines), ["distributed"]);
+    let (_, lines) = changed(&mut host, |net| land(net, &firing));
+    assert_eq!(methods(&lines), ["landed", "enabled"]);
+    assert_eq!(lines[0]["params"]["firing"], 1);
+    assert_eq!(
+        lines[1]["params"]["transitions"],
+        json!({"Double": degree(1, false)})
+    );
 
     let log = result(&mut host, "get_log", json!({}));
     let entry = &log["entries"][0];
+    assert_eq!(entry["firing"], 1);
     assert_eq!(entry["transition"], "Double");
     assert_eq!(entry["outcome"], "fired");
     assert_eq!(entry["consumed"].as_array().map(Vec::len), Some(1));
     assert_eq!(entry["produced"].as_array().map(Vec::len), Some(1));
     assert_eq!(
-        result(&mut host, "get_state", json!({}))["progress"]["step_count"],
+        result(&mut host, "get_state", json!({}))["progress"]["counts"]["landed"],
         1
+    );
+}
+
+/// `Inbox -Double-> Out`, holding 1 and 2, `Inbox` its port, each body of
+/// `Double` waiting at `gate` until the test lets it through.
+fn held_doubler(gate: &Gate) -> Net {
+    let mut b = NetBuilder::new();
+    let inbox = b.place::<u32>("Inbox");
+    let out = b.place::<u32>("Out");
+    b.port(inbox);
+    b.seed(inbox, [1, 2]);
+    let gate = gate.clone();
+    b.transition(
+        "Double",
+        (TakeArc::new(inbox).named("inbox"),),
+        (out.named("out"),),
+        move |n: Lent<u32>| {
+            gate.pass();
+            (*n * 2,)
+        },
+    );
+    b.build().expect("the net builds")
+}
+
+/// A firing the program cancels with `Net::cancel_in_flight` while its body
+/// runs is a failed firing, of kind `cancelled`: the host tells it with the
+/// tokens put back, logs it and counts it as failed, leaving `last_landed`
+/// where the last landing put it. Its body runs on, abandoned, the token it
+/// was handed in use until it returns; its return is told
+/// `function_returned` at the program's next change after it.
+#[test]
+fn a_firing_the_program_cancels_is_told_as_cancelled_and_its_return_later() {
+    let gate = Gate::new();
+    let mut host = Host::new("doubler", held_doubler(&gate));
+    let (tell, returns) = mpsc::channel();
+    changed(&mut host, |net| {
+        net.wake_on_return(move || {
+            let _ = tell.send(());
+        });
+    });
+    gate.let_one();
+    changed(&mut host, |net| fire_and_wait(net, None).expect("fires"));
+    returns
+        .recv_timeout(PATIENCE)
+        .expect("the first body returned");
+
+    let (_, lines) = changed(&mut host, |net| {
+        let double = net.transition_named("Double").expect("Double");
+        net.fire(double)
+            .expect("enabled")
+            .expect("named, so launched")
+    });
+    assert_eq!(methods(&lines), ["launched", "enabled"]);
+    gate.arrivals(2);
+    let state = result(&mut host, "get_state", json!({}));
+    assert_eq!(
+        state["transitions"]["Double"]["counts"],
+        json!({"launched": 2, "landed": 1, "failed": 0}),
+        "in flight while its body is held"
+    );
+    assert_eq!(state["transitions"]["Double"]["in_flight"][0]["firing"], 2);
+
+    let (cancelled, lines) = changed(&mut host, Net::cancel_in_flight);
+    assert_eq!(cancelled.len(), 1);
+    assert_eq!(methods(&lines), ["failed", "enabled"]);
+    assert_eq!(
+        lines[0]["params"],
+        json!({"firing": 2, "transition": "Double", "kind": "cancelled",
+               "error": "the firing was cancelled in flight", "abandoned": true,
+               "put_back": [{"arc": "inbox", "place": "Inbox", "id": "1"}],
+               "marking_version": 4, "running": true})
+    );
+    assert_eq!(
+        lines[1]["params"]["transitions"],
+        json!({"Double": degree(0, true)}),
+        "the token is back, and still in use by the function abandoned"
+    );
+    let state = result(&mut host, "get_state", json!({}));
+    assert_eq!(
+        state["progress"]["counts"],
+        json!({"launched": 2, "landed": 1, "failed": 1})
+    );
+    assert_eq!(state["progress"]["last_landed"], "Double");
+    assert_eq!(state["transitions"]["Double"]["in_flight"], json!([]));
+    assert_eq!(state["marking"]["places"]["Inbox"]["count"], 1);
+    let mut abandoned = state["abandoned"].clone();
+    assert!(abandoned[0]["launched_at"].is_string(), "{abandoned}");
+    abandoned[0]["launched_at"] = json!("<time>");
+    assert_eq!(
+        abandoned,
+        json!([{"firing": 2, "transition": "Double", "kind": "cancelled",
+                "launched_at": "<time>"}])
+    );
+    let log = result(&mut host, "get_log", json!({}));
+    assert_eq!(log["entries"][1]["firing"], 2);
+    assert_eq!(log["entries"][1]["outcome"], "failed");
+
+    gate.open();
+    returns
+        .recv_timeout(PATIENCE)
+        .expect("the abandoned function returned");
+    let (_, lines) = changed(&mut host, |net| net.catch_up());
+    assert_eq!(methods(&lines), ["function_returned", "enabled"]);
+    assert_eq!(
+        lines[0]["params"],
+        json!({"firing": 2, "transition": "Double", "marking_version": 5, "running": true})
+    );
+    assert_eq!(
+        lines[1]["params"]["transitions"],
+        json!({"Double": degree(1, false)}),
+        "the token is free once the function has returned"
+    );
+    let state = result(&mut host, "get_state", json!({}));
+    assert_eq!(state["abandoned"], json!([]));
+    assert_eq!(
+        state["progress"]["counts"],
+        json!({"launched": 2, "landed": 1, "failed": 1}),
+        "a return lands nothing"
     );
 }
 
@@ -235,17 +501,23 @@ fn a_failed_firing_is_told_and_logged_and_not_counted() {
         let bad = net.place_ref::<u32>("Bad").expect("Bad holds numbers");
         net.put(bad, 1);
         let fail = net.transition_named("Fail").expect("Fail");
-        net.fire(fail)
+        fire_and_wait(net, fail)
     });
-    assert!(failed.is_err());
+    assert!(
+        matches!(failed, Err(NetError::FiringFailed(_))),
+        "{failed:?}"
+    );
     assert!(methods(&lines).contains(&"failed"), "{lines:#?}");
 
     let log = result(&mut host, "get_log", json!({}));
     assert_eq!(log["entries"][0]["outcome"], "failed");
+    let state = result(&mut host, "get_state", json!({}));
     assert_eq!(
-        result(&mut host, "get_state", json!({}))["progress"]["step_count"],
-        0
+        state["progress"]["counts"],
+        json!({"launched": 1, "landed": 0, "failed": 1}),
+        "a failure counts as failed, not as landed"
     );
+    assert_eq!(state["progress"]["last_landed"], Value::Null);
 }
 
 #[test]
@@ -259,8 +531,8 @@ fn the_wire_cannot_load_drive_or_change_the_net() {
         ("start", json!({})),
         ("stop", json!({})),
         ("inject", json!({"place": "Inbox", "token": 5})),
-        ("enable", json!({"transition": "Double"})),
-        ("disable", json!({"transition": "Double"})),
+        ("switch_on", json!({"transition": "Double"})),
+        ("switch_off", json!({"transition": "Double"})),
         ("set_param", json!({"param": "limit", "value": 1})),
         ("press", json!({"control": "go"})),
         ("set_filter", json!({})),
@@ -301,12 +573,14 @@ fn set_running_changes_what_every_later_line_says() {
     let mut host = Host::new("doubler", doubler());
     host.set_running(false);
     assert_eq!(result(&mut host, "get_state", json!({}))["running"], false);
-    let (_, lines) = changed(&mut host, |net| net.step());
+    let (_, lines) = changed(&mut host, |net| fire_and_wait(net, None));
+    assert_eq!(methods(&lines), ["launched", "landed"]);
     assert_eq!(lines[0]["params"]["running"], false);
+    assert_eq!(lines[1]["params"]["running"], false);
     let heartbeat: Value = serde_json::from_str(&host.heartbeat()).expect("JSON");
     assert_eq!(heartbeat["method"], "heartbeat");
     assert_eq!(heartbeat["params"]["running"], false);
-    assert_eq!(heartbeat["params"]["marking_version"], 1);
+    assert_eq!(heartbeat["params"]["marking_version"], 2);
 }
 
 #[test]
@@ -316,28 +590,146 @@ fn a_firing_inside_a_token_is_told_nested_and_its_net_can_be_read() {
     let held = &state["marking"]["places"]["Shelf"]["tokens"][0]["nets"][0];
     let nested_id = held["nested_id"].as_str().expect("a nested id").to_owned();
 
-    let (step, lines) = changed(&mut host, |net| net.step_deep());
+    let (step, lines) = changed(&mut host, |net| fire_and_wait(net, None));
     assert!(step.expect("the body does not fail").is_some());
-    assert_eq!(methods(&lines)[0], "nested", "{lines:#?}");
-    assert_eq!(lines[0]["params"]["nested_id"], nested_id.as_str());
-    assert_eq!(lines[0]["params"]["event"]["method"], "fired");
-    assert_eq!(lines[0]["params"]["event"]["params"]["transition"], "Move");
-    // The outer net's version does not move for what happens inside.
-    assert_eq!(lines[0]["params"]["marking_version"], 0);
+    // Both moments of the firing, then the bin's enabled set: its `In` is
+    // empty.
+    assert_eq!(
+        methods(&lines),
+        ["nested", "nested", "nested"],
+        "{lines:#?}"
+    );
+    let mut events: Vec<Value> = lines
+        .iter()
+        .map(|line| {
+            assert_eq!(line["params"]["nested_id"], nested_id.as_str());
+            // The outer net's version does not move for what happens inside.
+            assert_eq!(line["params"]["marking_version"], 0);
+            line["params"]["event"].clone()
+        })
+        .collect();
+    took(&mut events[1]["params"]);
+    let launched = launched_at(&mut events[0]["params"]);
+    assert_eq!(
+        events[0],
+        json!({"method": "launched", "params": {"firing": 1, "transition": "Move",
+               "tokens": [{"arc": "input", "place": "In", "id": "0", "does": "take"}],
+               "marking_version": 1, "running": true}})
+    );
+    assert_eq!(
+        events[1],
+        json!({"method": "landed", "params": {"firing": 1, "transition": "Move",
+               "produced": [{"arc": "output", "place": "Out", "id": "0", "label": "7"}],
+               "marking_version": 2, "running": true}})
+    );
+    assert_eq!(
+        events[2],
+        json!({"method": "enabled", "params": {"transitions": {"Move": degree(0, false)},
+               "marking_version": 2, "running": true}})
+    );
 
     let inner = result(&mut host, "get_state", json!({"nested_id": nested_id}));
     assert_eq!(inner["marking"]["places"]["Out"]["count"], 1);
-    assert_eq!(inner["marking_version"], 1);
-    assert_eq!(inner["progress"]["step_count"], 1);
+    assert_eq!(inner["marking_version"], 2);
+    assert_eq!(inner["progress"]["counts"]["landed"], 1);
 
     // Progress is per net (PROTOCOL.md §5.4): the outer net does not count
     // the firing, and the log, which is one for the process, holds it.
     let outer = result(&mut host, "get_state", json!({}));
-    assert_eq!(outer["progress"]["step_count"], 0);
-    assert_eq!(outer["progress"]["fired_counts"], json!({}));
+    assert_eq!(
+        outer["progress"]["counts"],
+        json!({"launched": 0, "landed": 0, "failed": 0})
+    );
+    assert_eq!(outer["progress"]["last_landed"], Value::Null);
     let log = result(&mut host, "get_log", json!({}));
     assert_eq!(log["entries"][0]["transition"], "Move");
+    assert_eq!(log["entries"][0]["firing"], 1, "the bin's own count");
     assert_eq!(log["entries"][0]["nested_id"], nested_id.as_str());
+    assert_eq!(
+        log["entries"][0]["started_at"], launched,
+        "it started when the bin launched it"
+    );
+}
+
+/// A bin like [`bin`] holding 7, whose `Move` waits at `gate`.
+fn held_bin(gate: &Gate) -> Net {
+    let mut b = NetBuilder::new();
+    let input = b.place::<u32>("In");
+    let output = b.place::<u32>("Out");
+    b.port(input);
+    b.port(output);
+    b.seed(input, [7]);
+    let gate = gate.clone();
+    b.transition(
+        "Move",
+        (TakeArc::new(input).named("input"),),
+        (output.named("output"),),
+        move |n: Lent<u32>| {
+            gate.pass();
+            (n.pass_on(),)
+        },
+    );
+    b.build().expect("the bin builds")
+}
+
+/// A firing inside a token that the program launches in one change and
+/// lands in a later one is logged as one that ends within a change: with
+/// what it took, kept from its launch, and from the time the library
+/// launched it.
+#[test]
+fn a_firing_inside_that_lands_in_a_later_change_is_logged_from_its_launch() {
+    let gate = Gate::new();
+    let mut b = NetBuilder::new();
+    let shelf = b.place_nested::<Net>("Shelf");
+    b.port(shelf);
+    b.seed(shelf, [held_bin(&gate)]);
+    let mut host = Host::new("shelf", b.build().expect("the shelf builds"));
+    let in_the_bin = |net: &mut Net, act: &mut dyn FnMut(&mut Net) -> Option<Firing>| {
+        let shelf = net.place_named("Shelf").expect("Shelf");
+        let (token, _) = net.tokens(shelf).next().expect("a bin");
+        net.nested_scope(shelf, token, |nets| act(&mut *nets[0].1))
+            .expect("the program reaches in")
+    };
+    let launch = petritype::Launch {
+        threads: std::num::NonZeroUsize::new(2),
+        wait: false,
+    };
+    let (firing, lines) = changed(&mut host, |net| {
+        in_the_bin(net, &mut |bin| {
+            let work = bin.transition_named("Move").expect("Move");
+            bin.fire_with(work, launch).expect("Move is enabled")
+        })
+    });
+    let firing = firing.expect("named");
+    gate.arrivals(1);
+    let mut launched = lines
+        .iter()
+        .find(|line| line["params"]["event"]["method"] == "launched")
+        .unwrap_or_else(|| panic!("no launched in {lines:#?}"))["params"]["event"]["params"]
+        .clone();
+    let at = launched_at(&mut launched);
+
+    gate.open();
+    let (_, lines) = changed(&mut host, |net| {
+        in_the_bin(net, &mut |bin| {
+            land(bin, &firing);
+            None
+        })
+    });
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["params"]["event"]["method"] == "landed"),
+        "{lines:#?}"
+    );
+    let log = result(&mut host, "get_log", json!({}));
+    let entry = &log["entries"][0];
+    assert_eq!(entry["started_at"], at, "from its launch");
+    assert_eq!(
+        entry["consumed"],
+        json!([["In", "0"]]),
+        "kept from its launch"
+    );
 }
 
 #[test]
@@ -384,8 +776,8 @@ impl Nested for Crate {
 /// `Inbox -Double-> Out`, holding 1, 2 and 3, and `Shelf -Ship-> Dock`,
 /// whose crates carry bins: on the shelf, one holding 7 and one empty.
 /// `Shelf` is its port, where the program puts crates. The yard is
-/// declared open, since the program also changes its bins from outside
-/// ([`Act::InBin`]): a closed net shields the nets inside it. The bins' ids
+/// declared exposed, since the program also changes its bins from outside
+/// ([`Act::InBin`]): an encapsulated net shields the nets inside it. The bins' ids
 /// go into `ids`, in the order they are made.
 fn yard(ids: &mut Vec<NetId>) -> Net {
     let mut b = NetBuilder::new();
@@ -396,9 +788,19 @@ fn yard(ids: &mut Vec<NetId>) -> Net {
     b.port(shelf);
     b.seed(inbox, [1, 2, 3]);
     b.seed(shelf, [packed(&[7], ids), packed(&[], ids)]);
-    b.transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,));
-    b.transition("Ship", (TakeEdge(shelf),), (dock,), |c: Crate| (c,));
-    b.open();
+    b.transition(
+        "Double",
+        (TakeArc::new(inbox).named("inbox"),),
+        (out.named("out"),),
+        |n: Lent<u32>| (*n * 2,),
+    );
+    b.transition(
+        "Ship",
+        (TakeArc::new(shelf).named("shelf"),),
+        (dock.named("dock"),),
+        |c: Lent<Crate>| (c.pass_on(),),
+    );
+    b.exposed();
     b.build().expect("the yard builds")
 }
 
@@ -414,13 +816,13 @@ fn packed(items: &[u32], ids: &mut Vec<NetId>) -> Crate {
 enum Act {
     /// Fires an outer transition in one piece.
     Fire(&'static str),
-    /// Enables or disables an outer transition.
-    Toggle(&'static str, bool),
+    /// Switches an outer transition on or off.
+    Switch(&'static str, bool),
     /// Puts a new crate on the shelf, its bin holding these.
     PutCrate(&'static [u32]),
-    /// Launches an outer transition, to be distributed by a later `Land`.
+    /// Launches an outer transition, to be landed by a later `Land`.
     Launch(&'static str),
-    /// Distributes the firing in flight.
+    /// Lands the firing in flight.
     Land,
     /// Changes the bin in the crate at this position in this place, oldest
     /// first.
@@ -438,11 +840,11 @@ enum Inside {
     PutOut(u32),
 }
 
-use Act::{Fire, Land, Launch, PutCrate, Toggle};
+use Act::{Fire, Land, Launch, PutCrate, Switch};
 use Inside::{PutIn, PutOut, Step};
 
 /// One yard as the program drives it: its bins' ids, in the order they were
-/// made, and the staged firing in flight.
+/// made, and the firing it launched, in flight.
 #[derive(Default)]
 struct Run {
     ids: Vec<NetId>,
@@ -453,26 +855,35 @@ impl Run {
     fn act(&mut self, net: &mut Net, act: Act) {
         let transition = |net: &Net, name: &str| net.transition_named(name).expect(name);
         match act {
-            Fire(name) => net.fire(transition(net, name)).expect("the firing works"),
-            Toggle(name, on) => {
+            Fire(name) => {
+                fire_and_wait(net, transition(net, name)).expect("the firing works");
+            }
+            Switch(name, on) => {
                 let t = transition(net, name);
-                let toggled = if on { net.enable(t) } else { net.disable(t) };
-                toggled.expect("a transition");
+                let switched = if on {
+                    net.switch_on(t)
+                } else {
+                    net.switch_off(t)
+                };
+                switched.expect("a transition");
             }
             PutCrate(items) => {
                 let shelf = net.place_ref::<Crate>("Shelf").expect("Shelf holds crates");
                 net.put(shelf, packed(items, &mut self.ids));
             }
             Launch(name) => {
-                let firing = net.launch(transition(net, name)).expect("it is fireable");
+                let firing = net
+                    .fire(transition(net, name))
+                    .expect("it is enabled")
+                    .expect("named, so launched");
                 assert!(
                     self.flight.replace(firing).is_none(),
                     "one flight at a time"
                 );
             }
             Land => {
-                let completed = self.flight.take().expect("a firing in flight").run();
-                net.distribute(completed).expect("it lands");
+                let firing = self.flight.take().expect("a firing in flight");
+                land(net, &firing);
             }
             Act::InBin(place, nth, inside) => {
                 let place = net.place_named(place).expect("the place");
@@ -485,7 +896,7 @@ impl Run {
                     };
                     match inside {
                         Step => {
-                            bin.step().expect("the body does not fail");
+                            fire_and_wait(bin, None).expect("the body does not fail");
                         }
                         PutIn(n) => put(bin, "In", n),
                         PutOut(n) => put(bin, "Out", n),
@@ -506,9 +917,11 @@ fn make(host: &mut Host, run: &mut Run, act: Act) -> Vec<String> {
 /// `nested_id` and in an `unknown_net` message. Two yards built alike
 /// differ in nothing else: a net's id is unique in the process.
 fn alike(line: &str, ids: &[NetId]) -> String {
+    let mut value: Value = serde_json::from_str(line).expect("every line is JSON");
+    launchless(&mut value);
     ids.iter()
         .enumerate()
-        .fold(line.to_owned(), |line, (at, id)| {
+        .fold(value.to_string(), |line, (at, id)| {
             line.replace(
                 &format!(r#""nested_id":"{id}""#),
                 &format!(r#""nested_id":"bin {at}""#),
@@ -518,6 +931,25 @@ fn alike(line: &str, ids: &[NetId]) -> String {
                 &format!(r#"nested id \"bin {at}\""#),
             )
         })
+}
+
+/// `value` with every time read off a clock masked: when a firing launched,
+/// and a log entry's start and duration. Two hosts launch at their own
+/// moments, and their bodies take their own time.
+fn launchless(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            for (key, field) in fields.iter_mut() {
+                match key.as_str() {
+                    "launched_at" | "started_at" => *field = json!("<time>"),
+                    "duration_ms" => *field = json!(0),
+                    _ => launchless(field),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(launchless),
+        _ => {}
+    }
 }
 
 /// Everything a viewer can read of a yard: the outer net's state, its log,
@@ -538,25 +970,62 @@ fn everything(host: &mut Host, ids: &[NetId]) -> Vec<String> {
         .collect()
 }
 
-/// The transitions `get_state` reports fireable in the net `nested_id`
-/// names, the outer net for `None`, sorted; `None` when it cannot be read
-/// (its token is in a body's hands).
-fn fireable_read(host: &mut Host, nested_id: Option<&str>) -> Option<Vec<String>> {
+/// One transition's entry in an `enabled`, and its pair in a transition's
+/// state: its enabling degree, and whether it waits for a free token.
+///
+/// In a net with no priorities every enabled transition is firable, so an
+/// entry is firable exactly when its degree is above 0 or it waits. These
+/// nets' bodies always fit the capacity in threads: none waits for one.
+fn degree(enabling_degree: u32, waiting_for_free_token: bool) -> Value {
+    json!({"enabling_degree": enabling_degree, "waiting_for_free_token": waiting_for_free_token,
+           "firable": enabling_degree > 0 || waiting_for_free_token,
+           "waiting_for_thread": false})
+}
+
+/// Each transition's enabling degree and waiting, by name, as a net tells
+/// them.
+type Degrees = BTreeMap<String, Value>;
+
+/// Each named transition with its degree, none waiting for a free token.
+fn degrees(each: &[(&str, u32)]) -> Degrees {
+    each.iter()
+        .map(|&(name, n)| (name.to_owned(), degree(n, false)))
+        .collect()
+}
+
+/// Every transition's enabling degree and waiting as `get_state` reports
+/// them in the net `nested_id` names, the outer net for `None`; `None` when
+/// it cannot be read (its token is in a body's hands). Each agrees with the
+/// transition's `enabled`: enabled exactly when its degree is above 0 or
+/// it waits for a free token.
+fn enabled_read(host: &mut Host, nested_id: Option<&str>) -> Option<Degrees> {
     let params = nested_id.map_or_else(|| json!({}), |id| json!({"nested_id": id}));
     let line = ask(host, "get_state", params);
     let transitions = line["result"]["transitions"].as_object()?;
-    let mut names: Vec<String> = transitions
-        .iter()
-        .filter(|(_, t)| t["fireable"] == true)
-        .map(|(name, _)| name.clone())
-        .collect();
-    names.sort();
-    Some(names)
+    Some(
+        transitions
+            .iter()
+            .map(|(name, t)| {
+                let (n, waits) = (&t["enabling_degree"], &t["waiting_for_free_token"]);
+                assert_eq!(
+                    t["enabled"],
+                    json!(n.as_u64().expect("a degree") > 0 || waits == true),
+                    "{name}: {t}"
+                );
+                assert_eq!(t["firable"], t["enabled"], "no priorities: {name}: {t}");
+                (
+                    name.clone(),
+                    json!({"enabling_degree": n, "waiting_for_free_token": waits,
+                           "firable": t["firable"], "waiting_for_thread": t["waiting_for_thread"]}),
+                )
+            })
+            .collect(),
+    )
 }
 
-/// The set the `fireable` line among `lines` tells for the net `nested_id`
-/// names, the outer net for `None`, sorted, if a line tells one.
-fn fireable_told(lines: &[Value], nested_id: Option<&str>) -> Option<Vec<String>> {
+/// What the `enabled` line among `lines` tells for the net `nested_id`
+/// names, the outer net for `None`, if a line tells it anything.
+fn enabled_told(lines: &[Value], nested_id: Option<&str>) -> Option<Degrees> {
     let mut told = lines.iter().filter_map(|line| {
         let (event, id) = match line["method"].as_str() {
             Some("nested") => (
@@ -565,29 +1034,27 @@ fn fireable_told(lines: &[Value], nested_id: Option<&str>) -> Option<Vec<String>
             ),
             _ => (line, None),
         };
-        (event["method"] == "fireable" && id == nested_id).then(|| {
-            let mut names: Vec<String> = event["params"]["transitions"]
-                .as_array()
+        (event["method"] == "enabled" && id == nested_id).then(|| {
+            event["params"]["transitions"]
+                .as_object()
                 .expect("transitions")
                 .iter()
-                .map(|name| name.as_str().expect("a name").to_owned())
-                .collect();
-            names.sort();
-            names
+                .map(|(name, enabling)| (name.clone(), enabling.clone()))
+                .collect()
         })
     });
     let first = told.next();
     assert!(
         told.next().is_none(),
-        "one fireable line per net: {lines:#?}"
+        "one enabled line per net: {lines:#?}"
     );
     first
 }
 
-/// What a viewer holds of each fireable set, the outer net's and then each
-/// bin's in the order of `ids`: what `get_state` reported, or a `fireable`
-/// line told it since. `None` for a net it could not read.
-struct Held(Vec<Option<Vec<String>>>);
+/// What a viewer holds of each net's enabling degrees, the outer net's and
+/// then each bin's in the order of `ids`: what `get_state` reported, or a
+/// `enabled` line told it since. `None` for a net it could not read.
+struct Held(Vec<Option<Degrees>>);
 
 impl Held {
     /// The nets, in the order kept: `None` for the outer one.
@@ -602,22 +1069,28 @@ impl Held {
         Held(
             Held::nets(ids)
                 .iter()
-                .map(|id| fireable_read(host, id.as_deref()))
+                .map(|id| enabled_read(host, id.as_deref()))
                 .collect(),
         )
     }
 
-    /// Asserts that `lines`, those of one change, tell each net's fireable
-    /// set exactly when it now differs from what the viewer holds, and
-    /// takes in what they told. A net the viewer could not read before is
-    /// left out of the rule: it has nothing to differ from.
+    /// Asserts that `lines`, those of one change, tell each net's
+    /// transitions whose degree or waiting now differs from what the viewer
+    /// holds, those alone, and nothing when none does; and takes in what
+    /// they told. A net the viewer could not read before is left out of the
+    /// rule: it has nothing to differ from.
     fn follow(&mut self, host: &mut Host, ids: &[NetId], lines: &[Value]) {
         let now = Held::read(host, ids);
         self.0.resize(now.0.len(), None);
         for (at, id) in Held::nets(ids).iter().enumerate() {
-            let told = fireable_told(lines, id.as_deref());
+            let told = enabled_told(lines, id.as_deref());
             if let (Some(held), Some(now)) = (&self.0[at], &now.0[at]) {
-                let expected = (now != held).then(|| now.clone());
+                let changed: Degrees = now
+                    .iter()
+                    .filter(|&(name, enabling)| held.get(name) != Some(enabling))
+                    .map(|(name, enabling)| (name.clone(), enabling.clone()))
+                    .collect();
+                let expected = (!changed.is_empty()).then_some(changed);
                 assert_eq!(told, expected, "net {id:?} after {lines:#?}");
             }
         }
@@ -636,12 +1109,13 @@ fn a_host_quiet_for_a_while_tells_what_one_listening_throughout_tells() {
         Fire("Double"),
         // A crate with a bin nobody has seen, put in while quiet.
         PutCrate(&[4, 5]),
-        // The bin holding 7 empties: its `Move` is no longer fireable.
+        // The bin holding 7 empties: its `Move` is no longer enabled.
         Act::InBin("Shelf", 0, Step),
         Act::InBin("Shelf", 2, Step),
-        // The emptied bin goes to the dock in one piece, the empty one staged.
+        // The emptied bin goes to the dock in one piece, the empty one
+        // launched and landed in separate calls.
         Fire("Ship"),
-        Toggle("Double", false),
+        Switch("Double", false),
         Launch("Ship"),
         Land,
         // Both docked bins get something to move again.
@@ -662,8 +1136,8 @@ fn a_host_quiet_for_a_while_tells_what_one_listening_throughout_tells() {
     let from_the_switch = [
         // Double comes back: the outer set is the one from before the quiet
         // part again, and differs from what the quiet part left.
-        Toggle("Double", true),
-        // Nothing new can fire in this bin: no `fireable` line.
+        Switch("Double", true),
+        // Nothing new can fire in this bin: no `enabled` line.
         Act::InBin("Dock", 1, PutOut(1)),
         Act::InBin("Shelf", 0, Step),
         Act::InBin("Dock", 0, Step),
@@ -677,7 +1151,10 @@ fn a_host_quiet_for_a_while_tells_what_one_listening_throughout_tells() {
     ];
     for act in from_the_switch {
         let told = |lines: Vec<String>, ids: &[NetId]| -> Vec<String> {
-            lines.iter().map(|line| alike(line, ids)).collect()
+            lines
+                .iter()
+                .map(|line| alike(&timeless(line), ids))
+                .collect()
         };
         let watched_lines = make(&mut watched, &mut watched_run, act);
         let quiet_lines = make(&mut quiet, &mut quiet_run, act);
@@ -696,14 +1173,14 @@ fn a_host_quiet_for_a_while_tells_what_one_listening_throughout_tells() {
 }
 
 #[test]
-fn the_first_fireable_line_after_the_switch_follows_what_the_viewer_read() {
+fn the_first_enabled_line_after_the_switch_follows_what_the_viewer_read() {
     let mut run = Run::default();
     let mut host = Host::new("yard", yard(&mut run.ids));
     host.set_listening(false);
     // Quietly: the outer set loses Double, the full bin is emptied and the
     // empty one is given something to move.
     for act in [
-        Toggle("Double", false),
+        Switch("Double", false),
         Act::InBin("Shelf", 0, Step),
         Act::InBin("Shelf", 1, PutIn(3)),
     ] {
@@ -712,9 +1189,9 @@ fn the_first_fireable_line_after_the_switch_follows_what_the_viewer_read() {
 
     host.set_listening(true);
     let mut held = Held::read(&mut host, &run.ids);
-    assert_eq!(held.0[0], Some(vec!["Ship".to_owned()]));
-    assert_eq!(held.0[1], Some(vec![]));
-    assert_eq!(held.0[2], Some(vec!["Move".to_owned()]));
+    assert_eq!(held.0[0], Some(degrees(&[("Double", 0), ("Ship", 1)])));
+    assert_eq!(held.0[1], Some(degrees(&[("Move", 0)])));
+    assert_eq!(held.0[2], Some(degrees(&[("Move", 1)])));
 
     for (act, expected) in [
         // The filled bin's set stays what the viewer read, which is not
@@ -724,9 +1201,9 @@ fn the_first_fireable_line_after_the_switch_follows_what_the_viewer_read() {
         // though not from what it was before the quiet part.
         (Act::InBin("Shelf", 0, PutIn(2)), vec!["nested", "nested"]),
         // The outer set is still `Ship` alone, as read.
-        (Fire("Ship"), vec!["fired"]),
+        (Fire("Ship"), vec!["launched", "landed"]),
         // Double comes back, as it was before the quiet part.
-        (Toggle("Double", true), vec!["toggled", "fireable"]),
+        (Switch("Double", true), vec!["switched", "enabled"]),
     ] {
         let lines = parsed(make(&mut host, &mut run, act));
         assert_eq!(methods(&lines), expected, "{act:?}");
@@ -735,8 +1212,8 @@ fn the_first_fireable_line_after_the_switch_follows_what_the_viewer_read() {
 }
 
 #[test]
-fn a_staged_firing_may_cross_the_switch_either_way() {
-    // Launched while quiet, distributed after the switch.
+fn a_launched_firing_may_cross_the_switch_either_way() {
+    // Launched while quiet, landed after the switch.
     let mut run = Run::default();
     let mut host = Host::new("yard", yard(&mut run.ids));
     host.set_listening(false);
@@ -745,33 +1222,38 @@ fn a_staged_firing_may_cross_the_switch_either_way() {
     }
     host.set_listening(true);
     let mut held = Held::read(&mut host, &run.ids);
-    // The emptied bin is in the body's hands, and cannot be read.
-    assert_eq!(held.0[1], None);
+    // The emptied bin is in the body's hands, and is read by its nested id
+    // as it was at the launch.
+    assert!(held.0[1].is_some(), "a held net is read at once");
     let lines = parsed(make(&mut host, &mut run, Land));
-    assert_eq!(methods(&lines)[0], "distributed");
-    // Once back, the bin that changed while quiet is told of.
-    assert_eq!(
-        fireable_told(&lines, Some(&run.ids[0].to_string())),
-        Some(vec![])
-    );
+    assert_eq!(methods(&lines)[0], "landed");
+    // The bin that changed while quiet was read as it is when listening
+    // began, held or not: nothing more to tell of it.
+    assert_eq!(enabled_told(&lines, Some(&run.ids[0].to_string())), None);
     held.follow(&mut host, &run.ids, &lines);
     let lines = parsed(make(&mut host, &mut run, Act::InBin("Dock", 0, PutIn(5))));
     held.follow(&mut host, &run.ids, &lines);
-    assert!(fireable_told(&lines, Some(&run.ids[0].to_string())).is_some());
+    assert!(enabled_told(&lines, Some(&run.ids[0].to_string())).is_some());
     // The firing's log entry has what it took, from before the switch.
     let log = result(&mut host, "get_log", json!({}));
     let shipped = &log["entries"][1];
     assert_eq!(shipped["transition"], "Ship");
+    assert_eq!(shipped["firing"], 1, "the yard's first firing");
     assert_eq!(shipped["consumed"].as_array().map(Vec::len), Some(1));
     assert_eq!(shipped["produced"].as_array().map(Vec::len), Some(1));
 
-    // Launched while listening, distributed while quiet.
+    // Launched while listening, landed while quiet.
     let mut run = Run::default();
     let mut host = Host::new("yard", yard(&mut run.ids));
     let lines = parsed(make(&mut host, &mut run, Launch("Ship")));
-    assert_eq!(methods(&lines), ["launched"]);
+    // Ship is in flight, and not enabled until it lands.
+    assert_eq!(methods(&lines), ["launched", "enabled"]);
+    assert_eq!(
+        lines[1]["params"]["transitions"],
+        json!({"Ship": degree(0, false)})
+    );
     host.set_listening(false);
-    for act in [Land, Act::InBin("Dock", 0, Step), Toggle("Double", false)] {
+    for act in [Land, Act::InBin("Dock", 0, Step), Switch("Double", false)] {
         assert!(make(&mut host, &mut run, act).is_empty());
     }
     host.set_listening(true);
@@ -779,7 +1261,7 @@ fn a_staged_firing_may_cross_the_switch_either_way() {
     for act in [
         Act::InBin("Dock", 0, PutIn(1)),
         Fire("Ship"),
-        Toggle("Double", true),
+        Switch("Double", true),
     ] {
         let lines = parsed(make(&mut host, &mut run, act));
         held.follow(&mut host, &run.ids, &lines);
@@ -787,6 +1269,7 @@ fn a_staged_firing_may_cross_the_switch_either_way() {
     let log = result(&mut host, "get_log", json!({}));
     let landed = &log["entries"][0];
     assert_eq!(landed["transition"], "Ship");
+    assert_eq!(landed["firing"], 1);
     assert_eq!(landed["consumed"].as_array().map(Vec::len), Some(1));
     assert_eq!(landed["produced"].as_array().map(Vec::len), Some(1));
 }
@@ -798,10 +1281,10 @@ fn a_quiet_host_makes_no_lines_and_keeps_its_log_and_progress() {
     quiet.set_listening(false);
     let changes: [fn(&mut Net, &mut Option<Firing>); 6] = [
         |net, _| {
-            net.step().expect("the body does not fail");
+            fire_and_wait(net, None).expect("the body does not fail");
         },
         |net, _| {
-            net.step().expect("the body does not fail");
+            fire_and_wait(net, None).expect("the body does not fail");
         },
         |net, _| {
             net.put(net.place_ref::<u32>("Inbox").expect("Inbox"), 5);
@@ -809,15 +1292,14 @@ fn a_quiet_host_makes_no_lines_and_keeps_its_log_and_progress() {
         |net, _| {
             net.put(net.place_ref::<u32>("Bad").expect("Bad"), 1);
             let fail = net.transition_named("Fail").expect("Fail");
-            assert!(net.fire(fail).is_err());
+            assert!(fire_and_wait(net, fail).is_err());
         },
         |net, flight| {
             let double = net.transition_named("Double").expect("Double");
-            *flight = Some(net.launch(double).expect("Double is fireable"));
+            *flight = net.fire(double).expect("Double is enabled");
         },
         |net, flight| {
-            let completed = flight.take().expect("in flight").run();
-            net.distribute(completed).expect("it lands");
+            land(net, &flight.take().expect("in flight"));
         },
     ];
     let (mut watched_flight, mut quiet_flight) = (None, None);
@@ -838,13 +1320,33 @@ fn a_quiet_host_makes_no_lines_and_keeps_its_log_and_progress() {
         .collect();
     assert_eq!(outcomes, ["fired", "fired", "failed", "fired"]);
     let state = result(&mut quiet, "get_state", json!({}));
-    assert_eq!(state["progress"]["step_count"], 3);
-    assert_eq!(state["progress"]["fired_counts"]["Double"], 3);
+    assert_eq!(
+        state["progress"]["counts"],
+        json!({"launched": 4, "landed": 3, "failed": 1})
+    );
+    assert_eq!(
+        state["transitions"]["Double"]["counts"],
+        json!({"launched": 3, "landed": 3, "failed": 0})
+    );
+    assert_eq!(
+        state["transitions"]["Fail"]["counts"],
+        json!({"launched": 1, "landed": 0, "failed": 1})
+    );
+    let masked = |lines: Vec<String>| -> Vec<Value> {
+        lines
+            .iter()
+            .map(|line| {
+                let mut value: Value = serde_json::from_str(line).expect("every line is JSON");
+                launchless(&mut value);
+                value
+            })
+            .collect()
+    };
     for method in ["get_state", "get_log"] {
         let request = json!({"id": "q", "method": method}).to_string();
         assert_eq!(
-            quiet.request(&request, now()),
-            watched.request(&request, now()),
+            masked(quiet.request(&request, now())),
+            masked(watched.request(&request, now())),
             "{method}"
         );
     }
@@ -930,11 +1432,16 @@ fn a_viewer_attaches_reads_the_state_and_follows_the_program() {
     assert_eq!(state["result"]["net"], "doubler");
     assert_eq!(state["result"]["marking_version"], 0);
 
-    let fired = server.change(|net| net.step());
+    let fired = server.change(|net| fire_and_wait(net, None));
     assert!(fired.expect("the body does not fail").is_some());
     let line = viewer.next(&mut server);
-    assert_eq!(line["method"], "fired");
+    assert_eq!(line["method"], "launched");
+    assert_eq!(line["params"]["firing"], 1);
     assert_eq!(line["params"]["marking_version"], 1);
+    let line = viewer.next(&mut server);
+    assert_eq!(line["method"], "landed");
+    assert_eq!(line["params"]["firing"], 1);
+    assert_eq!(line["params"]["marking_version"], 2);
 
     viewer.send("2", "step");
     let refused = viewer.next(&mut server);
@@ -954,9 +1461,10 @@ fn a_viewer_hears_nothing_before_its_first_request_and_answers_are_its_own() {
 
     // Only the first has asked anything: only it is told of the firing.
     server
-        .change(|net| net.step())
+        .change(|net| fire_and_wait(net, None))
         .expect("the body does not fail");
-    assert_eq!(first.next(&mut server)["method"], "fired");
+    assert_eq!(first.next(&mut server)["method"], "launched");
+    assert_eq!(first.next(&mut server)["method"], "landed");
     assert!(
         second
             .maybe_next(&mut server, Duration::from_millis(100))
@@ -967,7 +1475,7 @@ fn a_viewer_hears_nothing_before_its_first_request_and_answers_are_its_own() {
     second.send("1", "get_state");
     let state = second.next(&mut server);
     assert_eq!(state["id"], "1");
-    assert_eq!(state["result"]["marking_version"], 1);
+    assert_eq!(state["result"]["marking_version"], 2);
     // Its answer went to it alone.
     assert!(
         first
@@ -977,10 +1485,12 @@ fn a_viewer_hears_nothing_before_its_first_request_and_answers_are_its_own() {
 
     // From here both follow.
     server
-        .change(|net| net.step())
+        .change(|net| fire_and_wait(net, None))
         .expect("the body does not fail");
-    assert_eq!(first.next(&mut server)["method"], "fired");
-    assert_eq!(second.next(&mut server)["method"], "fired");
+    for viewer in [&mut first, &mut second] {
+        assert_eq!(viewer.next(&mut server)["method"], "launched");
+        assert_eq!(viewer.next(&mut server)["method"], "landed");
+    }
 }
 
 #[test]
@@ -994,7 +1504,7 @@ fn a_viewer_that_leaves_is_forgotten_and_the_program_goes_on() {
     drop(viewer);
     wait_for_viewers(&mut server, 0);
     server
-        .change(|net| net.step())
+        .change(|net| fire_and_wait(net, None))
         .expect("the body does not fail");
     assert_eq!(
         server.net().count(server.net().place_named("Out").unwrap()),
@@ -1016,11 +1526,16 @@ fn put_in(server: &mut HostServer, n: u32) {
 
 /// Fires `Double` until `Inbox` is empty.
 fn double_all(server: &mut HostServer) {
-    server.change(|net| while net.step().expect("the body does not fail").is_some() {});
+    server.change(|net| {
+        while fire_and_wait(net, None)
+            .expect("the body does not fail")
+            .is_some()
+        {}
+    });
 }
 
 /// What a viewer that has just attached is told: the state after a long
-/// unwatched run, then the next change, with the fireable set it read.
+/// unwatched run, then the next change, with the enabled set it read.
 fn attach_and_follow(server: &mut HostServer, version: u64, fired: u64) {
     let mut viewer = Viewer::connect(server);
     wait_for_viewers(server, 1);
@@ -1030,9 +1545,9 @@ fn attach_and_follow(server: &mut HostServer, version: u64, fired: u64) {
     viewer.send("1", "get_state");
     let state = viewer.next(server);
     assert_eq!(state["result"]["marking_version"], version);
-    assert_eq!(state["result"]["progress"]["step_count"], fired);
+    assert_eq!(state["result"]["progress"]["counts"]["landed"], fired);
     assert_eq!(state["result"]["marking"]["places"]["Out"]["count"], fired);
-    assert_eq!(state["result"]["transitions"]["Double"]["fireable"], false);
+    assert_eq!(state["result"]["transitions"]["Double"]["enabled"], false);
     assert!(listening(server));
 
     // Double can fire again: it differs from what the viewer read, so the
@@ -1041,9 +1556,12 @@ fn attach_and_follow(server: &mut HostServer, version: u64, fired: u64) {
     let added = viewer.next(server);
     assert_eq!(added["method"], "added");
     assert_eq!(added["params"]["marking_version"], version + 1);
-    let fireable = viewer.next(server);
-    assert_eq!(fireable["method"], "fireable");
-    assert_eq!(fireable["params"]["transitions"], json!(["Double"]));
+    let enabled = viewer.next(server);
+    assert_eq!(enabled["method"], "enabled");
+    assert_eq!(
+        enabled["params"]["transitions"],
+        json!({"Double": degree(1, false)})
+    );
 
     drop(viewer);
     wait_for_viewers(server, 0);
@@ -1059,15 +1577,16 @@ fn a_server_nobody_watches_is_quiet_until_a_viewer_asks_and_after_the_last_leave
     for n in 0..500 {
         put_in(&mut server, n);
         server
-            .change(|net| net.step())
+            .change(|net| fire_and_wait(net, None))
             .expect("the body does not fail");
     }
     double_all(&mut server);
-    attach_and_follow(&mut server, 1_002, 502);
+    // A put moves the version by one, a firing by two: launched and landed.
+    attach_and_follow(&mut server, 1_504, 502);
 
     // Quiet again, and the next viewer is served as the first was.
     double_all(&mut server);
-    attach_and_follow(&mut server, 1_004, 503);
+    attach_and_follow(&mut server, 1_507, 503);
 }
 
 /// A request line of exactly `bytes` bytes without its newline: a
@@ -1119,28 +1638,49 @@ fn a_line_over_the_cap_or_not_utf8_is_invalid_params_and_the_viewer_is_served_on
     assert_eq!(viewer.next(&mut server)["id"], "4", "served on");
 }
 
+/// What forgetting such a firing changes, the records of dead inner nets
+/// pruned again, the doubler cannot show: it carries no inner net.
 #[test]
-fn a_staged_firing_whose_landing_the_program_drained_is_forgotten() {
+fn a_landing_the_program_drains_itself_is_told_to_nobody_and_not_logged() {
     let mut host = Host::new("doubler", doubler());
     let (firing, lines) = changed(&mut host, |net| {
         let double = net.transition_named("Double").expect("Double");
-        net.launch(double).expect("Double is fireable")
+        net.fire(double)
+            .expect("Double is enabled")
+            .expect("named, so launched")
     });
-    assert_eq!(methods(&lines), ["launched"]);
+    // Double is in flight, and not enabled until it lands.
+    assert_eq!(methods(&lines), ["launched", "enabled"]);
+    assert_eq!(
+        lines[1]["params"]["transitions"],
+        json!({"Double": degree(0, false)})
+    );
     // The program lands it and takes the events itself: nobody is told.
     let (_, lines) = changed(&mut host, |net| {
-        net.distribute(firing.run()).expect("the firing lands");
+        land(net, &firing);
         net.drain_events().for_each(drop);
     });
     assert!(lines.is_empty(), "{lines:#?}");
 
-    // Double fires on the last number: nothing is fireable any more, which
-    // differs from what a viewer read, so the viewer is told. Until
-    // 2026-11-28 the landing that never came kept the sets uncompared.
-    let (fired, lines) = changed(&mut host, |net| net.step());
+    // Double fires on the last number: nothing is enabled any more, which
+    // is the set last told, at the launch; what is in use is not, since the
+    // landing nobody was told of freed its thread.
+    let (fired, lines) = changed(&mut host, |net| fire_and_wait(net, None));
     assert!(fired.expect("the body does not fail").is_some());
-    assert_eq!(methods(&lines), ["fired", "fireable"]);
-    assert_eq!(lines[1]["params"]["transitions"], json!([]));
+    assert_eq!(methods(&lines), ["launched", "landed", "enabled"]);
+    assert_eq!(lines[0]["params"]["firing"], 2);
+    assert_eq!(lines[1]["params"]["firing"], 2);
+    assert_eq!(lines[2]["params"]["transitions"], json!({}));
+    assert_eq!(lines[2]["params"]["capacity"]["in_use"], json!([]));
+    // The landing nobody was told of is not logged; the one after it is.
+    let log = result(&mut host, "get_log", json!({}));
+    let ids: Vec<&Value> = log["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .map(|entry| &entry["firing"])
+        .collect();
+    assert_eq!(ids, [&json!(2)]);
 }
 
 /// A server of the doubler with `config`.
@@ -1219,7 +1759,12 @@ fn a_viewer_that_reads_nothing_is_dropped_and_the_program_goes_on() {
     let mut b = NetBuilder::new();
     let notes = b.place::<String>("Notes");
     b.port(notes);
-    b.transition("Read", (TakeEdge(notes),), (), |_: String| {});
+    b.transition(
+        "Read",
+        (TakeArc::new(notes).named("notes"),),
+        (),
+        |_: Lent<String>| {},
+    );
     let mut config = HostServerConfig::default();
     config.writer_backlog_bytes = 64 << 10;
     let mut server =
@@ -1239,7 +1784,7 @@ fn a_viewer_that_reads_nothing_is_dropped_and_the_program_goes_on() {
         server.change(|net| {
             let notes = net.place_ref::<String>("Notes").expect("Notes");
             net.put(notes, note.clone());
-            net.step().expect("the body does not fail");
+            fire_and_wait(net, None).expect("the body does not fail");
         });
         server.serve();
     }
@@ -1305,9 +1850,10 @@ fn dropping_the_server_closes_every_connection_and_frees_the_port() {
     std::net::TcpListener::bind(address).expect("the listener kept the port");
 }
 
-/// Until 2026-11-29 the drop returned once the listener was woken, a moment
-/// before the listener closed the port, so a second server on the address
-/// could be refused. Many rounds, since the listener often won the race.
+/// Dropping a server returns only once its listener has closed the port, so
+/// that a second server binds the address at once. Many rounds, since a drop
+/// that returned a moment before the port closed would be refused only now
+/// and then.
 #[test]
 fn the_port_can_be_bound_again_when_the_drop_returns() {
     let mut address = bound(HostServerConfig::default()).local_addr();

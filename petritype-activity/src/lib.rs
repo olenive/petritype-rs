@@ -8,9 +8,9 @@
 //!
 //! - [`Activity`] is the model. Every node has two **levels**, each 0 to 1:
 //!   a fast **pulse** and a slow **ember**. A **hit** raises them, when a
-//!   transition fires or a token leaves, lands or changes in a place, and
-//!   they decay by a half-life on one of two [clocks](Clock), wall time or
-//!   the net's firings, chosen per layer. A place also has its **flow**, its recent
+//!   transition launches or lands or a token leaves, lands or changes in a
+//!   place, and they decay by a half-life on one of two [clocks](Clock),
+//!   wall time or the net's firings, chosen per layer. A place also has its **flow**, its recent
 //!   balance of tokens added against taken, and a base glow from its token
 //!   count. The **glow** drawn for a node is made from these by a
 //!   [`GlowMode`]. It is fed the core's [`Event`](petritype::Event)s with
@@ -47,7 +47,7 @@
 //!   they took.
 //! - **Tokens as they were**: each logged entry carries the [`Look`] of the
 //!   tokens it put down or changed, a label cut to a host's cap and a
-//!   colour, kept once for each change, and the log's [`Roster`] names the
+//!   fill, kept once for each change, and the log's [`Roster`] names the
 //!   tokens of each place at its base, so that a player names the tokens a
 //!   place held at any entry and says how each looked
 //!   ([`EventPlayer::tokens_at`]).
@@ -61,7 +61,7 @@
 //! ```
 //! use std::time::Duration;
 //!
-//! use petritype::{NetBuilder, TakeEdge};
+//! use petritype::{Launch, Lent, NetBuilder, TakeArc};
 //! use petritype_activity::{Activity, ActivitySettings, Grid, Palette, Thumbnail};
 //! use petritype_layout::{Layout, LayoutNode};
 //!
@@ -69,8 +69,9 @@
 //! let inbox = b.place::<u32>("Inbox");
 //! let out = b.place::<u32>("Out");
 //! b.seed(inbox, [21]);
-//! let double = b.transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,)).id();
+//! let double = b.transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,)).id();
 //! let mut net = b.build()?;
+//! net.record_events(true);
 //!
 //! // Once per topology: a layout of the whole net, its grid, and the model.
 //! let mut layout = Layout::default();
@@ -79,7 +80,7 @@
 //! let mut activity = Activity::from_net(&net, ActivitySettings::default());
 //!
 //! // Every frame: what the net did, and the time that passed.
-//! net.step()?;
+//! net.step_with(Launch::WAIT)?;
 //! for event in net.drain_events() {
 //!     activity.apply(&event);
 //! }

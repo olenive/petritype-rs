@@ -12,7 +12,9 @@ use std::io::{self, Write};
 use std::mem::{size_of, size_of_val};
 use std::time::{Duration, SystemTime};
 
-use petritype::{Event, PlaceId, TokenId, TransitionId};
+use petritype::{
+    Does, Event, FailureKind, FiringId, InputToken, PlaceId, PlacedToken, TokenId, TransitionId,
+};
 
 use crate::checkpoints::CheckpointCache;
 use crate::delta::{Delta, PlaceDelta, TransitionDelta};
@@ -20,7 +22,7 @@ use crate::grid::Grid;
 use crate::model::Activity;
 use crate::record::{file_stem, model_on, unix_ms};
 use crate::settings::ActivitySettings;
-use crate::tokens::{Look, Roster, staged_failures};
+use crate::tokens::{Look, Roster};
 
 /// One thing an [`Activity`] acts on, as an [`EventLog`] keeps it: each of
 /// the core's events that moves a level, by ids only, and the two
@@ -30,50 +32,63 @@ use crate::tokens::{Look, Roster, staged_failures};
 /// entries of its own: [`from_event`](Entry::from_event) makes one from an
 /// event, and [`Activity::apply_entry`] applies it by the rules, and the
 /// code, [`Activity::apply`] applies the event by. Token ids are kept, so
-/// that a reader can follow a token through the log.
+/// that a reader can follow a token through the log, and so are firing
+/// ids, which pair a firing's [`Launched`](Entry::Launched) with the
+/// [`Landed`](Entry::Landed) or [`Failed`](Entry::Failed) that ends it.
 ///
 /// With the `serde` feature it is `Serialize` and `Deserialize`, tagged by
 /// variant under `"event"` in `snake_case` with ids as bare numbers, the
-/// form the core writes its events in: a [`Fired`](Entry::Fired) reads
-/// `{"event":"fired","transition":0,"consumed":[[0,17]],"produced":[[1,18]]}`
+/// form the core writes its events in, a launch's `launched_at` aside, which
+/// an entry's own time stands for: a [`Launched`](Entry::Launched)
+/// reads
+/// `{"event":"launched","firing":1,"transition":0,"tokens":[{"arc":0,"place":0,"id":17,"does":"take"}]}`
 /// and a [`Count`](Entry::Count) `{"event":"count","place":2,"count":3}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(tag = "event", rename_all = "snake_case"))]
 pub enum Entry {
-    /// A firing in one go: [`Event::Fired`].
-    Fired {
-        /// The transition that fired.
-        transition: TransitionId,
-        /// The tokens taken, and the places they were in.
-        consumed: Vec<(PlaceId, TokenId)>,
-        /// The tokens written, and the places they went to.
-        produced: Vec<(PlaceId, TokenId)>,
-    },
-    /// The start of a staged firing: [`Event::Launched`].
+    /// A firing launched, its tokens taken: [`Event::Launched`].
     Launched {
+        /// The firing, which the entry that ends it names too.
+        firing: FiringId,
         /// The transition now in flight.
         transition: TransitionId,
-        /// The tokens taken, and the places they were in.
-        consumed: Vec<(PlaceId, TokenId)>,
+        /// Every token the firing took or read, with its arc, in arc
+        /// order. A token read stays in its place.
+        #[cfg_attr(feature = "serde", serde(deserialize_with = "core_form::input_tokens"))]
+        tokens: Vec<InputToken>,
     },
-    /// The end of a staged firing: [`Event::Distributed`].
-    Distributed {
+    /// A firing landed: [`Event::Landed`].
+    Landed {
+        /// The firing.
+        firing: FiringId,
         /// The transition that completed.
         transition: TransitionId,
-        /// The tokens written, and the places they went to.
-        produced: Vec<(PlaceId, TokenId)>,
+        /// The tokens written, with their arcs and the places they went to.
+        #[cfg_attr(
+            feature = "serde",
+            serde(deserialize_with = "core_form::placed_tokens")
+        )]
+        produced: Vec<PlacedToken>,
     },
     /// A firing that failed: [`Event::Failed`].
     Failed {
+        /// The firing.
+        firing: FiringId,
         /// The transition that failed.
         transition: TransitionId,
-        /// The tokens the firing took, and the places they were in.
-        consumed: Vec<(PlaceId, TokenId)>,
-        /// Whether those tokens were put back.
-        restored: bool,
+        /// Whether the body failed or its result could not be placed.
+        #[cfg_attr(feature = "serde", serde(deserialize_with = "core_form::failure_kind"))]
+        kind: FailureKind,
         /// The failure, as the event rendered it.
         error: String,
+        /// The tokens the firing took, back where they were. A token it
+        /// read never left its place, and is not listed.
+        #[cfg_attr(
+            feature = "serde",
+            serde(deserialize_with = "core_form::placed_tokens")
+        )]
+        put_back: Vec<PlacedToken>,
     },
     /// A token added from outside the net: [`Event::Added`].
     Added {
@@ -105,7 +120,9 @@ pub enum Entry {
         count: usize,
     },
     /// Whether a transition stands in flight, as the host read it from a
-    /// mirror's state: what [`Activity::set_in_flight`] takes.
+    /// mirror's state: what [`Activity::set_in_flight`] takes. On, a
+    /// transition with no firing in flight has one, known only by the
+    /// transition; off, every firing of it is ended.
     InFlight {
         /// The transition.
         transition: TransitionId,
@@ -116,54 +133,53 @@ pub enum Entry {
 
 impl Entry {
     /// The entry for one of the core's events, or `None` for an event the
-    /// model takes nothing from: [`Toggled`](Event::Toggled),
+    /// model takes nothing from: [`Switched`](Event::Switched),
     /// [`ParamChanged`](Event::ParamChanged), [`Resynced`](Event::Resynced),
     /// [`Nested`](Event::Nested) and any variant the core's enum gains.
     pub fn from_event(event: &Event) -> Option<Entry> {
         Some(match event {
-            Event::Fired {
-                transition,
-                consumed,
-                produced,
-            } => Entry::Fired {
-                transition: *transition,
-                consumed: consumed.clone(),
-                produced: produced.clone(),
-            },
             Event::Launched {
+                firing,
                 transition,
-                consumed,
+                tokens,
+                ..
             } => Entry::Launched {
+                firing: *firing,
                 transition: *transition,
-                consumed: consumed.clone(),
+                tokens: tokens.clone(),
             },
-            Event::Distributed {
+            Event::Landed {
+                firing,
                 transition,
                 produced,
-            } => Entry::Distributed {
+            } => Entry::Landed {
+                firing: *firing,
                 transition: *transition,
                 produced: produced.clone(),
             },
             Event::Failed {
+                firing,
                 transition,
-                consumed,
-                restored,
+                kind,
                 error,
+                put_back,
+                ..
             } => Entry::Failed {
+                firing: *firing,
                 transition: *transition,
-                consumed: consumed.clone(),
-                restored: *restored,
+                kind: *kind,
                 error: error.clone(),
+                put_back: put_back.clone(),
             },
-            Event::Added { place, token } => Entry::Added {
+            Event::Added { place, token, .. } => Entry::Added {
                 place: *place,
                 token: *token,
             },
-            Event::Removed { place, token } => Entry::Removed {
+            Event::Removed { place, token, .. } => Entry::Removed {
                 place: *place,
                 token: *token,
             },
-            Event::Mutated { place, token } => Entry::Mutated {
+            Event::Mutated { place, token, .. } => Entry::Mutated {
                 place: *place,
                 token: *token,
             },
@@ -172,9 +188,106 @@ impl Entry {
     }
 }
 
-/// The counts and in-flight transitions standing at one moment: each place
-/// holding tokens with its count, and each transition in flight, both in
-/// the order of their ids, with no place at a count of 0.
+/// The tokens a launch took, by place, leaving out those it read.
+pub(crate) fn taken(tokens: &[InputToken]) -> impl Iterator<Item = (PlaceId, TokenId)> + '_ {
+    tokens
+        .iter()
+        .filter(|token| token.does == Does::Take)
+        .map(|token| (token.place, token.id))
+}
+
+/// Tokens a firing placed, by place.
+pub(crate) fn placed(tokens: &[PlacedToken]) -> impl Iterator<Item = (PlaceId, TokenId)> + '_ {
+    tokens.iter().map(|token| (token.place, token.id))
+}
+
+/// Reading the core's firing tokens and failure kinds, which the core
+/// writes and never reads, in the form it writes them.
+#[cfg(feature = "serde")]
+mod core_form {
+    use petritype::{Does, FailureKind, InputToken, PlaceId, PlacedToken, TokenId};
+    use serde::{Deserialize, Deserializer};
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum DoesData {
+        Take,
+        Read,
+        Inhibit,
+    }
+
+    #[derive(Deserialize)]
+    struct InputTokenData {
+        arc: usize,
+        place: PlaceId,
+        id: TokenId,
+        does: DoesData,
+    }
+
+    #[derive(Deserialize)]
+    struct PlacedTokenData {
+        arc: usize,
+        place: PlaceId,
+        id: TokenId,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum FailureKindData {
+        Body,
+        #[serde(rename = "result")]
+        Unplaced,
+        Cancelled,
+        TimedOut,
+    }
+
+    pub(super) fn input_tokens<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Vec<InputToken>, D::Error> {
+        let tokens = Vec::<InputTokenData>::deserialize(d)?;
+        Ok(tokens
+            .into_iter()
+            .map(|token| InputToken {
+                arc: token.arc,
+                place: token.place,
+                id: token.id,
+                does: match token.does {
+                    DoesData::Take => Does::Take,
+                    DoesData::Read => Does::Read,
+                    DoesData::Inhibit => Does::Inhibit,
+                },
+            })
+            .collect())
+    }
+
+    pub(super) fn placed_tokens<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Vec<PlacedToken>, D::Error> {
+        let tokens = Vec::<PlacedTokenData>::deserialize(d)?;
+        Ok(tokens
+            .into_iter()
+            .map(|token| PlacedToken {
+                arc: token.arc,
+                place: token.place,
+                id: token.id,
+            })
+            .collect())
+    }
+
+    pub(super) fn failure_kind<'de, D: Deserializer<'de>>(d: D) -> Result<FailureKind, D::Error> {
+        Ok(match FailureKindData::deserialize(d)? {
+            FailureKindData::Body => FailureKind::Body,
+            FailureKindData::Unplaced => FailureKind::Unplaced,
+            FailureKindData::Cancelled => FailureKind::Cancelled,
+            FailureKindData::TimedOut => FailureKind::TimedOut,
+        })
+    }
+}
+
+/// The counts and the firings in flight standing at one moment: each place
+/// holding tokens with its count, and each firing in flight, by its id or,
+/// when that is not known, by its transition alone, with no place at a
+/// count of 0.
 ///
 /// [`Activity::standing_state`] reads it off a model, an [`EventLog`] keeps
 /// the one its oldest kept entry starts from as its
@@ -185,29 +298,74 @@ impl Entry {
 /// ([`counts`](Standing::counts) and [`in_flight`](Standing::in_flight)
 /// read them).
 ///
-/// With the `serde` feature it is `Serialize` and `Deserialize`, and
-/// reading refuses a list out of the order of its ids or naming an id
-/// twice; a place written at a count of 0 is left out.
+/// With the `serde` feature it is `Serialize` and `Deserialize`, written as
+/// `counts`, `[place, count]` pairs; `in_flight`, every transition in
+/// flight; `firings`, `[firing, transition]` pairs for the firings in flight
+/// known by id; and `unidentified`, `[transition, n]` pairs for the
+/// transitions with `n` firings in flight known only by the transition. A
+/// list that would be empty is not written, but for `counts` and
+/// `in_flight`, and neither is a transition's `unidentified` count that
+/// reading gives it anyway: a transition in `in_flight` that neither of the
+/// other two names has one firing in flight known only by it, which is the
+/// form written before 2026-12-07, when a transition had one firing in
+/// flight at most. Reading refuses a list out of the order of its ids (the
+/// firings in the order of their transitions, then of their ids' numbers)
+/// or naming an id twice, a firing or count for a transition not in
+/// `in_flight`, and a count of 0; a place written at a count of 0 is left
+/// out.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(
     feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
+    derive(serde::Deserialize),
     serde(try_from = "StandingData")
 )]
 pub struct Standing {
     /// Each place holding tokens, with its count, in the order of their ids.
     pub(crate) counts: Vec<(PlaceId, usize)>,
-    /// Each transition in flight, in the order of their ids.
+    /// Each transition in flight, in the order of their ids: those with a
+    /// firing in either of the lists below.
     pub(crate) in_flight: Vec<TransitionId>,
+    /// The firings in flight known by id, each with its transition, in the
+    /// order of their transitions and then of their ids' numbers, which
+    /// gives one state one spelling and means nothing more.
+    firings: Vec<(FiringId, TransitionId)>,
+    /// How many firings in flight each transition has that are known only
+    /// by the transition, in the order of their ids, none at 0.
+    unidentified: Vec<(TransitionId, u64)>,
 }
 
 /// A standing state as written, checked on reading.
 #[cfg(feature = "serde")]
-#[derive(Default, serde::Deserialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct StandingData {
     counts: Vec<(PlaceId, usize)>,
     in_flight: Vec<TransitionId>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    firings: Vec<(FiringId, TransitionId)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unidentified: Vec<(TransitionId, u64)>,
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for Standing {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // A transition's count of firings known only by it is written
+        // unless reading gives it anyway.
+        let unidentified = self
+            .unidentified
+            .iter()
+            .copied()
+            .filter(|&(transition, n)| n != 1 || self.has_firing_known(transition))
+            .collect();
+        StandingData {
+            counts: self.counts.clone(),
+            in_flight: self.in_flight.clone(),
+            firings: self.firings.clone(),
+            unidentified,
+        }
+        .serialize(serializer)
+    }
 }
 
 #[cfg(feature = "serde")]
@@ -229,13 +387,54 @@ impl TryFrom<StandingData> for Standing {
                     .to_owned(),
             );
         }
+        let mut ids: Vec<u64> = data.firings.iter().map(|(f, _)| f.get()).collect();
+        ids.sort_unstable();
+        if !data.firings.is_sorted_by(|a, b| order(a) < order(b))
+            || ids.windows(2).any(|pair| pair[0] == pair[1])
+        {
+            return Err(
+                "a standing state's firings are out of the order of their transitions \
+                        and ids, or name a firing twice"
+                    .to_owned(),
+            );
+        }
+        if !data.unidentified.is_sorted_by(|a, b| a.0 < b.0) {
+            return Err(
+                "a standing state's unidentified firings are out of the order of their \
+                        transitions, or name a transition twice"
+                    .to_owned(),
+            );
+        }
+        if data.unidentified.iter().any(|&(_, n)| n == 0) {
+            return Err("a standing state counts 0 unidentified firings".to_owned());
+        }
+        let flying = |transition: &TransitionId| data.in_flight.binary_search(transition).is_ok();
+        if !data.firings.iter().all(|(_, t)| flying(t))
+            || !data.unidentified.iter().all(|(t, _)| flying(t))
+        {
+            return Err("a standing state names a firing of a transition not in flight".to_owned());
+        }
+        // A transition in flight that the two lists do not name has one
+        // firing known only by it: the form written before 2026-12-07.
+        let mut unidentified = data.unidentified;
+        for &transition in &data.in_flight {
+            let named = data.firings.iter().any(|(_, t)| *t == transition)
+                || unidentified.iter().any(|(t, _)| *t == transition);
+            if !named {
+                unidentified.push((transition, 1));
+            }
+        }
+        unidentified.sort_by_key(|(t, _)| *t);
         let mut counts = data.counts;
         counts.retain(|&(_, count)| count > 0);
-        Ok(Standing {
-            counts,
-            in_flight: data.in_flight,
-        })
+        Ok(Standing::of(counts, data.firings, unidentified))
     }
+}
+
+/// The order a standing state keeps its firings in: by transition, then by
+/// the id's number, which gives a state one spelling and means nothing more.
+fn order(&(firing, transition): &(FiringId, TransitionId)) -> (TransitionId, u64) {
+    (transition, firing.get())
 }
 
 impl Standing {
@@ -243,7 +442,8 @@ impl Standing {
     /// any order: each count set in turn, as a [`Count`](Entry::Count)
     /// entry sets it, so that a later count for a place replaces an earlier
     /// one and a count of 0 names nothing, and each transition in flight
-    /// once.
+    /// once, with one firing in flight known only by the transition, as
+    /// an [`InFlight`](Entry::InFlight) entry puts it there.
     ///
     /// ```
     /// use petritype::{PlaceId, TransitionId};
@@ -269,13 +469,38 @@ impl Standing {
         standing
     }
 
+    /// A state of counts in order with none at 0, and firings in flight in
+    /// any order, `unidentified` in the order of its transitions with none
+    /// at 0: the transitions in flight are those the two name.
+    pub(crate) fn of(
+        counts: Vec<(PlaceId, usize)>,
+        mut firings: Vec<(FiringId, TransitionId)>,
+        unidentified: Vec<(TransitionId, u64)>,
+    ) -> Standing {
+        firings.sort_by_key(order);
+        let mut in_flight: Vec<TransitionId> = firings
+            .iter()
+            .map(|(_, t)| *t)
+            .chain(unidentified.iter().map(|(t, _)| *t))
+            .collect();
+        in_flight.sort_unstable();
+        in_flight.dedup();
+        Standing {
+            counts,
+            in_flight,
+            firings,
+            unidentified,
+        }
+    }
+
     /// Each place holding tokens, with its count, in the order of their
     /// ids, none at a count of 0.
     pub fn counts(&self) -> &[(PlaceId, usize)] {
         &self.counts
     }
 
-    /// Each transition in flight, in the order of their ids.
+    /// Each transition in flight, in the order of their ids: each with a
+    /// firing in flight, however many it has.
     pub fn in_flight(&self) -> &[TransitionId] {
         &self.in_flight
     }
@@ -283,17 +508,14 @@ impl Standing {
     /// Moves the state on by one entry, by the count rule
     /// [`Activity::apply_entry`] follows, and nothing of its levels:
     ///
-    /// - [`Fired`](Entry::Fired) takes its consumed tokens and adds its
-    ///   produced ones.
-    /// - [`Launched`](Entry::Launched) takes its consumed tokens and puts the
-    ///   transition in flight.
-    /// - [`Distributed`](Entry::Distributed) adds its produced tokens and
-    ///   takes the transition out of flight.
-    /// - [`Failed`](Entry::Failed) of a transition in flight adds its
-    ///   consumed tokens back when they were restored, and moves no count
-    ///   when they were lost, since its launch took them. Of a transition not
-    ///   in flight it takes them, and adds them back when restored. Either
-    ///   way the transition is out of flight.
+    /// - [`Launched`](Entry::Launched) takes the tokens it took, not those
+    ///   it read, and puts its firing in flight.
+    /// - [`Landed`](Entry::Landed) adds its produced tokens and takes its
+    ///   firing out of flight: the one of that id, or else one known only by
+    ///   its transition, or else none. The transition is in flight until its
+    ///   last firing in flight is out.
+    /// - [`Failed`](Entry::Failed) adds back the tokens it put back and
+    ///   takes its firing out of flight, as a landing does.
     /// - [`Added`](Entry::Added) adds one, [`Removed`](Entry::Removed) takes
     ///   one, and [`Mutated`](Entry::Mutated) moves nothing.
     /// - [`Count`](Entry::Count) and [`InFlight`](Entry::InFlight) set what
@@ -305,39 +527,30 @@ impl Standing {
     /// [`worked_back`](Standing::worked_back) undoes what this does.
     pub fn advance(&mut self, entry: &Entry) {
         match entry {
-            Entry::Fired {
-                consumed, produced, ..
-            } => {
-                self.take(consumed);
-                self.add(produced);
-            }
             Entry::Launched {
+                firing,
                 transition,
-                consumed,
+                tokens,
             } => {
-                self.take(consumed);
-                self.set_in_flight(*transition, true);
+                self.take(taken(tokens));
+                self.launch(*firing, *transition);
             }
-            Entry::Distributed {
+            Entry::Landed {
+                firing,
                 transition,
                 produced,
             } => {
-                self.add(produced);
-                self.set_in_flight(*transition, false);
+                self.add(placed(produced));
+                self.end(*firing, *transition);
             }
             Entry::Failed {
+                firing,
                 transition,
-                consumed,
-                restored,
+                put_back,
                 ..
             } => {
-                if !self.is_in_flight(*transition) {
-                    self.take(consumed);
-                }
-                if *restored {
-                    self.add(consumed);
-                }
-                self.set_in_flight(*transition, false);
+                self.add(placed(put_back));
+                self.end(*firing, *transition);
             }
             Entry::Added { place, .. } => {
                 self.set_count(*place, self.count(*place).saturating_add(1));
@@ -360,70 +573,69 @@ impl Standing {
     /// came: read the state, work it back through those entries, and the log
     /// begins on the counts that stood before the first of them.
     ///
-    /// A failure is undone as the failure of a staged firing when a launch
-    /// of its transition comes before it among the entries with no landing
-    /// in between, and as a firing in one go otherwise: a staged firing
-    /// launched before the first entry and failing among them is more than
-    /// the entries can tell. A correction is undone as far as it can be: an
-    /// [`InFlight`](Entry::InFlight) was the other way before, a host
-    /// logging one only when it changes something, and a
+    /// A landing or a failure is undone to its firing in flight, known by
+    /// its id, whether or not its launch is among the entries, and a launch
+    /// is undone as a landing is done. A correction is undone as far as
+    /// it can be: an [`InFlight`](Entry::InFlight) was the other way before,
+    /// a host logging one only when it changes something, and a
     /// [`Count`](Entry::Count) keeps the count, the one before it being
     /// unknown.
     ///
     /// ```
-    /// use petritype::{PlaceId, TokenId, TransitionId};
+    /// use petritype::{Does, FiringId, InputToken, PlaceId, PlacedToken, TokenId, TransitionId};
     /// use petritype_activity::{Entry, Standing};
     ///
     /// let (queue, done) = (PlaceId::new(0), PlaceId::new(1));
-    /// let fired = Entry::Fired {
-    ///     transition: TransitionId::new(0),
-    ///     consumed: vec![(queue, TokenId::new(1))],
-    ///     produced: vec![(done, TokenId::new(2))],
-    /// };
+    /// let (firing, transition) = (FiringId::new(1), TransitionId::new(0));
+    /// let entries = [
+    ///     Entry::Launched {
+    ///         firing,
+    ///         transition,
+    ///         tokens: vec![InputToken { arc: 0, place: queue, id: TokenId::new(1), does: Does::Take }],
+    ///     },
+    ///     Entry::Landed {
+    ///         firing,
+    ///         transition,
+    ///         produced: vec![PlacedToken { arc: 0, place: done, id: TokenId::new(2) }],
+    ///     },
+    /// ];
     /// let before = Standing::new([(queue, 2)], []);
     /// let mut after = before.clone();
-    /// after.advance(&fired);
-    /// assert_eq!(after.worked_back(&[fired]), before);
+    /// for entry in &entries {
+    ///     after.advance(entry);
+    /// }
+    /// assert_eq!(after.worked_back(&entries), before);
+    /// let between = after.worked_back(&entries[1..]);
+    /// assert_eq!((between.counts(), between.in_flight()), (&[(queue, 1)][..], &[transition][..]));
     /// ```
     pub fn worked_back(&self, entries: &[Entry]) -> Standing {
-        let staged = staged_failures(entries);
         let mut standing = self.clone();
-        for (entry, staged) in entries.iter().zip(staged).rev() {
+        for entry in entries.iter().rev() {
             match entry {
-                Entry::Fired {
-                    consumed, produced, ..
-                } => {
-                    standing.take(produced);
-                    standing.add(consumed);
-                }
                 Entry::Launched {
+                    firing,
                     transition,
-                    consumed,
+                    tokens,
                 } => {
-                    standing.add(consumed);
-                    standing.set_in_flight(*transition, false);
+                    standing.add(taken(tokens));
+                    standing.end(*firing, *transition);
                 }
-                Entry::Distributed {
+                Entry::Landed {
+                    firing,
                     transition,
                     produced,
                 } => {
-                    standing.take(produced);
-                    standing.set_in_flight(*transition, true);
+                    standing.take(placed(produced));
+                    standing.launch(*firing, *transition);
                 }
                 Entry::Failed {
+                    firing,
                     transition,
-                    consumed,
-                    restored,
+                    put_back,
                     ..
                 } => {
-                    if staged {
-                        if *restored {
-                            standing.take(consumed);
-                        }
-                        standing.set_in_flight(*transition, true);
-                    } else if !*restored {
-                        standing.add(consumed);
-                    }
+                    standing.take(placed(put_back));
+                    standing.launch(*firing, *transition);
                 }
                 Entry::Added { place, .. } => {
                     standing.set_count(*place, standing.count(*place).saturating_sub(1));
@@ -483,22 +695,33 @@ impl Standing {
         for &(place, count) in &self.counts {
             activity.set_count(place, count);
         }
-        for &transition in &self.in_flight {
-            activity.set_in_flight(transition, true);
+        for &(firing, transition) in &self.firings {
+            activity.firing_in_flight(transition, firing);
+        }
+        for &(transition, n) in &self.unidentified {
+            activity.unidentified_in_flight(transition, n);
         }
         activity
     }
 
+    /// About how many bytes its lists hold.
+    pub(crate) fn bytes(&self) -> usize {
+        size_of_val(&self.counts[..])
+            + size_of_val(&self.in_flight[..])
+            + size_of_val(&self.firings[..])
+            + size_of_val(&self.unidentified[..])
+    }
+
     /// One token taken from each place `tokens` names.
-    fn take(&mut self, tokens: &[(PlaceId, TokenId)]) {
-        for &(place, _) in tokens {
+    fn take(&mut self, tokens: impl Iterator<Item = (PlaceId, TokenId)>) {
+        for (place, _) in tokens {
             self.set_count(place, self.count(place).saturating_sub(1));
         }
     }
 
     /// One token added to each place `tokens` names.
-    fn add(&mut self, tokens: &[(PlaceId, TokenId)]) {
-        for &(place, _) in tokens {
+    fn add(&mut self, tokens: impl Iterator<Item = (PlaceId, TokenId)>) {
+        for (place, _) in tokens {
             self.set_count(place, self.count(place).saturating_add(1));
         }
     }
@@ -514,7 +737,79 @@ impl Standing {
         }
     }
 
+    /// A transition in flight or not, as [`Activity::set_in_flight`] sets
+    /// it: on, one firing known only by it unless it has one in flight
+    /// already; off, none.
     fn set_in_flight(&mut self, transition: TransitionId, on: bool) {
+        if !on {
+            self.firings.retain(|(_, t)| *t != transition);
+            self.unidentified.retain(|(t, _)| *t != transition);
+        } else if !self.is_in_flight(transition) {
+            self.change_unidentified(transition, |n| n + 1);
+        }
+        self.keep_in_step(transition);
+    }
+
+    /// A firing in flight, known by its id.
+    fn launch(&mut self, firing: FiringId, transition: TransitionId) {
+        if !self.firings.iter().any(|(f, _)| *f == firing) {
+            let at = self
+                .firings
+                .partition_point(|known| order(known) < order(&(firing, transition)));
+            self.firings.insert(at, (firing, transition));
+        }
+        self.keep_in_step(transition);
+    }
+
+    /// A firing out of flight: the one of that id, or else one known only
+    /// by its transition, or else none.
+    fn end(&mut self, firing: FiringId, transition: TransitionId) {
+        if let Some(at) = self.firings.iter().position(|(f, _)| *f == firing) {
+            let (_, known) = self.firings.remove(at);
+            self.keep_in_step(known);
+        } else {
+            self.change_unidentified(transition, |n| n.saturating_sub(1));
+        }
+        self.keep_in_step(transition);
+    }
+
+    /// Whether a firing of `transition` is in flight known by its id.
+    fn has_firing_known(&self, transition: TransitionId) -> bool {
+        self.firings.iter().any(|(_, t)| *t == transition)
+    }
+
+    /// A transition's count of firings known only by it, changed, and left
+    /// out at 0.
+    fn change_unidentified(&mut self, transition: TransitionId, change: impl FnOnce(u64) -> u64) {
+        match self
+            .unidentified
+            .binary_search_by_key(&transition, |(t, _)| *t)
+        {
+            Ok(at) => {
+                let n = change(self.unidentified[at].1);
+                if n == 0 {
+                    self.unidentified.remove(at);
+                } else {
+                    self.unidentified[at].1 = n;
+                }
+            }
+            Err(at) => {
+                let n = change(0);
+                if n > 0 {
+                    self.unidentified.insert(at, (transition, n));
+                }
+            }
+        }
+    }
+
+    /// The list of transitions in flight in step with the firings of
+    /// `transition`.
+    fn keep_in_step(&mut self, transition: TransitionId) {
+        let on = self.has_firing_known(transition)
+            || self
+                .unidentified
+                .binary_search_by_key(&transition, |(t, _)| *t)
+                .is_ok();
         match (self.in_flight.binary_search(&transition), on) {
             (Ok(at), false) => {
                 self.in_flight.remove(at);
@@ -562,16 +857,12 @@ impl Logged {
     /// About how many bytes it holds, its token lists, its error and its
     /// looks' labels among them: what a host counts against a budget.
     pub fn bytes(&self) -> usize {
-        let pairs = size_of::<(PlaceId, TokenId)>();
         let entry = match &self.entry {
-            Entry::Fired {
-                consumed, produced, ..
-            } => (consumed.len() + produced.len()) * pairs,
-            Entry::Launched { consumed, .. } => consumed.len() * pairs,
-            Entry::Distributed { produced, .. } => produced.len() * pairs,
+            Entry::Launched { tokens, .. } => size_of_val(&tokens[..]),
+            Entry::Landed { produced, .. } => size_of_val(&produced[..]),
             Entry::Failed {
-                consumed, error, ..
-            } => consumed.len() * pairs + error.len(),
+                put_back, error, ..
+            } => size_of_val(&put_back[..]) + error.len(),
             _ => 0,
         };
         let looks: usize = self
@@ -611,21 +902,22 @@ impl Logged {
 /// ```
 /// use std::time::Duration;
 ///
-/// use petritype::{NetBuilder, TakeEdge};
+/// use petritype::{Launch, Lent, NetBuilder, TakeArc};
 /// use petritype_activity::{Activity, ActivitySettings, Entry, EventLog};
 ///
 /// let mut b = NetBuilder::new();
 /// let inbox = b.place::<u32>("Inbox");
 /// let out = b.place::<u32>("Out");
 /// b.seed(inbox, [1, 2]);
-/// b.transition("Go", (TakeEdge(inbox),), (out,), |n: u32| (n,));
+/// b.transition("Go", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (n.pass_on(),));
 /// let mut net = b.build()?;
+/// net.record_events(true);
 ///
 /// let mut activity = Activity::from_net(&net, ActivitySettings::default());
-/// let mut log = EventLog::new(Some(1), None, activity.standing_state());
+/// let mut log = EventLog::new(Some(2), None, activity.standing_state());
 /// let mut seq = 0;
 /// for _ in 0..2 {
-///     net.step()?;
+///     net.step_with(Launch::WAIT)?;
 ///     for event in net.drain_events() {
 ///         if let Some(entry) = Entry::from_event(&event) {
 ///             activity.apply_entry(&entry);
@@ -634,7 +926,8 @@ impl Logged {
 ///         }
 ///     }
 /// }
-/// assert_eq!((log.len(), log.dropped(), log.first()), (1, 1, 1));
+/// // Each step is a launch and a landing.
+/// assert_eq!((log.len(), log.dropped(), log.first()), (2, 2, 2));
 /// // The base stands after the first firing, which the ring dropped.
 /// assert_eq!(log.base().count(out.id()), 1);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -808,11 +1101,7 @@ impl EventLog {
     /// About how many bytes the log holds: its entries, their looks'
     /// labels, its base and the roster of tokens it names at its start.
     pub fn bytes(&self) -> usize {
-        size_of::<EventLog>()
-            + self.held
-            + self.tokens.bytes()
-            + size_of_val(self.base.counts())
-            + size_of_val(self.base.in_flight())
+        size_of::<EventLog>() + self.held + self.tokens.bytes() + self.base.bytes()
     }
 
     /// The tokens named at the oldest kept entry, with their looks: the
@@ -925,9 +1214,10 @@ impl EventLog {
         w.flush()
     }
 
-    /// Reads a log written by [`write_json`](EventLog::write_json), or one
-    /// written by an earlier version, refusing one no log could have become
-    /// (see [`EventLog`]). The reader is buffered here.
+    /// Reads a log written by [`write_json`](EventLog::write_json), refusing
+    /// one no log could have become (see [`EventLog`]). A log written before
+    /// a firing's entries carried its id (2026-12-06) reads only when it
+    /// holds no firing. The reader is buffered here.
     pub fn read_json(r: impl io::Read) -> io::Result<EventLog> {
         Ok(serde_json::from_reader(io::BufReader::new(r))?)
     }
@@ -1197,7 +1487,11 @@ impl EventPlayer {
 
 #[cfg(test)]
 mod tests {
-    use petritype::{MutateEdge, Net, NetBuilder, NetId, TakeAllEdge, TakeEdge};
+    use std::num::NonZeroUsize;
+    use std::sync::Mutex;
+    use std::sync::mpsc;
+
+    use petritype::{Firing, Launch, Lent, Net, NetBuilder, NetId, Outcome, ResetArc, TakeArc};
     use petritype_layout::Layout;
 
     use super::*;
@@ -1206,6 +1500,20 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    /// Fires `transition`, or the net's choice for `None`, and waits for it
+    /// to end: how it ended.
+    ///
+    /// # Panics
+    ///
+    /// When the net refuses, or nothing can fire.
+    fn fire_and_wait(net: &mut Net, transition: impl Into<Option<TransitionId>>) -> Outcome {
+        let firing = net
+            .fire_with(transition, Launch::WAIT)
+            .expect("the net can fire")
+            .expect("something can fire");
+        firing.outcome().cloned().expect("it has ended")
     }
 
     fn drain(net: &mut Net, events: &mut Vec<Event>) {
@@ -1249,6 +1557,7 @@ mod tests {
     /// a light that loops through its transition.
     fn traffic_run() -> Run {
         let mut light = build_traffic_light().expect("it builds");
+        light.net.record_events(true);
         let start = Activity::from_net(&light.net, ActivitySettings::default());
         let grid = grid_of(&light.net);
         let mut events = Vec::new();
@@ -1256,7 +1565,7 @@ mod tests {
             if frame % 3 == 2 {
                 light.net.put(light.waiting, format!("Car {frame}"));
             } else {
-                light.net.step().expect("a step");
+                assert!(fire_and_wait(&mut light.net, None).landed(), "a step");
             }
             drain(&mut light.net, &mut events);
         }
@@ -1268,12 +1577,13 @@ mod tests {
     }
 
     /// A parcel line after petritype's parcel distribution example, its
-    /// weights as tokens, run by launches and distributes: `Sort` and
+    /// weights as tokens, run by launches and landings: `Sort` and
     /// `Stage` in turn, a truck that takes the whole staging area, leaves
-    /// every fourth parcel for the next and counts its loads in a fleet it
-    /// changes in place, an inspection that refuses a heavy parcel and puts
-    /// it back, and a scale that loses one. `Inspection` and `Scale` are its
-    /// ports, where the run puts parcels in and takes one out.
+    /// every fourth parcel for the next and counts its loads in a fleet,
+    /// whose count the run then replaces by hand, and an inspection that
+    /// refuses a heavy parcel, which is back where it was. `Inspection` and
+    /// `Fleet` are its ports, where the run puts parcels in and takes one
+    /// out, and replaces the count.
     fn parcel_run() -> Run {
         let mut b = NetBuilder::new();
         let receiving = b.place::<u32>("Receiving");
@@ -1282,79 +1592,172 @@ mod tests {
         let dispatched = b.place::<u32>("Dispatched");
         let fleet = b.place::<u32>("Fleet");
         let inspection = b.place::<u32>("Inspection");
-        let scale = b.place::<u32>("Scale");
         b.port(inspection);
-        b.port(scale);
+        b.port(fleet);
         b.seed(receiving, [5, 12, 30, 8]);
         b.seed(fleet, [0]);
         let sort = b
-            .transition("Sort", (TakeEdge(receiving),), (sorting,), |p: u32| (p,))
+            .transition(
+                "Sort",
+                (TakeArc::new(receiving).named("parcel"),),
+                (sorting.named("sorting"),),
+                |parcel: Lent<u32>| (parcel.pass_on(),),
+            )
             .id();
         let stage = b
-            .transition("Stage", (TakeEdge(sorting),), (staging,), |p: u32| (p,))
+            .transition(
+                "Stage",
+                (TakeArc::new(sorting).named("parcel"),),
+                (staging.named("staging"),),
+                |parcel: Lent<u32>| (parcel.pass_on(),),
+            )
             .id();
         let dispatch = b
             .transition(
                 "Dispatch Truck",
-                (TakeAllEdge(staging), MutateEdge(fleet)),
-                (dispatched, staging),
-                |parcels: Vec<u32>, loads: &mut u32| {
-                    *loads += 1;
-                    let (left, gone): (Vec<u32>, Vec<u32>) =
-                        parcels.into_iter().partition(|p| p % 4 == 0);
-                    (gone, left)
+                (
+                    ResetArc::new(staging).at_least(1).named("parcels"),
+                    TakeArc::new(fleet).named("loads"),
+                ),
+                (
+                    dispatched.named("dispatched"),
+                    staging.named("left"),
+                    fleet.named("fleet"),
+                ),
+                |parcels: Vec<Lent<u32>>, loads: Lent<u32>| {
+                    let (left, gone): (Vec<_>, Vec<_>) =
+                        parcels.into_iter().partition(|p| **p % 4 == 0);
+                    let on = |list: Vec<Lent<u32>>| -> Vec<_> {
+                        list.into_iter().map(Lent::pass_on).collect()
+                    };
+                    (on(gone), on(left), *loads + 1)
                 },
             )
             .id();
-        let refuse = |p: u32| -> Result<(u32,), std::fmt::Error> {
-            if p > 100 {
-                Err(std::fmt::Error)
-            } else {
-                Ok((p,))
-            }
-        };
         let inspect = b
-            .transition("Inspect", (TakeEdge(inspection),), (receiving,), refuse)
-            .restore_tokens_on_failure()
-            .id();
-        let weigh = b
-            .transition("Weigh", (TakeEdge(scale),), (receiving,), refuse)
+            .transition(
+                "Inspect",
+                (TakeArc::new(inspection).named("parcel"),),
+                (receiving.named("receiving"),),
+                |parcel: Lent<u32>| -> Result<_, std::fmt::Error> {
+                    if *parcel > 100 {
+                        Err(std::fmt::Error)
+                    } else {
+                        Ok((parcel.pass_on(),))
+                    }
+                },
+            )
             .id();
         let mut net = b.build().expect("the net builds");
+        net.record_events(true);
         let start = Activity::from_net(&net, ActivitySettings::default());
         let grid = grid_of(&net);
         let mut events = Vec::new();
-        let staged = |net: &mut Net, events: &mut Vec<Event>, t: TransitionId| {
-            let firing = net.launch(t).expect("it launches");
+        let launch_and_land = |net: &mut Net, events: &mut Vec<Event>, t: TransitionId| {
+            let firing = net
+                .fire(t)
+                .expect("it launches")
+                .expect("named, so launched");
             drain(net, events);
-            let _ = net.distribute(firing.run());
+            net.wait(&[firing]).expect("a firing of this net");
             drain(net, events);
         };
-        net.fire(sort).expect("Sort fires");
+        assert!(fire_and_wait(&mut net, sort).landed(), "Sort fires");
         drain(&mut net, &mut events);
-        staged(&mut net, &mut events, stage);
-        staged(&mut net, &mut events, sort);
-        staged(&mut net, &mut events, sort);
-        staged(&mut net, &mut events, stage);
-        staged(&mut net, &mut events, stage);
-        staged(&mut net, &mut events, dispatch);
+        launch_and_land(&mut net, &mut events, stage);
+        launch_and_land(&mut net, &mut events, sort);
+        launch_and_land(&mut net, &mut events, sort);
+        launch_and_land(&mut net, &mut events, stage);
+        launch_and_land(&mut net, &mut events, stage);
+        launch_and_land(&mut net, &mut events, dispatch);
+        let (loads, _) = net.tokens(fleet.id()).next().expect("the fleet");
+        net.replace(fleet, loads, 0)
+            .expect("the count is set by hand");
         let heavy = net.put(inspection, 150);
         net.put(inspection, 20);
         drain(&mut net, &mut events);
-        // Refused and put back, staged and in one go.
-        staged(&mut net, &mut events, inspect);
-        net.fire(inspect).expect_err("refused");
+        // Refused and put back, launched and landed in separate calls, and
+        // by `fire`.
+        launch_and_land(&mut net, &mut events, inspect);
+        assert!(
+            fire_and_wait(&mut net, inspect).failure().is_some(),
+            "refused"
+        );
         drain(&mut net, &mut events);
         net.remove(inspection.id(), heavy)
             .expect("the heavy one goes");
-        net.fire(inspect).expect("the light one passes");
+        assert!(
+            fire_and_wait(&mut net, inspect).landed(),
+            "the light one passes"
+        );
         drain(&mut net, &mut events);
-        // Lost, staged and in one go.
-        net.put(scale, 500);
+        Run {
+            start,
+            grid,
+            events,
+        }
+    }
+
+    /// A kitchen whose cook takes two orders at once: a firing in flight
+    /// when the model begins, known to it by its id; a second launched
+    /// beside it; the first landing while the second is in flight; a third
+    /// launched, landing before the second; and a step.
+    fn kitchen_run() -> Run {
+        // The first two orders' bodies each wait until the run lets them
+        // go, so that each lands where the run says.
+        let (go, gates): (Vec<_>, Vec<_>) = (0..2).map(|_| mpsc::channel::<()>()).unzip();
+        let gates: Vec<Mutex<mpsc::Receiver<()>>> = gates.into_iter().map(Mutex::new).collect();
+        let mut b = NetBuilder::new();
+        let orders = b.place::<u32>("Orders");
+        let plates = b.place::<u32>("Plates");
+        b.seed(orders, 1..=5);
+        let mut cook = b.transition(
+            "Cook",
+            (TakeArc::new(orders).named("order"),),
+            (plates.named("plate"),),
+            move |n: Lent<u32>| {
+                if let Some(gate) = gates.get(*n as usize - 1) {
+                    gate.lock().unwrap().recv().expect("let go");
+                }
+                (n.pass_on(),)
+            },
+        );
+        cook.auto_concurrency(2);
+        let cook = cook.id();
+        let mut net = b.build().expect("the kitchen builds");
+        net.record_events(true);
+        // Room for both cooks' bodies at once, whatever the machine.
+        let two = Launch {
+            threads: NonZeroUsize::new(2),
+            wait: false,
+        };
+        let launch = |net: &mut Net, what: &str| {
+            net.fire_with(cook, two)
+                .expect(what)
+                .expect("named, so launched")
+        };
+        let land = |net: &mut Net, firing: Firing, what: &str| {
+            let outcomes = net.wait(&[firing]).expect("a firing of this net");
+            assert!(outcomes[0].landed(), "{what}");
+        };
+        let before = launch(&mut net, "a cook before the model");
+        drop(net.drain_events());
+        let start = Activity::from_net(&net, ActivitySettings::default());
+        let grid = grid_of(&net);
+        let mut events = Vec::new();
+        let second = launch(&mut net, "a second cook");
         drain(&mut net, &mut events);
-        staged(&mut net, &mut events, weigh);
-        net.put(scale, 300);
-        net.fire(weigh).expect_err("lost");
+        go[0].send(()).expect("the first cook waits");
+        land(&mut net, before, "the first lands");
+        drain(&mut net, &mut events);
+        let third = launch(&mut net, "a third cook");
+        drain(&mut net, &mut events);
+        land(&mut net, third, "the third lands before the second");
+        drain(&mut net, &mut events);
+        go[1].send(()).expect("the second cook waits");
+        land(&mut net, second, "the second lands last");
+        drain(&mut net, &mut events);
+        assert!(fire_and_wait(&mut net, None).landed(), "a step");
         drain(&mut net, &mut events);
         Run {
             start,
@@ -1365,33 +1768,34 @@ mod tests {
 
     /// The entries of a run, with the corrections a host makes after a
     /// resync: a count set, a transition put in flight with no launch
-    /// seen, its failure, and a flight set and cleared.
+    /// seen, its failures, and a flight set and cleared.
     fn entries_of(run: &Run) -> Vec<Entry> {
         let mut entries: Vec<Entry> = run.events.iter().filter_map(Entry::from_event).collect();
         let place = PlaceId::new(0);
         let transition = TransitionId::new(0);
+        let failed = |firing, error: &str| Entry::Failed {
+            firing: FiringId::new(firing),
+            transition,
+            kind: FailureKind::Body,
+            error: error.to_owned(),
+            put_back: vec![PlacedToken {
+                arc: 0,
+                place,
+                id: TokenId::new(999),
+            }],
+        };
         entries.extend([
             Entry::Count { place, count: 9 },
             Entry::InFlight {
                 transition,
                 on: true,
             },
-            Entry::Failed {
-                transition,
-                consumed: vec![(place, TokenId::new(999))],
-                restored: false,
-                error: "lost at a resync".to_owned(),
-            },
+            failed(900, "failed at a resync"),
             Entry::InFlight {
                 transition,
                 on: true,
             },
-            Entry::Failed {
-                transition,
-                consumed: vec![(place, TokenId::new(999))],
-                restored: true,
-                error: "back at a resync".to_owned(),
-            },
+            failed(901, "failed again at a resync"),
             Entry::InFlight {
                 transition,
                 on: true,
@@ -1408,63 +1812,96 @@ mod tests {
     #[test]
     fn an_entry_is_made_from_every_event_the_model_acts_on_and_none_from_the_rest() {
         let (p, t, k) = (PlaceId::new(1), TransitionId::new(2), TokenId::new(3));
+        let f = FiringId::new(5);
+        let tokens = vec![
+            InputToken {
+                arc: 0,
+                place: p,
+                id: k,
+                does: Does::Take,
+            },
+            InputToken {
+                arc: 1,
+                place: PlaceId::new(0),
+                id: TokenId::new(6),
+                does: Does::Read,
+            },
+        ];
+        let produced = vec![PlacedToken {
+            arc: 1,
+            place: p,
+            id: TokenId::new(4),
+        }];
+        let put_back = vec![PlacedToken {
+            arc: 0,
+            place: p,
+            id: k,
+        }];
         let pairs = [
             (
-                Event::Fired {
-                    transition: t,
-                    consumed: vec![(p, k)],
-                    produced: vec![(p, TokenId::new(4))],
-                },
-                Entry::Fired {
-                    transition: t,
-                    consumed: vec![(p, k)],
-                    produced: vec![(p, TokenId::new(4))],
-                },
-            ),
-            (
                 Event::Launched {
+                    firing: f,
                     transition: t,
-                    consumed: vec![(p, k)],
+                    launched_at: std::time::SystemTime::UNIX_EPOCH,
+                    tokens: tokens.clone(),
                 },
                 Entry::Launched {
+                    firing: f,
                     transition: t,
-                    consumed: vec![(p, k)],
+                    tokens,
                 },
             ),
             (
-                Event::Distributed {
+                Event::Landed {
+                    firing: f,
                     transition: t,
-                    produced: vec![(p, k)],
+                    produced: produced.clone(),
                 },
-                Entry::Distributed {
+                Entry::Landed {
+                    firing: f,
                     transition: t,
-                    produced: vec![(p, k)],
+                    produced,
                 },
             ),
             (
                 Event::Failed {
+                    firing: f,
                     transition: t,
-                    consumed: vec![(p, k)],
-                    restored: true,
+                    kind: FailureKind::Unplaced,
                     error: "no".to_owned(),
+                    put_back: put_back.clone(),
+                    abandoned: false,
                 },
                 Entry::Failed {
+                    firing: f,
                     transition: t,
-                    consumed: vec![(p, k)],
-                    restored: true,
+                    kind: FailureKind::Unplaced,
                     error: "no".to_owned(),
+                    put_back,
                 },
             ),
             (
-                Event::Added { place: p, token: k },
+                Event::Added {
+                    place: p,
+                    token: k,
+                    firing: None,
+                },
                 Entry::Added { place: p, token: k },
             ),
             (
-                Event::Removed { place: p, token: k },
+                Event::Removed {
+                    place: p,
+                    token: k,
+                    firing: None,
+                },
                 Entry::Removed { place: p, token: k },
             ),
             (
-                Event::Mutated { place: p, token: k },
+                Event::Mutated {
+                    place: p,
+                    token: k,
+                    firing: None,
+                },
                 Entry::Mutated { place: p, token: k },
             ),
         ];
@@ -1473,11 +1910,13 @@ mod tests {
         }
         let nested_id: NetId = NetBuilder::new().build().expect("an empty net").id();
         let ignored = [
-            Event::Toggled {
+            Event::Switched {
                 transition: t,
-                enabled: false,
+                switched_on: false,
             },
-            Event::ParamChanged { type_name: "u32" },
+            Event::ParamChanged {
+                name: "rate".to_owned(),
+            },
             Event::Resynced,
             Event::Nested {
                 place: p,
@@ -1494,9 +1933,13 @@ mod tests {
 
     #[test]
     fn a_model_fed_entries_equals_the_model_fed_events() {
-        for run in [traffic_run(), parcel_run()] {
+        for run in [traffic_run(), parcel_run(), kitchen_run()] {
             let (mut by_event, mut by_entry) = (run.start.clone(), run.start.clone());
-            assert!(run.events.iter().any(|e| matches!(e, Event::Fired { .. })));
+            assert!(
+                run.events
+                    .iter()
+                    .any(|e| matches!(e, Event::Launched { .. }))
+            );
             for event in &run.events {
                 by_event.apply(event);
                 if let Some(entry) = Entry::from_event(event) {
@@ -1507,16 +1950,15 @@ mod tests {
                 by_entry.tick(ms(70));
             }
         }
-        // The parcel run has every kind of firing and outside change.
+        // The parcel run has every kind of firing event and outside change,
+        // and the traffic light a token read.
         let kinds: Vec<&str> = parcel_run()
             .events
             .iter()
             .map(|e| match e {
-                Event::Fired { .. } => "fired",
                 Event::Launched { .. } => "launched",
-                Event::Distributed { .. } => "distributed",
-                Event::Failed { restored: true, .. } => "restored",
-                Event::Failed { .. } => "lost",
+                Event::Landed { .. } => "landed",
+                Event::Failed { .. } => "failed",
                 Event::Added { .. } => "added",
                 Event::Removed { .. } => "removed",
                 Event::Mutated { .. } => "mutated",
@@ -1524,17 +1966,14 @@ mod tests {
             })
             .collect();
         for kind in [
-            "fired",
-            "launched",
-            "distributed",
-            "restored",
-            "lost",
-            "added",
-            "removed",
-            "mutated",
+            "launched", "landed", "failed", "added", "removed", "mutated",
         ] {
             assert!(kinds.contains(&kind), "{kind} in {kinds:?}");
         }
+        assert!(traffic_run().events.iter().any(|e| matches!(
+            e,
+            Event::Launched { tokens, .. } if tokens.iter().any(|t| t.does == Does::Read)
+        )));
     }
 
     #[test]
@@ -1561,7 +2000,7 @@ mod tests {
 
     #[test]
     fn the_standing_state_advances_as_the_model_does_with_and_without_a_ring_that_drops() {
-        for run in [traffic_run(), parcel_run()] {
+        for run in [traffic_run(), parcel_run(), kitchen_run()] {
             let entries = entries_of(&run);
             let mut live = run.start.clone();
             let mut standing = live.standing_state();
@@ -1719,10 +2158,11 @@ mod tests {
     #[test]
     fn between_two_entries_the_wall_layers_decay_by_one_dwell_and_the_firings_clock_by_none() {
         let mut light = build_traffic_light().expect("it builds");
+        light.net.record_events(true);
         let grid = grid_of(&light.net);
         let start = Activity::from_net(&light.net, ActivitySettings::default());
         let mut events = Vec::new();
-        light.net.step().expect("Change fires");
+        assert!(fire_and_wait(&mut light.net, None).landed(), "Change fires");
         light.net.put(light.waiting, "Taxi".to_owned());
         drain(&mut light.net, &mut events);
         let mut log = EventLog::new(None, None, start.standing_state());
@@ -1731,30 +2171,31 @@ mod tests {
             let entry = Entry::from_event(event).expect("an entry");
             log.push(entry, seq as u64, Duration::from_secs(60 * seq as u64));
         }
-        assert_eq!(log.len(), 2);
+        // The step's launch and landing, then the car.
+        assert_eq!(log.len(), 3);
         let change = light.change;
         let dwell = ms(150);
         let wall = ActivitySettings::default();
         let mut player = EventPlayer::new(&log, &grid, wall.clone(), dwell, 256);
-        let shown = player.at(0).transition(change).unwrap();
+        let shown = player.at(1).transition(change).unwrap();
         assert_eq!(shown.pulse, 1.0, "the entry shown is at full brightness");
-        let next = player.at(1).transition(change).unwrap();
+        let next = player.at(2).transition(change).unwrap();
         let dt = dwell.as_secs_f32();
         assert!((next.pulse - shown.pulse * wall.pulse.decay(Clock::Wall, dt)).abs() < 1e-6);
         assert!((next.ember - shown.ember * wall.ember.decay(Clock::Wall, dt)).abs() < 1e-6);
-        assert_eq!(player.at(1).firings(), 1, "the car is no firing");
+        assert_eq!(player.at(2).firings(), 1, "the car is no firing");
 
         let mut firings = ActivitySettings::default();
         firings.pulse.clock = Clock::Firings;
         firings.ember.clock = Clock::Firings;
         player.set_settings(firings);
-        let shown = player.at(0).transition(change).unwrap();
-        let next = player.at(1).transition(change).unwrap();
+        let shown = player.at(1).transition(change).unwrap();
+        let next = player.at(2).transition(change).unwrap();
         assert_eq!((next.pulse, next.ember), (shown.pulse, shown.ember));
         let lamp = light.light.id();
         assert_eq!(
-            player.at(1).place(lamp).map(|p| p.pulse),
-            player.at(0).place(lamp).map(|p| p.pulse)
+            player.at(2).place(lamp).map(|p| p.pulse),
+            player.at(1).place(lamp).map(|p| p.pulse)
         );
     }
 
@@ -1800,8 +2241,57 @@ mod tests {
     }
 
     #[test]
+    fn a_standing_state_keeps_a_transition_in_flight_until_its_last_firing_ends() {
+        let run = kitchen_run();
+        let cook = TransitionId::new(0);
+        let entries: Vec<Entry> = run.events.iter().filter_map(Entry::from_event).collect();
+        let kinds: Vec<(&str, u64)> = entries
+            .iter()
+            .map(|entry| match entry {
+                Entry::Launched { firing, .. } => ("launched", firing.get()),
+                Entry::Landed { firing, .. } => ("landed", firing.get()),
+                _ => ("other", 0),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("launched", 2),
+                ("landed", 1),
+                ("launched", 3),
+                ("landed", 3),
+                ("landed", 2),
+                ("launched", 4),
+                ("landed", 4),
+            ],
+            "the first launched before the log, landing out of launch order"
+        );
+        let flights = [true, true, true, true, false, true, false];
+        // The firing in flight at the start known by its id, as the model
+        // read it off the net, or by its transition alone, as a host that
+        // reads only that much puts it.
+        let by_id = run.start.standing_state();
+        let by_transition = Standing::new(by_id.counts().iter().copied(), [cook]);
+        assert_ne!(by_id, by_transition);
+        for mut standing in [by_id, by_transition] {
+            assert!(standing.is_in_flight(cook));
+            for (entry, in_flight) in entries.iter().zip(flights) {
+                standing.advance(entry);
+                assert_eq!(standing.is_in_flight(cook), in_flight, "{entry:?}");
+                assert_eq!(standing.in_flight() == [cook], in_flight);
+            }
+        }
+        // A landing of a firing it does not know, with none known only by
+        // its transition, ends no other.
+        let mut standing = Standing::default();
+        standing.advance(&entries[0]);
+        standing.advance(&entries[3]);
+        assert!(standing.is_in_flight(cook));
+    }
+
+    #[test]
     fn the_standing_state_worked_back_through_entries_is_the_one_they_started_from() {
-        for run in [traffic_run(), parcel_run()] {
+        for run in [traffic_run(), parcel_run(), kitchen_run()] {
             // Every run of entries, from each start, ending anywhere: the
             // state after them, worked back, is the state they began on.
             // The corrections at the end name counts the run did not lead
@@ -1813,11 +2303,9 @@ mod tests {
                 next.advance(entry);
                 states.push(next);
             }
-            // A run that starts with a firing in flight cannot tell a
-            // failure of it from one in one go, which it reads it as; so
-            // every start with nothing in flight.
+            // From every start, a firing in flight there included.
             let mut tried = 0;
-            for from in (0..entries.len()).filter(|&from| states[from].in_flight().is_empty()) {
+            for from in 0..entries.len() {
                 for to in from..=entries.len() {
                     assert_eq!(
                         states[to].worked_back(&entries[from..to]),
@@ -1887,9 +2375,7 @@ mod tests {
                 continue;
             };
             let put: Vec<TokenId> = match &entry {
-                Entry::Fired { produced, .. } | Entry::Distributed { produced, .. } => {
-                    produced.iter().map(|(_, token)| *token).collect()
-                }
+                Entry::Landed { produced, .. } => produced.iter().map(|token| token.id).collect(),
                 Entry::Added { token, .. } | Entry::Mutated { token, .. } => vec![*token],
                 _ => Vec::new(),
             };
@@ -1924,7 +2410,7 @@ mod tests {
         assert!(last.places().count() > 0);
         for (_, tokens) in last.places() {
             for token in tokens {
-                assert_eq!(last.look(*token), Some(&looked(*token)));
+                assert_eq!(last.look(token), Some(&looked(token)));
             }
         }
         assert!(player.before_first().place_count() > 0);
@@ -2039,13 +2525,61 @@ mod tests {
     #[test]
     fn a_log_round_trips_as_json_in_the_cores_form() {
         let run = parcel_run();
-        // An entry's JSON is the core's for the same event.
+        // An entry's JSON is the core's for the same event, a launch's time
+        // aside, which the entry's own time stands for.
         for event in &run.events {
             let entry = Entry::from_event(event).expect("an entry");
-            assert_eq!(
-                serde_json::to_value(&entry).unwrap(),
-                serde_json::to_value(event).unwrap()
-            );
+            let mut core = serde_json::to_value(event).unwrap();
+            if let Some(fields) = core.as_object_mut() {
+                fields.remove("launched_at");
+            }
+            assert_eq!(serde_json::to_value(&entry).unwrap(), core);
+        }
+        // What the run has none of reads back as it was written too.
+        let (firing, transition) = (FiringId::new(2), TransitionId::new(0));
+        for entry in [
+            Entry::Launched {
+                firing,
+                transition,
+                tokens: [Does::Take, Does::Read, Does::Inhibit]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(arc, does)| InputToken {
+                        arc,
+                        place: PlaceId::new(3),
+                        id: TokenId::new(arc as u64),
+                        does,
+                    })
+                    .collect(),
+            },
+            Entry::Failed {
+                firing,
+                transition,
+                kind: FailureKind::Unplaced,
+                error: "refused".to_owned(),
+                put_back: Vec::new(),
+            },
+            Entry::Failed {
+                firing,
+                transition,
+                kind: FailureKind::Cancelled,
+                error: "dropped".to_owned(),
+                put_back: vec![PlacedToken {
+                    arc: 0,
+                    place: PlaceId::new(3),
+                    id: TokenId::new(1),
+                }],
+            },
+            Entry::Failed {
+                firing,
+                transition,
+                kind: FailureKind::TimedOut,
+                error: "late".to_owned(),
+                put_back: Vec::new(),
+            },
+        ] {
+            let value = serde_json::to_value(&entry).unwrap();
+            assert_eq!(serde_json::from_value::<Entry>(value).unwrap(), entry);
         }
         let start = std::time::UNIX_EPOCH + Duration::from_millis(1_792_499_696_789);
         let red = petritype::style::Rgb(200, 30, 40);
@@ -2077,7 +2611,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains(r#""event":"in_flight""#), "{text}");
-        assert!(text.contains(r##""colour":"#c81e28""##), "{text}");
+        assert!(text.contains(r##""fill":"#c81e28""##), "{text}");
         assert!(!text.contains(r#""looks":[]"#), "no looks left out: {text}");
         // A log written before the looks and the roster reads with none.
         let mut old: serde_json::Value = serde_json::from_str(&text).expect("JSON");

@@ -6,7 +6,7 @@
 //! a `Distribution` is built from its one constructor,
 //! `Distribution::new().to(place, token)`.
 
-use petritype::{Distribution, NetBuilder, OutputDistribution, Routed, TakeEdge};
+use petritype::{Distribution, Lent, NetBuilder, OutputDistribution, Routed, TakeArc};
 
 #[derive(Debug, Clone)]
 struct Rubber(u32);
@@ -23,8 +23,9 @@ struct Ball {
 struct Offcut(u32);
 
 /// The domain function, unchanged by the net around it: no `PlaceRef` in
-/// sight, and nothing to rewrite when the net is rewired.
-fn make_a_ball(rubber: Rubber, paint: Paint) -> Ball {
+/// sight, and nothing to rewrite when the net is rewired. It is lent what
+/// its arcs take.
+fn make_a_ball(rubber: Lent<'_, Rubber>, paint: Lent<'_, Paint>) -> Ball {
     let _ = rubber;
     Ball {
         color: String::from(paint.0),
@@ -42,8 +43,8 @@ fn main() {
 
     b.transition(
         "Make a Ball",
-        (TakeEdge(rubber), TakeEdge(paint)),
-        (red, blue, other),
+        (TakeArc::new(rubber).named("rubber"), TakeArc::new(paint).named("paint")),
+        (red.named("red"), blue.named("blue"), other.named("other")),
         make_a_ball.output_distribution(move |ball: Ball| {
             let target = match ball.color.as_str() {
                 "red" => red,
@@ -58,9 +59,9 @@ fn main() {
     // beside the net anyway.
     b.transition(
         "Make another Ball",
-        (TakeEdge(rubber), TakeEdge(paint)),
-        (red, blue, other),
-        move |_: Rubber, paint: Paint| {
+        (TakeArc::new(rubber).named("rubber"), TakeArc::new(paint).named("paint")),
+        (red.named("red"), blue.named("blue"), other.named("other")),
+        move |_: Lent<Rubber>, paint: Lent<Paint>| {
             let ball = Ball {
                 color: String::from(paint.0),
             };
@@ -72,26 +73,26 @@ fn main() {
     // `Distribution`: a positional tuple ...
     b.transition(
         "Trim",
-        (TakeEdge(rubber),),
-        (offcuts,),
-        (|rubber: Rubber| rubber.0).output_distribution(|size: u32| (Offcut(size),)),
+        (TakeArc::new(rubber).named("rubber"),),
+        (offcuts.named("offcuts"),),
+        (|rubber: Lent<Rubber>| rubber.0).output_distribution(|size: u32| (Offcut(size),)),
     );
 
     // ... or a value routed by its type.
     b.transition(
         "Trim again",
-        (TakeEdge(rubber),),
-        (offcuts,),
-        (|rubber: Rubber| rubber.0).output_distribution(|size: u32| Offcut(size)),
+        (TakeArc::new(rubber).named("rubber"),),
+        (offcuts.named("offcuts"),),
+        (|rubber: Lent<Rubber>| rubber.0).output_distribution(|size: u32| Offcut(size)),
     );
 
     // A fallible body composes too: the function takes what is inside the
     // `Ok`, and an `Err` never reaches it.
     b.transition(
         "Trim carefully",
-        (TakeEdge(rubber),),
-        (offcuts,),
-        (|rubber: Rubber| -> Result<u32, std::num::TryFromIntError> {
+        (TakeArc::new(rubber).named("rubber"),),
+        (offcuts.named("offcuts"),),
+        (|rubber: Lent<Rubber>| -> Result<u32, std::num::TryFromIntError> {
             u32::try_from(i64::from(rubber.0))
         })
         .output_distribution(move |size: u32| Distribution::new().to(offcuts, Offcut(size))),

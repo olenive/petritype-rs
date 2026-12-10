@@ -1,0 +1,1169 @@
+{
+ "net": "crew",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "describe"
+   },
+   "expect": [
+    {
+     "id": "1",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "runtime_version": "<label>",
+      "nets": [
+       {
+        "name": "crew",
+        "description": "Two electricians and a supervisor form a crew, and a job is sent a worker of its site who can do it",
+        "mode": "manual",
+        "params": []
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "crew",
+     "threads": 4
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "2",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "3",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "crew",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Staff",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "electrician",
+           "kind": "boolean"
+          },
+          {
+           "name": "supervisor",
+           "kind": "boolean"
+          },
+          {
+           "name": "site",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Jobs",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "site",
+           "kind": "string"
+          },
+          {
+           "name": "electrical",
+           "kind": "boolean"
+          }
+         ]
+        },
+        {
+         "name": "Crews",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "At Work",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Form Crew",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Send Worker",
+         "detail": "<any>",
+         "guard": {
+          "function": "all_of",
+          "guards": [
+           {
+            "function": "same_key",
+            "arcs": [
+             {
+              "arc": "job",
+              "key": "site"
+             },
+             {
+              "arc": "worker",
+              "key": "site"
+             }
+            ]
+           },
+           {
+            "function": "qualified"
+           }
+          ]
+         },
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        }
+       ],
+       "arcs": [
+        {
+         "name": "electricians",
+         "place": "Staff",
+         "transition": "Form Crew",
+         "direction": "in",
+         "does": "take",
+         "count": 2,
+         "filter": {
+          "function": "equal",
+          "key": "electrician",
+          "value": true
+         }
+        },
+        {
+         "name": "supervisor",
+         "place": "Staff",
+         "transition": "Form Crew",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "equal",
+          "key": "supervisor",
+          "value": true
+         }
+        },
+        {
+         "name": "crew",
+         "place": "Crews",
+         "transition": "Form Crew",
+         "direction": "out"
+        },
+        {
+         "name": "job",
+         "place": "Jobs",
+         "transition": "Send Worker",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "worker",
+         "place": "Staff",
+         "transition": "Send Worker",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "assignment",
+         "place": "At Work",
+         "transition": "Send Worker",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Form Crew": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Send Worker": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Staff": {
+         "count": 3,
+         "tokens": [
+          {
+           "id": "<id:ada>",
+           "label": "<label>",
+           "keys": {
+            "electrician": true,
+            "supervisor": true,
+            "site": "South"
+           }
+          },
+          {
+           "id": "<id:bram>",
+           "label": "<label>",
+           "keys": {
+            "electrician": true,
+            "supervisor": false,
+            "site": "South"
+           }
+          },
+          {
+           "id": "<id:cy>",
+           "label": "<label>",
+           "keys": {
+            "electrician": false,
+            "supervisor": false,
+            "site": "North"
+           }
+          }
+         ]
+        },
+        "Jobs": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:rewire_the_hall>",
+           "label": "<label>",
+           "keys": {
+            "site": "North",
+            "electrical": true
+           }
+          },
+          {
+           "id": "<id:sweep_the_yard>",
+           "label": "<label>",
+           "keys": {
+            "site": "East",
+            "electrical": false
+           }
+          }
+         ]
+        },
+        "Crews": {
+         "count": 0,
+         "tokens": []
+        },
+        "At Work": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Staff",
+     "token": {
+      "name": "Dot",
+      "electrician": true,
+      "supervisor": false,
+      "site": "South"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Staff",
+      "id": "<id:dot>",
+      "label": "<label>",
+      "keys": {
+       "electrician": true,
+       "supervisor": false,
+       "site": "South"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Form Crew": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "4",
+     "result": {
+      "status": "injected",
+      "id": "<id:dot>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "Form Crew",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "electricians",
+        "place": "Staff",
+        "id": "<id:bram>",
+        "does": "take"
+       },
+       {
+        "arc": "electricians",
+        "place": "Staff",
+        "id": "<id:dot>",
+        "does": "take"
+       },
+       {
+        "arc": "supervisor",
+        "place": "Staff",
+        "id": "<id:ada>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Form Crew": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Form Crew",
+      "produced": [
+       {
+        "arc": "crew",
+        "place": "Crews",
+        "id": "<id:bram_and_dot_with_ada>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "5",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Form Crew",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "crew",
+          "place": "Crews",
+          "id": "<id:bram_and_dot_with_ada>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Staff",
+     "token": {
+      "name": "Eve",
+      "electrician": false,
+      "supervisor": false,
+      "site": "East"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Staff",
+      "id": "<id:eve>",
+      "label": "<label>",
+      "keys": {
+       "electrician": false,
+       "supervisor": false,
+       "site": "East"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Send Worker": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "6",
+     "result": {
+      "status": "injected",
+      "id": "<id:eve>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "Send Worker",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "job",
+        "place": "Jobs",
+        "id": "<id:sweep_the_yard>",
+        "does": "take"
+       },
+       {
+        "arc": "worker",
+        "place": "Staff",
+        "id": "<id:eve>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Send Worker": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "Send Worker",
+      "produced": [
+       {
+        "arc": "assignment",
+        "place": "At Work",
+        "id": "<id:eve_to_sweep_the_yard>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Send Worker",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "assignment",
+          "place": "At Work",
+          "id": "<id:eve_to_sweep_the_yard>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Staff",
+     "token": {
+      "name": "Fay",
+      "electrician": true,
+      "supervisor": false,
+      "site": "North"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Staff",
+      "id": "<id:fay>",
+      "label": "<label>",
+      "keys": {
+       "electrician": true,
+       "supervisor": false,
+       "site": "North"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Send Worker": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "8",
+     "result": {
+      "status": "injected",
+      "id": "<id:fay>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 3,
+      "transition": "Send Worker",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "job",
+        "place": "Jobs",
+        "id": "<id:rewire_the_hall>",
+        "does": "take"
+       },
+       {
+        "arc": "worker",
+        "place": "Staff",
+        "id": "<id:fay>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Send Worker": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 3,
+      "transition": "Send Worker",
+      "produced": [
+       {
+        "arc": "assignment",
+        "place": "At Work",
+        "id": "<id:fay_to_rewire_the_hall>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "9",
+     "result": {
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Send Worker",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "assignment",
+          "place": "At Work",
+          "id": "<id:fay_to_rewire_the_hall>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "id": "10",
+     "result": {
+      "firings": [],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "11",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "crew",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Staff",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "electrician",
+           "kind": "boolean"
+          },
+          {
+           "name": "supervisor",
+           "kind": "boolean"
+          },
+          {
+           "name": "site",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Jobs",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "site",
+           "kind": "string"
+          },
+          {
+           "name": "electrical",
+           "kind": "boolean"
+          }
+         ]
+        },
+        {
+         "name": "Crews",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "At Work",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Form Crew",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Send Worker",
+         "detail": "<any>",
+         "guard": {
+          "function": "all_of",
+          "guards": [
+           {
+            "function": "same_key",
+            "arcs": [
+             {
+              "arc": "job",
+              "key": "site"
+             },
+             {
+              "arc": "worker",
+              "key": "site"
+             }
+            ]
+           },
+           {
+            "function": "qualified"
+           }
+          ]
+         },
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        }
+       ],
+       "arcs": [
+        {
+         "name": "electricians",
+         "place": "Staff",
+         "transition": "Form Crew",
+         "direction": "in",
+         "does": "take",
+         "count": 2,
+         "filter": {
+          "function": "equal",
+          "key": "electrician",
+          "value": true
+         }
+        },
+        {
+         "name": "supervisor",
+         "place": "Staff",
+         "transition": "Form Crew",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "equal",
+          "key": "supervisor",
+          "value": true
+         }
+        },
+        {
+         "name": "crew",
+         "place": "Crews",
+         "transition": "Form Crew",
+         "direction": "out"
+        },
+        {
+         "name": "job",
+         "place": "Jobs",
+         "transition": "Send Worker",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "worker",
+         "place": "Staff",
+         "transition": "Send Worker",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "assignment",
+         "place": "At Work",
+         "transition": "Send Worker",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Form Crew": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "Send Worker": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Staff": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:cy>",
+           "label": "<label>",
+           "keys": {
+            "electrician": false,
+            "supervisor": false,
+            "site": "North"
+           }
+          }
+         ]
+        },
+        "Jobs": {
+         "count": 0,
+         "tokens": []
+        },
+        "Crews": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:bram_and_dot_with_ada>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "At Work": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:eve_to_sweep_the_yard>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:fay_to_rewire_the_hall>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 3,
+        "landed": 3,
+        "failed": 0
+       },
+       "last_landed": "Send Worker",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:bram_and_dot_with_ada>"
+    }
+   },
+   "expect": [
+    {
+     "id": "12",
+     "result": {
+      "id": "<id:bram_and_dot_with_ada>",
+      "place": "Crews",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": "Bram and Dot with Ada"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:eve_to_sweep_the_yard>"
+    }
+   },
+   "expect": [
+    {
+     "id": "13",
+     "result": {
+      "id": "<id:eve_to_sweep_the_yard>",
+      "place": "At Work",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": "Eve to sweep the yard"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:fay_to_rewire_the_hall>"
+    }
+   },
+   "expect": [
+    {
+     "id": "14",
+     "result": {
+      "id": "<id:fay_to_rewire_the_hall>",
+      "place": "At Work",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": "Fay to rewire the hall"
+     }
+    }
+   ]
+  }
+ ]
+}

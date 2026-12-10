@@ -6,7 +6,10 @@
 //! subnet, through none of its ports, is the subnet's own: its definition
 //! asks for the check. The Python library walks the same way.
 
-use petritype::{BuildError, DrainEdge, Net, NetBuilder, SnapshotEdge, SubnetRef, TakeEdge};
+use petritype::{BuildError, Lent, Net, NetBuilder, ReadArc, ResetArc, SubnetRef, TakeArc};
+
+mod support;
+use support::Waiting;
 
 /// A subnet `In -Pass-> Out`, both of them ports.
 fn pipe() -> Net {
@@ -15,7 +18,12 @@ fn pipe() -> Net {
     let out = b.place::<u32>("Out");
     b.port(inbox);
     b.port(out);
-    b.transition("Pass", (TakeEdge(inbox),), (out,), |n: u32| (n,));
+    b.transition(
+        "Pass",
+        (TakeArc::new(inbox).named("inbox"),),
+        (out.named("out"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     b.build().expect("a pipe")
 }
 
@@ -30,8 +38,18 @@ fn deeper_pipe() -> Net {
     let inner = b.subnet_place("Inner", pipe());
     let inner_in = b.port_of::<u32>(inner, "In");
     let inner_out = b.port_of::<u32>(inner, "Out");
-    b.transition("Down", (TakeEdge(inbox),), (inner_in,), |n: u32| (n,));
-    b.transition("Up", (TakeEdge(inner_out),), (out,), |n: u32| (n,));
+    b.transition(
+        "Down",
+        (TakeArc::new(inbox).named("inbox"),),
+        (inner_in.named("inner_in"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    b.transition(
+        "Up",
+        (TakeArc::new(inner_out).named("inner_out"),),
+        (out.named("out"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     b.build().expect("a deeper pipe")
 }
 
@@ -42,9 +60,9 @@ fn back_through(b: &mut NetBuilder, name: &str, subnet: Net) -> SubnetRef {
     let out = b.port_of::<u32>(s, "Out");
     b.transition(
         format!("Back {name}"),
-        (TakeEdge(out),),
-        (inbox,),
-        |n: u32| (n,),
+        (TakeArc::new(out).named("out"),),
+        (inbox.named("inbox"),),
+        |n: Lent<u32>| (n.pass_on(),),
     );
     s
 }
@@ -89,8 +107,18 @@ fn a_cycle_through_two_subnets_is_found() {
     let c = b.subnet_place("B", deeper_pipe());
     let (a_in, a_out) = (b.port_of::<u32>(a, "In"), b.port_of::<u32>(a, "Out"));
     let (c_in, c_out) = (b.port_of::<u32>(c, "In"), b.port_of::<u32>(c, "Out"));
-    b.transition("Over", (TakeEdge(a_out),), (c_in,), |n: u32| (n,));
-    b.transition("Back", (TakeEdge(c_out),), (a_in,), |n: u32| (n,));
+    b.transition(
+        "Over",
+        (TakeArc::new(a_out).named("a_out"),),
+        (c_in.named("c_in"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    b.transition(
+        "Back",
+        (TakeArc::new(c_out).named("c_out"),),
+        (a_in.named("a_in"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     let path = cycle(b);
     assert_eq!(
         path,
@@ -117,12 +145,22 @@ fn a_pipeline_through_a_subnet_passes() {
     b.seed(start, [1]);
     let s = b.subnet_place("S", deeper_pipe());
     let (s_in, s_out) = (b.port_of::<u32>(s, "In"), b.port_of::<u32>(s, "Out"));
-    b.transition("Enter", (TakeEdge(start),), (s_in,), |n: u32| (n,));
-    b.transition("Leave", (TakeEdge(s_out),), (end,), |n: u32| (n,));
+    b.transition(
+        "Enter",
+        (TakeArc::new(start).named("start"),),
+        (s_in.named("s_in"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    b.transition(
+        "Leave",
+        (TakeArc::new(s_out).named("s_out"),),
+        (end.named("end"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     let mut net = b
         .build()
         .expect("no cycle: in at one end, out at the other");
-    while net.step_deep().expect("nothing fails").is_some() {}
+    while net.fire_choice_and_wait().expect("nothing fails").is_some() {}
     assert_eq!(net.count(end.id()), 1);
 }
 
@@ -132,8 +170,18 @@ fn a_way_back_inside_the_subnet_to_the_port_it_left_is_a_cycle() {
     let inbox = inner.place::<u32>("In");
     let middle = inner.place::<u32>("Middle");
     inner.port(inbox);
-    inner.transition("Out", (TakeEdge(inbox),), (middle,), |n: u32| (n,));
-    inner.transition("Back", (TakeEdge(middle),), (inbox,), |n: u32| (n,));
+    inner.transition(
+        "Out",
+        (TakeArc::new(inbox).named("inbox"),),
+        (middle.named("middle"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    inner.transition(
+        "Back",
+        (TakeArc::new(middle).named("middle"),),
+        (inbox.named("inbox"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     let inner = inner
         .build()
         .expect("the subnet does not ask for the check");
@@ -145,29 +193,38 @@ fn a_way_back_inside_the_subnet_to_the_port_it_left_is_a_cycle() {
 }
 
 #[test]
-fn a_drain_or_a_snapshot_inside_the_subnet_leads_nowhere() {
-    // As in the net around: neither moves a token for certain.
-    let drained = {
+fn a_reset_arc_or_a_read_inside_the_subnet_leads_nowhere() {
+    // As in the net around: a reset arc may take nothing from `In` and a read
+    // takes nothing, so neither moves a token on for certain.
+    let reset = {
         let mut b = NetBuilder::new();
         let inbox = b.place::<u32>("In");
         let out = b.place::<u32>("Out");
         b.port(inbox);
         b.port(out);
-        b.transition("Pass", (DrainEdge(inbox),), (out,), |all: Vec<u32>| {
-            (all.len() as u32,)
-        });
-        b.build().expect("a drain")
+        b.transition(
+            "Pass",
+            (ResetArc::new(inbox).named("inbox"),),
+            (out.named("out"),),
+            |all: Vec<Lent<u32>>| (all.len() as u32,),
+        );
+        b.build().expect("a reset arc")
     };
-    let copied = {
+    let read = {
         let mut b = NetBuilder::new();
         let inbox = b.place::<u32>("In");
         let out = b.place::<u32>("Out");
         b.port(inbox);
         b.port(out);
-        b.transition("Pass", (SnapshotEdge(inbox),), (out,), |n: u32| (n,));
-        b.build().expect("a snapshot")
+        b.transition(
+            "Pass",
+            (ReadArc::new(inbox).named("inbox"),),
+            (out.named("out"),),
+            |n: &u32| (*n,),
+        );
+        b.build().expect("a read")
     };
-    for subnet in [drained, copied] {
+    for subnet in [reset, read] {
         let mut b = NetBuilder::new();
         b.assert_acyclic();
         back_through(&mut b, "S", subnet);
@@ -186,8 +243,18 @@ fn a_cycle_inside_a_subnet_through_none_of_its_ports_is_the_subnet_s_own() {
         let one = b.place::<u32>("P1");
         let two = b.place::<u32>("P2");
         b.port(inbox);
-        b.transition("T1", (TakeEdge(one),), (two,), |n: u32| (n,));
-        b.transition("T2", (TakeEdge(two),), (one,), |n: u32| (n,));
+        b.transition(
+            "T1",
+            (TakeArc::new(one).named("one"),),
+            (two.named("two"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
+        b.transition(
+            "T2",
+            (TakeArc::new(two).named("two"),),
+            (one.named("one"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
         b.build()
     };
     assert!(matches!(
@@ -207,6 +274,11 @@ fn a_cycle_of_the_net_s_own_on_a_port_names_the_port_by_its_subnet_place() {
     b.assert_acyclic();
     let s = b.subnet_place("S", pipe());
     let s_out = b.port_of::<u32>(s, "Out");
-    b.transition("Again", (TakeEdge(s_out),), (s_out,), |n: u32| (n,));
+    b.transition(
+        "Again",
+        (TakeArc::new(s_out).named("s_out"),),
+        (s_out.named("s_out"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     assert_eq!(cycle(b), ["Again", "S/Out", "Again"]);
 }

@@ -3,9 +3,9 @@
 //! filled in.
 //!
 //! It is also where the net is checked. Most checks always run (duplicate
-//! names, an input edge other than a take or a take-where on a place another
-//! edge of its transition reads, two output edges to one place, a snapshot,
-//! a survey or a restore of a place that cannot clone, an output no payload
+//! names, an arc's name repeated, an input arc other than a take on a
+//! place another arc of its transition reads, two output arcs to one place,
+//! a copy or a restore of a place that cannot clone, an output no payload
 //! type can reach), because each one is a wiring mistake with no sensible
 //! reading. Two more are opt-in, because what they forbid is legitimate in
 //! many nets: [`assert_acyclic`](NetBuilder::assert_acyclic) and
@@ -21,7 +21,7 @@
 //!
 //! Each alone proves less. An acyclic net with a source transition never
 //! quiesces, because the source's firing leaves every place it reads as it
-//! found them and it is immediately fireable again. A net where every
+//! found them and it is immediately enabled again. A net where every
 //! transition consumes can still run for ever around a cycle, since the
 //! tokens a firing consumes come back to where they started.
 //!
@@ -30,32 +30,31 @@
 //! [`Net::extend`](crate::Net::extend),
 //! [`Net::set_tokens`](crate::Net::set_tokens)) are outside it: an
 //! interactive net that is fed while it runs has no finish line, and is
-//! bounded while it runs instead. Non-consuming edges are outside it too, and are
+//! bounded while it runs instead. Non-consuming arcs are outside it too, and are
 //! excluded from both checks, because they move no tokens: a configuration
-//! place every transition snapshots is not a cycle, and a transition that
-//! only reads is a source however many input edges it has.
+//! place every transition reads is not a cycle, and a transition that only
+//! reads is a source however many input arcs it has.
 //!
-//! So is a [`DrainEdge`](crate::DrainEdge), for a different reason: it
-//! consumes, but it takes every token there is, which may be none, so a
-//! firing through it need not consume anything, and "every firing consumes
-//! at least one token" cannot lean on it. Both checks count only the edges
-//! that always take a token ([`TakeEdge`](crate::TakeEdge),
-//! [`TakeAllEdge`](crate::TakeAllEdge) and
-//! [`TakeWhereEdge`](crate::TakeWhereEdge)), and the proof holds over them
-//! as stated: each transition has one, fed only from upstream of it, so it
-//! fires no more often than that place is fed, however many tokens a drain
-//! carries round meanwhile.
+//! So is a [`ResetArc`](crate::ResetArc) with no least, for a different
+//! reason: it consumes, but it takes every token there is, which may be
+//! none, so a firing through it need not consume anything, and "every
+//! firing consumes at least one token" cannot lean on it. Both checks count
+//! only the arcs that always take a token (a [`TakeArc`](crate::TakeArc),
+//! or a reset arc [`at_least(1)`](crate::ResetArc::at_least)), and the
+//! proof holds over them as stated: each transition has one, fed only from
+//! upstream of it, so it fires no more often than that place is fed,
+//! however many tokens a reset arc carries round meanwhile.
 
 mod cycles;
 mod validate;
 
 use std::any::{TypeId, type_name};
-use std::collections::VecDeque;
 use std::fmt;
+use std::sync::Arc;
 
+use crate::arc::{InputArcs, InputSpec, OutputSpec};
 use crate::body::{OutputPlaces, TransitionBody};
 use crate::control::Control;
-use crate::edge::{InputEdges, InputSpec};
 use crate::erased::RoutingProblem;
 use crate::error::BuildError;
 use crate::firing::TieBreak;
@@ -63,14 +62,14 @@ use crate::ids::{
     GroupRef, NetId, PlaceHandle, PlaceId, PlaceRef, SubnetRef, TransitionId, foreign_group,
     foreign_place,
 };
-use crate::keys::{KeyValue, KeysVtable};
 use crate::nested::{Nested, NestedVtable, Stepping};
 use crate::net::Net;
+use crate::param::ParamSlot;
 use crate::place::{
-    CloneFn, DebugFn, ErasedToken, PlaceMeta, PlaceSlot, SUBNET_TYPE_NAME, Subnet, SubnetMarker,
-    Window, clone_of, debug_of,
+    CloneFn, DebugFn, ErasedToken, PlaceMeta, PlaceSlot, Queue, SUBNET_TYPE_NAME, Subnet,
+    SubnetMarker, Window, clone_of, debug_of,
 };
-use crate::sealed::{BodySealed, EdgeTupleSealed, PlaceTupleSealed};
+use crate::sealed::{ArcTupleSealed, BodySealed, PlaceTupleSealed};
 use crate::style::{PlaceStyle, Style, TokenStyle, style_fn};
 use crate::transition::{ArgSource, TransitionBuilder, TransitionSlot};
 
@@ -79,48 +78,14 @@ use cycles::Node;
 /// How many characters a label keeps by default, as in Python petritype.
 const DEFAULT_LABEL_LIMIT: usize = 100;
 
-/// What the builder knows about one parameter type before the net is built
-/// (DESIGN §10).
-///
-/// One entry per type, created by whichever of
-/// [`param`](NetBuilder::param) and
-/// [`serializable_param`](NetBuilder::serializable_param) is called first,
-/// because neither implies the other and the order they are written in is the
-/// author's business. [`build`](NetBuilder::build) is where the two halves
-/// meet: an entry with a value becomes a [`ParamSlot`], and an entry without
-/// one is a [`BuildError::MissingParam`] if any transition declared it and
-/// nothing at all otherwise.
-struct BuilderParam {
-    type_id: TypeId,
-    type_name: &'static str,
-    /// The registered value with its cloner, or `None` for a type that has
-    /// only been marked serialisable so far.
-    value: Option<(ErasedToken, CloneFn)>,
-    /// The wire name and codecs from
-    /// [`serializable_param`](NetBuilder::serializable_param).
-    #[cfg(feature = "serde")]
-    wire: Option<ParamWire>,
-}
-
-/// What [`serializable_param`](NetBuilder::serializable_param) records: the
-/// name this parameter travels under and the two codecs for its type.
-#[cfg(feature = "serde")]
-struct ParamWire {
-    name: String,
-    to_json: crate::place::ToJsonFn,
-    from_json: crate::place::FromJsonFn,
-}
-
-/// What was wrong with a [`keys`](NetBuilder::keys) declaration, kept until
-/// [`build`](NetBuilder::build) reports it: the per-place options are
+/// A key declared with [`key`](NetBuilder::key) under a name its place
+/// already has a key by, kept until [`build`](NetBuilder::build) reports it
+/// as [`BuildError::DuplicateKeyName`]: the per-place options are
 /// infallible.
 #[derive(Debug, Clone, Copy)]
-enum KeysProblem {
-    /// One declaration named a key twice: [`BuildError::DuplicateKeyName`].
-    Duplicate { place: PlaceId, name: &'static str },
-    /// A second declaration for one place:
-    /// [`BuildError::KeysAlreadyDeclared`].
-    Again { place: PlaceId },
+struct DuplicateKey {
+    place: PlaceId,
+    name: &'static str,
 }
 
 /// What was wrong with putting a node in a group, kept until
@@ -182,12 +147,17 @@ pub struct NetBuilder {
     /// It stays on the builder rather than on the transition so that the net
     /// carries nothing that was only ever a question at build time.
     routing: Vec<Option<RoutingProblem>>,
-    /// One entry per parameter type mentioned by
-    /// [`param`](NetBuilder::param) or
+    /// One entry per transition, beside `routing`: the input arcs, by index,
+    /// given a [count](crate::TakeArc::count) of 1, which describes itself
+    /// as the arc without one would, and is refused at build with what else
+    /// [`BuildError::InvalidCount`] refuses.
+    counted_one: Vec<Vec<usize>>,
+    /// One entry per call of [`param`](NetBuilder::param) or
     /// [`serializable_param`](NetBuilder::serializable_param), in the order
-    /// the types were first mentioned. A short linear list keyed by
-    /// [`TypeId`]: a net has a handful of parameters at most.
-    params: Vec<BuilderParam>,
+    /// of the calls, a name given twice included, which
+    /// [`build`](NetBuilder::build) refuses. A short linear list: a net has
+    /// a handful of parameters at most.
+    params: Vec<ParamSlot>,
     label_limit: usize,
     /// Whether [`build`](NetBuilder::build) refuses a net whose token flow
     /// has a cycle, as asked for by
@@ -199,28 +169,31 @@ pub struct NetBuilder {
     /// [`assert_no_source_transitions`](NetBuilder::assert_no_source_transitions).
     /// Off by default: a generator is a perfectly good transition.
     assert_no_source_transitions: bool,
-    /// How the built net's default selector breaks ties, as set by
-    /// [`tie_break`](NetBuilder::tie_break).
+    /// How the built net breaks ties among what it offers its selector, as
+    /// set by [`tie_break`](NetBuilder::tie_break).
     tie_break: TieBreak,
+    /// The built net's selector, as set by
+    /// [`selector`](NetBuilder::selector), or `None` for the tie-break.
+    pub(super) selector: Option<crate::priority::Selector>,
     /// Whether the author declared the net resettable, with
     /// [`resettable`](NetBuilder::resettable).
     resettable: bool,
-    /// Whether the author declared the net open, with
-    /// [`open`](NetBuilder::open).
-    open: bool,
+    /// Whether the author declared the net exposed, with
+    /// [`exposed`](NetBuilder::exposed).
+    exposed: bool,
+    /// The real-time limit of every transition that gives none of its own,
+    /// as set by [`real_time_limit`](NetBuilder::real_time_limit).
+    real_time_limit: Option<std::time::Duration>,
     /// The first place given a [`stepping`](NetBuilder::stepping) rule that
     /// holds no nets, kept until [`build`](NetBuilder::build) reports it as
     /// [`BuildError::NotNested`]: the per-place options are infallible.
     not_nested: Option<PlaceId>,
-    /// The first thing wrong with a [`keys`](NetBuilder::keys) declaration,
-    /// kept until [`build`](NetBuilder::build) reports it.
-    keys_problem: Option<KeysProblem>,
-    /// The first place whose [`keys`](NetBuilder::keys) declaration names a
-    /// key by the empty string, reported with the other empty names.
+    /// The first key declared under a name its place has already, kept
+    /// until [`build`](NetBuilder::build) reports it.
+    duplicate_key: Option<DuplicateKey>,
+    /// The first place given a [`key`](NetBuilder::key) named by the empty
+    /// string, reported with the other empty names.
     empty_key: Option<PlaceId>,
-    /// The first place whose [`keys`](NetBuilder::keys) declaration names no
-    /// key, reported right after the empty names.
-    no_keys: Option<PlaceId>,
     /// The first thing wrong with a port: a [`port_of`](NetBuilder::port_of)
     /// that named no port or the wrong type, a [`port`](NetBuilder::port)
     /// given a port of a subnet place, or an option such a port takes only
@@ -256,17 +229,19 @@ impl NetBuilder {
             transitions: Vec::new(),
             seeds: Vec::new(),
             routing: Vec::new(),
+            counted_one: Vec::new(),
             params: Vec::new(),
             label_limit: DEFAULT_LABEL_LIMIT,
             assert_acyclic: false,
             assert_no_source_transitions: false,
             tie_break: TieBreak::FirstDeclared,
+            selector: None,
             resettable: false,
-            open: false,
+            exposed: false,
+            real_time_limit: None,
             not_nested: None,
-            keys_problem: None,
+            duplicate_key: None,
             empty_key: None,
-            no_keys: None,
             port_problem: None,
             controls: Vec::new(),
             groups: Vec::new(),
@@ -304,10 +279,8 @@ impl NetBuilder {
     /// socket, a connection handle.
     ///
     /// Everything else works as in [`place`](NetBuilder::place). What such a
-    /// place gives up is every feature built on cloning a token: snapshot
-    /// and survey edges, restoring tokens on failure, and whole-net
-    /// snapshots. A read edge, which lends the body a token where it lies,
-    /// clones nothing and works on it.
+    /// place gives up is [`Net::snapshot`], which clones every token; no arc
+    /// clones a token, so every arc works on it.
     pub fn place_no_clone<T>(&mut self, name: impl Into<String>) -> PlaceRef<T>
     where
         T: fmt::Debug + Send + Sync + 'static,
@@ -322,23 +295,24 @@ impl NetBuilder {
     /// type that does not is refused when the program compiles. What the
     /// place adds over an ordinary one:
     ///
-    /// - [`Net::nested`] reads a token's inner nets, for a guard or a viewer;
-    /// - [`Net::step_deep`] and the [`drivers`](crate::drivers) fire them,
+    /// - [`Net::nested`] reads a token's inner nets, for a viewer;
+    /// - an unnamed [`Net::fire`] and the [`drivers`](crate::drivers) fire them,
     ///   in the order the place's [`stepping`](NetBuilder::stepping) rule
     ///   gives: before the outer net fires, as built
     ///   ([`Stepping::InnerFirst`]), or as the rule says;
-    /// - everything they log comes out in this net's log as an
+    /// - everything they log comes out in this net's record as an
     ///   [`Event::Nested`](crate::Event::Nested), with this place and the
     ///   token's id.
     ///
-    /// The place is a [no-clone](NetBuilder::place_no_clone) place: no
-    /// snapshot or survey edge from it, and no consuming edge from it on a
-    /// transition that restores its inputs. Without the `serde` feature
-    /// there is no [`Net::snapshot`] of the net either; with it, a snapshot
-    /// copies the place's tokens with `Nested::fork`, which rebuilds their
-    /// inner nets from templates. A [`MutateEdge`](crate::MutateEdge) on it
-    /// is the way an outer body reaches inside to change an inner net, and a
-    /// [`ReadEdge`](crate::ReadEdge) the way it looks at one.
+    /// The place is a [no-clone](NetBuilder::place_no_clone) place: without
+    /// the `serde` feature there is no [`Net::snapshot`] of the net; with
+    /// it, a snapshot
+    /// copies the place's tokens with `Nested::duplicate`, which rebuilds their
+    /// inner nets from templates. A [`TakeArc`](crate::TakeArc) that
+    /// [reaches](crate::TakeArc::reaching) an inner net's ports is the way an
+    /// outer body writes into it ([`Lent::nets`](crate::Lent::nets)), its
+    /// writes landing with its firing, and a [`ReadArc`](crate::ReadArc) the
+    /// way it looks at one.
     ///
     /// With the `serde` feature, marking the place `serializable` as any
     /// other (the token type deriving `Serialize` and `Deserialize`, its
@@ -386,24 +360,24 @@ impl NetBuilder {
     /// Marks a place of this net as a *port*: a place where tokens enter it
     /// from outside. A net around this one, holding it in a
     /// [subnet place](NetBuilder::subnet_place), reaches its ports with its
-    /// own edges; every other place stays out of its reach.
+    /// own arcs; every other place stays out of its reach.
     ///
     /// A port is an ordinary place here, or one whose tokens carry nets;
     /// marking one changes nothing about how this net uses it. Direction
-    /// comes from the edges that touch it, on either side, so there is one
+    /// comes from the arcs that touch it, on either side, so there is one
     /// kind of port. A second call changes nothing.
     ///
-    /// **Every net is closed** unless it is declared [open](NetBuilder::open)
-    /// ([`Net::is_closed`], since 2026-11-28): from outside it, tokens are
+    /// **Every net is encapsulated** unless it is declared [exposed](NetBuilder::exposed)
+    /// ([`Net::is_encapsulated`], since 2026-11-28): from outside it, tokens are
     /// put, taken, removed, replaced or set only at its ports, whoever
     /// writes: a body of a net around it holding this net as a token, at
-    /// the ports its edge names, the program, a runner's `inject`. Anything
-    /// else is [`NetError::ClosedNet`](crate::NetError::ClosedNet), and a
+    /// the ports its arc names, the program, a runner's `inject`. Anything
+    /// else is [`NetError::EncapsulatedNet`](crate::NetError::EncapsulatedNet), and a
     /// net that marks no port takes no token from outside at all. Its own
     /// transitions, its controls' handlers and the tokens it is
     /// [seeded](NetBuilder::seed) with are inside. A write that should land
     /// is put right in one of three ways: mark its place as a port, start
-    /// the net with the token in its definition, or declare the net open.
+    /// the net with the token in its definition, or declare the net exposed.
     ///
     /// ```
     /// use petritype::NetBuilder;
@@ -424,7 +398,7 @@ impl NetBuilder {
     /// [`BuildError::PortIsSubnetPlace`] from [`build`](NetBuilder::build)
     /// if `place` is a port of one of this net's own subnet places, as
     /// [`port_of`](NetBuilder::port_of) hands them out: a port is a place of
-    /// the net that marks it, so that no edge crosses two borders. A subnet
+    /// the net that marks it, so that no arc crosses two borders. A subnet
     /// place itself is a [`SubnetRef`], which this does not take. The call
     /// itself is infallible, as the other per-place options are.
     ///
@@ -451,21 +425,21 @@ impl NetBuilder {
     /// The subnet is isolated. It never sees this net, and this net reaches
     /// it only through its ports, the places its definition marked with
     /// [`port`](NetBuilder::port): [`port_of`](NetBuilder::port_of) hands
-    /// out a typed handle to each, which this net's edges, guards, queries
+    /// out a typed handle to each, which this net's arcs, guards, queries
     /// and external input use as they use any other place. A port has one
     /// queue and one set of token ids, the subnet's, whichever net looks at
     /// it, and nothing else of the subnet can be named from out here.
     ///
-    /// The subnet place holds no tokens of its own, and no edge can name
-    /// it: it is a [`SubnetRef`], not a [`PlaceRef`]. In a deep step
-    /// ([`Net::step_deep`]) the subnet is one net at this place's position,
+    /// The subnet place holds no tokens of its own, and no arc can name
+    /// it: it is a [`SubnetRef`], not a [`PlaceRef`]. To an unnamed
+    /// [`Net::fire`] the subnet is one net at this place's position,
     /// under the place's [`stepping`](NetBuilder::stepping) rule, inner
-    /// first by default. What it logs comes out in this net's log as
+    /// first by default. What it logs comes out in this net's record as
     /// [`Event::Subnet`](crate::Event::Subnet). [`Net::subnet`] reads it
     /// and [`Net::subnet_scope`] reaches into it.
     ///
     /// ```
-    /// use petritype::{Event, NetBuilder, TakeEdge};
+    /// use petritype::{Event, Launch, Lent, NetBuilder, TakeArc};
     ///
     /// // A level: whoever is in the lobby walks to the exit hall.
     /// let mut b = NetBuilder::new();
@@ -473,7 +447,7 @@ impl NetBuilder {
     /// let exit = b.place::<String>("Exit Hall");
     /// b.port(lobby);
     /// b.port(exit);
-    /// b.transition("Walk", (TakeEdge(lobby),), (exit,), |hero: String| (hero,));
+    /// b.transition("Walk", (TakeArc::new(lobby).named("lobby"),), (exit.named("exit"),), |hero: Lent<String>| (hero.pass_on(),));
     /// let level = b.build()?;
     ///
     /// // The world around it: heroes enter through the door.
@@ -483,10 +457,11 @@ impl NetBuilder {
     /// let lobby = b.port_of::<String>(level_3, "Lobby");
     /// let exit = b.port_of::<String>(level_3, "Exit Hall");
     /// b.seed(door, ["Ada".to_owned()]);
-    /// b.transition("Enter", (TakeEdge(door),), (lobby,), |hero: String| (hero,));
+    /// b.transition("Enter", (TakeArc::new(door).named("hero"),), (lobby.named("lobby"),), |hero: Lent<String>| (hero.pass_on(),));
     /// let mut world = b.build()?;
+    /// world.record_events(true);
     ///
-    /// while world.step_deep()?.is_some() {}
+    /// while world.fire_with(None, Launch::WAIT)?.is_some() {}
     /// assert_eq!(world.count(exit.id()), 1, "Ada walked through the level");
     /// assert!(world.drain_events().any(|event| matches!(event, Event::Subnet { .. })));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -498,7 +473,7 @@ impl NetBuilder {
         net.forget_events();
         let id = PlaceId(self.places.len() as u32);
         // One window per port, in the subnet's place order: the outer net
-        // knows every port, whether or not an edge of its own uses it. A
+        // knows every port, whether or not an arc of its own uses it. A
         // port's group is one of the subnet's, so its window is in none
         // here: it is drawn in its subnet place's box.
         let windows: Vec<PlaceMeta> = net
@@ -537,7 +512,8 @@ impl NetBuilder {
                 port: false,
                 group: None,
             },
-            tokens: VecDeque::new(),
+            tokens: Queue::default(),
+            taken: Vec::new(),
             subnet: Some(Box::new(Subnet {
                 net,
                 through: Vec::new(),
@@ -545,27 +521,23 @@ impl NetBuilder {
         });
         self.seeds.push(Vec::new());
         for meta in windows {
-            self.places.push(PlaceSlot {
-                meta,
-                tokens: VecDeque::new(),
-                subnet: None,
-            });
+            self.places.push(PlaceSlot::new(meta, None));
             self.seeds.push(Vec::new());
         }
         SubnetRef::new(self.net, id)
     }
 
     /// A typed handle to the port called `name` of a subnet place, for this
-    /// net's edges, guards, queries and external input: what the subnet's
+    /// net's arcs, guards, queries and external input: what the subnet's
     /// definition marked with [`port`](NetBuilder::port).
     ///
     /// The handle names a place of this net that stands for the port, with
     /// the port's name and its own [`PlaceId`] here. Its tokens are the
     /// port's: one queue, ids minted by the subnet, whichever net reads or
-    /// changes them. An edge on it is an ordinary edge, of any kind, and any
+    /// changes them. An arc on it is an ordinary arc, of any kind, and any
     /// way of choosing an output (by position, by type, by a
     /// [`Distribution`](crate::Distribution)) can choose it. A change this
-    /// net makes to it is told once, in this net's log, under this place;
+    /// net makes to it is told once, in this net's record, under this place;
     /// a change the subnet makes is told in the subnet's, and lifted here as
     /// an [`Event::Subnet`](crate::Event::Subnet).
     ///
@@ -630,8 +602,8 @@ impl NetBuilder {
     /// around them: [`Stepping::InnerFirst`] (the default),
     /// [`TakeTurns`](Stepping::TakeTurns),
     /// [`OuterFirst`](Stepping::OuterFirst) or
-    /// [`Passive`](Stepping::Passive). [`Stepping`] says what each does in a
-    /// deep step, and [`Net::set_stepping`] changes it later. A second call
+    /// [`Passive`](Stepping::Passive). [`Stepping`] says what each does in an
+    /// unnamed [`Net::fire`], and [`Net::set_stepping`] changes it later. A second call
     /// replaces the first.
     ///
     /// `place` is a place whose tokens carry nets
@@ -640,13 +612,13 @@ impl NetBuilder {
     /// subnet is one net at its place's position, under its place's rule.
     ///
     /// ```
-    /// use petritype::{DeepStep, NetBuilder, Stepping, TakeEdge};
+    /// use petritype::{Launch, Lent, NetBuilder, PathStep, Stepping, TakeArc};
     ///
     /// let mut inner = NetBuilder::new();
     /// let todo = inner.place::<u32>("Todo");
     /// let done = inner.place::<u32>("Done");
     /// inner.seed(todo, [1]);
-    /// inner.transition("Work", (TakeEdge(todo),), (done,), |n: u32| (n,));
+    /// inner.transition("Work", (TakeArc::new(todo).named("todo"),), (done.named("done"),), |n: Lent<u32>| (n.pass_on(),));
     /// let inner = inner.build()?;
     ///
     /// let mut b = NetBuilder::new();
@@ -655,12 +627,14 @@ impl NetBuilder {
     /// let outbox = b.place::<u32>("Outbox");
     /// b.seed(desk, [inner]);
     /// b.seed(inbox, [7]);
-    /// let forward = b.transition("Forward", (TakeEdge(inbox),), (outbox,), |n: u32| (n,)).id();
+    /// let forward = b.transition("Forward", (TakeArc::new(inbox).named("inbox"),), (outbox.named("outbox"),), |n: Lent<u32>| (n.pass_on(),)).id();
     /// b.stepping(desk, Stepping::OuterFirst);
     /// let mut net = b.build()?;
     ///
-    /// assert_eq!(net.step_deep()?, Some(DeepStep::Here { transition: forward }));
-    /// assert!(matches!(net.step_deep()?, Some(DeepStep::Inside { .. })), "then the desk");
+    /// let first = net.fire_with(None, Launch::WAIT)?.expect("Forward can fire");
+    /// assert_eq!((first.transition(), first.path()), (forward, &[][..]), "the outer net first");
+    /// let then = net.fire_with(None, Launch::WAIT)?.expect("Work can fire");
+    /// assert!(matches!(then.path(), [PathStep::Token { .. }]), "then the desk");
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
@@ -688,108 +662,108 @@ impl NetBuilder {
         }
     }
 
-    /// Declares the keys of a place's tokens: named attributes, derived from
-    /// each token's value by `extractor`, that a query filters on.
+    /// Declares a key of a place's tokens: a named attribute, derived from
+    /// each token's value by `f`, that a query filters on.
     ///
-    /// The names are given here, before any token exists, because a reader
-    /// needs them first: a viewer building a filter bar, or the protocol's
-    /// `key_names` (PROTOCOL.md §13.1). The extractor returns exactly as
-    /// many values, in the same order, so the two cannot drift apart. A
-    /// value is a string, an integer or a boolean ([`KeyValue`]).
+    /// The key's kind ([`KeyKind`](crate::KeyKind)) is read off the type `f` returns
+    /// ([`KeyType`](crate::KeyType)): a `String` gives a string key, an
+    /// `i64` a whole number, a `bool` true or false, and an `f64` a number
+    /// with a fraction, which is compared by order only. An `Option` of one
+    /// of these declares a key that may be absent, of that kind
+    /// ([`KeyInfo::optional`](crate::KeyInfo::optional)): a token for which
+    /// `f` gives `None` lacks the key. A place's keys are
+    /// listed in the order of its `key` calls, and their names and kinds
+    /// are known before any token exists, because a reader needs them
+    /// first: a viewer building a filter bar, or the protocol's `keys`
+    /// (PROTOCOL.md §13.1).
     ///
     /// ```
-    /// use petritype::{Filter, KeyValue, NetBuilder};
+    /// use petritype::{Filter, KeyValue, NetBuilder, Query};
     ///
     /// #[derive(Debug, Clone)]
     /// struct Species { name: String, class: &'static str, population: u32 }
     ///
     /// let mut b = NetBuilder::new();
     /// let forest = b.place::<Species>("Forest");
-    /// b.keys(forest, ["species", "class"], |s: &Species| [s.name.as_str().into(), s.class.into()]);
+    /// b.key(forest, "species", |s: &Species| s.name.clone());
+    /// b.key(forest, "class", |s: &Species| s.class);
+    /// b.key(forest, "population", |s: &Species| s.population);
     /// b.seed(forest, [Species { name: "Robin".into(), class: "Bird", population: 120 }]);
     /// let net = b.build()?;
     ///
     /// let (robin, _) = net.tokens(forest.id()).next().unwrap();
     /// let keys = net.keys(forest.id(), robin).expect("Forest declares keys");
     /// assert_eq!(keys.get("class"), Some(&KeyValue::from("Bird")));
-    /// assert_eq!(net.query(&Filter::new().key_in("species", ["Robin"]))?.len(), 1);
+    /// assert_eq!(keys.get("population"), Some(&KeyValue::Int(120)));
+    /// assert_eq!(net.query(&Query::from(Filter::equal("species", "Robin")))?.len(), 1);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
+    /// A number with a fraction that is not finite is refused where the
+    /// token would land (since 2026-12-02): a firing that lands it fails,
+    /// an inject or a command is refused with
+    /// [`KeyRefused`](crate::KeyRefused), and a seed with
+    /// [`BuildError::SeedKeyRefused`].
+    ///
     /// Keys are derived, never stored on the token, and the token type needs
-    /// no trait for them. A [`MutateEdge`](crate::MutateEdge) body or a
-    /// [`Net::replace`] that changes what the extractor reads changes the
-    /// token's keys, and the net's index follows. The extractor should be a
-    /// pure function of the token: it is called whenever the net needs a
-    /// token's keys, including to find a token's old entries in the index
-    /// before a change, and a key that changed behind the net's back (by
-    /// interior mutability, say) is one the index does not see. Nor should
-    /// it panic: it runs inside the net's own bookkeeping, when a token is
-    /// put in or taken out, where a panic is not caught as a body's is. That
-    /// is the footing a token's `Debug` and `Clone` are on already.
+    /// no trait for them. A [`Net::replace`] that changes what `f` reads
+    /// changes the token's keys, and the net's index follows. `f` should be a pure function of
+    /// the token: it is called whenever the net needs a token's keys,
+    /// including to find a token's old entries in the index before a
+    /// change, and a key that changed behind the net's back (by interior
+    /// mutability, say) is one the index does not see; changing a token
+    /// that way here is bad practice and at the designer's own risk. A panic
+    /// in it as a token is put in fails the firing that lands the token, or
+    /// refuses the put ([`NetError::KeyRefused`](crate::NetError::KeyRefused));
+    /// elsewhere it runs inside the net's own bookkeeping, where a panic is
+    /// not caught as a body's is.
     ///
     /// # Errors
     ///
     /// [`BuildError::DuplicateKeyName`] from [`build`](NetBuilder::build) if
-    /// `names` repeats a name, and [`BuildError::KeysAlreadyDeclared`] if the
-    /// place already has keys; the first declaration stands until then.
-    /// [`BuildError::EmptyName`] if a name is the empty string and
-    /// [`BuildError::NoKeys`] if there is no name at all, `keys::<T, 0>`
-    /// (both since 2026-11-28); such a declaration is not kept.
-    /// [`BuildError::PortOption`] if `place` is a port of one of this net's
-    /// subnet places ([`port_of`](NetBuilder::port_of)), whose subnet's
-    /// definition says what it is (since 0.4.0; until then the call
-    /// panicked). The call itself is infallible, as the other per-place
-    /// options are.
+    /// the place already has a key of this name; the first stands until
+    /// then. [`BuildError::EmptyName`] if `name` is the empty string (since
+    /// 2026-11-28); such a key is not kept. [`BuildError::PortOption`] if
+    /// `place` is a port of one of this net's subnet places
+    /// ([`port_of`](NetBuilder::port_of)), whose subnet's definition says
+    /// what it is (since 0.4.0; until then the call panicked). The call
+    /// itself is infallible, as the other per-place options are.
     ///
     /// # Panics
     ///
     /// If `place` came from a different builder.
-    pub fn keys<T, const N: usize>(
+    pub fn key<T, K>(
         &mut self,
         place: PlaceRef<T>,
-        names: [&'static str; N],
-        extractor: impl Fn(&T) -> [KeyValue; N] + Send + Sync + 'static,
+        name: &'static str,
+        f: impl Fn(&T) -> K + Send + Sync + 'static,
     ) where
         T: 'static,
+        K: crate::KeyType,
     {
-        let index = self.index_of(place, "keys");
-        if !self.own_place(index, "keys") {
+        let index = self.index_of(place, "key");
+        if !self.own_place(index, "key") {
             return;
         }
-        // No key, or one named by the empty string: refused at build, with
-        // the empty names and right after them.
-        if names.is_empty() {
-            self.no_keys.get_or_insert(place.id());
-            return;
-        }
-        if names.iter().any(|name| name.is_empty()) {
+        // A key named by the empty string is refused at build, with the
+        // empty names.
+        if name.is_empty() {
             self.empty_key.get_or_insert(place.id());
             return;
         }
-        // The first name that repeats one before it.
-        if let Some((_, &name)) = names
-            .iter()
-            .enumerate()
-            .find(|&(position, name)| names[..position].contains(name))
-        {
-            self.keys_problem.get_or_insert(KeysProblem::Duplicate {
+        let keys = self.places[index].meta.keys.get_or_insert_default();
+        if keys.names.contains(&name) {
+            self.duplicate_key.get_or_insert(DuplicateKey {
                 place: place.id(),
                 name,
             });
             return;
         }
-        let meta = &mut self.places[index].meta;
-        if meta.keys.is_some() {
-            self.keys_problem
-                .get_or_insert(KeysProblem::Again { place: place.id() });
-            return;
-        }
-        meta.keys = Some(KeysVtable::of(names, extractor));
+        Arc::make_mut(keys).add(name, f);
     }
 
     /// Gives a place's tokens a [`Style`]: what each looks like, derived
-    /// from its value by `f`, as its keys are by an extractor (see the
+    /// from its value by `f`, as its keys are by their functions (see the
     /// [`style`](crate::style) module). [`Net::style`] reads one token's.
     ///
     /// ```
@@ -799,18 +773,18 @@ impl NetBuilder {
     /// let mut b = NetBuilder::new();
     /// let load = b.place::<u32>("Load");
     /// b.style(load, |kg: &u32| {
-    ///     Style::default().with_colour(if *kg > 10 { Rgb(0xd9, 0x4f, 0x4f) } else { Rgb(0, 0x80, 0) })
+    ///     Style::default().with_fill(if *kg > 10 { Rgb(0xd9, 0x4f, 0x4f) } else { Rgb(0, 0x80, 0) })
     /// });
     /// b.seed(load, [12]);
     /// let net = b.build()?;
     ///
     /// let (heavy, _) = net.tokens(load.id()).next().unwrap();
-    /// assert_eq!(net.style(load.id(), heavy).unwrap().colour, Some(Rgb(0xd9, 0x4f, 0x4f)));
+    /// assert_eq!(net.style(load.id(), heavy).unwrap().fill, Some(Rgb(0xd9, 0x4f, 0x4f)));
     /// # Ok::<(), petritype::BuildError>(())
     /// ```
     ///
     /// A style is derived whenever a reader asks, never stored, so a token
-    /// that changes changes its look. Like a key extractor, `f` should be a
+    /// that changes changes its look. Like a key function, `f` should be a
     /// pure function of the token that does not panic. A second call for
     /// the same place replaces the first.
     ///
@@ -905,7 +879,7 @@ impl NetBuilder {
     /// own, from its own definition, and so does a net carried by a token.
     ///
     /// ```
-    /// use petritype::{MutateEdge, NetBuilder, TakeEdge};
+    /// use petritype::{Lent, NetBuilder, TakeArc};
     ///
     /// let mut b = NetBuilder::new();
     /// let energy = b.place::<u32>("Energy");             // shared, in no group
@@ -914,9 +888,8 @@ impl NetBuilder {
     /// let paid = b.place::<u32>("Walk Paid");
     /// b.in_group(walk, trail);
     /// b.in_group(walk, paid);
-    /// b.transition("Fund Walk", (TakeEdge(trail), MutateEdge(energy)), (paid,), |leg: u32, e: &mut u32| {
-    ///     *e -= 1;
-    ///     (leg,)
+    /// b.transition("Fund Walk", (TakeArc::new(trail).named("trail"), TakeArc::new(energy).named("energy")), (paid.named("paid"), energy.named("energy")), |leg: Lent<u32>, e: Lent<u32>| {
+    ///     (leg.pass_on(), *e - 1)
     /// })
     /// .group(walk);
     /// let net = b.build()?;
@@ -986,7 +959,8 @@ impl NetBuilder {
     /// Seeding is setup, not change: it emits no events and leaves
     /// [`Net::state_counter`] at zero. A view attaching to a fresh net reads
     /// the initial marking with [`Net::places`] and [`Net::tokens`], and only
-    /// then follows [`Net::drain_events`] for what happens next.
+    /// then follows what happens next with [`Net::observe`] or
+    /// [`Net::record_events`].
     ///
     /// # Panics
     ///
@@ -1000,12 +974,12 @@ impl NetBuilder {
         self.seeds[index].extend(
             tokens
                 .into_iter()
-                .map(|token| Box::new(token) as ErasedToken),
+                .map(|token| Arc::new(token) as ErasedToken),
         );
     }
 
-    /// Records how to convert this place's tokens to and from JSON, enabling
-    /// [`Net::json`] for them, the JSON commands, and
+    /// Records how to convert this place's tokens to and from JSON, for
+    /// [`Net::json`], the JSON commands, and
     /// [`Net::export_marking`] and [`Net::import_marking`], which want every
     /// place marked.
     ///
@@ -1041,19 +1015,23 @@ impl NetBuilder {
         meta.from_json = Some(crate::place::from_json_of::<T> as crate::place::FromJsonFn);
     }
 
-    /// Gives the net its value for the parameter type `T`.
+    /// Gives the net a parameter: a value with a name, of any type that is
+    /// `Clone`.
     ///
     /// A parameter is a run-varying value a transition needs but that is not
     /// a token: an API key, a tuning constant, the configuration of this
-    /// run. It is declared as an input with
-    /// [`Param::<T>::new()`](crate::Param), stored once per net keyed by
-    /// type, and handed to a body as a clone. Registering one is setup, not
-    /// change: it emits nothing and moves no counter, and
+    /// run. A transition asks for it by name with
+    /// [`Param::<T>::named(name)`](crate::Param), and its body is handed a
+    /// clone; a [guard](crate::Guard) that names it is handed a reference,
+    /// whether the body takes it or not; and, when its type is a
+    /// [key type](crate::KeyType), a standard filter compares a key with it
+    /// in place of a fixed value ([`Parameter`](crate::Parameter)). Giving
+    /// one is setup, not change: it emits nothing and moves no counter, and
     /// [`Net::set_param`](crate::Net::set_param) is how it is replaced once
     /// the net runs.
     ///
     /// ```
-    /// # use petritype::{NetBuilder, Param, TakeEdge};
+    /// # use petritype::{Launch, Lent, NetBuilder, Param, TakeArc};
     /// #[derive(Clone)]
     /// struct Scale(u32);
     ///
@@ -1061,87 +1039,82 @@ impl NetBuilder {
     /// let inbox = b.place::<u32>("Inbox");
     /// let out = b.place::<u32>("Out");
     /// b.seed(inbox, [7]);
-    /// b.param(Scale(3));
+    /// b.param("scale", Scale(3));
     /// b.transition(
     ///     "Scale",
-    ///     (TakeEdge(inbox), Param::<Scale>::new()),
-    ///     (out,),
-    ///     |n: u32, scale: Scale| (n * scale.0,),
+    ///     (TakeArc::new(inbox).named("inbox"), Param::<Scale>::named("scale")),
+    ///     (out.named("out"),),
+    ///     |n: Lent<u32>, scale: Scale| (*n * scale.0,),
     /// );
     /// let mut net = b.build()?;
     ///
-    /// net.step()?;
+    /// net.fire_with(None, Launch::WAIT)?;
     /// let token = net.tokens(out.id()).next().expect("one token").0;
     /// assert_eq!(net.token::<u32>(out.id(), token), Some(&21));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
-    /// One value per type: a second call with the same `T` replaces the
-    /// first, and two values of one underlying type need newtypes
-    /// (`GithubToken(String)`, `OpenAiToken(String)`). The bound is the token
-    /// bound minus `Debug` (deliberately, since a parameter may be a secret
-    /// and nothing in the engine ever prints one) plus `Clone`, because
-    /// every firing gets a copy.
+    /// A parameter is found by its name, so two of one type need no
+    /// newtypes. The bound is the token bound minus `Debug` (deliberately,
+    /// since a parameter may be a secret and nothing in the engine ever
+    /// prints one) plus `Clone`, because every firing gets a copy.
     ///
-    /// Registering a parameter no transition declares is allowed: it is a
-    /// value the net carries, readable with
-    /// [`Net::param`](crate::Net::param) and usable from a
-    /// [guard](crate::TransitionBuilder::guard). The other way round is not:
-    /// a declared `Param::<T>` with no value is a
-    /// [`BuildError::MissingParam`].
-    pub fn param<T: Clone + Send + Sync + 'static>(&mut self, value: T) {
-        let entry = self.param_entry::<T>();
-        entry.value = Some((Box::new(value) as ErasedToken, clone_of::<T> as CloneFn));
+    /// Giving a parameter no transition asks for is allowed: it is a value
+    /// the net carries, for a guard, a filter or a reader.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::DuplicateParamName`] from [`build`](NetBuilder::build)
+    /// for a name given twice, by this call or by
+    /// `serializable_param`, and [`BuildError::EmptyName`] for the empty string.
+    pub fn param<T: Clone + Send + Sync + 'static>(&mut self, name: impl Into<String>, value: T) {
+        self.params.push(ParamSlot::new(
+            name.into(),
+            TypeId::of::<T>(),
+            type_name::<T>(),
+            Arc::new(value) as ErasedToken,
+            clone_of::<T> as CloneFn,
+        ));
     }
 
-    /// Records how to convert this parameter type to and from JSON, and the
-    /// name it travels under, enabling `JsonCommand::SetParam` for it.
-    ///
-    /// The name is a wire key chosen by a human, exactly as a place's name
-    /// is: `std::any::type_name::<T>()` is a compiler detail that changes
-    /// when a type moves module, so it is no basis for a saved file or a UI.
+    /// Gives the net a parameter, as [`param`](NetBuilder::param) does, that
+    /// may also cross a wire: a `JsonCommand::SetParam` sets it by its name,
+    /// and a saved net carries it.
     ///
     /// ```
     /// # #[cfg(feature = "serde")] {
-    /// # use petritype::{JsonCommand, NetBuilder, Param, TakeEdge};
+    /// # use petritype::{JsonCommand, Lent, NetBuilder, Param, TakeArc};
     /// # use petritype::serde_json::json;
     /// #[derive(Clone, serde::Serialize, serde::Deserialize)]
     /// struct ApiToken(String);
     ///
     /// let mut b = NetBuilder::new();
     /// # let inbox = b.place::<u32>("Inbox");
-    /// b.param(ApiToken("old".into()));
-    /// b.serializable_param::<ApiToken>("api_token");
-    /// # b.transition("Use", (TakeEdge(inbox), Param::<ApiToken>::new()), (), |_: u32, _: ApiToken| {});
+    /// b.serializable_param("api_token", ApiToken("old".into()));
+    /// # b.transition("Use", (TakeArc::new(inbox).named("inbox"), Param::<ApiToken>::named("api_token")), (), |_: Lent<u32>, _: ApiToken| {});
     /// let mut net = b.build()?;
     ///
     /// net.apply_json(JsonCommand::SetParam {
     ///     param: "api_token".into(),
     ///     value: json!("new"),
     /// })?;
-    /// assert_eq!(net.param::<ApiToken>().map(|t| t.0.as_str()), Some("new"));
+    /// assert_eq!(net.param::<ApiToken>("api_token").map(|t| t.0.as_str()), Some("new"));
     /// # }
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
-    /// Order-independent: marking a type may come before or after the
-    /// [`param`](NetBuilder::param) that gives it a value, and a marking with
-    /// no value is reported exactly as a missing value is: as a
-    /// [`BuildError::MissingParam`] if a transition declared that type, and
-    /// as nothing at all if none did. Two parameter types marked with one
-    /// name are a [`BuildError::DuplicateParamName`].
+    /// # Errors
+    ///
+    /// As for [`param`](NetBuilder::param).
     #[cfg(feature = "serde")]
-    pub fn serializable_param<T>(&mut self, name: impl Into<String>)
+    pub fn serializable_param<T>(&mut self, name: impl Into<String>, value: T)
     where
         T: serde::Serialize + serde::de::DeserializeOwned + Clone + Send + Sync + 'static,
     {
-        let name = name.into();
-        let entry = self.param_entry::<T>();
-        entry.wire = Some(ParamWire {
-            name,
-            to_json: crate::place::to_json_of::<T> as crate::place::ToJsonFn,
-            from_json: crate::place::from_json_of::<T> as crate::place::FromJsonFn,
-        });
+        self.param(name, value);
+        let slot = self.params.last_mut().expect("the parameter just given");
+        slot.to_json = Some(crate::place::to_json_of::<T> as crate::place::ToJsonFn);
+        slot.from_json = Some(crate::place::from_json_of::<T> as crate::place::FromJsonFn);
     }
 
     /// Registers one template for the net's nested tokens: the function that
@@ -1182,7 +1155,7 @@ impl NetBuilder {
     /// ordinary Rust closure that turns the first into the second.
     ///
     /// ```
-    /// # use petritype::{NetBuilder, SnapshotEdge, TakeAllEdge};
+    /// # use petritype::{Lent, NetBuilder, ReadArc, ResetArc};
     /// # #[derive(Debug, Clone)] struct Parcel { weight: f32 }
     /// # #[derive(Debug, Clone)] struct Config { max_weight: f32 }
     /// let mut b = NetBuilder::new();
@@ -1194,13 +1167,14 @@ impl NetBuilder {
     ///
     /// let weigh = b.transition(
     ///     "Weigh",
-    ///     (TakeAllEdge(inbox), SnapshotEdge(config)),
-    ///     (heavy, light, count),
-    ///     |parcels: Vec<Parcel>, cfg: Config| {
+    ///     (ResetArc::new(inbox).at_least(1).named("parcels"), ReadArc::new(config).named("config")),
+    ///     (heavy.named("heavy"), light.named("light"), count.named("count")),
+    ///     |parcels: Vec<Lent<Parcel>>, config: &Config| {
     ///         let (h, l): (Vec<_>, Vec<_>) =
-    ///             parcels.into_iter().partition(|p| p.weight > cfg.max_weight);
+    ///             parcels.into_iter().partition(|p| p.weight > config.max_weight);
     ///         let n = (h.len() + l.len()) as u32;
-    ///         (h, l, Some(n))
+    ///         let on = |all: Vec<Lent<Parcel>>| all.into_iter().map(Lent::pass_on).collect::<Vec<_>>();
+    ///         (on(h), on(l), Some(n))
     ///     },
     /// )
     /// .id();
@@ -1209,10 +1183,10 @@ impl NetBuilder {
     /// The three type-checked relationships are:
     ///
     /// - one body parameter per input, of the type that input produces
-    ///   ([`InputEdge`](crate::InputEdge)), which for the eleven edge kinds
-    ///   depends on how they read their place, and for a
+    ///   ([`InputArc`](crate::InputArc)), which for an arc depends on how
+    ///   it reads its place, and for a
     ///   [`Param<T>`](crate::Param), which reads no place at all, is `T`;
-    /// - one returned slot per output place, holding one token, zero or one,
+    /// - one returned element per output arc, holding one token, zero or one,
     ///   or many ([`IntoTokens`](crate::IntoTokens)), unless the body
     ///   returns a value that is not a tuple, which is
     ///   [routed](crate::RoutedOutput) to the output place of its type
@@ -1230,96 +1204,121 @@ impl NetBuilder {
     ///
     /// Annotate the closure's parameter types. Inference through the arity
     /// traits is not reliable, and the annotation doubles as documentation of
-    /// what flows along each edge.
+    /// what flows along each arc.
     ///
     /// Declaring a transition is setup, not change: it emits no events and
     /// leaves every counter at zero.
     ///
     /// # Panics
     ///
-    /// If any edge or output place came from another net.
-    pub fn transition<Edges, Outputs, Body, Marker>(
+    /// If any arc or output place came from another net.
+    pub fn transition<Arcs, Outputs, Body, Marker>(
         &mut self,
         name: impl Into<String>,
-        inputs: Edges,
+        inputs: Arcs,
         outputs: Outputs,
         body: Body,
     ) -> TransitionBuilder<'_>
     where
-        Edges: InputEdges,
+        Arcs: InputArcs,
         Outputs: OutputPlaces,
-        Body: TransitionBody<Edges, Outputs, Marker>,
+        Body: TransitionBody<Arcs, Outputs, Marker>,
     {
         let mut described = Vec::new();
-        EdgeTupleSealed::describe(&inputs, &mut described);
-        let mut edges = Vec::with_capacity(described.len());
+        ArcTupleSealed::describe(&inputs, &mut described);
+        let mut arcs = Vec::with_capacity(described.len());
+        let mut input_names = Vec::with_capacity(described.len());
         let mut filters = Vec::with_capacity(described.len());
         let mut reaches = Vec::with_capacity(described.len());
         let mut params = Vec::new();
+        let mut param_names = Vec::new();
         // The tuple is the body's parameter list, so its order has to
-        // survive the split into edges and parameters.
+        // survive the split into arcs and parameters.
         let mut args = Vec::with_capacity(described.len());
-        // Detachable until proven otherwise: one mutating or read edge is
-        // enough to tie the firing to the net. A parameter is a clone taken at launch
-        // and borrows nothing, so it never ties one down.
-        let mut detachable = true;
+        let mut counted_one = Vec::new();
         for spec in described {
             match spec {
-                InputSpec::Edge {
+                InputSpec::Arc {
+                    name,
                     place,
                     kind,
                     net,
                     filter,
                     reaches: reach,
+                    weighted,
                 } => {
                     self.index_of_erased(place, net, "transition");
-                    detachable &= !kind.lends();
-                    args.push(ArgSource::Edge(edges.len()));
-                    edges.push((place, kind));
+                    if weighted && kind.count == crate::arc::Count::Number(1) {
+                        counted_one.push(arcs.len());
+                    }
+                    args.push(ArgSource::Arc(arcs.len()));
+                    arcs.push((place, kind));
+                    input_names.push(name);
                     filters.push(filter);
                     reaches.push(reach);
                 }
-                InputSpec::Param { type_id, type_name } => {
-                    args.push(ArgSource::Param { type_id, type_name });
+                InputSpec::Param {
+                    name,
+                    type_id,
+                    type_name,
+                } => {
+                    param_names.push(name.clone());
                     params.push(type_name);
+                    args.push(ArgSource::Param {
+                        name,
+                        type_id,
+                        type_name,
+                    });
                 }
+                InputSpec::Firing => args.push(ArgSource::Firing),
             }
         }
 
         let mut described = Vec::new();
         PlaceTupleSealed::describe(&outputs, &mut described);
         let mut targets = Vec::with_capacity(described.len());
-        for (place, net) in described {
+        let mut output_names = Vec::with_capacity(described.len());
+        for OutputSpec { place, net, name } in described {
             self.index_of_erased(place, net, "transition");
             targets.push(place);
+            output_names.push(name);
         }
 
         // Wrapping the body also resolves its routing, if it has any; the
         // problem it may find is kept until `build`.
-        let positional = <Body as BodySealed<Edges, Outputs, Marker>>::positional();
         let (body, problem) = BodySealed::into_erased(body);
         let id = TransitionId(self.transitions.len() as u32);
         self.routing.push(problem);
+        self.counted_one.push(counted_one);
         self.transitions.push(TransitionSlot {
             name: name.into(),
-            shared: crate::sharing::shared_edges(&edges),
-            inputs: edges,
+            shared: crate::sharing::shared_arcs(&arcs),
+            inputs: arcs,
+            input_names,
             filters,
-            bindings: Vec::new(),
             reaches: reaches.into(),
             params,
+            param_names,
             args,
             outputs: targets,
-            positional,
+            output_names,
             // The one place where both the typed body and the erased engine
             // are in scope, so the one place the wrapper can be built.
-            body: Some(body),
+            body,
+            flights: Vec::new(),
+            auto_concurrency: 1,
+            per_thread: 1,
+            counts: crate::transition::Counts::default(),
             guard: None,
-            priority: None,
-            enabled: true,
-            restore_tokens_on_failure: false,
-            detachable,
+            pins: Vec::new(),
+            asked: Vec::new(),
+            priority: crate::priority::PriorityInfo::default(),
+            priority_asked: Vec::new(),
+            switched_on: true,
             group: None,
+            inline: false,
+            real_time_limit: None,
+            external: None,
         });
         TransitionBuilder { builder: self, id }
     }
@@ -1348,35 +1347,104 @@ impl NetBuilder {
         self.label_limit = limit;
     }
 
-    /// Sets how the built net's default selector breaks ties between
-    /// fireable transitions of equal priority: batch order
+    /// Sets the real-time limit of every transition of the net that gives
+    /// none of its own with
+    /// [`TransitionBuilder::real_time_limit`](crate::TransitionBuilder::real_time_limit):
+    /// the real time one of its firings may take, from its launch until its
+    /// body returns. Without it, [`DEFAULT_REAL_TIME_LIMIT`](crate::DEFAULT_REAL_TIME_LIMIT)
+    /// (since 2026-12-06). So a game sets half a millisecond once.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// # use petritype::{Lent, NetBuilder, TakeArc};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let inbox = b.place::<u32>("Inbox");
+    /// let out = b.place::<u32>("Out");
+    /// b.real_time_limit(Duration::from_micros(500));
+    /// b.transition("Move", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (n.pass_on(),));
+    /// b.transition("Think", (TakeArc::new(out).named("out"),), (inbox.named("inbox"),), |n: Lent<u32>| (n.pass_on(),))
+    ///     .real_time_limit(Duration::from_millis(20));
+    /// let net = b.build()?;
+    /// let limits: Vec<Duration> = net.transitions().map(|(_, info)| info.real_time_limit).collect();
+    /// assert_eq!(limits, [Duration::from_micros(500), Duration::from_millis(20)]);
+    /// # Ok::<(), petritype::BuildError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::InvalidRealTimeLimit`] from [`build`](NetBuilder::build)
+    /// for a limit of zero, or one the clock cannot count to.
+    pub fn real_time_limit(&mut self, limit: std::time::Duration) -> &mut Self {
+        self.real_time_limit = Some(limit);
+        self
+    }
+
+    /// Sets how the built net breaks ties among the transitions it would
+    /// offer a selector, the firable ones that can launch now, which share
+    /// one priority, when it has no selector: batch order
     /// ([`TieBreak::FirstDeclared`], the default), flow order
     /// ([`TieBreak::LastDeclared`]) or turn order
-    /// ([`TieBreak::RoundRobin`]). See [`TieBreak`] for why it is a choice,
-    /// and [`Net::set_tie_break`] to change it later.
+    /// ([`TieBreak::RoundRobin`]). See [`TieBreak`] for why it is a choice.
+    /// It is part of the definition, fixed once the net is built (since
+    /// 2026-12-07), sent on its topology and drawn.
     pub fn tie_break(&mut self, tie_break: TieBreak) -> &mut Self {
         self.tie_break = tie_break;
         self
     }
 
-    /// Declares the net **open**: anyone outside it may write to any of its
+    /// Gives the net its [selector](crate::priority::Selector) (since
+    /// 2026-12-07; until then a built net was given one): the designer's
+    /// function that picks which of the transitions offered launches. A
+    /// net has one, its own, part of its definition; without one it takes
+    /// the first offered by its [tie-break](NetBuilder::tie_break). A second
+    /// call replaces the first.
+    ///
+    /// ```
+    /// use petritype::priority::{Offered, Selector};
+    /// # use petritype::{Lent, NetBuilder, TakeArc};
+    /// let mut b = NetBuilder::new();
+    /// let inbox = b.place::<u32>("Inbox");
+    /// let out = b.place::<u32>("Out");
+    /// b.seed(inbox, [1]);
+    /// b.transition("Apples", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (n.pass_on(),));
+    /// let pears = b.transition("Pears", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (n.pass_on(),)).id();
+    /// b.selector(Selector::function("by_name", (), |offered: &[Offered]| {
+    ///     offered.iter().max_by_key(|o| o.name).map(|o| o.transition)
+    /// }));
+    /// let mut net = b.build()?;
+    /// assert_eq!(net.fire(None)?.map(|firing| firing.transition()), Some(pears));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::SelectorRefused`] from [`build`](NetBuilder::build)
+    /// for a selector that asks for what is not a parameter of the net, or
+    /// at another type.
+    pub fn selector(&mut self, selector: crate::priority::Selector) -> &mut Self {
+        self.selector = Some(selector);
+        self
+    }
+
+    /// Declares the net **exposed**: anyone outside it may write to any of its
     /// places, ports or not. Chainable.
     ///
-    /// Every net is closed by default: from outside it, tokens are written
+    /// Every net is encapsulated by default: from outside it, tokens are written
     /// only at its [ports](NetBuilder::port), and a net that marks none
     /// takes none (since 2026-11-28; from 2026-11-23 only a net that marked
-    /// a port was closed). This is the override, for a net the program or a
+    /// a port was encapsulated). This is the override, for a net the program or a
     /// runner is expected to fill anywhere (a map that a game deals its
-    /// starting units onto, say). It opens this net's places alone, not
-    /// those of the nets inside it, which stay under their own rule; but a
-    /// closed net shields the nets inside it, so the program writes a net
-    /// inside this one only when every net around it is declared open
-    /// (since 2026-11-28). It opens the places, not the controls: a body
+    /// starting units onto, say). It exposes this net's places alone, not
+    /// those of the nets inside it, which stay under their own rule; but an
+    /// encapsulated net shields the nets inside it, so the program writes a net
+    /// inside this one only when every net around it is declared exposed
+    /// (since 2026-11-28). It exposes the places, not the controls: a body
     /// that holds the net is still refused its parameters,
     /// switches, tie-break, stepping rules, selector, controls and firing by
-    /// name. It is part of the definition, read with [`Net::is_open`]: a
-    /// fork or a restored net keeps it, a saved marking does not carry it,
-    /// and a runner shows it on the net's topology as `open: true`.
+    /// name. It is part of the definition, read with [`Net::is_exposed`]: a
+    /// duplicate or a restored net keeps it, a saved marking does not carry it,
+    /// and a runner shows it on the net's topology as `exposed: true`.
     ///
     /// ```
     /// use petritype::NetBuilder;
@@ -1385,16 +1453,16 @@ impl NetBuilder {
     /// let inbox = b.place::<String>("Inbox");
     /// let ledger = b.place::<String>("Ledger");
     /// b.port(inbox);
-    /// b.open();
+    /// b.exposed();
     /// let mut post = b.build()?;
     ///
-    /// assert!(post.is_open() && !post.is_closed());
+    /// assert!(post.is_exposed() && !post.is_encapsulated());
     /// post.put(ledger, "IOU".to_owned());
-    /// assert_eq!(post.count(ledger.id()), 1, "an open net takes it anywhere");
+    /// assert_eq!(post.count(ledger.id()), 1, "an exposed net takes it anywhere");
     /// # Ok::<(), petritype::BuildError>(())
     /// ```
-    pub fn open(&mut self) -> &mut Self {
-        self.open = true;
+    pub fn exposed(&mut self) -> &mut Self {
+        self.exposed = true;
         self
     }
 
@@ -1417,27 +1485,23 @@ impl NetBuilder {
     /// has a cycle.
     ///
     /// The graph walked has both kinds of node, places and transitions, and
-    /// two kinds of edge: a **consuming** input edge, from a place to a
-    /// transition that takes from it ([`TakeEdge`](crate::TakeEdge),
-    /// [`TakeAllEdge`](crate::TakeAllEdge) and
-    /// [`TakeWhereEdge`](crate::TakeWhereEdge)), and every output edge, from
-    /// a transition to a place it writes. Non-consuming edges are left out:
-    /// [`SnapshotEdge`](crate::SnapshotEdge),
-    /// [`MutateEdge`](crate::MutateEdge),
-    /// [`MutateWhereEdge`](crate::MutateWhereEdge),
-    /// [`SurveyEdge`](crate::SurveyEdge) and the read edges move no tokens,
-    /// so a loop through
-    /// one cannot feed itself, and a configuration place every transition
-    /// reads is not a cycle.
+    /// two kinds of arc: a **consuming** input arc, from a place to a
+    /// transition that takes from it (a [`TakeArc`](crate::TakeArc), or a
+    /// [`ResetArc`](crate::ResetArc) [`at_least(1)`](crate::ResetArc::at_least)),
+    /// and every output arc, from a transition to a place it writes.
+    /// Non-consuming arcs are left out: the read and survey arcs move no
+    /// tokens, so a loop
+    /// through one cannot feed itself, and a configuration place every
+    /// transition reads is not a cycle.
     ///
-    /// A [`DrainEdge`](crate::DrainEdge) is left out too, although it
-    /// consumes: it may take nothing, so the proof below does not count it,
-    /// as [`assert_no_source_transitions`](NetBuilder::assert_no_source_transitions)
-    /// does not, and a loop closed only by a drain is not reported. The
-    /// proof holds without it: every transition still has an edge that
-    /// always takes a token, fed from upstream of it, and fires no more
-    /// often than that place is fed, however many tokens a drain carries
-    /// back meanwhile.
+    /// A reset arc with no least is left out too, although it consumes: it
+    /// may take nothing, so the proof below does not count it, as
+    /// [`assert_no_source_transitions`](NetBuilder::assert_no_source_transitions)
+    /// does not, and a loop closed only by one is not reported. The proof
+    /// holds without it: every transition still has an arc that always
+    /// takes a token, fed from upstream of it, and fires no more often than
+    /// that place is fed, however many tokens a reset arc carries back
+    /// meanwhile.
     ///
     /// A [subnet place](NetBuilder::subnet_place) is followed through
     /// (since 2026-11-28): a token put at one of its ports goes on from
@@ -1452,18 +1516,18 @@ impl NetBuilder {
     /// asks for the check on itself.
     ///
     /// ```
-    /// # use petritype::{BuildError, NetBuilder, TakeEdge};
+    /// # use petritype::{BuildError, Lent, NetBuilder, TakeArc};
     /// let mut pipe = NetBuilder::new();
     /// let (inbox, out) = (pipe.place::<u32>("In"), pipe.place::<u32>("Out"));
     /// pipe.port(inbox);
     /// pipe.port(out);
-    /// pipe.transition("Pass", (TakeEdge(inbox),), (out,), |n: u32| (n,));
+    /// pipe.transition("Pass", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (n.pass_on(),));
     ///
     /// let mut b = NetBuilder::new();
     /// b.assert_acyclic();
     /// let s = b.subnet_place("S", pipe.build()?);
     /// let (s_in, s_out) = (b.port_of::<u32>(s, "In"), b.port_of::<u32>(s, "Out"));
-    /// b.transition("Back", (TakeEdge(s_out),), (s_in,), |n: u32| (n,));
+    /// b.transition("Back", (TakeArc::new(s_out).named("s_out"),), (s_in.named("s_in"),), |n: Lent<u32>| (n.pass_on(),));
     /// let error = b.build().expect_err("Back feeds the subnet that feeds it");
     /// assert_eq!(
     ///     error.to_string(),
@@ -1474,11 +1538,11 @@ impl NetBuilder {
     /// ```
     ///
     /// ```
-    /// # use petritype::{BuildError, NetBuilder, TakeEdge};
+    /// # use petritype::{BuildError, Lent, NetBuilder, TakeArc};
     /// let mut b = NetBuilder::new();
     /// b.assert_acyclic();
     /// let inbox = b.place::<u32>("Inbox");
-    /// b.transition("Loop", (TakeEdge(inbox),), (inbox,), |n: u32| (n + 1,));
+    /// b.transition("Loop", (TakeArc::new(inbox).named("inbox"),), (inbox.named("inbox"),), |n: Lent<u32>| (*n + 1,));
     ///
     /// let error = b.build().expect_err("Loop feeds its own input place");
     /// assert_eq!(
@@ -1487,7 +1551,7 @@ impl NetBuilder {
     /// );
     /// ```
     ///
-    /// Passing proves that tokens only move forward along the edges the walk
+    /// Passing proves that tokens only move forward along the arcs the walk
     /// follows, not that the net stops: a transition with no consuming input
     /// fires for ever in a perfectly acyclic net.
     ///
@@ -1520,54 +1584,52 @@ impl NetBuilder {
     /// Asks [`build`](NetBuilder::build) to refuse a net with a transition
     /// that consumes nothing.
     ///
-    /// Every transition must have at least one consuming input edge: a
-    /// [`TakeEdge`](crate::TakeEdge), a
-    /// [`TakeAllEdge`](crate::TakeAllEdge) or a
-    /// [`TakeWhereEdge`](crate::TakeWhereEdge). A transition without one is
-    /// a *source*: it takes no token out of any place, so firing it changes
-    /// nothing about whether it can fire again, and it fires for ever. Read
-    /// edges do not count, and a transition whose every input is a
-    /// [`SnapshotEdge`](crate::SnapshotEdge), a
-    /// [`MutateEdge`](crate::MutateEdge), a
-    /// [`MutateWhereEdge`](crate::MutateWhereEdge) or a
-    /// [`SurveyEdge`](crate::SurveyEdge) is a source like one with no inputs
-    /// at all: they leave their places as they found them.
+    /// Every transition must have at least one input arc that always takes
+    /// a token: a [`TakeArc`](crate::TakeArc), or a
+    /// [`ResetArc`](crate::ResetArc) [`at_least(1)`](crate::ResetArc::at_least).
+    /// A transition without one is a *source*: it takes no token out of any
+    /// place, so firing it changes nothing about whether it can fire again,
+    /// and it fires for ever. Read arcs do not count, and a transition whose
+    /// every input is a read or survey arc is a source like
+    /// one with no inputs at all: they leave their places as they found
+    /// them.
     ///
     /// ```
     /// # use petritype::{BuildError, NetBuilder};
     /// let mut b = NetBuilder::new();
     /// b.assert_no_source_transitions();
     /// let out = b.place::<u32>("Out");
-    /// b.transition("Spawn", (), (out,), || (1_u32,));
+    /// b.transition("Spawn", (), (out.named("out"),), || (1_u32,));
     ///
     /// let error = b.build().expect_err("Spawn consumes nothing");
     /// assert!(matches!(error, BuildError::SourceTransition { ref transition } if transition == "Spawn"));
     /// ```
     ///
-    /// A [`DrainEdge`](crate::DrainEdge) does not count either, although it
-    /// consumes. The rule asks for an edge that is *guaranteed* to take a
-    /// token, and a drain takes every token there is, which may be none; it
-    /// never holds its transition back, so a transition whose only input is
-    /// one fires on an empty place, and again, for ever:
+    /// A reset arc with no least does not count either, although it
+    /// consumes. The rule asks for an arc that is *guaranteed* to take a
+    /// token, and such an arc takes every token there is, which may be none;
+    /// it never holds its transition back, so a transition whose only input
+    /// is one fires on an empty place, and again, for ever:
     ///
     /// ```
-    /// # use petritype::{BuildError, DrainEdge, NetBuilder};
+    /// # use petritype::{BuildError, Lent, NetBuilder, ResetArc};
     /// let mut b = NetBuilder::new();
     /// b.assert_no_source_transitions();
     /// let waiting = b.place::<String>("Waiting");
     /// let passed = b.place::<String>("Passed");
-    /// b.transition("Wave Through", (DrainEdge(waiting),), (passed,), |cars: Vec<String>| (cars,));
+    /// b.transition("Wave Through", (ResetArc::new(waiting).named("waiting"),), (passed.named("passed"),), |cars: Vec<Lent<String>>| (cars.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),));
     ///
     /// let error = b.build().expect_err("Wave Through fires on an empty place");
     /// assert!(matches!(error, BuildError::SourceTransition { ref transition } if transition == "Wave Through"));
     /// ```
     ///
-    /// Beside a [`TakeEdge`](crate::TakeEdge) the transition is no source:
-    /// the token taken is what each firing pays. The check reads edges, not
-    /// guards: a traffic light's `Go`, draining the cars waiting and only
+    /// Beside a [`TakeArc`](crate::TakeArc) the transition is no source:
+    /// the token taken is what each firing pays. The check reads arcs, not
+    /// guards: a traffic light's `Go`, taking every car waiting and only
     /// reading the light, is a source to it, although its guard holds it
     /// until someone is waiting (`examples/traffic_light/net.rs`, which
-    /// therefore does not ask for this check).
+    /// therefore does not ask for this check). A reset arc with a least
+    /// would make it no source.
     ///
     /// The transitions checked are this net's own. A
     /// [subnet place](NetBuilder::subnet_place)'s subnet is not looked
@@ -1601,6 +1663,29 @@ impl NetBuilder {
     /// The handle holds the builder rather than the slot so that the borrow
     /// is one `&mut NetBuilder`, which is what lets the chain in DESIGN §5
     /// read as it does; this is how it reaches back in.
+    /// Adds an inhibitor arc to a transition already declared, after its
+    /// other input arcs: [`TransitionBuilder::inhibitor`]. It fills no
+    /// argument of the body, so `args` is left as it is.
+    pub(crate) fn record_inhibitor(
+        &mut self,
+        id: TransitionId,
+        name: String,
+        place: PlaceId,
+        net: NetId,
+        kind: crate::arc::ArcKind,
+        filter: Option<crate::filter::Filter>,
+    ) {
+        self.index_of_erased(place, net, "inhibitor");
+        let slot = self.transition_slot(id);
+        slot.inputs.push((place, kind));
+        slot.input_names.push(name);
+        slot.filters.push(filter);
+        let mut reaches = slot.reaches.to_vec();
+        reaches.push(Vec::new());
+        slot.reaches = reaches.into();
+        slot.shared = crate::sharing::shared_arcs(&slot.inputs);
+    }
+
     pub(crate) fn transition_slot(&mut self, id: TransitionId) -> &mut TransitionSlot {
         &mut self.transitions[id.0 as usize]
     }
@@ -1661,35 +1746,6 @@ impl NetBuilder {
         }
     }
 
-    /// The entry for the parameter type `T`, appended if this is the first
-    /// mention of it.
-    ///
-    /// Both [`param`](NetBuilder::param) and
-    /// [`serializable_param`](NetBuilder::serializable_param) fill in one
-    /// half of an entry, in either order, which is why the lookup is written
-    /// once here rather than in each of them.
-    fn param_entry<T: 'static>(&mut self) -> &mut BuilderParam {
-        let type_id = TypeId::of::<T>();
-        let index = match self
-            .params
-            .iter()
-            .position(|entry| entry.type_id == type_id)
-        {
-            Some(index) => index,
-            None => {
-                self.params.push(BuilderParam {
-                    type_id,
-                    type_name: type_name::<T>(),
-                    value: None,
-                    #[cfg(feature = "serde")]
-                    wire: None,
-                });
-                self.params.len() - 1
-            }
-        };
-        &mut self.params[index]
-    }
-
     /// Appends a place with its vtable filled in for `T`.
     fn insert<T>(&mut self, name: String, clone: Option<CloneFn>) -> PlaceRef<T>
     where
@@ -1719,7 +1775,8 @@ impl NetBuilder {
                 port: false,
                 group: None,
             },
-            tokens: VecDeque::new(),
+            tokens: Queue::default(),
+            taken: Vec::new(),
             subnet: None,
         });
         self.seeds.push(Vec::new());
@@ -1770,7 +1827,7 @@ impl NetBuilder {
         false
     }
 
-    /// The index of an erased output place or edge target, rejecting a
+    /// The index of an erased output place or arc target, rejecting a
     /// handle from another net. The typed check above cannot be used here:
     /// the tuple traits have already forgotten `T`.
     fn index_of_erased(&self, place: PlaceId, net: NetId, method: &str) -> usize {
@@ -1800,14 +1857,7 @@ impl fmt::Debug for NetBuilder {
             .field("seeded", &self.seeds.iter().map(Vec::len).sum::<usize>())
             // Type names only: a parameter value is never printed, having no
             // `Debug` bound to print it with (DESIGN §10).
-            .field(
-                "params",
-                &self
-                    .params
-                    .iter()
-                    .map(|entry| entry.type_name)
-                    .collect::<Vec<_>>(),
-            )
+            .field("params", &self.params)
             .field(
                 "routing problems",
                 &self.routing.iter().filter(|p| p.is_some()).count(),
@@ -1815,12 +1865,12 @@ impl fmt::Debug for NetBuilder {
             .field("label_limit", &self.label_limit)
             .field("assert_acyclic", &self.assert_acyclic)
             .field("tie_break", &self.tie_break)
+            .field("selector", &self.selector)
             .field("resettable", &self.resettable)
-            .field("open", &self.open)
+            .field("exposed", &self.exposed)
             .field("not_nested", &self.not_nested)
-            .field("keys_problem", &self.keys_problem)
+            .field("duplicate_key", &self.duplicate_key)
             .field("empty_key", &self.empty_key)
-            .field("no_keys", &self.no_keys)
             .field("port_problem", &self.port_problem)
             .field("groups", &self.groups)
             .field("group_problem", &self.group_problem)

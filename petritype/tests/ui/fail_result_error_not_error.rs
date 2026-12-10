@@ -4,7 +4,7 @@
 //! A `Result` always means failure, and a failure has to be reportable: the
 //! engine erases `E` to `Box<dyn Error + Send + Sync>` for the event log.
 
-use petritype::{NetBuilder, TakeEdge};
+use petritype::{Lent, NetBuilder, TakeArc};
 
 /// No `Display`, no `Error`.
 #[derive(Debug)]
@@ -17,8 +17,8 @@ fn main() {
 
     b.transition(
         "Unreportable failure",
-        (TakeEdge(inbox),),
-        (out,),
-        |n: u32| -> Result<(u32,), Whoops> { Ok((n,)) },
+        (TakeArc::new(inbox).named("inbox"),),
+        (out.named("out"),),
+        |n: Lent<u32>| -> Result<(u32,), Whoops> { Ok((*n,)) },
     );
 }

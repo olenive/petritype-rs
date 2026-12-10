@@ -1,0 +1,89 @@
+error[E0308]: mismatched types
+  --> tests/ui/fail_guard_types.rs:15:16
+   |
+15 |         .guard(|order: &u32| *order < 3);
+   |          ----- ^^^^^^^^^^^^^^^^^^^^^^^^ expected `Guard`, found closure
+   |          |
+   |          arguments to this method are incorrect
+   |
+   = note: expected struct `Guard`
+             found closure `{closure@$DIR/tests/ui/fail_guard_types.rs:15:16: 15:29}`
+note: method defined here
+  --> src/transition.rs
+   |
+   |     pub fn guard(&mut self, guard: Guard) -> &mut Self {
+   |            ^^^^^
+
+error[E0593]: closure is expected to take 0 arguments, but it takes 1 argument
+  --> tests/ui/fail_guard_types.rs:18:16
+   |
+18 |         .guard(Guard::function("busy", (), |net: &Net| net.enabled().is_empty()));
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^-----------^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |                |                           |
+   |                |                           takes 1 argument
+   |                expected closure that takes 0 arguments
+   |
+   = note: required for `{closure@$DIR/tests/ui/fail_guard_types.rs:18:44: 18:55}` to implement `GuardFn<(), ()>`
+note: required by a bound in `Guard::function`
+  --> src/guard.rs
+   |
+   | impl Guard {
+...
+   |     pub fn function<Names, Args, F>(name: impl Into<String>, asks: Names, f: F) -> Guard
+   |     where
+   |         F: GuardFn<Names, Args> + 'static,
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `Guard::function`
+
+error[E0593]: closure is expected to take 2 arguments, but it takes 1 argument
+  --> tests/ui/fail_guard_types.rs:21:16
+   |
+21 |         .guard(Guard::function("small", ("order", "limit"), |order: &u32| *order < 3));
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^-------------^^^^^^^^^^^^
+   |                |                                            |
+   |                |                                            takes 1 argument
+   |                expected closure that takes 2 arguments
+   |
+   = note: required for `{closure@$DIR/tests/ui/fail_guard_types.rs:21:61: 21:74}` to implement `GuardFn<(&str, &str), (_, _)>`
+note: required by a bound in `Guard::function`
+  --> src/guard.rs
+   |
+   | impl Guard {
+...
+   |     pub fn function<Names, Args, F>(name: impl Into<String>, asks: Names, f: F) -> Guard
+   |     where
+   |         F: GuardFn<Names, Args> + 'static,
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `Guard::function`
+
+error[E0277]: a guard, a priority or a selector is handed `&T` or `&[&T]`, not `&mut u32`
+  --> tests/ui/fail_guard_types.rs:24:53
+   |
+24 |           .guard(Guard::function("grows", ("order",), |order: &mut u32| {
+   |  ________________---------------______________________^
+   | |                |
+   | |                required by a bound introduced by this call
+25 | |             *order += 1;
+26 | |             true
+27 | |         }));
+   | |_________^ a guard, a priority or a selector cannot take `&mut u32`
+   |
+   = help: the trait `petritype::sealed::GuardArg` is not implemented for `&mut u32`
+   = note: a guard or a priority is handed by reference what it names: `&T` for an arc of one token and for a parameter, `&[&T]` for an arc of a count or of all, oldest first; a selector names parameters alone
+help: the following other types implement trait `petritype::sealed::GuardArg`
+  --> src/guard.rs
+   |
+   | impl<T: 'static> GuardArg for &T {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `&T`
+...
+   | impl<T: 'static> GuardArg for &[&T] {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `&[&T]`
+   = note: `petritype::sealed::GuardArg` is implemented for `&u32`, but not for `&mut u32`
+   = note: required for `{closure@$DIR/tests/ui/fail_guard_types.rs:24:53: 24:70}` to implement `GuardFn<(&str,), (&mut u32,)>`
+note: required by a bound in `Guard::function`
+  --> src/guard.rs
+   |
+   | impl Guard {
+...
+   |     pub fn function<Names, Args, F>(name: impl Into<String>, asks: Names, f: F) -> Guard
+   |     where
+   |         F: GuardFn<Names, Args> + 'static,
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `Guard::function`

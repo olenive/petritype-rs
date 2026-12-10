@@ -10,7 +10,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -29,7 +29,8 @@
    "send": {
     "method": "load",
     "params": {
-     "net": "harbour"
+     "net": "harbour",
+     "threads": 4
     }
    },
    "expect": [
@@ -69,7 +70,7 @@
     {
      "id": "3",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "harbour",
       "generation": 1,
@@ -95,47 +96,78 @@
        "transitions": [
         {
          "name": "Sail",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         },
         {
          "name": "Scrap",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Quay",
-          "transition": "Sail",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Sea",
-          "transition": "Scrap",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Sea",
-          "transition": "Sail",
-          "direction": "out"
-         }
-        ]
-       }
+       "arcs": [
+        {
+         "name": "ship",
+         "place": "Quay",
+         "transition": "Sail",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "ship",
+         "place": "Sea",
+         "transition": "Sail",
+         "direction": "out"
+        },
+        {
+         "name": "ship",
+         "place": "Sea",
+         "transition": "Scrap",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        }
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Sail": {
+        "switched_on": true,
         "enabled": true,
-        "fireable": true,
-        "in_flight": false,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
         "priority": 0.0
        },
        "Scrap": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -171,10 +203,18 @@
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       }
      }
     }
@@ -197,7 +237,7 @@
     {
      "id": "4",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "",
       "generation": 1,
@@ -227,31 +267,47 @@
        "transitions": [
         {
          "name": "Stow",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Deck",
-          "transition": "Stow",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Hold",
-          "port": "Hatch",
-          "transition": "Stow",
-          "direction": "out"
-         }
-        ]
-       }
+       "arcs": [
+        {
+         "name": "crate",
+         "place": "Deck",
+         "transition": "Stow",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "crate",
+         "place": "Hold",
+         "port": "Hatch",
+         "transition": "Stow",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Stow": {
+        "switched_on": true,
         "enabled": true,
-        "fireable": true,
-        "in_flight": false,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
         "priority": 0.0
        }
       },
@@ -292,10 +348,18 @@
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "path": [
        {
@@ -330,7 +394,7 @@
     {
      "id": "5",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "Hold",
       "generation": 1,
@@ -353,31 +417,46 @@
        "transitions": [
         {
          "name": "Settle",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Hatch",
-          "transition": "Settle",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Bay",
-          "transition": "Settle",
-          "direction": "out"
-         }
-        ]
-       }
+       "arcs": [
+        {
+         "name": "crate",
+         "place": "Hatch",
+         "transition": "Settle",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "crate",
+         "place": "Bay",
+         "transition": "Settle",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Settle": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -393,10 +472,18 @@
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "path": [
        {
@@ -416,7 +503,10 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
@@ -431,28 +521,72 @@
       ],
       "nested_id": "<id:quay_2>",
       "event": {
-       "method": "fired",
+       "method": "launched",
        "params": {
+        "firing": 1,
         "transition": "Stow",
-        "consumed": [
-         [
-          "Deck",
-          "<id:quay_crate>"
-         ]
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "crate",
+          "place": "Deck",
+          "id": "<id:quay_crate>",
+          "does": "take"
+         }
         ],
-        "produced": [
-         [
-          {
-           "place": "Hold",
-           "port": "Hatch"
-          },
-          "<id:hold_crate>",
-          "<label>"
-         ]
-        ],
-        "duration_ms": "<ms>",
-        "subnet_marking_versions": {
-         "Hold": "<version>"
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sail": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": true,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Quay",
+        "token": "<id:quay>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:quay_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Stow": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
         },
         "marking_version": "<version>",
         "running": false
@@ -474,12 +608,45 @@
       ],
       "nested_id": "<id:quay_2>",
       "event": {
-       "method": "fireable",
+       "method": "landed",
        "params": {
-        "transitions": [],
+        "firing": 1,
+        "transition": "Stow",
+        "produced": [
+         {
+          "arc": "crate",
+          "place": "Hold",
+          "port": "Hatch",
+          "id": "<id:hold_crate>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "subnet_marking_versions": {
+         "Hold": "<version>"
+        },
         "marking_version": "<version>",
         "running": false
        }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sail": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "marking_version": "<version>",
       "running": false
@@ -500,11 +667,16 @@
       ],
       "nested_id": "<id:hold>",
       "event": {
-       "method": "fireable",
+       "method": "enabled",
        "params": {
-        "transitions": [
-         "Settle"
-        ],
+        "transitions": {
+         "Settle": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": false
        }
@@ -516,16 +688,30 @@
     {
      "id": "6",
      "result": {
-      "fired": true,
-      "transition": "Stow",
-      "path": [
+      "firings": [
        {
-        "place": "Quay",
-        "token": "<id:quay>",
-        "net": ""
+        "firing": 1,
+        "transition": "Stow",
+        "path": [
+         {
+          "place": "Quay",
+          "token": "<id:quay>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:quay_2>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "crate",
+          "place": "Hold",
+          "port": "Hatch",
+          "id": "<id:hold_crate>",
+          "label": "<label>"
+         }
+        ]
        }
       ],
-      "nested_id": "<id:quay_2>",
       "marking_version": "<version>",
       "running": false
      }
@@ -540,7 +726,7 @@
     {
      "id": "7",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "harbour",
       "generation": 1,
@@ -566,47 +752,78 @@
        "transitions": [
         {
          "name": "Sail",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         },
         {
          "name": "Scrap",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Quay",
-          "transition": "Sail",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Sea",
-          "transition": "Scrap",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Sea",
-          "transition": "Sail",
-          "direction": "out"
-         }
-        ]
-       }
+       "arcs": [
+        {
+         "name": "ship",
+         "place": "Quay",
+         "transition": "Sail",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "ship",
+         "place": "Sea",
+         "transition": "Sail",
+         "direction": "out"
+        },
+        {
+         "name": "ship",
+         "place": "Sea",
+         "transition": "Scrap",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        }
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Sail": {
+        "switched_on": true,
         "enabled": true,
-        "fireable": true,
-        "in_flight": false,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
         "priority": 0.0
        },
        "Scrap": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -642,10 +859,18 @@
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       }
      }
     }
@@ -668,7 +893,7 @@
     {
      "id": "8",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "",
       "generation": 1,
@@ -698,32 +923,47 @@
        "transitions": [
         {
          "name": "Stow",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Deck",
-          "transition": "Stow",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Hold",
-          "port": "Hatch",
-          "transition": "Stow",
-          "direction": "out"
-         }
-        ]
-       }
+       "arcs": [
+        {
+         "name": "crate",
+         "place": "Deck",
+         "transition": "Stow",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "crate",
+         "place": "Hold",
+         "port": "Hatch",
+         "transition": "Stow",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Stow": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -763,12 +1003,18 @@
        }
       },
       "progress": {
-       "step_count": 1,
-       "last_fired": "Stow",
-       "fired_counts": {
-        "Stow": 1
+       "counts": {
+        "launched": 1,
+        "landed": 1,
+        "failed": 0
        },
+       "last_landed": "Stow",
        "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "path": [
        {
@@ -785,7 +1031,10 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
@@ -803,24 +1052,77 @@
       ],
       "nested_id": "<id:hold>",
       "event": {
-       "method": "fired",
+       "method": "launched",
        "params": {
+        "firing": 1,
         "transition": "Settle",
-        "consumed": [
-         [
-          "Hatch",
-          "<id:hold_crate>"
-         ]
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "crate",
+          "place": "Hatch",
+          "id": "<id:hold_crate>",
+          "does": "take"
+         }
         ],
-        "produced": [
-         [
-          "Bay",
-          "<id:hold_crate_bay>",
-          "<label>"
-         ]
-        ],
-        "duration_ms": "<ms>",
         "outer_marking_version": "<version>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sail": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": true,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Quay",
+        "token": "<id:quay>",
+        "net": ""
+       },
+       {
+        "place": "Hold"
+       }
+      ],
+      "nested_id": "<id:hold>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Settle": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": false
        }
@@ -844,9 +1146,19 @@
       ],
       "nested_id": "<id:hold>",
       "event": {
-       "method": "fireable",
+       "method": "landed",
        "params": {
-        "transitions": [],
+        "firing": 1,
+        "transition": "Settle",
+        "produced": [
+         {
+          "arc": "crate",
+          "place": "Bay",
+          "id": "<id:hold_crate>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
         "marking_version": "<version>",
         "running": false
        }
@@ -856,21 +1168,53 @@
      }
     },
     {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sail": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
      "id": "9",
      "result": {
-      "fired": true,
-      "transition": "Settle",
-      "path": [
+      "firings": [
        {
-        "place": "Quay",
-        "token": "<id:quay>",
-        "net": ""
-       },
-       {
-        "place": "Hold"
+        "firing": 1,
+        "transition": "Settle",
+        "path": [
+         {
+          "place": "Quay",
+          "token": "<id:quay>",
+          "net": ""
+         },
+         {
+          "place": "Hold"
+         }
+        ],
+        "nested_id": "<id:hold>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "crate",
+          "place": "Bay",
+          "id": "<id:hold_crate>",
+          "label": "<label>"
+         }
+        ]
        }
       ],
-      "nested_id": "<id:hold>",
       "marking_version": "<version>",
       "running": false
      }
@@ -888,7 +1232,7 @@
     {
      "id": "10",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "Hold",
       "generation": 1,
@@ -911,31 +1255,46 @@
        "transitions": [
         {
          "name": "Settle",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Hatch",
-          "transition": "Settle",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Bay",
-          "transition": "Settle",
-          "direction": "out"
-         }
-        ]
-       }
+       "arcs": [
+        {
+         "name": "crate",
+         "place": "Hatch",
+         "transition": "Settle",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "crate",
+         "place": "Bay",
+         "transition": "Settle",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Settle": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -948,7 +1307,7 @@
          "count": 1,
          "tokens": [
           {
-           "id": "<id:hold_crate_bay>",
+           "id": "<id:hold_crate>",
            "label": "<label>"
           }
          ]
@@ -956,12 +1315,18 @@
        }
       },
       "progress": {
-       "step_count": 1,
-       "last_fired": "Settle",
-       "fired_counts": {
-        "Settle": 1
+       "counts": {
+        "launched": 1,
+        "landed": 1,
+        "failed": 0
        },
+       "last_landed": "Settle",
        "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "path": [
        {
@@ -999,6 +1364,7 @@
       "entries": [
        {
         "seq": 1,
+        "firing": 1,
         "transition": "Stow",
         "started_at": "<time>",
         "duration_ms": "<ms>",
@@ -1029,6 +1395,7 @@
        },
        {
         "seq": 2,
+        "firing": 1,
         "transition": "Settle",
         "started_at": "<time>",
         "duration_ms": "<ms>",
@@ -1042,7 +1409,7 @@
         "produced": [
          [
           "Bay",
-          "<id:hold_crate_bay>"
+          "<id:hold_crate>"
          ]
         ],
         "path": [
@@ -1064,25 +1431,66 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "fired",
+     "method": "launched",
      "params": {
+      "firing": 1,
       "transition": "Sail",
-      "consumed": [
-       [
-        "Quay",
-        "<id:quay>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "ship",
+        "place": "Quay",
+        "id": "<id:quay>",
+        "does": "take"
+       }
       ],
-      "produced": [
-       [
-        "Sea",
-        "<id:sea>",
-        "<label>"
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sail": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
        ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Sail",
+      "produced": [
+       {
+        "arc": "ship",
+        "place": "Sea",
+        "id": "<id:quay>",
+        "label": "<label>"
+       }
       ],
       "duration_ms": "<ms>",
       "marking_version": "<version>",
@@ -1090,11 +1498,20 @@
      }
     },
     {
-     "method": "fireable",
+     "method": "enabled",
      "params": {
-      "transitions": [
-       "Scrap"
-      ],
+      "transitions": {
+       "Scrap": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -1102,8 +1519,21 @@
     {
      "id": "12",
      "result": {
-      "fired": true,
-      "transition": "Sail",
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Sail",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "ship",
+          "place": "Sea",
+          "id": "<id:quay>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -1129,7 +1559,7 @@
       "limit": 200,
       "tokens": [
        {
-        "id": "<id:hold_crate_bay>",
+        "id": "<id:hold_crate>",
         "label": "<label>"
        }
       ],
@@ -1137,7 +1567,7 @@
       "path": [
        {
         "place": "Sea",
-        "token": "<id:sea>",
+        "token": "<id:quay>",
         "net": ""
        },
        {
@@ -1177,19 +1607,59 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "fired",
+     "method": "launched",
      "params": {
+      "firing": 2,
       "transition": "Scrap",
-      "consumed": [
-       [
-        "Sea",
-        "<id:sea>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "ship",
+        "place": "Sea",
+        "id": "<id:quay>",
+        "does": "take"
+       }
       ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Scrap": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "Scrap",
       "produced": [],
       "duration_ms": "<ms>",
       "marking_version": "<version>",
@@ -1197,9 +1667,13 @@
      }
     },
     {
-     "method": "fireable",
+     "method": "enabled",
      "params": {
-      "transitions": [],
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -1207,8 +1681,14 @@
     {
      "id": "15",
      "result": {
-      "fired": true,
-      "transition": "Scrap",
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Scrap",
+        "status": "landed",
+        "produced": []
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -1251,13 +1731,16 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
      "id": "18",
      "result": {
-      "fired": false,
+      "firings": [],
       "marking_version": "<version>",
       "running": false
      }
@@ -1275,6 +1758,7 @@
       "entries": [
        {
         "seq": 1,
+        "firing": 1,
         "transition": "Stow",
         "started_at": "<time>",
         "duration_ms": "<ms>",
@@ -1305,6 +1789,7 @@
        },
        {
         "seq": 2,
+        "firing": 1,
         "transition": "Settle",
         "started_at": "<time>",
         "duration_ms": "<ms>",
@@ -1318,7 +1803,7 @@
         "produced": [
          [
           "Bay",
-          "<id:hold_crate_bay>"
+          "<id:hold_crate>"
          ]
         ],
         "path": [
@@ -1335,6 +1820,7 @@
        },
        {
         "seq": 3,
+        "firing": 1,
         "transition": "Sail",
         "started_at": "<time>",
         "duration_ms": "<ms>",
@@ -1348,12 +1834,13 @@
         "produced": [
          [
           "Sea",
-          "<id:sea>"
+          "<id:quay>"
          ]
         ]
        },
        {
         "seq": 4,
+        "firing": 2,
         "transition": "Scrap",
         "started_at": "<time>",
         "duration_ms": "<ms>",
@@ -1361,7 +1848,7 @@
         "consumed": [
          [
           "Sea",
-          "<id:sea>"
+          "<id:quay>"
          ]
         ],
         "produced": []

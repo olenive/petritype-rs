@@ -140,15 +140,49 @@ pub enum ErrorCode {
     Unsupported,
     /// `press` named a control the net does not declare.
     UnknownControl,
-    /// `inject` named a place of a closed net that is not one of its ports
-    /// (§3, §6.4, since 2026-11-23): the net does not declare itself open.
-    /// Every net is closed unless it does, since 2026-11-28 in this runner;
+    /// `inject` named a place of an encapsulated net that is not one of its ports
+    /// (§3, §6.4, since 2026-11-23): the net does not declare itself exposed.
+    /// Every net is encapsulated unless it does, since 2026-11-28 in this runner;
     /// until then only a net that marked a port was. Also, since
-    /// 2026-11-28, any place, a port included, of a net inside a closed
+    /// 2026-11-28, any place, a port included, of a net inside an encapsulated
     /// net, addressed by `path` or by `nested_id`. An older client sees a
     /// code it does not know, which §3 tells it to treat as a failed
     /// request.
-    ClosedNet,
+    EncapsulatedNet,
+    /// `fire`, `step`, `start` or a `press` that fires, while a function
+    /// the engine abandoned still runs, in the net or in any net inside it
+    /// (§6.3, since 2026-12-06). A `reset` does not lift it.
+    FunctionStillRunning,
+    /// A launch whose body's thread the system refused with nothing in
+    /// flight (since 2026-12-06). Nothing was taken.
+    ThreadUnavailable,
+    /// A launch in a net held still (§12.3, since 2026-12-07); no request
+    /// reaches one yet.
+    NetHeld,
+    /// A `fire` or a press of a transition that is not enabled, the message
+    /// saying why where one reason is plain (since 2026-12-07).
+    NotEnabled,
+    /// A `fire` or a press of a transition that is enabled and held back by
+    /// one of higher priority in its net, firable or with a firing in
+    /// flight (since 2026-12-07). Nothing changed.
+    Outranked,
+    /// A `fire` or a press of a transition that waits for a free token: one
+    /// a firing in flight reads (since 2026-12-07).
+    TokensBeingRead,
+    /// A `fire` or a press of a transition that waits for a free token: one
+    /// carrying a net with a firing in flight (since 2026-12-07).
+    CarrierBusy,
+    /// A `fire` or a press of a transition whose body does not fit the
+    /// capacity in threads (since 2026-12-07).
+    WaitingForThread,
+    /// A request that would change a net, addressed into a net a firing
+    /// holds (§12.3): an `inject` by its `nested_id`, or by a path through a
+    /// token a firing reads or an abandoned function keeps. The message
+    /// names each firing that holds it. Nothing changed.
+    HeldByFiring,
+    /// A guard, filter, priority or selector, or a copy of a token, failed
+    /// before any launch (since 2026-12-07).
+    NetFunctionFailed,
     /// Anything else.
     Internal,
     /// A code this version does not know, by the name it was written with,
@@ -173,7 +207,17 @@ impl ErrorCode {
             ErrorCode::InvalidToken => "invalid_token",
             ErrorCode::Unsupported => "unsupported",
             ErrorCode::UnknownControl => "unknown_control",
-            ErrorCode::ClosedNet => "closed_net",
+            ErrorCode::EncapsulatedNet => "encapsulated_net",
+            ErrorCode::FunctionStillRunning => "function_still_running",
+            ErrorCode::ThreadUnavailable => "thread_unavailable",
+            ErrorCode::NetHeld => "net_held",
+            ErrorCode::NotEnabled => "not_enabled",
+            ErrorCode::Outranked => "outranked",
+            ErrorCode::TokensBeingRead => "tokens_being_read",
+            ErrorCode::CarrierBusy => "carrier_busy",
+            ErrorCode::WaitingForThread => "waiting_for_thread",
+            ErrorCode::HeldByFiring => "held_by_firing",
+            ErrorCode::NetFunctionFailed => "net_function_failed",
             ErrorCode::Internal => "internal",
             ErrorCode::Other(code) => code,
         }
@@ -286,17 +330,17 @@ mod tests {
             to_value(&err),
             json!({"id": "2", "error": {"message": "no", "code": "unknown_place"}})
         );
-        let n = Notification::Toggled {
+        let n = Notification::Switched {
             transition: "T".into(),
-            enabled: false,
+            switched_on: false,
             marking_version: 3,
             running: false,
         };
         assert!(n.is_state());
         assert_eq!(
             to_value(&n),
-            json!({"method": "toggled", "params": {
-                "transition": "T", "enabled": false, "marking_version": 3, "running": false}})
+            json!({"method": "switched", "params": {
+                "transition": "T", "switched_on": false, "marking_version": 3, "running": false}})
         );
         let back: Notification = serde_json::from_value(to_value(&n)).unwrap();
         assert_eq!(back, n);
@@ -317,7 +361,17 @@ mod tests {
             ErrorCode::InvalidToken,
             ErrorCode::Unsupported,
             ErrorCode::UnknownControl,
-            ErrorCode::ClosedNet,
+            ErrorCode::EncapsulatedNet,
+            ErrorCode::FunctionStillRunning,
+            ErrorCode::ThreadUnavailable,
+            ErrorCode::NetHeld,
+            ErrorCode::NotEnabled,
+            ErrorCode::Outranked,
+            ErrorCode::TokensBeingRead,
+            ErrorCode::CarrierBusy,
+            ErrorCode::WaitingForThread,
+            ErrorCode::HeldByFiring,
+            ErrorCode::NetFunctionFailed,
             ErrorCode::Internal,
         ] {
             assert_eq!(to_value(&code), json!(code.as_str()));
@@ -342,7 +396,7 @@ mod tests {
             to_value(&answer),
             json!({"id": "7", "error": {"code": "teapot_full", "message": "no room"}})
         );
-        let known: ErrorCode = serde_json::from_value(json!("closed_net")).unwrap();
-        assert_eq!(known, ErrorCode::ClosedNet);
+        let known: ErrorCode = serde_json::from_value(json!("encapsulated_net")).unwrap();
+        assert_eq!(known, ErrorCode::EncapsulatedNet);
     }
 }

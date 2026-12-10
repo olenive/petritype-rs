@@ -6,13 +6,18 @@
 
 #![cfg(feature = "serde")]
 
+use std::num::NonZeroUsize;
+use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
 use petritype::style::Rgb;
-use petritype::{NetBuilder, PlaceId, TakeEdge, TokenId, TransitionId};
+use petritype::{
+    Does, FiringId, InputToken, Launch, Lent, NetBuilder, Outcome, PlaceId, TakeArc, TokenId,
+    TransitionId,
+};
 use petritype_activity::{
-    Activity, ActivitySettings, Delta, Entry, EventLog, Grid, Look, Record, Recorder, Roster,
-    Standing, TransitionDelta,
+    Activity, ActivitySettings, Delta, Entry, EventLog, Grid, Logged, Look, Record, Recorder,
+    Roster, Standing, TransitionDelta,
 };
 use petritype_layout::Layout;
 use serde_json::{Value, json};
@@ -28,15 +33,22 @@ fn record() -> Record {
     let input = b.place::<u32>("In");
     let out = b.place::<u32>("Out");
     b.seed(input, [1, 2]);
-    b.transition("Go", (TakeEdge(input),), (out,), |n: u32| (n,));
+    b.transition(
+        "Go",
+        (TakeArc::new(input).named("input"),),
+        (out.named("out"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     let mut net = b.build().expect("the net builds");
+    net.record_events(true);
     let mut layout = Layout::default();
     layout.compute(&net);
     let grid = Grid::from_layout(&layout, &net.topology());
     let mut live = Activity::from_net(&net, ActivitySettings::default());
     let mut recorder = Recorder::new(ms(100), None, None);
     for _ in 0..3 {
-        let _ = net.step().expect("a step");
+        let fired = net.fire_with(None, Launch::WAIT).expect("a step");
+        assert!(fired.is_none_or(|firing| firing.outcome().is_some_and(Outcome::landed)));
         for event in net.drain_events() {
             live.apply(&event);
         }
@@ -57,23 +69,21 @@ fn read_record(value: &Value) -> std::io::Result<Record> {
 }
 
 #[test]
-fn a_colour_written_any_way_but_rrggbb_is_refused() {
+fn a_fill_written_any_way_but_rrggbb_is_refused() {
     let read = |text: &str| serde_json::from_str::<Look>(text);
     assert_eq!(
-        read(r##"{"label":"car","colour":"#c81e28"}"##)
-            .expect("a colour")
-            .colour,
+        read(r##"{"label":"car","fill":"#c81e28"}"##)
+            .expect("a fill")
+            .fill,
         Some(Rgb(200, 30, 40))
     );
-    assert_eq!(read(r#"{"label":"car"}"#).expect("no colour").colour, None);
+    assert_eq!(read(r#"{"label":"car"}"#).expect("no fill").fill, None);
     assert_eq!(
-        read(r#"{"label":"car","colour":null}"#)
-            .expect("none")
-            .colour,
+        read(r#"{"label":"car","fill":null}"#).expect("none").fill,
         None
     );
     for bad in ["red", "#12345", "c81e28", "#c81e2g", ""] {
-        let text = json!({"label": "car", "colour": bad}).to_string();
+        let text = json!({"label": "car", "fill": bad}).to_string();
         let error = read(&text).expect_err(bad).to_string();
         assert!(error.contains("#rrggbb"), "{bad}: {error}");
     }
@@ -205,6 +215,161 @@ fn a_standing_state_out_of_order_or_naming_an_id_twice_is_refused() {
     assert_eq!(read("{}").expect("empty"), Standing::default());
 }
 
+/// The launch of firing `firing` of transition `transition`, taking
+/// `token` from place 0.
+fn launched(firing: u64, transition: u32, token: u64) -> Entry {
+    Entry::Launched {
+        firing: FiringId::new(firing),
+        transition: TransitionId::new(transition),
+        tokens: vec![InputToken {
+            arc: 0,
+            place: PlaceId::new(0),
+            id: TokenId::new(token),
+            does: Does::Take,
+        }],
+    }
+}
+
+/// The landing of firing `firing` of transition `transition`, producing
+/// nothing.
+fn landed(firing: u64, transition: u32) -> Entry {
+    Entry::Landed {
+        firing: FiringId::new(firing),
+        transition: TransitionId::new(transition),
+        produced: Vec::new(),
+    }
+}
+
+#[test]
+fn a_standing_state_writes_its_firings_by_id_and_by_transition_and_reads_them_back() {
+    let read = |text: &str| serde_json::from_str::<Standing>(text);
+    // Transition 0 with two firings known by id and one known only by it,
+    // 1 with two known only by it, and 2 with one, as written before.
+    let mut standing = Standing::new([(PlaceId::new(0), 4)], (0..3).map(TransitionId::new));
+    standing.advance(&Entry::InFlight {
+        transition: TransitionId::new(1),
+        on: true,
+    });
+    for (firing, transition) in [(7, 0), (5, 0)] {
+        standing.advance(&launched(firing, transition, firing));
+    }
+    let text = serde_json::to_string(&standing).expect("it writes");
+    assert_eq!(
+        text,
+        r#"{"counts":[[0,2]],"in_flight":[0,1,2],"firings":[[5,0],[7,0]],"unidentified":[[0,1]]}"#
+    );
+    assert_eq!(read(&text).expect("it reads"), standing);
+    // Two firings known only by their transition, read off a snapshot.
+    let (net, _firings) = two_in_flight();
+    let snapshot = net.snapshot().expect("a snapshot");
+    let two = Activity::from_snapshot(&snapshot, ActivitySettings::default()).standing_state();
+    let text = serde_json::to_string(&two).expect("it writes");
+    assert_eq!(
+        text,
+        r#"{"counts":[[0,1]],"in_flight":[0],"unidentified":[[0,2]]}"#
+    );
+    let mut two = read(&text).expect("it reads");
+    for (firing, in_flight) in [(1, true), (2, false)] {
+        two.advance(&landed(firing, 0));
+        assert_eq!(two.is_in_flight(TransitionId::new(0)), in_flight);
+    }
+    // As written before 2026-12-07: a transition in flight with one firing
+    // known only by it, which a landing of any firing of it ends.
+    let mut old = read(r#"{"in_flight": [0]}"#).expect("it reads");
+    assert_eq!(old, Standing::new([], [TransitionId::new(0)]));
+    old.advance(&landed(9, 0));
+    assert!(!old.is_in_flight(TransitionId::new(0)));
+    // A firing known by id is ended only by its own landing.
+    let mut known = read(r#"{"in_flight": [0], "firings": [[3, 0]]}"#).expect("it reads");
+    known.advance(&landed(9, 0));
+    assert!(known.is_in_flight(TransitionId::new(0)));
+    known.advance(&landed(3, 0));
+    assert!(!known.is_in_flight(TransitionId::new(0)));
+    for bad in [
+        r#"{"in_flight": [0], "firings": [[7, 0], [5, 0]]}"#,
+        r#"{"in_flight": [0, 1], "firings": [[5, 1], [7, 0]]}"#,
+        r#"{"in_flight": [0, 1], "firings": [[5, 0], [5, 1]]}"#,
+        r#"{"in_flight": [0], "firings": [[5, 1]]}"#,
+        r#"{"in_flight": [0, 1], "unidentified": [[1, 1], [0, 1]]}"#,
+        r#"{"in_flight": [0], "unidentified": [[0, 1], [0, 2]]}"#,
+        r#"{"in_flight": [0], "unidentified": [[1, 1]]}"#,
+        r#"{"in_flight": [0], "unidentified": [[0, 0]]}"#,
+    ] {
+        assert!(read(bad).is_err(), "{bad}");
+    }
+}
+
+/// `In -Go-> Out`, `Go` with two firings in flight at once, both in
+/// flight, and one token left in `In`.
+fn two_in_flight() -> (petritype::Net, [petritype::Firing; 2]) {
+    // The first body waits until the second has launched: a launch lands
+    // what has returned first.
+    let (go_on, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let mut b = NetBuilder::new();
+    let input = b.place::<u32>("In");
+    let out = b.place::<u32>("Out");
+    b.seed(input, [1, 2, 3]);
+    let mut go = b.transition(
+        "Go",
+        (TakeArc::new(input).named("in"),),
+        (out.named("out"),),
+        move |n: Lent<u32>| {
+            if *n == 1 {
+                gate.lock().unwrap().recv().expect("let go");
+            }
+            (n.pass_on(),)
+        },
+    );
+    go.auto_concurrency(2);
+    let go = go.id();
+    let mut net = b.build().expect("the net builds");
+    // Room for both bodies at once, whatever the machine.
+    let two = Launch {
+        threads: NonZeroUsize::new(2),
+        wait: false,
+    };
+    let firings = [(); 2].map(|()| {
+        net.fire_with(go, two)
+            .expect("it launches")
+            .expect("named, so launched")
+    });
+    // Its result waits with the net, which no call lands from here on.
+    go_on.send(()).expect("the first body waits");
+    (net, firings)
+}
+
+#[test]
+fn a_roster_writes_what_each_firing_took_and_reads_it_back() {
+    let read = |text: &str| serde_json::from_str::<Roster>(text);
+    let mut roster = Roster::default();
+    roster.set_place(
+        PlaceId::new(0),
+        [(TokenId::new(1), None), (TokenId::new(2), None)],
+    );
+    for (firing, token) in [(7, 2), (5, 1)] {
+        roster.advance(&Logged {
+            seq: 0,
+            at_ms: 0,
+            entry: launched(firing, 0, token),
+            looks: Vec::new(),
+        });
+    }
+    let text = serde_json::to_string(&roster).expect("it writes");
+    assert_eq!(
+        text,
+        r#"{"places":[[0,[1,2]]],"looks":[],"flying":[],"firings":[[5,0,[[0,1]]],[7,0,[[0,2]]]]}"#
+    );
+    assert_eq!(read(&text).expect("it reads"), roster);
+    for bad in [
+        r#"{"firings": [[7, 0, []], [5, 0, []]]}"#,
+        r#"{"firings": [[5, 1, []], [7, 0, []]]}"#,
+        r#"{"firings": [[5, 0, []], [5, 1, []]]}"#,
+    ] {
+        assert!(read(bad).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn a_roster_out_of_order_is_refused_and_a_look_for_no_token_is_left_out() {
     let read = |text: &str| serde_json::from_str::<Roster>(text);
@@ -304,33 +469,38 @@ fn a_log_read_by_any_serde_reader_counts_what_it_holds() {
     assert_eq!(back, log);
 }
 
-/// A record petritype-activity 0.3.0 wrote: a three-token queue run by
+/// A stored record, which pins the saved form (0.3.0 wrote it, and it carries
+/// the names of 0.5.0): a three-token queue run by
 /// launches and steps, in a ring of eight bins, dated.
-const RECORD_0_3_0: &str = r##"{"grid":{"columns":1,"rows":3,"cells":[{"column":0,"row":0,"node":{"place":0},"name":"Queue"},{"column":0,"row":2,"node":{"place":1},"name":"Done"},{"column":0,"row":1,"node":{"transition":0},"name":"Go"}]},"bin_width_ms":100,"start_unix_ms":1792499696789,"settings":{"pulse":{"jump":1.0,"clock":"wall","half_life_secs":0.3,"half_life_firings":3.0},"ember":{"jump":0.05,"clock":"wall","half_life_secs":20.0,"half_life_firings":50.0},"distribute_hit":0.5,"stale_half_life_secs":30.0,"stale_floor":0.25,"glow":"peak","count_curve":"halving","half_count":1.0,"count_cap":16.0,"flow_gain":0.25,"hue":"kind","decay_in_drawing":true},"bins":[{"delta":{"firings":1,"lifted":true,"places":{"0":{"pulse_hits":1,"ember_hits":1,"balance":-1,"count":2},"1":{"pulse_hits":1,"ember_hits":1,"balance":1,"count":1}},"transitions":{"0":{"fires":1,"distributes":1,"in_flight_ms":40.0}}}},{"delta":{"firings":1,"lifted":true,"places":{"0":{"pulse_hits":1,"ember_hits":1,"balance":-1,"count":1},"1":{"pulse_hits":1,"ember_hits":1,"balance":1,"count":2}},"transitions":{"0":{"fires":1}}},"log":[2,2]},{"delta":{"firings":1,"lifted":true,"places":{"0":{"pulse_hits":1,"ember_hits":1,"balance":-1},"1":{"pulse_hits":1,"ember_hits":1,"balance":1,"count":3}},"transitions":{"0":{"fires":1,"distributes":1,"in_flight_ms":40.0}}},"log":[3,3]},{"log":[5,5]},{"log":[5,5]},{"log":[5,5]}]}"##;
+const STORED_RECORD: &str = r##"{"grid":{"columns":1,"rows":3,"cells":[{"column":0,"row":0,"node":{"place":0},"name":"Queue"},{"column":0,"row":2,"node":{"place":1},"name":"Done"},{"column":0,"row":1,"node":{"transition":0},"name":"Go"}]},"bin_width_ms":100,"start_unix_ms":1792499696789,"settings":{"pulse":{"jump":1.0,"clock":"wall","half_life_secs":0.3,"half_life_firings":3.0},"ember":{"jump":0.05,"clock":"wall","half_life_secs":20.0,"half_life_firings":50.0},"landing_hit":0.5,"stale_half_life_secs":30.0,"stale_floor":0.25,"glow":"peak","count_curve":"halving","half_count":1.0,"count_cap":16.0,"flow_gain":0.25,"hue":"kind","decay_in_drawing":true},"bins":[{"delta":{"firings":1,"lifted":true,"places":{"0":{"pulse_hits":1,"ember_hits":1,"balance":-1,"count":2},"1":{"pulse_hits":1,"ember_hits":1,"balance":1,"count":1}},"transitions":{"0":{"fires":1,"landings":1,"in_flight_ms":40.0}}}},{"delta":{"firings":1,"lifted":true,"places":{"0":{"pulse_hits":1,"ember_hits":1,"balance":-1,"count":1},"1":{"pulse_hits":1,"ember_hits":1,"balance":1,"count":2}},"transitions":{"0":{"fires":1}}},"log":[2,2]},{"delta":{"firings":1,"lifted":true,"places":{"0":{"pulse_hits":1,"ember_hits":1,"balance":-1},"1":{"pulse_hits":1,"ember_hits":1,"balance":1,"count":3}},"transitions":{"0":{"fires":1,"landings":1,"in_flight_ms":40.0}}},"log":[3,3]},{"log":[5,5]},{"log":[5,5]},{"log":[5,5]}]}"##;
 
-/// An event log petritype-activity 0.3.0 wrote of the same run, a ring of
-/// four entries naming its tokens with their looks and colours.
-const LOG_0_3_0: &str = r##"{"capacity":4,"start_unix_ms":1792499696789,"base":{"counts":[[0,2]],"in_flight":[0]},"tokens":{"places":[[0,[2]]],"looks":[[0,{"label":"n0","colour":"#c81e28"}],[2,{"label":"n2","colour":"#c81e28"}]],"flying":[[0,[[0,0]]]]},"dropped":1,"entries":[{"seq":1,"at_ms":7,"entry":{"event":"distributed","transition":0,"produced":[[1,3]]},"looks":[[3,{"label":"landed"}]]},{"seq":2,"at_ms":14,"entry":{"event":"fired","transition":0,"consumed":[[0,1]],"produced":[[1,4]]},"looks":[[4,{"label":"landed"}]]},{"seq":3,"at_ms":21,"entry":{"event":"launched","transition":0,"consumed":[[0,2]]}},{"seq":4,"at_ms":28,"entry":{"event":"distributed","transition":0,"produced":[[1,5]]},"looks":[[5,{"label":"landed"}]]}]}"##;
+/// A stored event log of the same run, pinned the same way (the form since
+/// 2026-12-06): a ring of five entries naming its tokens with their looks
+/// and colours, a step's launch and landing at one position.
+const STORED_LOG: &str = r##"{"capacity":5,"start_unix_ms":1792499696789,"base":{"counts":[[0,2]],"in_flight":[0]},"tokens":{"places":[[0,[2]]],"looks":[[0,{"label":"n0","fill":"#c81e28"}],[2,{"label":"n2","fill":"#c81e28"}]],"flying":[[0,[[0,0]]]]},"dropped":1,"entries":[{"seq":1,"at_ms":7,"entry":{"event":"landed","firing":1,"transition":0,"produced":[{"arc":0,"place":1,"id":3}]},"looks":[[3,{"label":"landed"}]]},{"seq":2,"at_ms":14,"entry":{"event":"launched","firing":2,"transition":0,"tokens":[{"arc":0,"place":0,"id":1,"does":"take"}]}},{"seq":2,"at_ms":14,"entry":{"event":"landed","firing":2,"transition":0,"produced":[{"arc":0,"place":1,"id":4}]},"looks":[[4,{"label":"landed"}]]},{"seq":3,"at_ms":21,"entry":{"event":"launched","firing":3,"transition":0,"tokens":[{"arc":0,"place":0,"id":2,"does":"take"}]}},{"seq":4,"at_ms":28,"entry":{"event":"landed","firing":3,"transition":0,"produced":[{"arc":0,"place":1,"id":5}]},"looks":[[5,{"label":"landed"}]]}]}"##;
 
 #[test]
-fn a_record_and_a_log_written_by_0_3_0_read_back_and_write_the_same() {
-    let record = Record::read_json(RECORD_0_3_0.as_bytes()).expect("the record reads");
+fn a_stored_record_and_a_stored_log_read_back_and_write_the_same() {
+    let record = Record::read_json(STORED_RECORD.as_bytes()).expect("the record reads");
     assert_eq!((record.len(), record.bin_width_ms()), (6, 100));
     assert_eq!(record.start_unix_ms, Some(1_792_499_696_789));
     let mut text = Vec::new();
     record.write_json(&mut text).expect("it writes");
-    assert_eq!(String::from_utf8(text).expect("JSON is text"), RECORD_0_3_0);
+    assert_eq!(
+        String::from_utf8(text).expect("JSON is text"),
+        STORED_RECORD
+    );
 
-    let log = EventLog::read_json(LOG_0_3_0.as_bytes()).expect("the log reads");
-    assert_eq!((log.capacity(), log.len()), (Some(4), 4));
+    let log = EventLog::read_json(STORED_LOG.as_bytes()).expect("the log reads");
+    assert_eq!((log.capacity(), log.len()), (Some(5), 5));
     assert!(log.dropped() > 0);
     assert_eq!(
         log.base_tokens()
             .look(TokenId::new(2))
-            .and_then(|look| look.colour),
+            .and_then(|look| look.fill),
         Some(Rgb(200, 30, 40))
     );
     let mut text = Vec::new();
     log.write_json(&mut text).expect("it writes");
-    assert_eq!(String::from_utf8(text).expect("JSON is text"), LOG_0_3_0);
+    assert_eq!(String::from_utf8(text).expect("JSON is text"), STORED_LOG);
 }

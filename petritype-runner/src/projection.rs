@@ -16,26 +16,33 @@
 //! together for one event of a net: its own projection for its own places,
 //! and its subnets' for the places it has for their ports.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use petritype::{Clause, Filter, Net, NetId, PlaceId, TokenId};
+use petritype::{Filter, FiringId, Net, NetId, Operand, PlaceId, Query, TokenId};
 
 /// `(place, token)` pairs, as the core's events carry them.
 pub(crate) type Pairs = Vec<(PlaceId, TokenId)>;
 
-/// One net's projection: the filter, and what the connection has been shown.
+/// A firing, by the nested id of the net it is a firing of and its id
+/// there: a projection's tokens may be taken by firings of two nets, its
+/// own and, through a port, the net around it, whose ids may be the same.
+pub(crate) type Taker = (NetId, FiringId);
+
+/// One net's projection: the query, and what the connection has been shown.
 #[derive(Debug)]
 pub(crate) struct Projection {
-    /// The connection's filter, places by id.
-    pub(crate) filter: Filter,
+    /// The connection's query: its filter, and the places and prefix it is
+    /// limited to, places by id.
+    pub(crate) query: Query,
     /// The live tokens the connection has been shown: what the filter kept
     /// as of the last line written. A token keeps its place for as long as
     /// it keeps its id, so the pair names it.
     shown: HashSet<(PlaceId, TokenId)>,
-    /// Shown tokens a firing has taken, until it lands or fails: a failure
-    /// that restores them names them again, and the connection must be told
-    /// exactly those.
-    taken: HashSet<(PlaceId, TokenId)>,
+    /// Shown tokens a firing has taken, each with the firing that took it,
+    /// until that firing lands or fails: a failure puts them back and names
+    /// them again, and the connection must be told exactly those, whatever
+    /// other firing has landed meanwhile.
+    taken: HashMap<(PlaceId, TokenId), Taker>,
 }
 
 /// What a token that changed in place is to the connection.
@@ -52,43 +59,45 @@ pub(crate) enum Seen {
 }
 
 impl Projection {
-    /// The projection of `net` through `filter`, the connection shown what
-    /// the filter keeps now. `set_filter` announces nothing: the client
+    /// The projection of `net` through `query`, the connection shown what
+    /// the query keeps now. `set_filter` announces nothing: the client
     /// changed its view and reads it afresh.
     ///
-    /// The filter is kept to `net`'s own places ([`own_places`]): what it
+    /// The query is kept to `net`'s own places ([`own_places`]): what it
     /// says of a port of one of `net`'s subnet places is the subnet's to
     /// say.
-    pub(crate) fn new(filter: Filter, net: &Net) -> Projection {
+    pub(crate) fn new(query: Query, net: &Net) -> Projection {
         let mut projection = Projection {
-            filter: own_places(filter, net),
+            query: own_places(query, net),
             shown: HashSet::new(),
-            taken: HashSet::new(),
+            taken: HashMap::new(),
         };
         projection.shown = projection.kept(net).into_iter().collect();
         projection
     }
 
-    /// Every token the filter keeps now, in place order then token order,
-    /// from the net's key index. The filter's places were checked when it
-    /// was set, against this net, whose places never change.
+    /// Every token the query keeps now, in place order then token order,
+    /// from the net's key index. The query was checked when it was set,
+    /// against this net, whose places and parameters' types never change,
+    /// so it is answered as an arc's filter is, a parameter that holds
+    /// `None` equal to nothing. Were it refused, it would keep nothing.
     pub(crate) fn kept(&self, net: &Net) -> Pairs {
-        net.query_ids(&self.filter).unwrap_or_default()
+        net.query_ids(&self.query).unwrap_or_default()
     }
 
     /// The tokens of one place the filter keeps now, oldest first.
     pub(crate) fn kept_in(&self, net: &Net, place: PlaceId) -> Vec<TokenId> {
         if self
-            .filter
+            .query
             .places
             .as_ref()
             .is_some_and(|places| !places.contains(&place))
         {
             return Vec::new();
         }
-        let within = Filter {
+        let within = Query {
             places: Some(vec![place]),
-            ..self.filter.clone()
+            ..self.query.clone()
         };
         net.query_ids(&within)
             .unwrap_or_default()
@@ -97,19 +106,26 @@ impl Projection {
             .collect()
     }
 
-    /// Whether the filter keeps the token where it stands now; false when
+    /// Whether the query keeps the token where it stands now; false when
     /// the net cannot be read (an inner net whose token a body holds).
     pub(crate) fn keeps(&self, net: Option<&Net>, place: PlaceId, token: TokenId) -> bool {
-        net.is_some_and(|net| net.matches(&self.filter, place, token))
+        net.is_some_and(|net| net.matches(&self.query, place, token).unwrap_or(false))
     }
 
     /// Whether the filter names a net parameter, so that a change of one
     /// may bring tokens into view or out of it without any token event.
     pub(crate) fn reads_params(&self) -> bool {
-        self.filter
-            .clauses
-            .iter()
-            .any(|clause| matches!(clause, Clause::IsParam { .. }))
+        fn names_one(filter: &Filter) -> bool {
+            match filter {
+                Filter::Compare {
+                    operand: Operand::Parameter(_),
+                    ..
+                } => true,
+                Filter::AllOf { filters } => filters.iter().any(names_one),
+                _ => false,
+            }
+        }
+        self.query.filter.as_ref().is_some_and(names_one)
     }
 
     /// A token arrived (`added`): whether the connection is told of it.
@@ -149,16 +165,23 @@ impl Projection {
         }
     }
 
-    /// A firing took these tokens (`launched`, or a one-piece `fired`): the
-    /// ones the connection was shown, which are what it is told of.
-    pub(crate) fn took(&mut self, consumed: &[(PlaceId, TokenId)]) -> Pairs {
+    /// Whether the connection was shown this token and is still: what a
+    /// `launched` tells of a token the firing reads, which stays where it
+    /// is.
+    pub(crate) fn shows(&self, place: PlaceId, token: TokenId) -> bool {
+        self.shown.contains(&(place, token))
+    }
+
+    /// The firing `by` took these tokens (`launched`): the ones the
+    /// connection was shown, which are what it is told of.
+    pub(crate) fn took(&mut self, by: Taker, consumed: &[(PlaceId, TokenId)]) -> Pairs {
         consumed
             .iter()
             .copied()
             .filter(|pair| {
                 let shown = self.shown.remove(pair);
                 if shown {
-                    self.taken.insert(*pair);
+                    self.taken.insert(*pair, by);
                 }
                 shown
             })
@@ -166,26 +189,25 @@ impl Projection {
     }
 
     /// A firing failed (`failed`): of the tokens it took, those the
-    /// connection was shown, shown again if they went back.
-    pub(crate) fn failed(&mut self, consumed: &[(PlaceId, TokenId)], restored: bool) -> Pairs {
+    /// connection was shown, shown again, since they went back.
+    pub(crate) fn failed(&mut self, consumed: &[(PlaceId, TokenId)]) -> Pairs {
         let told: Pairs = consumed
             .iter()
             .copied()
-            .filter(|pair| self.taken.remove(pair))
+            .filter(|pair| self.taken.remove(pair).is_some())
             .collect();
-        if restored {
-            self.shown.extend(told.iter().copied());
-        }
+        self.shown.extend(told.iter().copied());
         told
     }
 
-    /// A firing landed: what it took is gone for good.
-    pub(crate) fn landed(&mut self) {
-        self.taken.clear();
+    /// The firing `by` landed: what it took is gone for good. What other
+    /// firings took stays theirs, to be named again should they fail.
+    pub(crate) fn landed(&mut self, by: Taker) {
+        self.taken.retain(|_, taker| *taker != by);
     }
 
     /// The tokens that came into view or went out of it with no token
-    /// event of their own (a change of a net parameter a clause names,
+    /// event of their own (a change of a net parameter a filter names,
     /// or of the inner nets a key reads), found by comparing what the
     /// connection was shown with what the filter keeps now: over every
     /// token, or over `only` those. Out of view first, then into view, each
@@ -219,7 +241,7 @@ impl Projection {
                         continue;
                     }
                     let was = self.shown.contains(&(place, token));
-                    let now = net.matches(&self.filter, place, token);
+                    let now = net.matches(&self.query, place, token).unwrap_or(false);
                     if was && !now {
                         gone.insert((token, place));
                     } else if now && !was {
@@ -250,20 +272,20 @@ impl Projection {
     }
 }
 
-/// `filter` kept to `net`'s own places: the places `net` has for the ports
+/// `query` kept to `net`'s own places: the places `net` has for the ports
 /// of its subnet places are projected by their subnets' filters, never by
 /// `net`'s (PROTOCOL.md §12.7). A net without subnet places keeps the
-/// filter as it is.
-fn own_places(mut filter: Filter, net: &Net) -> Filter {
+/// query as it is.
+fn own_places(mut query: Query, net: &Net) -> Query {
     let windows: Vec<PlaceId> = net
         .places()
         .filter(|(_, info)| info.port_of.is_some())
         .map(|(id, _)| id)
         .collect();
     if windows.is_empty() {
-        return filter;
+        return query;
     }
-    filter.places = Some(match filter.places.take() {
+    query.places = Some(match query.places.take() {
         Some(places) => places
             .into_iter()
             .filter(|place| !windows.contains(place))
@@ -274,7 +296,7 @@ fn own_places(mut filter: Filter, net: &Net) -> Filter {
             .map(|(id, _)| id)
             .collect(),
     });
-    filter
+    query
 }
 
 /// One subnet place of a net, as a [`Lens`] holds it: the subnet's record,
@@ -301,8 +323,10 @@ pub(crate) struct SubnetLens {
 /// The projections are taken out of the owner's records for the length of
 /// one event and put back after it, since an event of a subnet in the same
 /// batch goes through the subnet's projection on its own.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Lens {
+    /// The nested id of the net it is of: whose firings its events tell.
+    pub(crate) net: NetId,
     /// The net's own projection.
     pub(crate) own: Option<Projection>,
     /// The net's subnet places.
@@ -352,16 +376,23 @@ impl Lens {
             })
     }
 
+    /// [`Projection::shows`], or true where no projection covers the place.
+    pub(crate) fn shows(&mut self, place: PlaceId, token: TokenId) -> bool {
+        self.route(None, place)
+            .is_none_or(|(projection, _, place)| projection.shows(place, token))
+    }
+
     /// [`Projection::took`], token by token, each by the projection that
-    /// covers its place.
-    pub(crate) fn took(&mut self, consumed: &[(PlaceId, TokenId)]) -> Pairs {
+    /// covers its place, the firing `by` being one of the net the lens is of.
+    pub(crate) fn took(&mut self, by: FiringId, consumed: &[(PlaceId, TokenId)]) -> Pairs {
+        let by = (self.net, by);
         consumed
             .iter()
             .copied()
             .filter(|&(place, token)| {
                 self.route(None, place)
                     .is_none_or(|(projection, _, place)| {
-                        !projection.took(&[(place, token)]).is_empty()
+                        !projection.took(by, &[(place, token)]).is_empty()
                     })
             })
             .collect()
@@ -369,33 +400,34 @@ impl Lens {
 
     /// [`Projection::failed`], token by token, each by the projection that
     /// covers its place.
-    pub(crate) fn failed(&mut self, consumed: &[(PlaceId, TokenId)], restored: bool) -> Pairs {
+    pub(crate) fn failed(&mut self, consumed: &[(PlaceId, TokenId)]) -> Pairs {
         consumed
             .iter()
             .copied()
             .filter(|&(place, token)| {
                 self.route(None, place)
                     .is_none_or(|(projection, _, place)| {
-                        !projection.failed(&[(place, token)], restored).is_empty()
+                        !projection.failed(&[(place, token)]).is_empty()
                     })
             })
             .collect()
     }
 
-    /// [`Projection::landed`], for every projection the lens holds: one
-    /// firing at a time across the tree, so what any of them holds as
-    /// taken is this firing's.
-    pub(crate) fn landed(&mut self) {
+    /// [`Projection::landed`] for the firing `by` of the net the lens is
+    /// of, in every projection the lens holds: its own net's, and its
+    /// subnets', whose ports it may have taken from.
+    pub(crate) fn landed(&mut self, by: FiringId) {
+        let by = (self.net, by);
         for projection in self.own.iter_mut().chain(
             self.subnets
                 .iter_mut()
                 .filter_map(|s| s.projection.as_mut()),
         ) {
-            projection.landed();
+            projection.landed(by);
         }
     }
 
-    /// A firing placed these tokens (`distributed`, `fired`): the ones the
+    /// A firing placed these tokens (`landed`): the ones the
     /// projection that covers each one's place keeps, which are what the
     /// connection is told of, every one where none covers it.
     pub(crate) fn placed(&mut self, net: Option<&Net>, produced: &[(PlaceId, TokenId)]) -> Pairs {
@@ -418,15 +450,15 @@ mod tests {
         let mut b = NetBuilder::new();
         let pond = b.place::<i64>("Pond");
         b.port(pond);
-        b.keys(pond, ["even"], |n: &i64| [(n % 2 == 0).into()]);
+        b.key(pond, "even", |n: &i64| n % 2 == 0);
         b.seed(pond, [1, 2, 3, 4]);
         let net = b.build().unwrap();
         let ids = net.tokens(pond.id()).map(|(t, _)| t).collect();
         (net, pond.id(), ids)
     }
 
-    fn evens() -> Filter {
-        Filter::new().key_in("even", [true])
+    fn evens() -> Query {
+        Query::from(Filter::equal("even", true))
     }
 
     #[test]
@@ -443,11 +475,30 @@ mod tests {
     fn a_taken_token_is_told_of_again_only_if_it_was_shown() {
         let (net, pond, ids) = pond();
         let mut projection = Projection::new(evens(), &net);
+        let by = (net.id(), FiringId::new(1));
         let consumed = [(pond, ids[0]), (pond, ids[1])];
-        assert_eq!(projection.took(&consumed), [(pond, ids[1])]);
-        assert_eq!(projection.failed(&consumed, true), [(pond, ids[1])]);
-        assert!(projection.left(pond, ids[1]), "shown again once restored");
-        assert!(projection.took(&consumed).is_empty());
+        assert_eq!(projection.took(by, &consumed), [(pond, ids[1])]);
+        assert_eq!(projection.failed(&consumed), [(pond, ids[1])]);
+        assert!(projection.left(pond, ids[1]), "shown again once back");
+        assert!(projection.took(by, &consumed).is_empty());
+    }
+
+    /// Two firings in flight, each with a token the connection was shown:
+    /// the first lands, and the second's token is still named again when
+    /// it fails and puts it back.
+    #[test]
+    fn a_landing_forgets_only_what_its_own_firing_took() {
+        let (net, pond, ids) = pond();
+        let mut projection = Projection::new(evens(), &net);
+        let (first, second) = ((net.id(), FiringId::new(1)), (net.id(), FiringId::new(2)));
+        assert_eq!(projection.took(first, &[(pond, ids[1])]), [(pond, ids[1])]);
+        assert_eq!(projection.took(second, &[(pond, ids[3])]), [(pond, ids[3])]);
+        projection.landed(first);
+        assert!(
+            projection.failed(&[(pond, ids[1])]).is_empty(),
+            "gone for good"
+        );
+        assert_eq!(projection.failed(&[(pond, ids[3])]), [(pond, ids[3])]);
     }
 
     #[test]

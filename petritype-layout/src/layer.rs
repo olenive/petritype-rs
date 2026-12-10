@@ -8,17 +8,17 @@ const SWEEPS: usize = 4;
 pub(crate) struct Layers {
     /// The nodes of each rank, in order.
     pub(crate) layers: Vec<Vec<usize>>,
-    /// For each edge, whether it is a back-edge.
+    /// For each arc, whether it is a back-arc.
     pub(crate) back: Vec<bool>,
 }
 
 /// Cycle breaking, ranking and ordering over a plain digraph of `n` nodes,
 /// where a node's index is its declaration order.
-pub(crate) fn layer(n: usize, edges: &[(usize, usize)]) -> Layers {
-    let mut out_edges: Vec<Vec<usize>> = vec![Vec::new(); n];
+pub(crate) fn layer(n: usize, arcs: &[(usize, usize)]) -> Layers {
+    let mut out_arcs: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut has_input = vec![false; n];
-    for (e, &(a, b)) in edges.iter().enumerate() {
-        out_edges[a].push(e);
+    for (e, &(a, b)) in arcs.iter().enumerate() {
+        out_arcs[a].push(e);
         has_input[b] = true;
     }
 
@@ -31,7 +31,7 @@ pub(crate) fn layer(n: usize, edges: &[(usize, usize)]) -> Layers {
         Done,
     }
     let mut mark = vec![Mark::New; n];
-    let mut back = vec![false; edges.len()];
+    let mut back = vec![false; arcs.len()];
     let mut preorder = Vec::with_capacity(n);
     let roots = (0..n)
         .filter(|&v| !has_input[v])
@@ -46,9 +46,9 @@ pub(crate) fn layer(n: usize, edges: &[(usize, usize)]) -> Layers {
         let mut stack = vec![(root, 0_usize)];
         while let Some((node, next)) = stack.last_mut() {
             let node = *node;
-            if let Some(&e) = out_edges[node].get(*next) {
+            if let Some(&e) = out_arcs[node].get(*next) {
                 *next += 1;
-                let target = edges[e].1;
+                let target = arcs[e].1;
                 match mark[target] {
                     Mark::New => {
                         mark[target] = Mark::OnStack;
@@ -65,9 +65,9 @@ pub(crate) fn layer(n: usize, edges: &[(usize, usize)]) -> Layers {
         }
     }
 
-    // 2. Longest path over the forward edges, which form a DAG now.
+    // 2. Longest path over the forward arcs, which form a DAG now.
     let mut indegree = vec![0_usize; n];
-    for (e, &(_, b)) in edges.iter().enumerate() {
+    for (e, &(_, b)) in arcs.iter().enumerate() {
         if !back[e] {
             indegree[b] += 1;
         }
@@ -76,11 +76,11 @@ pub(crate) fn layer(n: usize, edges: &[(usize, usize)]) -> Layers {
     let mut queue: std::collections::VecDeque<usize> =
         (0..n).filter(|&v| indegree[v] == 0).collect();
     while let Some(node) = queue.pop_front() {
-        for &e in &out_edges[node] {
+        for &e in &out_arcs[node] {
             if back[e] {
                 continue;
             }
-            let target = edges[e].1;
+            let target = arcs[e].1;
             rank[target] = rank[target].max(rank[node] + 1);
             indegree[target] -= 1;
             if indegree[target] == 0 {
@@ -96,7 +96,7 @@ pub(crate) fn layer(n: usize, edges: &[(usize, usize)]) -> Layers {
         layers[rank[node]].push(node);
     }
     let mut neighbours: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (e, &(a, b)) in edges.iter().enumerate() {
+    for (e, &(a, b)) in arcs.iter().enumerate() {
         if !back[e] {
             neighbours[a].push(b);
             neighbours[b].push(a);

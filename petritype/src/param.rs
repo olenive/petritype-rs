@@ -1,79 +1,83 @@
-//! Parameters: the inputs of a transition that are not places (DESIGN §10).
+//! Parameters: named values a net carries that are not tokens (DESIGN §10).
 //!
 //! Python petritype injected run-varying values (secrets, API tokens, tuning
 //! constants) into a transition as `kwargs`, and changed them at run time
-//! with `SetParam`, without adding a node to the diagram. [`Param<T>`] is the
-//! Rust equivalent: an input position declared alongside the input edges,
-//! which hands the body a **clone** of the net's current value of type `T`.
+//! with `SetParam`, without adding a node to the diagram. A net parameter is
+//! the same in Rust: a value with a name, given with
+//! [`NetBuilder::param`](crate::NetBuilder::param), asked for by a
+//! transition with [`Param<T>`], which hands the body a **clone** of the
+//! net's current value, and, when its type is a [key type](crate::KeyType)
+//! or an `Option` of one, named by a standard filter in place of a fixed
+//! value ([`Parameter`](crate::Parameter)).
 //!
 //! ```
-//! # use petritype::{NetBuilder, Param, TakeEdge};
+//! # use petritype::{Lent, NetBuilder, Param, TakeArc};
 //! #[derive(Clone)]
 //! struct ApiToken(String);
 //!
 //! let mut b = NetBuilder::new();
 //! let urls = b.place::<String>("Urls");
 //! let pages = b.place::<String>("Pages");
-//! b.param(ApiToken("s3cret".into()));
+//! b.param("token", ApiToken("s3cret".into()));
 //! b.transition(
 //!     "Fetch",
-//!     (TakeEdge(urls), Param::<ApiToken>::new()),
-//!     (pages,),
-//!     |url: String, token: ApiToken| (format!("{url}?token={}", token.0),),
+//!     (TakeArc::new(urls).named("urls"), Param::<ApiToken>::named("token")),
+//!     (pages.named("pages"),),
+//!     |url: Lent<String>, token: ApiToken| (format!("{url}?token={}", token.0),),
 //! );
 //! # let net = b.build()?;
 //! # Ok::<(), petritype::BuildError>(())
 //! ```
 //!
-//! A parameter is stored once per net, keyed by [`TypeId`], so two values of
-//! one underlying type need newtypes of their own. It is not a place and not
-//! an edge: it never appears in [`Net::edges`](crate::Net::edges), never
-//! affects [fireability](crate::Net::fireable), and is never consumed,
+//! A parameter is found by its name (since 2026-12-02; until then by its
+//! type), so two parameters of one type need no newtypes. It is not a place
+//! and not an arc: it never appears in [`Net::arcs`](crate::Net::arcs),
+//! never affects [whether a transition is enabled](crate::Net::enabled)
+//! but through a guard or a filter that reads it, and is never consumed,
 //! restored or reported in an event other than
 //! [`Event::ParamChanged`](crate::Event::ParamChanged).
 
 use std::any::{TypeId, type_name};
 use std::fmt;
 use std::marker::PhantomData;
-#[cfg(feature = "serde")]
 use std::sync::OnceLock;
 
-use crate::binding::Extract;
-use crate::edge::{InputEdge, InputSpec, Reads, owned_token};
+use crate::arc::{InputArc, InputSpec, Reads, owned_token};
 use crate::erased::ErasedCursor;
-#[cfg(feature = "serde")]
-use crate::keys::KeyValue;
+use crate::keys::{ErasedKeyType, KeyKind, KeyValue, erased_key_type};
 use crate::place::{CloneFn, ErasedToken};
 #[cfg(feature = "serde")]
 use crate::place::{FromJsonFn, ToJsonFn};
-use crate::sealed::EdgeSealed;
+use crate::sealed::ArcSealed;
+use crate::wiring::Extract;
 
 /// One input position of a transition that is not a place: the body is handed
-/// a clone of the net's current value of type `T`.
+/// a clone of the net's current value of the parameter named here, of type
+/// `T`.
 ///
-/// Written `Param::<T>::new()` in an input tuple, beside the edges:
+/// Written `Param::<T>::named("scale")` in an input tuple, beside the arcs:
 ///
 /// ```
-/// # use petritype::{NetBuilder, Param, TakeEdge};
+/// # use petritype::{Lent, NetBuilder, Param, TakeArc};
 /// # #[derive(Clone)] struct Scale(u32);
 /// # let mut b = NetBuilder::new();
 /// # let inbox = b.place::<u32>("Inbox");
 /// # let out = b.place::<u32>("Out");
-/// b.param(Scale(3));
+/// b.param("scale", Scale(3));
 /// b.transition(
 ///     "Scale",
-///     (TakeEdge(inbox), Param::<Scale>::new()),
-///     (out,),
-///     |n: u32, scale: Scale| (n * scale.0,),
+///     (TakeArc::new(inbox).named("inbox"), Param::<Scale>::named("scale")),
+///     (out.named("out"),),
+///     |n: Lent<u32>, scale: Scale| (*n * scale.0,),
 /// );
 /// # let net = b.build()?;
 /// # Ok::<(), petritype::BuildError>(())
 /// ```
 ///
-/// The `::new()` is what makes the value, since a struct with a
-/// [`PhantomData`] field has to be constructed; `Param::default()` does the
-/// same where the type can be inferred. Like the edge handles it is `Copy`
-/// and carries no data at all: the type parameter *is* the declaration.
+/// The net must have a parameter of that name and of type `T`: a name it
+/// does not have is a [`BuildError::MissingParam`](crate::BuildError::MissingParam),
+/// and one of another type a
+/// [`BuildError::ParamTypeMismatch`](crate::BuildError::ParamTypeMismatch).
 ///
 /// # What the body receives
 ///
@@ -87,48 +91,47 @@ use crate::sealed::EdgeSealed;
 ///
 /// `T: Clone + Send + Sync + 'static`, and deliberately **not** `Debug`: a
 /// parameter may be a secret, and nothing in the engine ever prints one. A
-/// visualiser is told the type name
+/// visualiser is told the name and the type name
 /// ([`TransitionInfo::params`](crate::TransitionInfo::params)) and no more.
-pub struct Param<T>(PhantomData<fn() -> T>);
+pub struct Param<T> {
+    name: String,
+    of: PhantomData<fn() -> T>,
+}
 
 impl<T> Param<T> {
-    /// Declares an input position for the parameter of type `T`.
-    ///
-    /// The value itself is registered on the builder with
-    /// [`NetBuilder::param`](crate::NetBuilder::param); a transition that
-    /// declares a parameter no value was registered for is a
-    /// [`BuildError::MissingParam`](crate::BuildError::MissingParam).
-    pub fn new() -> Self {
-        Param(PhantomData)
+    /// Asks for the net parameter named `name`, of type `T`, given with
+    /// [`NetBuilder::param`](crate::NetBuilder::param).
+    pub fn named(name: impl Into<String>) -> Self {
+        Param {
+            name: name.into(),
+            of: PhantomData,
+        }
+    }
+
+    /// The name of the parameter asked for.
+    pub fn name(&self) -> &str {
+        &self.name
     }
 }
 
-impl<T> Default for Param<T> {
-    fn default() -> Self {
-        Param::new()
-    }
-}
-
-/// Hand-written, like the edge handles': a `Param<T>` is a declaration, not a
-/// value, so it is `Copy` and printable whatever `T` is, including a `T`
-/// that is deliberately not `Debug`.
+/// Hand-written, like the arc handles': a `Param<T>` is a declaration, not a
+/// value, so it is cloned and printed whatever `T` is, a `T` that is
+/// deliberately not `Debug` included.
 impl<T> Clone for Param<T> {
     fn clone(&self) -> Self {
-        *self
+        Param::named(self.name.clone())
     }
 }
-
-impl<T> Copy for Param<T> {}
 
 impl<T> fmt::Debug for Param<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Param<{}>", type_name::<T>())
+        write!(f, "Param<{}>({:?})", type_name::<T>(), self.name)
     }
 }
 
 /// The parameter is handed over as one owned token, exactly as a
-/// [`TakeEdge`](crate::TakeEdge) is: stage one cloned the net's value into it.
-impl<T: Clone + Send + Sync + 'static> EdgeSealed for Param<T> {
+/// [`TakeArc`](crate::TakeArc) is: the launch cloned the net's value into it.
+impl<T: Clone + Send + Sync + 'static> ArcSealed for Param<T> {
     type Arg<'a> = T;
 
     fn extract(inputs: &mut ErasedCursor<'_, '_>) -> T {
@@ -137,26 +140,27 @@ impl<T: Clone + Send + Sync + 'static> EdgeSealed for Param<T> {
 
     fn describe(&self, out: &mut Vec<InputSpec>) {
         out.push(InputSpec::Param {
+            name: self.name.clone(),
             type_id: TypeId::of::<T>(),
             type_name: type_name::<T>(),
         });
     }
 }
 
-impl<T: Clone + Send + Sync + 'static> InputEdge for Param<T> {}
+impl<T: Clone + Send + Sync + 'static> InputArc for Param<T> {}
 
 /// A parameter fills a field of its own type in a struct of inputs, as a
-/// [`TakeEdge`](crate::TakeEdge) does: `prices: Param::new()`.
+/// [`TakeArc`](crate::TakeArc) does: `prices: Param::named("prices")`.
 impl<T: Clone + Send + Sync + 'static> Reads<T> for Param<T> {}
 
 impl<'a, T: Clone + Send + Sync + 'static> Extract<'a, T> for Param<T> {
     fn extract(inputs: &mut ErasedCursor<'a, '_>) -> T {
-        <Param<T> as EdgeSealed>::extract(inputs)
+        <Param<T> as ArcSealed>::extract(inputs)
     }
 }
 
-/// One parameter value as the net holds it: erased, with the cloner that
-/// copies it for a body and, under `serde`, the wire name and codecs that let
+/// One parameter as the net holds it: its name, its value erased, the
+/// cloner that copies it for a body and, under `serde`, the codecs that let
 /// a JSON command replace it.
 ///
 /// The same hand-rolled vtable idea as [`PlaceMeta`](crate::place::PlaceMeta),
@@ -165,63 +169,62 @@ impl<'a, T: Clone + Send + Sync + 'static> Extract<'a, T> for Param<T> {
 /// [`from_json_of`](crate::place::from_json_of)) instantiated by the builder,
 /// which is the one place `T` is still known.
 pub(crate) struct ParamSlot {
-    /// `TypeId::of::<T>()`: the key a parameter is stored under, and what an
-    /// erased [`Command::SetParam`](crate::Command::SetParam) is matched
+    /// The parameter's name, unique among the net's parameters: what a
+    /// transition, a filter and a command name it by.
+    pub(crate) name: String,
+    /// `TypeId::of::<T>()`: what a [`Param<T>`] and a typed read are checked
     /// against.
     pub(crate) type_id: TypeId,
-    /// `std::any::type_name::<T>()`, the only thing about a parameter a
-    /// reader is ever told.
+    /// `std::any::type_name::<T>()`, the only thing about a parameter's
+    /// value a reader is ever told.
     pub(crate) type_name: &'static str,
     /// The current value. Replaced whole by
     /// [`Net::set_param`](crate::Net::set_param).
     pub(crate) value: ErasedToken,
-    /// `clone_of::<T>`: what stage one hands the body, and what a
+    /// `clone_of::<T>`: what the launch hands the body, and what a
     /// [`Snapshot`](crate::Snapshot) takes a copy with.
     pub(crate) clone: CloneFn,
-    /// The name this parameter travels under in a
-    /// [`JsonCommand`](crate::JsonCommand), as given to
-    /// [`serializable_param`](crate::NetBuilder::serializable_param), or
-    /// `None` for a parameter that cannot cross a wire.
-    ///
-    /// A wire key has to be chosen by a human, as a place's is:
-    /// `type_name::<T>()` is a compiler detail, not a stable name.
-    #[cfg(feature = "serde")]
-    pub(crate) name: Option<String>,
-    /// `to_json_of::<T>`, `Some` exactly when [`name`](ParamSlot::name) is.
+    /// `to_json_of::<T>`, for a parameter given with
+    /// [`serializable_param`](crate::NetBuilder::serializable_param):
+    /// `Some` exactly for one that may cross a wire.
     #[cfg(feature = "serde")]
     pub(crate) to_json: Option<ToJsonFn>,
-    /// `from_json_of::<T>`, `Some` exactly when [`name`](ParamSlot::name) is.
+    /// `from_json_of::<T>`, `Some` exactly when
+    /// [`to_json`](ParamSlot::to_json) is.
     #[cfg(feature = "serde")]
     pub(crate) from_json: Option<FromJsonFn>,
-    /// The value as a [`Clause::IsParam`](crate::Clause::IsParam) reads it,
-    /// once it has been read: its JSON is written the first time a clause
-    /// asks for it, and again only after the value is [set](ParamSlot::set),
-    /// where every scan of [`fireable`](crate::Net::fireable) wrote it for
-    /// every keyed edge that names it.
-    #[cfg(feature = "serde")]
+    /// What its type is to a standard filter, read off the type when the
+    /// parameter is given: `Some` for a [key type](crate::KeyType) or an
+    /// `Option` of one, whatever the value holds, since
+    /// [`set_param`](crate::Net::set_param) refuses another type.
+    pub(crate) key_type: Option<ErasedKeyType>,
+    /// The value as a standard filter compares it, once it has been read
+    /// ([`key`](ParamSlot::key)), and again only after the value is
+    /// [set](ParamSlot::set).
     pub(crate) key: OnceLock<Option<KeyValue>>,
 }
 
 impl ParamSlot {
-    /// A slot holding `value`, its key not read yet.
+    /// A slot holding `value`, of the type `type_id`, under `name`, its key
+    /// not read yet.
     pub(crate) fn new(
+        name: String,
         type_id: TypeId,
         type_name: &'static str,
         value: ErasedToken,
         clone: CloneFn,
     ) -> ParamSlot {
         ParamSlot {
+            name,
             type_id,
             type_name,
             value,
             clone,
             #[cfg(feature = "serde")]
-            name: None,
-            #[cfg(feature = "serde")]
             to_json: None,
             #[cfg(feature = "serde")]
             from_json: None,
-            #[cfg(feature = "serde")]
+            key_type: erased_key_type(type_id),
             key: OnceLock::new(),
         }
     }
@@ -236,21 +239,27 @@ impl ParamSlot {
     /// from the old one goes with it.
     pub(crate) fn set(&mut self, value: ErasedToken) {
         self.value = value;
-        #[cfg(feature = "serde")]
-        {
-            self.key = OnceLock::new();
-        }
+        self.key = OnceLock::new();
     }
 
-    /// The value as a key value, read from its JSON: `None` for a
-    /// parameter without a wire name, or whose JSON is not a string, an
-    /// integer or a boolean. Read once per value.
-    #[cfg(feature = "serde")]
+    /// The kind of key a standard filter compares it as: its type's, for
+    /// a [key type](crate::KeyType) or an `Option` of one, whatever it
+    /// holds now. `None` for a parameter of any other type, whether or not
+    /// it may cross a wire.
+    pub(crate) fn key_kind(&self) -> Option<KeyKind> {
+        self.key_type.map(|key_type| key_type.kind)
+    }
+
+    /// The value as a key value, what a standard filter compares a key
+    /// with: the value itself for a parameter whose type is a key type.
+    /// `None` for an `Option` of one that holds `None`, which, as a
+    /// missing key is, is equal to nothing and has no order, and for a
+    /// parameter of any other type. Read once per value.
     pub(crate) fn key(&self) -> Option<&KeyValue> {
         self.key
             .get_or_init(|| {
-                let json = (self.to_json?)(&*self.value).ok()?;
-                KeyValue::from_json(&json)
+                self.key_type
+                    .and_then(|key_type| key_type.read(&*self.value))
             })
             .as_ref()
     }
@@ -261,84 +270,82 @@ impl ParamSlot {
 impl Clone for ParamSlot {
     fn clone(&self) -> Self {
         ParamSlot {
+            name: self.name.clone(),
             type_id: self.type_id,
             type_name: self.type_name,
             value: self.clone_value(),
             clone: self.clone,
             #[cfg(feature = "serde")]
-            name: self.name.clone(),
-            #[cfg(feature = "serde")]
             to_json: self.to_json,
             #[cfg(feature = "serde")]
             from_json: self.from_json,
-            // The copy's key is read from the copy, when a clause asks.
-            #[cfg(feature = "serde")]
+            key_type: self.key_type,
+            // The copy's key is read from the copy, when a filter asks.
             key: OnceLock::new(),
         }
     }
 }
 
-/// The type name, never the value: a parameter may be a secret, and there is
-/// no `Debug` bound on one anyway (DESIGN §10).
+/// The name and the type name, never the value: a parameter may be a
+/// secret, and there is no `Debug` bound on one anyway (DESIGN §10).
 impl fmt::Debug for ParamSlot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut out = f.debug_struct("ParamSlot");
-        out.field("type_name", &self.type_name);
-        #[cfg(feature = "serde")]
-        out.field("name", &self.name);
-        out.finish_non_exhaustive()
+        f.debug_struct("ParamSlot")
+            .field("name", &self.name)
+            .field("type_name", &self.type_name)
+            .finish_non_exhaustive()
     }
 }
 
-/// Where the parameter of this type is, if the net has one.
+/// Where the parameter of this name is, if the net has one.
 ///
-/// A linear scan: a net has a handful of parameters at most, and a scan over
-/// that many `TypeId`s beats hashing one. The index rather than the slot,
-/// because replacing a value needs a `&mut` that a shared lookup cannot hand
-/// back.
-pub(crate) fn param_slot_index(params: &[ParamSlot], type_id: TypeId) -> Option<usize> {
-    params.iter().position(|slot| slot.type_id == type_id)
+/// A linear scan: a net has a handful of parameters at most. The index
+/// rather than the slot, because replacing a value needs a `&mut` that a
+/// shared lookup cannot hand back.
+pub(crate) fn param_slot_index(params: &[ParamSlot], name: &str) -> Option<usize> {
+    params.iter().position(|slot| slot.name == name)
 }
 
-/// The slot holding the parameter of this type, if the net has one.
-pub(crate) fn param_slot(params: &[ParamSlot], type_id: TypeId) -> Option<&ParamSlot> {
-    Some(&params[param_slot_index(params, type_id)?])
+/// The slot holding the parameter of this name, if the net has one.
+pub(crate) fn param_slot<'p>(params: &'p [ParamSlot], name: &str) -> Option<&'p ParamSlot> {
+    Some(&params[param_slot_index(params, name)?])
 }
 
-/// The current value of the parameter of type `T`, downcast.
+/// The current value of the parameter named `name`, downcast; `None` for a
+/// name the net has no parameter by, or one of another type than `T`.
 ///
 /// Written once because both [`Net::param`](crate::Net::param) and
 /// [`Snapshot::param`](crate::Snapshot::param) are this function.
-pub(crate) fn param_of<T: 'static>(params: &[ParamSlot]) -> Option<&T> {
-    param_slot(params, TypeId::of::<T>())?
-        .value
-        .downcast_ref::<T>()
+pub(crate) fn param_of<'p, T: 'static>(params: &'p [ParamSlot], name: &str) -> Option<&'p T> {
+    param_slot(params, name)?.value.downcast_ref::<T>()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::rc::Rc;
+    use std::sync::Arc;
 
     #[test]
     fn a_param_handle_does_not_depend_on_t() {
-        fn assert_handle<H: Copy + Send + Sync + fmt::Debug>() {}
+        fn assert_handle<H: Clone + Send + Sync + fmt::Debug>() {}
 
-        // `Rc<u32>` is neither `Copy`, `Send` nor `Sync`, and the handle is
-        // all three regardless: it carries no `T` at all.
+        // `Rc<u32>` is neither `Send` nor `Sync`, and the handle is both
+        // regardless: it carries no `T` at all.
         assert_handle::<Param<Rc<u32>>>();
     }
 
     #[test]
-    fn a_param_describes_itself_by_type() {
+    fn a_param_describes_itself_by_name_and_type() {
         #[derive(Clone)]
         struct ApiToken;
 
         let mut specs = Vec::new();
-        EdgeSealed::describe(&Param::<ApiToken>::new(), &mut specs);
+        ArcSealed::describe(&Param::<ApiToken>::named("token"), &mut specs);
         assert_eq!(
             specs,
             [InputSpec::Param {
+                name: "token".to_owned(),
                 type_id: TypeId::of::<ApiToken>(),
                 type_name: type_name::<ApiToken>(),
             }],
@@ -346,8 +353,124 @@ mod tests {
     }
 
     #[test]
-    fn debug_names_the_type_and_nothing_else() {
+    fn debug_names_the_type_and_the_name_and_nothing_else() {
         struct Secret;
-        assert!(format!("{:?}", Param::<Secret>::new()).contains("Secret"));
+        let printed = format!("{:?}", Param::<Secret>::named("key"));
+        assert!(
+            printed.contains("Secret") && printed.contains("\"key\""),
+            "{printed}"
+        );
+    }
+
+    /// A slot holding `value`, as [`NetBuilder::param`](crate::NetBuilder::param)
+    /// gives it.
+    fn slot<T: Clone + Send + Sync + 'static>(value: T) -> ParamSlot {
+        ParamSlot::new(
+            "p".into(),
+            TypeId::of::<T>(),
+            type_name::<T>(),
+            Arc::new(value),
+            crate::place::clone_of::<T>,
+        )
+    }
+
+    /// A parameter of a key type is compared as itself; `None` of an
+    /// `Option` of one has no key value.
+    #[test]
+    fn a_key_typed_parameter_is_its_own_key_value() {
+        assert_eq!(slot(20.5_f64).key(), Some(&KeyValue::Float(20.5)));
+        assert_eq!(slot(7_u8).key(), Some(&KeyValue::Int(7)));
+        assert_eq!(slot(-3_i64).key(), Some(&KeyValue::Int(-3)));
+        assert_eq!(slot("north").key(), Some(&KeyValue::from("north")));
+        assert_eq!(
+            slot("south".to_owned()).key(),
+            Some(&KeyValue::from("south"))
+        );
+        assert_eq!(slot(false).key(), Some(&KeyValue::Bool(false)));
+        assert_eq!(slot(Some(true)).key(), Some(&KeyValue::Bool(true)));
+        assert_eq!(slot(None::<i64>).key(), None);
+    }
+
+    /// A parameter's kind is read off its type, so one that holds `None`
+    /// has the kind of what it may hold, and keeps it as its value is set
+    /// to `Some` and back, and in a copy, while its key value follows the
+    /// value.
+    #[test]
+    fn a_parameter_s_kind_is_its_type_s_whatever_it_holds() {
+        assert_eq!(slot("north").key_kind(), Some(KeyKind::Str));
+        assert_eq!(slot(7_u8).key_kind(), Some(KeyKind::Int));
+        assert_eq!(slot(true).key_kind(), Some(KeyKind::Bool));
+        assert_eq!(slot(None::<String>).key_kind(), Some(KeyKind::Str));
+        assert_eq!(slot(None::<i32>).key_kind(), Some(KeyKind::Int));
+        assert_eq!(slot(None::<f64>).key_kind(), Some(KeyKind::Float));
+        assert_eq!(
+            slot(None::<Option<i64>>).key_kind(),
+            None,
+            "an Option of an Option is not a key type"
+        );
+
+        let mut nothing_yet = slot(None::<u16>);
+        assert_eq!(nothing_yet.key(), None);
+        nothing_yet.set(Arc::new(Some(7_u16)));
+        assert_eq!(nothing_yet.key(), Some(&KeyValue::Int(7)));
+        nothing_yet.set(Arc::new(None::<u16>));
+        assert_eq!(nothing_yet.key(), None);
+        assert_eq!(nothing_yet.key_kind(), Some(KeyKind::Int));
+        assert_eq!(nothing_yet.clone().key_kind(), Some(KeyKind::Int));
+    }
+
+    /// A parameter of any other type has no kind and no key value: a type
+    /// of the designer's own, and a number type that is not a key type.
+    #[test]
+    fn a_parameter_of_another_type_has_no_key_value() {
+        #[derive(Clone)]
+        struct Opaque;
+        for slot in [slot(Opaque), slot(200_u64), slot(1.5_f32)] {
+            assert_eq!(slot.key_kind(), None, "{}", slot.type_name);
+            assert_eq!(slot.key(), None, "{}", slot.type_name);
+        }
+    }
+
+    /// A parameter that may cross a wire has no kind and no key value
+    /// either when its type is not a key type, whatever its JSON form is: a
+    /// number, a string, true or false.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_serializable_parameter_of_another_type_has_no_key_value() {
+        use serde::{Serialize, de::DeserializeOwned};
+        use serde_json::json;
+
+        fn serializable<T>(value: T) -> ParamSlot
+        where
+            T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
+        {
+            let mut slot = slot(value);
+            slot.to_json = Some(crate::place::to_json_of::<T>);
+            slot.from_json = Some(crate::place::from_json_of::<T>);
+            slot
+        }
+        #[derive(Clone, Serialize, serde::Deserialize)]
+        struct Threshold(u32);
+        #[derive(Clone, Serialize, serde::Deserialize)]
+        struct Season(String);
+        #[derive(Clone, Serialize, serde::Deserialize)]
+        struct Open(bool);
+
+        for (slot, json) in [
+            (serializable(Threshold(200)), json!(200)),
+            (serializable(Season("Autumn".to_owned())), json!("Autumn")),
+            (serializable(Open(true)), json!(true)),
+            (serializable(200_u64), json!(200)),
+        ] {
+            let to_json = slot.to_json.expect("a parameter that may cross a wire");
+            assert_eq!(to_json(&*slot.value).unwrap(), json, "its JSON form");
+            assert_eq!(slot.key_kind(), None, "{}", slot.type_name);
+            assert_eq!(slot.key(), None, "{}", slot.type_name);
+        }
+        assert_eq!(
+            serializable(200_u32).key(),
+            Some(&KeyValue::Int(200)),
+            "a key type that may cross a wire is still its own key value"
+        );
     }
 }

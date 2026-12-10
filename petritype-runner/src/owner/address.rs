@@ -3,7 +3,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use petritype::{Event, Net, NetId, PlaceId, TokenId};
+use petritype::{Does, Event, Net, NetId, PlaceId, TokenId};
+
+use super::events::changed_places;
 use serde_json::Value;
 
 use crate::errors::{Named, Reached};
@@ -27,6 +29,14 @@ pub(super) enum Level {
     },
     /// The subnet of a subnet place.
     Subnet { place: PlaceId },
+    /// A net a token carries that a firing in flight of this net took out
+    /// of `place`: as [`Level::Token`], read where the place keeps the
+    /// token until the firing ends. No path names it (PROTOCOL.md §12.3).
+    Taken {
+        place: PlaceId,
+        token: TokenId,
+        index: usize,
+    },
 }
 
 /// An inner net found in the live marking: how to get there, its path as the
@@ -144,10 +154,111 @@ fn walk<'a, R>(
     None
 }
 
+/// Calls `visit` with every net held by a firing in flight that the marking
+/// does not hold, below `net`, at any depth: each net a token taken by a
+/// firing in flight carries, and every net inside it, as [`walk`] goes in
+/// the marking. A token taken from a port is reached through its subnet,
+/// as its path names it, the level staying with the net whose firing took
+/// it.
+fn walk_taken<'a, R>(
+    net: &'a Net,
+    levels: &mut Vec<Level>,
+    way: &mut Vec<Way<'a>>,
+    visit: &mut Visit<'_, 'a, R>,
+) -> Option<R> {
+    let found = walk(net, levels, way, &mut |levels, way, name, inner| {
+        visit(levels, way, name, inner).or_else(|| {
+            let (mut levels, mut way) = (levels.to_vec(), way.to_vec());
+            taken_in(inner, &mut levels, &mut way, visit)
+        })
+    });
+    found.or_else(|| taken_in(net, levels, way, visit))
+}
+
+/// [`walk_taken`]'s step: the nets of the tokens `net`'s own firings in
+/// flight took, and every net inside each.
+fn taken_in<'a, R>(
+    net: &'a Net,
+    levels: &mut Vec<Level>,
+    way: &mut Vec<Way<'a>>,
+    visit: &mut Visit<'_, 'a, R>,
+) -> Option<R> {
+    for firing in net.firings_in_flight() {
+        for token in firing
+            .tokens
+            .iter()
+            .filter(|token| token.does == Does::Take)
+        {
+            let Some(nets) = net
+                .taken_token(token.place, token.id)
+                .and_then(|taken| taken.nested())
+            else {
+                continue;
+            };
+            let Some((_, info)) = net.places().find(|&(id, _)| id == token.place) else {
+                continue;
+            };
+            for (index, (name, inner)) in nets.into_iter().enumerate() {
+                levels.push(Level::Taken {
+                    place: token.place,
+                    token: token.id,
+                    index,
+                });
+                let through = info.port_of.and_then(|subnet| {
+                    net.places()
+                        .find(|&(id, _)| id == subnet)
+                        .map(|(_, subnet)| Way::Subnet { place: subnet.name })
+                });
+                let steps = usize::from(through.is_some()) + 1;
+                way.extend(through);
+                way.push(Way::Token {
+                    place: info.name,
+                    token: token.id,
+                    net: name,
+                });
+                let found = visit(levels, way, name, inner)
+                    .or_else(|| walk_taken(inner, levels, way, visit));
+                way.truncate(way.len() - steps);
+                levels.pop();
+                if found.is_some() {
+                    return found;
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Calls `visit` with every inner net of the loaded net `outer`, as
 /// [`walk`] does.
 pub(super) fn walk_all<'a, R>(outer: &'a Net, visit: &mut Visit<'_, 'a, R>) -> Option<R> {
     walk(outer, &mut Vec::new(), &mut Vec::new(), visit)
+}
+
+/// Calls `visit` with every inner net of the loaded net `outer`, as
+/// [`walk_all`] does, and with every net a firing in flight holds that the
+/// marking does not ([`walk_taken`]).
+pub(super) fn walk_all_held<'a, R>(outer: &'a Net, visit: &mut Visit<'_, 'a, R>) -> Option<R> {
+    walk_taken(outer, &mut Vec::new(), &mut Vec::new(), visit)
+}
+
+/// The net whose id is `number`, held by a firing in flight that the marking does not hold
+/// ([`walk_taken`]), below `outer`, with its levels, its path and its name:
+/// the path the token would have in its place, which no request resolves.
+fn find_taken(outer: &Net, number: u64) -> Option<Found> {
+    walk_taken(
+        outer,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut |levels, way, name, net| {
+            (net.id().get() == number).then(|| Found {
+                levels: levels.to_vec(),
+                path: path_of(way),
+                nested_id: net.id(),
+                name: name.to_owned(),
+            })
+        },
+    )
 }
 
 /// The first inner net below `outer`, at any depth, that `wanted` picks.
@@ -202,23 +313,24 @@ fn around_of(outer: &Net, levels: &[Level]) -> Option<Around> {
 }
 
 /// The address of the net an inner body is about to run in, as the core's
-/// deep step tells of it: the path and the nested id its firing's `step`
-/// result and log entry will carry, the places named as
+/// unnamed `fire` tells of it: the path and the nested id its firing's
+/// answer and log entry will carry, the places named as
 /// [`lifted_path`](Loaded::lifted_path) names them, from `names`, the loaded
-/// net's, and the records `inner` keeps of the nets on the way. It reads no
-/// net, since the deep step has the loaded net while the body runs. `None`
-/// for a level of a kind this runner does not know.
+/// net's, and the records `inner` keeps of the nets on the way. `steps`
+/// and `nested_ids` are the firing's way down. `None` for a level of a kind
+/// this runner does not know, and for the loaded net's own.
 pub(super) fn inner_address(
     names: &Names,
     inner: &HashMap<NetId, Inner>,
-    body: &petritype::InnerBody<'_>,
+    steps: &[petritype::PathStep],
+    nested_ids: &[NetId],
 ) -> Option<InnerAddress> {
-    let mut path = Vec::with_capacity(body.path.len());
-    for (depth, step) in body.path.iter().enumerate() {
+    let mut path = Vec::with_capacity(steps.len());
+    for (depth, step) in steps.iter().enumerate() {
         let place_name = |place: PlaceId| match depth {
             0 => names.place(place),
             _ => inner
-                .get(&body.nested_ids[depth - 1])
+                .get(&nested_ids[depth - 1])
                 .map_or_else(|| place.to_string(), |above| above.names.place(place)),
         };
         path.push(match step {
@@ -231,7 +343,7 @@ pub(super) fn inner_address(
     }
     Some(InnerAddress {
         path,
-        nested_id: body.nested_id().to_string(),
+        nested_id: nested_ids.last()?.to_string(),
     })
 }
 
@@ -333,14 +445,25 @@ pub(super) fn descend<'a>(net: &'a Net, levels: &[Level]) -> Option<&'a Net> {
             .nth(index)
             .map(|(_, inner)| inner),
         Level::Subnet { place } => here.subnet(place),
+        Level::Taken {
+            place,
+            token,
+            index,
+        } => here
+            .taken_token(place, token)?
+            .nested()?
+            .into_iter()
+            .nth(index)
+            .map(|(_, inner)| inner),
     })
 }
 
 /// Calls `f` with the net `levels` lead to, mutably, through
 /// `Net::nested_scope` or `Net::subnet_scope` at every level, so that what
 /// `f` did there is lifted level by level into the outer log as each scope
-/// closes. `None` if the levels lead nowhere, or into a subnet held still
-/// while a firing on one of its ports is in flight.
+/// closes. `None` if the levels lead nowhere, into a subnet held still
+/// while a firing on one of its ports is in flight, or into a token a
+/// firing in flight reads, whose nets are held still until it lands.
 pub(super) fn descend_mut<R>(
     net: &mut Net,
     levels: &[Level],
@@ -359,30 +482,36 @@ pub(super) fn descend_mut<R>(
                 let (_, inner) = nets.get_mut(index)?;
                 descend_mut(inner, rest, f)
             })
+            .ok()
             .flatten(),
         Level::Subnet { place } => net
             .subnet_scope(place, |subnet| descend_mut(subnet, rest, f))
             .ok()
             .flatten(),
+        // A token a firing holds is its body's until it lands.
+        Level::Taken { .. } => None,
     }
 }
 
 impl Loaded {
-    /// A record for every inner net the marking holds now, its fireable set
+    /// A record for every inner net the marking holds now, its enabled set
     /// taken silently: what `load` and `reset` start from.
     pub(super) fn know_all(&mut self) {
         let mut seen = Vec::new();
-        let outer = &self.net;
+        let (outer, room) = (&self.net, &self.room);
         walk_all(outer, &mut |levels, way, _, net| {
             let around = around_of(outer, levels);
-            seen.push((net.id(), Inner::new(Some(net), path_of(way), true, around)));
+            seen.push((
+                net.id(),
+                Inner::new(Some(net), path_of(way), Some(room), around),
+            ));
             None::<()>
         });
         self.inner.extend(seen);
     }
 
     /// A record for every inner net the marking holds that has none, its
-    /// fireable set taken silently: what an `inject` adds, the nets inside
+    /// enabled set taken silently: what an `inject` adds, the nets inside
     /// the token it brought, which the owner sees from then on as it saw
     /// those the marking held at `load`. Records already kept stay as they
     /// are.
@@ -398,13 +527,16 @@ impl Loaded {
         if self.holding.is_empty() {
             return live;
         }
-        let outer = &self.net;
+        let (outer, room) = (&self.net, &self.room);
         let records = &self.inner;
         walk_all(outer, &mut |levels, way, _, net| {
             live.insert(net.id());
             if !records.contains_key(&net.id()) {
                 let around = around_of(outer, levels);
-                seen.push((net.id(), Inner::new(Some(net), path_of(way), true, around)));
+                seen.push((
+                    net.id(),
+                    Inner::new(Some(net), path_of(way), Some(room), around),
+                ));
             }
             None::<()>
         });
@@ -417,7 +549,9 @@ impl Loaded {
     /// empty path does. A path of the wrong shape is `invalid_params`, read before
     /// anything is resolved ([`protocol::parse_path`]); a path or an id that
     /// names no live inner net is `unknown_net`, a path's message naming the
-    /// step that failed.
+    /// step that failed. A `nested_id` also names a net a token taken by a
+    /// firing in flight carries (§12.3); a path through such a token names
+    /// none, since a path names a net as the marking stands.
     pub(super) fn resolve(&self, args: &Args) -> Result<Target, RpcError> {
         let path = optional(args, "path");
         let nested_id = optional(args, "nested_id");
@@ -444,8 +578,12 @@ impl Loaded {
                     .ok()
                     .filter(|number| number.to_string() == *wanted);
                 number
-                    .and_then(|number| find(&self.net, |net| net.id().get() == number))
-                    .map(|(found, _)| Target::Inner(found))
+                    .and_then(|number| {
+                        find(&self.net, |net| net.id().get() == number)
+                            .map(|(found, _)| found)
+                            .or_else(|| find_taken(&self.net, number))
+                    })
+                    .map(Target::Inner)
                     .ok_or_else(|| {
                         RpcError::new(
                             ErrorCode::UnknownNet,
@@ -461,7 +599,7 @@ impl Loaded {
     }
 
     /// The nets a refusal of a write at the net `levels` lead to can name:
-    /// that net, and the nearest closed net on the way down to it, which is
+    /// that net, and the nearest encapsulated net on the way down to it, which is
     /// the one whose shield the scopes of [`descend_mut`] lend it with.
     /// `None` if the levels lead nowhere.
     pub(super) fn reached(&self, levels: &[Level]) -> Option<Reached> {
@@ -474,12 +612,12 @@ impl Loaded {
             net: named(levels.len()),
             around: (0..levels.len())
                 .rev()
-                .find(|&depth| way[depth].is_closed())
+                .find(|&depth| way[depth].is_encapsulated())
                 .map(named),
         })
     }
 
-    /// Makes sure the net `found` names has a record, its fireable set
+    /// Makes sure the net `found` names has a record, its enabled set
     /// taken silently: whoever named it reads it in the same answer.
     pub(super) fn know(&mut self, found: &Found) {
         let net = descend(&self.net, &found.levels);
@@ -494,7 +632,7 @@ impl Loaded {
                 let around = around_of(&self.net, &found.levels);
                 self.inner.insert(
                     found.nested_id,
-                    Inner::new(net, found.path.clone(), true, around),
+                    Inner::new(net, found.path.clone(), Some(&self.room), around),
                 );
             }
         }
@@ -531,21 +669,16 @@ impl Loaded {
                     _ => return true,
                 },
             };
-            let holds = |pairs: &[(PlaceId, TokenId)]| {
-                pairs.iter().any(|(place, _)| holding.contains(place))
-            };
             match event {
-                Event::Added { place, .. }
-                | Event::Removed { place, .. }
-                | Event::Mutated { place, .. } => holding.contains(place),
-                Event::Fired {
-                    consumed, produced, ..
-                } => holds(consumed) || holds(produced),
-                Event::Launched { consumed, .. } | Event::Failed { consumed, .. } => {
-                    holds(consumed)
-                }
-                Event::Distributed { produced, .. } => holds(produced),
-                Event::Toggled { .. } | Event::ParamChanged { .. } => false,
+                Event::Added { .. }
+                | Event::Removed { .. }
+                | Event::Mutated { .. }
+                | Event::Launched { .. }
+                | Event::Landed { .. }
+                | Event::Failed { .. } => changed_places(event)
+                    .iter()
+                    .any(|place| holding.contains(place)),
+                Event::Switched { .. } | Event::ParamChanged { .. } => false,
                 _ => true,
             }
         })
@@ -560,19 +693,20 @@ impl Loaded {
     pub(super) fn prune(&mut self, live: &HashSet<NetId>) {
         self.inner.retain(|id, _| live.contains(id));
         self.touched.retain(|id| live.contains(id));
+        self.inner_flights.retain(|(id, _), _| live.contains(id));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use petritype::{NetBuilder, TakeEdge};
+    use petritype::{Lent, NetBuilder, TakeArc};
 
     /// A `Yard` of bare nets, each with a `Todo -Work-> Done`, and a second
     /// level: a `Crate` place of bare nets inside each, whose `Straw` is
     /// its port.
     /// A yard of two workers, each with a crate of straw, the yard and the
-    /// workers declared open: a closed net shields the nets inside it, and
+    /// workers declared exposed: an encapsulated net shields the nets inside it, and
     /// these tests reach the crates from outside.
     fn yard() -> (Net, Vec<NetId>) {
         fn worker(todo: u32) -> Net {
@@ -580,19 +714,24 @@ mod tests {
             let pending = b.place::<u32>("Todo");
             let done = b.place::<u32>("Done");
             b.seed(pending, 0..todo);
-            b.transition("Work", (TakeEdge(pending),), (done,), |n: u32| (n,));
+            b.transition(
+                "Work",
+                (TakeArc::new(pending).named("pending"),),
+                (done.named("done"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            );
             let inside = b.place_nested::<Net>("Crate");
             let mut c = NetBuilder::new();
             let straw = c.place::<u32>("Straw");
             c.port(straw);
             b.seed(inside, [c.build().unwrap()]);
-            b.open();
+            b.exposed();
             b.build().unwrap()
         }
         let mut b = NetBuilder::new();
         let yard = b.place_nested::<Net>("Yard");
         b.seed(yard, [worker(1), worker(2)]);
-        b.open();
+        b.exposed();
         let net = b.build().unwrap();
         let mut ids = Vec::new();
         walk_all(&net, &mut |_, _, _, n| {
@@ -758,6 +897,8 @@ mod tests {
     #[test]
     fn descending_mutably_lifts_at_every_level() {
         let (mut net, ids) = yard();
+        // As the runner asks of the net it loads.
+        net.record_events(true);
         let (found, _) = find(&net, |n| n.id() == ids[1]).unwrap();
         let added = descend_mut(&mut net, &found.levels, |crate_net| {
             let straw = crate_net.place_ref::<u32>("Straw").unwrap();

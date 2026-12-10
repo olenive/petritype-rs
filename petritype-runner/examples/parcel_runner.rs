@@ -1,9 +1,10 @@
-//! A runner binary: the parcel nets served over the net protocol.
+//! A runner binary: the protocol's conformance nets served over the net
+//! protocol.
 //!
 //! ```text
 //! cargo run -p petritype-runner --example parcel_runner -- --describe
 //! cargo run -p petritype-runner --example parcel_runner
-//! {"id":"1","method":"load","params":{"net":"parcel-fleet","params":{"trucks":3}}}
+//! {"id":"1","method":"load","params":{"net":"parcel-distribution"}}
 //! {"id":"2","method":"step","params":{}}
 //! {"id":"3","method":"get_state","params":{}}
 //! {"id":"4","method":"shutdown","params":{}}
@@ -20,24 +21,28 @@
 //! ```
 //!
 //! The nets are in `parcel_runner/nets.rs`, which the transcript tests load
-//! too: the parcel nets, and the protocol's conformance nets `transit`, whose
+//! too: the protocol's conformance nets `parcel-distribution`, `transit`, whose
 //! vehicles carry nets of their own (`get_state {"nested_id": ...}` reads
 //! one), `wildlife`, whose species carry keys (`query {"filter":
-//! {"clauses": [{"key": "class", "values": ["Bird"]}]}}` finds the birds),
+//! {"function": "equal", "key": "class", "value": "Bird"}}` finds the birds),
 //! `shop`, whose one transition reads a place that may be empty through a
-//! `survey` edge, and `traffic-light`, whose `Go` takes every car waiting
-//! while the light is green through a `drain` edge, and whose own controls
+//! survey arc, and `traffic-light`, whose `Go` takes every car waiting
+//! while the light is green through a reset arc, and whose own controls
 //! add a car and change the light (`press {"control": "car", "value":
 //! "Taxi"}`). It carries the rest of PROTOCOL.md §11's conformance nets too:
 //! `stepping-rules`, `levels`, `groups`, `workshop` (whose cracked pots
-//! fail their firings, and whose load parameter `restore` gives them back),
+//! fail their firings, which put them back),
 //! `cellar`, `harbour`, `odd-names`, `couriers` (whose orders and calls
 //! each choose the courier they name), `roll-call` (whose roll call reads
 //! the squads in the barracks without taking them), `trays` (whose unit,
 //! a net with two ports, is handed an order and gives up its shots),
-//! `post-office` and `ballroom` (whose dance takes a lady and a gentleman
-//! from one floor). This file is the whole of what an author writes
-//! besides them.
+//! `post-office`, `ballroom` (whose dance takes a lady and a gentleman
+//! from one floor), `kitchen` (whose cook waits for three eggs and no
+//! sign in `Closed`), `depot` (whose parcels are weighed against a
+//! parameter, held while no courier has them, and lifted two at a time by
+//! a filter over all) and `crew` (whose search for a binding goes back
+//! over two arcs on one place and past a guard's refusal). This file is
+//! the whole of what an author writes besides them.
 
 use std::process::ExitCode;
 

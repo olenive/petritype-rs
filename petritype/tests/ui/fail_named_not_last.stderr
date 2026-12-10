@@ -1,0 +1,17 @@
+error[E0277]: an arc's name is written last
+  --> tests/ui/fail_named_not_last.rs:10:49
+   |
+10 |     let _ = TakeArc::new(orders).named("order").filter(Filter::equal("even", true));
+   |                                                 ^^^^^^ this comes after `.named(..)`
+   |
+   = help: the trait `petritype::sealed::NameWrittenLast` is not implemented for `NamedArc<TakeArc<u32>>`
+   = note: write the arc's other methods before its name: `TakeArc::new(p).filter(f).named("order")`
+note: required by a bound in `NamedArc::<A>::filter`
+  --> src/arc.rs
+   |
+   | impl<A> NamedArc<A> {
+...
+   |     pub fn filter<F>(self, _filter: F) -> Self
+   |     where
+   |         Self: NameWrittenLast,
+   |               ^^^^^^^^^^^^^^^ required by this bound in `NamedArc::<A>::filter`

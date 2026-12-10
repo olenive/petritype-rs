@@ -2,11 +2,11 @@
 //!
 //! Bodies may run on another thread and the net itself must stay
 //! `Send + Sync`, so the bound is on the body, not on the net that holds it.
-//! `Arc`, `Mutex` and the atomics are the way to keep state.
+//! `Arc`, `Mutex` and the atomics are what a body shares with its host.
 
 use std::rc::Rc;
 
-use petritype::{NetBuilder, TakeEdge};
+use petritype::{Lent, NetBuilder, TakeArc};
 
 fn main() {
     let mut b = NetBuilder::new();
@@ -14,7 +14,7 @@ fn main() {
     let out = b.place::<u32>("Out");
 
     let shared = Rc::new(7_u32);
-    b.transition("Not sendable", (TakeEdge(inbox),), (out,), move |n: u32| {
-        (n + *shared,)
+    b.transition("Not sendable", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), move |n: Lent<u32>| {
+        (*n + *shared,)
     });
 }

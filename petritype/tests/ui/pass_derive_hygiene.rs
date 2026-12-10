@@ -3,15 +3,16 @@
 //! names `Clone` and `Debug`, for structs called `F0` and `F1`, the names of
 //! the wiring's own type parameters, and with `petritype` reached through
 //! another path. A field type whose own `for<'a>` the wiring's lifetime
-//! must not shadow is wired too, and a field `#[cfg]` leaves out is left
-//! out of the wiring: the compiler removes it before the derive sees the
-//! struct.
+//! must not shadow is wired too, a struct with the lifetime of its loans
+//! is wired with that lifetime, one with none is wired from parameters,
+//! and a field `#[cfg]` leaves out is left out of the wiring: the compiler
+//! removes it before the derive sees the struct.
 
 #[no_implicit_prelude]
 mod bare {
     #[derive(::petritype::Inputs)]
-    pub struct Pricing {
-        pub order: u32,
+    pub struct Pricing<'a> {
+        pub order: ::petritype::Lent<'a, u32>,
     }
 
     #[derive(::petritype::Outputs)]
@@ -39,13 +40,13 @@ mod shadowed {
     use petritype::Outputs as Clone;
 
     #[derive(petritype::Inputs)]
-    pub struct Pricing {
-        pub order: u32,
+    pub struct Pricing<'a> {
+        pub order: petritype::Lent<'a, u32>,
     }
 
     #[derive(petritype::Outputs)]
     pub struct Priced {
-        pub order: u32,
+        pub order: petritype::PassOn<u32>,
     }
 }
 
@@ -55,7 +56,7 @@ mod engine {
 }
 
 #[derive(petritype::Inputs, petritype::Outputs)]
-#[binding(inputs = "ViaIn", outputs = "ViaOut", crate = "crate::engine")]
+#[wiring(inputs = "ViaIn", outputs = "ViaOut", crate = "crate::engine")]
 struct Via {
     n: u32,
 }
@@ -87,7 +88,7 @@ struct Hooked {
 
 /// A field `#[cfg]` leaves out names a type that does not exist.
 #[derive(petritype::Inputs, petritype::Outputs)]
-#[binding(inputs = "ConfiguredIn", outputs = "ConfiguredOut")]
+#[wiring(inputs = "ConfiguredIn", outputs = "ConfiguredOut")]
 struct Configured {
     n: u32,
     #[cfg(any())]
@@ -99,49 +100,51 @@ fn double(n: &u32) -> u32 {
 }
 
 fn main() {
-    use petritype::{NetBuilder, TakeEdge};
+    use petritype::{Lent, NetBuilder, Param, TakeArc};
 
     let mut b = NetBuilder::new();
     let ns = b.place::<u32>("Ns");
     let ms = b.place::<u64>("Ms");
-    let hooks = b.place::<for<'a> fn(&'a u32) -> u32>("Hooks");
     let smalls = b.place::<u8>("Smalls");
     b.seed(ns, [1, 2, 3, 4]);
-    b.seed(hooks, [double as for<'a> fn(&'a u32) -> u32]);
+    b.param("n", 5_u32);
+    b.param("hook", double as for<'a> fn(&'a u32) -> u32);
     b.transition(
         "Bare",
-        (bare::PricingEdges { order: TakeEdge(ns) },),
-        bare::PricedEdges { order: ns },
-        |p: bare::Pricing| bare::Priced { order: p.order },
+        (bare::PricingArcs { order: TakeArc::new(ns) },),
+        bare::PricedArcs { order: ns },
+        |p: bare::Pricing<'_>| bare::Priced { order: *p.order },
     );
     b.transition(
         "Shadowed",
-        (shadowed::PricingEdges { order: TakeEdge(ns) },),
-        shadowed::PricedEdges { order: ns },
-        |p: shadowed::Pricing| shadowed::Priced { order: p.order },
+        (shadowed::PricingArcs { order: TakeArc::new(ns) },),
+        shadowed::PricedArcs { order: ns },
+        |p: shadowed::Pricing<'_>| shadowed::Priced {
+            order: p.order.pass_on(),
+        },
     );
     b.transition(
         "Via",
-        (ViaIn { n: TakeEdge(ns) },),
+        (ViaIn { n: Param::named("n") },),
         ViaOut { n: ns },
         |v: Via| v,
     );
-    b.transition("Route", (TakeEdge(smalls),), (smalls,), |n: u8| Routes::Small(n));
+    b.transition("Route", (TakeArc::new(smalls).named("smalls"),), (smalls.named("smalls"),), |n: Lent<u8>| Routes::Small(*n));
     b.transition(
         "Named",
-        (F0Edges { n: TakeEdge(ns) },),
-        F1Edges { n: ns, m: ms },
+        (F0Arcs { n: Param::named("n") },),
+        F1Arcs { n: ns, m: ms },
         |f: F0| F1 { n: f.n, m: u64::from(f.n) },
     );
     b.transition(
         "Hook",
-        (HookedEdges { hook: TakeEdge(hooks) }, TakeEdge(ns)),
-        (ns,),
-        |h: Hooked, n: u32| ((h.hook)(&n),),
+        (HookedArcs { hook: Param::named("hook") }, TakeArc::new(ns).named("ns")),
+        (ns.named("ns"),),
+        |h: Hooked, n: Lent<u32>| ((h.hook)(&n),),
     );
     b.transition(
         "Configured",
-        (ConfiguredIn { n: TakeEdge(ns) },),
+        (ConfiguredIn { n: Param::named("n") },),
         ConfiguredOut { n: ns },
         |c: Configured| c,
     );

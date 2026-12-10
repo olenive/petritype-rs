@@ -1,14 +1,12 @@
 error[E0277]: a transition body must return its outputs, or a `Result` of them
-  --> tests/ui/fail_non_tuple_return.rs:17:60
+  --> tests/ui/fail_non_tuple_return.rs:17:92
    |
-17 |     b.transition("Bare value", (TakeEdge(inbox),), (out,), |n: u32| n * 2);
-   |       ----------                                           ^^^^^^^^^^^^^^ `u32` is not a transition outcome
-   |       |
-   |       required by a bound introduced by this call
+17 |     b.transition("Bare value", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| *n * 2);
+   |       ---------- required by a bound introduced by this call                               ^^^^^^^^^^^^^^^^^^^^^ `u32` is not a transition outcome
    |
-   = help: the trait `IntoOutcome<(PlaceRef<u32>,), _>` is not implemented for `u32`
-   = note: positional: outputs `(PlaceRef<u32>,)` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the type of output place i, and `()` for no outputs at all
-   = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Edges` struct, each field going to the output of the same name
+   = help: the trait `IntoOutcome<(OutputArc<u32>,), _>` is not implemented for `u32`
+   = note: positional: outputs `(OutputArc<u32>,)` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the type of output place i, and `()` for no outputs at all
+   = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` struct, each field going to the output of the same name
    = note: routed: a value that is not a tuple, whose every payload goes to the output place that holds its type. Derive `Routed` on the enum or struct you return
    = note: distribution: a `Distribution` of (place, token) pairs, built with `Distribution::new().to(place, token)`, for choosing between output places of the same type
    = note: any of these may be wrapped in `Result<_, E>` where `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, never routing
@@ -24,14 +22,14 @@ help: the following other types implement trait `IntoOutcome<Outputs, Marker>`
   ::: src/distribution.rs
    |
    |   impl<Outputs: OutputPlaces> IntoOutcome<Outputs, marker::Distributed> for Distribution {}
-   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `petritype::Distribution` implements `IntoOutcome<Outputs, petritype::marker::Distributed>`
-   = note: required for `{closure@$DIR/tests/ui/fail_non_tuple_return.rs:17:60: 17:68}` to implement `TransitionBody<(TakeEdge<u32>,), (PlaceRef<u32>,), (_, u32)>`
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `petritype::Distribution` implements `IntoOutcome<Outputs, Distributed>`
+   = note: required for `{closure@$DIR/tests/ui/fail_non_tuple_return.rs:17:92: 17:106}` to implement `TransitionBody<(NamedArc<TakeArc<u32>>,), (OutputArc<u32>,), (_, u32)>`
 note: required by a bound in `NetBuilder::transition`
   --> src/builder/mod.rs
    |
    | impl NetBuilder {
 ...
-   |     pub fn transition<Edges, Outputs, Body, Marker>(
+   |     pub fn transition<Arcs, Outputs, Body, Marker>(
 ...
-   |         Body: TransitionBody<Edges, Outputs, Marker>,
-   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`
+   |         Body: TransitionBody<Arcs, Outputs, Marker>,
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`

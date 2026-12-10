@@ -1,0 +1,1616 @@
+{
+ "net": "parcel-distribution",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "parcel-distribution",
+     "threads": 4
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "1",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start"
+   },
+   "expect": [
+    {
+     "id": "2",
+     "result": {
+      "status": "started",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "Sort",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Receiving",
+        "id": "<id>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Sort",
+      "produced": [
+       {
+        "arc": "parcel",
+        "place": "Sorting",
+        "id": "<id>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Stage": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "Sort",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Receiving",
+        "id": "<id>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "Sort",
+      "produced": [
+       {
+        "arc": "parcel",
+        "place": "Sorting",
+        "id": "<id>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 3,
+      "transition": "Sort",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Receiving",
+        "id": "<id>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 3,
+      "transition": "Sort",
+      "produced": [
+       {
+        "arc": "parcel",
+        "place": "Sorting",
+        "id": "<id>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 4,
+      "transition": "Sort",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Receiving",
+        "id": "<id>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 4,
+      "transition": "Sort",
+      "produced": [
+       {
+        "arc": "parcel",
+        "place": "Sorting",
+        "id": "<id>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 5,
+      "transition": "Sort",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Receiving",
+        "id": "<id>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 5,
+      "transition": "Sort",
+      "produced": [
+       {
+        "arc": "parcel",
+        "place": "Sorting",
+        "id": "<id>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 6,
+      "transition": "Sort",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Receiving",
+        "id": "<id>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 6,
+      "transition": "Sort",
+      "produced": [
+       {
+        "arc": "parcel",
+        "place": "Sorting",
+        "id": "<id>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 7,
+      "transition": "Sort",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Receiving",
+        "id": "<id>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 7,
+      "transition": "Sort",
+      "produced": [
+       {
+        "arc": "parcel",
+        "place": "Sorting",
+        "id": "<id>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 8,
+      "transition": "Stage",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Sorting",
+        "id": "<id>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Stage": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 8,
+      "transition": "Stage",
+      "produced": [
+       {
+        "arc": "parcel",
+        "place": "Staging Area",
+        "id": "<id>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Stage": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 9,
+      "transition": "Stage",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Sorting",
+        "id": "<id>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Stage": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 9,
+      "transition": "Stage",
+      "produced": [
+       {
+        "arc": "parcel",
+        "place": "Staging Area",
+        "id": "<id>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Stage": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Dispatch Truck": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 10,
+      "transition": "Stage",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Sorting",
+        "id": "<id>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Stage": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 10,
+      "transition": "Stage",
+      "produced": [
+       {
+        "arc": "parcel",
+        "place": "Staging Area",
+        "id": "<id>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Stage": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 11,
+      "transition": "Stage",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Sorting",
+        "id": "<id>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Stage": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 11,
+      "transition": "Stage",
+      "produced": [
+       {
+        "arc": "parcel",
+        "place": "Staging Area",
+        "id": "<id>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Stage": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 12,
+      "transition": "Stage",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Sorting",
+        "id": "<id>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Stage": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 12,
+      "transition": "Stage",
+      "produced": [
+       {
+        "arc": "parcel",
+        "place": "Staging Area",
+        "id": "<id>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Stage": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 13,
+      "transition": "Stage",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Sorting",
+        "id": "<id>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Stage": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 13,
+      "transition": "Stage",
+      "produced": [
+       {
+        "arc": "parcel",
+        "place": "Staging Area",
+        "id": "<id>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Stage": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 14,
+      "transition": "Stage",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Sorting",
+        "id": "<id>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Stage": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Dispatch Last Truck": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 14,
+      "transition": "Stage",
+      "produced": [
+       {
+        "arc": "parcel",
+        "place": "Staging Area",
+        "id": "<id>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 15,
+      "transition": "Dispatch Truck",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcels",
+        "place": "Staging Area",
+        "id": "<id>",
+        "does": "take"
+       },
+       {
+        "arc": "parcels",
+        "place": "Staging Area",
+        "id": "<id>",
+        "does": "take"
+       },
+       {
+        "arc": "parcels",
+        "place": "Staging Area",
+        "id": "<id>",
+        "does": "take"
+       },
+       {
+        "arc": "parcels",
+        "place": "Staging Area",
+        "id": "<id>",
+        "does": "take"
+       },
+       {
+        "arc": "parcels",
+        "place": "Staging Area",
+        "id": "<id>",
+        "does": "take"
+       },
+       {
+        "arc": "parcels",
+        "place": "Staging Area",
+        "id": "<id>",
+        "does": "take"
+       },
+       {
+        "arc": "parcels",
+        "place": "Staging Area",
+        "id": "<id>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dispatch Truck": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Dispatch Last Truck": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 15,
+      "transition": "Dispatch Truck",
+      "produced": [
+       {
+        "arc": "dispatched",
+        "place": "Dispatched",
+        "id": "<id:gone1>",
+        "label": "<label>"
+       },
+       {
+        "arc": "dispatched",
+        "place": "Dispatched",
+        "id": "<id>",
+        "label": "<label>"
+       },
+       {
+        "arc": "dispatched",
+        "place": "Dispatched",
+        "id": "<id>",
+        "label": "<label>"
+       },
+       {
+        "arc": "dispatched",
+        "place": "Dispatched",
+        "id": "<id>",
+        "label": "<label>"
+       },
+       {
+        "arc": "dispatched",
+        "place": "Dispatched",
+        "id": "<id>",
+        "label": "<label>"
+       },
+       {
+        "arc": "dispatched",
+        "place": "Dispatched",
+        "id": "<id>",
+        "label": "<label>"
+       },
+       {
+        "arc": "left",
+        "place": "Staging Area",
+        "id": "<id:left4>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dispatch Last Truck": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 16,
+      "transition": "Dispatch Last Truck",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "parcels",
+        "place": "Staging Area",
+        "id": "<id:left4>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dispatch Last Truck": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 16,
+      "transition": "Dispatch Last Truck",
+      "produced": [
+       {
+        "arc": "dispatched",
+        "place": "Dispatched",
+        "id": "<id:left4>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "execution_stopped",
+     "params": {
+      "reason": "no_enabled_transitions",
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {
+     "token_limit": 1
+    }
+   },
+   "expect": [
+    {
+     "id": "3",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "parcel-distribution",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": "<any>",
+      "transitions": {
+       "Sort": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 7,
+         "landed": 7,
+         "failed": 0
+        }
+       },
+       "Stage": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 7,
+         "landed": 7,
+         "failed": 0
+        }
+       },
+       "Dispatch Truck": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "Dispatch Last Truck": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Receiving": {
+         "count": 0,
+         "tokens": []
+        },
+        "Sorting": {
+         "count": 0,
+         "tokens": []
+        },
+        "Staging Area": {
+         "count": 0,
+         "tokens": []
+        },
+        "Dispatched": {
+         "count": 7,
+         "tokens": [
+          {
+           "id": "<id:gone1>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 16,
+        "landed": 16,
+        "failed": 0
+       },
+       "last_landed": "Dispatch Last Truck",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:gone1>"
+    }
+   },
+   "expect": [
+    {
+     "id": "4",
+     "result": {
+      "id": "<id:gone1>",
+      "place": "Dispatched",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": {
+       "id": 1,
+       "deferrals": 0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:left4>"
+    }
+   },
+   "expect": [
+    {
+     "id": "5",
+     "result": {
+      "id": "<id:left4>",
+      "place": "Dispatched",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": {
+       "id": 4,
+       "deferrals": 1
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_place_tokens",
+    "params": {
+     "place": "Dispatched",
+     "offset": 6
+    }
+   },
+   "expect": [
+    {
+     "id": "6",
+     "result": {
+      "place": "Dispatched",
+      "marking_version": "<version>",
+      "count": 7,
+      "offset": 6,
+      "limit": 200,
+      "tokens": [
+       {
+        "id": "<id:left4>",
+        "label": "<label>"
+       }
+      ],
+      "has_more": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "id": "7",
+     "result": {
+      "firings": [],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -2,214 +2,40 @@
 //! that the transcript tests can load the very same registry without a
 //! process.
 //!
-//! Besides the parcel nets it carries the protocol's five other conformance
-//! nets: `transit` (PROTOCOL.md §11, §12), `wildlife` (§11, §13), `shop` and
-//! `traffic-light` (§11, §5.1), the core's own example nets, included from
-//! `petritype/examples/transit/net.rs`, `petritype/examples/wildlife/net.rs`,
-//! `petritype/examples/shop/net.rs` and
-//! `petritype/examples/traffic_light/net.rs` as they are, not copied; and
-//! `stepping-rules` (§11, §12.3), which has no example of its own and is
-//! written here. Every other conformance net of §11 is written here too,
-//! from `levels` to `ballroom`, each carried alone by its own registry
-//! ([`levels_registry`] and the rest) for the transcripts over it and by the
-//! example binary with the rest.
+//! It carries every conformance net in PROTOCOL.md §11's table, each
+//! matching its Python twin, which the table names, so that both runners
+//! replay the shared transcripts. Six are the core's own example nets, each
+//! included from its `net.rs` under `petritype/examples` as it is:
+//! `parcel-distribution`, `transit` (§12), `wildlife` (§13), `shop` and
+//! `traffic-light` (§5.1), and `levels` (§12.7). The rest are written here,
+//! from `stepping-rules` (§12.3) to `crew`. Each is carried alone by its own
+//! registry ([`levels_registry`] and the rest) for the transcripts over it
+//! and by the example binary with the rest.
 
-use std::fmt;
-
-use petritype::{MutateEdge, Net, NetBuilder, TakeAllEdge, TakeEdge};
+use petritype::Net;
 use petritype_runner::{Hosting, LoadError, NetEntry, ParamSpec};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-/// A parcel. Places of parcels are marked serializable, so a host can
-/// `inject` one as JSON and read one back with `get_token`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Parcel {
-    pub id: u32,
-    pub weight: u32,
-}
+/// The protocol's conformance net `parcel-distribution` (PROTOCOL.md §11):
+/// parcels sorted, staged and dispatched, a truck taking the whole platform
+/// through a reset arc with a least of 2 and the last truck held back by
+/// inhibitor arcs while anything is still coming. The file is the core's
+/// example (`petritype/examples/parcel_distribution/net.rs`), which depends
+/// on `petritype` and `serde` only, for this.
+#[path = "../../../petritype/examples/parcel_distribution/net.rs"]
+#[allow(
+    dead_code,
+    reason = "the core example's file, of which the runner uses the net alone"
+)]
+pub mod parcel_distribution_net;
 
-/// The trucks, the one loading next, and how many parcels they have taken.
-/// Changed in place by a mutate edge, which is what makes `Dispatch` run
-/// inline.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Fleet {
-    pub trucks: u32,
-    pub next_truck: u32,
-    pub loads: u32,
-}
-
-/// A net-wide switch a host can flip with `set_param {param: "paused"}`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Paused(pub bool);
-
-/// Why `Inspect` failed.
-#[derive(Debug)]
-pub struct TooHeavy {
-    pub id: u32,
-    pub weight: u32,
-}
-
-impl fmt::Display for TooHeavy {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "parcel {} is too heavy: {} kg", self.id, self.weight)
-    }
-}
-
-impl std::error::Error for TooHeavy {}
-
-/// `load {params}` for the parcel fleet net, decoded before the factory runs.
-#[derive(Debug, Deserialize)]
-pub struct ParcelParams {
-    pub trucks: u32,
-}
-
-/// `Receiving -Sort-> Sorted -Dispatch-> Dispatched`, `Dispatch` also
-/// mutating `Fleet`, and `Inspection -Inspect-> Receiving`, which refuses a
-/// parcel over 100 kg. Two parcels arrive with the net. `Receiving` and
-/// `Inspection` are its ports, where parcels come in from outside: the net
-/// is closed, as every net not declared open is, so a host's `inject` lands
-/// only there.
-pub fn parcel_fleet(params: ParcelParams) -> Result<Net, LoadError> {
-    if params.trucks == 0 {
-        return Err(LoadError::InvalidParams("trucks must be at least 1".into()));
-    }
-    let mut b = NetBuilder::new();
-    let receiving = b.place::<Parcel>("Receiving");
-    let sorted = b.place::<Parcel>("Sorted");
-    let fleet = b.place::<Fleet>("Fleet");
-    let dispatched = b.place::<Parcel>("Dispatched");
-    let inspection = b.place::<Parcel>("Inspection");
-    b.serializable(receiving);
-    b.serializable(inspection);
-    b.port(receiving);
-    b.port(inspection);
-    b.seed(
-        receiving,
-        [Parcel { id: 1, weight: 5 }, Parcel { id: 2, weight: 12 }],
-    );
-    b.seed(
-        fleet,
-        [Fleet {
-            trucks: params.trucks,
-            next_truck: 1,
-            loads: 0,
-        }],
-    );
-    b.param(Paused(false));
-    b.serializable_param::<Paused>("paused");
-
-    b.transition("Sort", (TakeEdge(receiving),), (sorted,), |p: Parcel| {
-        // A body that prints: on stdout this would corrupt the protocol, so
-        // the runner moves it to stderr.
-        println!("sorting parcel {}", p.id);
-        (p,)
-    })
-    .guard(|net: &Net| !net.param::<Paused>().is_some_and(|p| p.0));
-    b.transition(
-        "Dispatch",
-        (TakeEdge(sorted), MutateEdge(fleet)),
-        (dispatched,),
-        |p: Parcel, fleet: &mut Fleet| {
-            fleet.loads += 1;
-            fleet.next_truck = fleet.next_truck % fleet.trucks + 1;
-            (p,)
-        },
-    );
-    b.transition(
-        "Inspect",
-        (TakeEdge(inspection),),
-        (receiving,),
-        |p: Parcel| -> Result<(Parcel,), TooHeavy> {
-            if p.weight > 100 {
-                Err(TooHeavy {
-                    id: p.id,
-                    weight: p.weight,
-                })
-            } else {
-                Ok((p,))
-            }
-        },
-    );
-    Ok(b.build()?)
-}
-
-/// `Inbox -Shelve-> Shelf`, empty at load: a net that waits for parcels to be
-/// injected at `Inbox`, its port, so it is hosted 24/7 and idles in between.
-pub fn parcel_intake(_: &petritype_runner::Params) -> Result<Net, LoadError> {
-    let mut b = NetBuilder::new();
-    let inbox = b.place::<Parcel>("Inbox");
-    let shelf = b.place::<Parcel>("Shelf");
-    b.serializable(inbox);
-    b.port(inbox);
-    b.transition("Shelve", (TakeEdge(inbox),), (shelf,), |p: Parcel| (p,));
-    Ok(b.build()?)
-}
-
-/// The shared conformance net of PROTOCOL.md §11, `parcel-distribution`:
-/// `petritype/examples/parcel_distribution.rs` copied, with its places marked
-/// serializable so that the transcripts the Python repository holds
-/// (`petritype/tests/protocol/`) replay here too. Its Python twin is
-/// `petritype/tests/protocol_nets/parcel_distribution.py`; names, seeds,
-/// edges, slots, the guard and the deferral rule must stay the same in all
-/// three.
-pub mod conformance {
-    use super::*;
-
-    /// A parcel, and how many trucks have already gone without it. The field
-    /// names are the Python model's, so the JSON forms agree; `deferrals`
-    /// defaults to 0 there, and so here.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct Parcel {
-        pub id: u32,
-        #[serde(default)]
-        pub deferrals: u32,
-    }
-
-    /// `Receiving -Sort-> Sorting -Stage-> Staging Area -Dispatch Truck->
-    /// Dispatched`, seeded with eight parcels. `Receiving` is its port,
-    /// where parcels arrive from outside. `Dispatch Truck` takes the whole
-    /// platform, sends slot 0 away and writes slot 1 back to the platform;
-    /// every fourth parcel misses its first truck.
-    pub fn parcel_distribution(_: &petritype_runner::Params) -> Result<Net, LoadError> {
-        let mut b = NetBuilder::new();
-        let receiving = b.place::<Parcel>("Receiving");
-        let sorting = b.place::<Parcel>("Sorting");
-        let staging = b.place::<Parcel>("Staging Area");
-        let dispatched = b.place::<Parcel>("Dispatched");
-        for place in [receiving, sorting, staging, dispatched] {
-            b.serializable(place);
-        }
-        b.port(receiving);
-        b.seed(receiving, (1..=8).map(|id| Parcel { id, deferrals: 0 }));
-
-        b.transition("Sort", (TakeEdge(receiving),), (sorting,), |p: Parcel| (p,));
-        b.transition("Stage", (TakeEdge(sorting),), (staging,), |p: Parcel| (p,));
-        b.transition(
-            "Dispatch Truck",
-            (TakeAllEdge(staging),),
-            // Slot 0 leaves on the truck, slot 1 waits for the next one.
-            (dispatched, staging),
-            |parcels: Vec<Parcel>| {
-                let (mut gone, mut left) = (Vec::new(), Vec::new());
-                for mut parcel in parcels {
-                    // Every fourth parcel misses its first truck.
-                    if parcel.id % 4 == 0 && parcel.deferrals == 0 {
-                        parcel.deferrals += 1;
-                        left.push(parcel);
-                    } else {
-                        gone.push(parcel);
-                    }
-                }
-                (gone, left)
-            },
-        )
-        .guard(move |net: &Net| {
-            // A truck waits for a load, unless nothing more is coming.
-            net.count(staging.id()) >= 2
-                || (net.count(receiving.id()) == 0 && net.count(sorting.id()) == 0)
-        });
-        Ok(b.build()?)
-    }
+/// The parcel distribution net as loaded: parcels 1 to 7 in
+/// `Receiving`, the one place a host may `inject` a parcel into, its port.
+/// No parameters of either kind.
+pub fn parcel_distribution(_: &petritype_runner::Params) -> Result<Net, LoadError> {
+    parcel_distribution_net::build_parcel_distribution()
+        .map(|centre| centre.net)
+        .map_err(LoadError::from)
 }
 
 /// The protocol's conformance net `transit` (PROTOCOL.md §11): a city whose
@@ -220,16 +46,19 @@ pub mod conformance {
 /// here as it is; whatever of it this binary does not call is there for the
 /// core example and its tests.
 #[path = "../../../petritype/examples/transit/net.rs"]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "the core example's file, of which the runner uses the net alone"
+)]
 pub mod transit_net;
 
-/// The city as §11 seeds it: one bus at `Depot` and one ferry at `Harbour`,
+/// The city as loaded: one bus at `Depot` and one ferry at `Harbour`,
 /// every door open, seven passengers on the platforms of `Depot`,
 /// `Central` and `Harbour`, every transition switched on. Its one
 /// parameter, `destination` (`null`, or a station every departure goes to
 /// instead of the next on the loop), is a net parameter set with
-/// `set_param`, and since 2026-10-12 a load parameter too, its value as
-/// built, as the Python factory's keyword is (`TransitParams`).
+/// `set_param`, and a load parameter too, its value as built, as the Python
+/// factory's keyword is (`TransitParams`).
 pub fn transit(params: TransitParams) -> Result<Net, LoadError> {
     transit_net::build_city_with(params.destination)
         .map(|city| city.net)
@@ -244,7 +73,7 @@ pub struct TransitParams {
     destination: Option<transit_net::Location>,
 }
 
-/// The `transit` entry, as PROTOCOL.md §11 names and describes it.
+/// The `transit` entry, named and described as its Python twin is.
 fn transit_entry() -> NetEntry {
     NetEntry::typed("transit", transit)
         .description("Vehicles board, carry and alight passengers")
@@ -254,23 +83,29 @@ fn transit_entry() -> NetEntry {
 
 /// The `transit` net alone, for the transcripts over it (PROTOCOL.md §11:
 /// replayed against a runner carrying the transcript's own net alone).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
 pub fn transit_registry() -> Vec<NetEntry> {
     vec![transit_entry()]
 }
 
 /// The protocol's conformance net `wildlife` (PROTOCOL.md §11): species
-/// across habitats, each place declaring the keys `species`, `class` and
-/// `diet`, and every transition but `Settle` a keyed edge (two migrations
-/// taking the oldest bird, a spread and two declines mutating the species
-/// their filters name). It is the keys net of §13. The file is the core's
-/// example (`petritype/examples/wildlife/net.rs`), which depends on
-/// `petritype`, `serde` and `serde_json` only, for this.
+/// across habitats, each place declaring the keys `species`, `class`, `diet`
+/// and `population`, and every transition but `Settle` a keyed arc (two
+/// migrations taking the oldest bird, a spread and two declines taking the
+/// species their filters name and putting it back changed). It is the keys net of §13. The file is
+/// the core's example (`petritype/examples/wildlife/net.rs`), which depends
+/// on `petritype`, `serde` and `serde_json` only, for this.
 #[path = "../../../petritype/examples/wildlife/net.rs"]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "the core example's file, of which the runner uses the net alone"
+)]
 pub mod wildlife_net;
 
-/// The habitats as §11 seeds them: twenty species-in-a-habitat, four to
+/// The habitats as loaded: twenty species-in-a-habitat, four to
 /// each of the five habitats, nothing migrating. Its parameters, `season`
 /// (`"Autumn"`) and `spread_threshold` (`200`), are net parameters set with
 /// `set_param`, not load parameters, so the entry declares none.
@@ -280,7 +115,7 @@ pub fn wildlife(_: &petritype_runner::Params) -> Result<Net, LoadError> {
         .map_err(LoadError::from)
 }
 
-/// The `wildlife` entry, as PROTOCOL.md §11 names and describes it.
+/// The `wildlife` entry, named and described as its Python twin is.
 fn wildlife_entry() -> NetEntry {
     NetEntry::new("wildlife", wildlife)
         .description("Species migrate, spread and decline across habitats")
@@ -288,66 +123,79 @@ fn wildlife_entry() -> NetEntry {
 }
 
 /// The `wildlife` net alone, for the transcripts over it (PROTOCOL.md §11).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
 pub fn wildlife_registry() -> Vec<NetEntry> {
     vec![wildlife_entry()]
 }
 
-/// The protocol's conformance net `shop` (PROTOCOL.md §11): orders priced
-/// with whatever promotions are running, through a survey edge, an input
-/// edge that accepts an empty place, `"survey"` on the wire (§5.1). The file
-/// is the core's example (`petritype/examples/shop/net.rs`), which depends
-/// on `petritype` only, for this.
+/// The protocol's conformance net `shop` (PROTOCOL.md §11), hosted 24/7:
+/// orders priced with whatever promotions are running, through a survey
+/// arc, an input arc that accepts an empty place, `"does": "read"` with
+/// `"count": "all"` on the wire (§5.1). The file is the core's example
+/// (`petritype/examples/shop/net.rs`), which depends on `petritype` and
+/// `serde` only, for this.
 #[path = "../../../petritype/examples/shop/net.rs"]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "the core example's file, of which the runner uses the net alone"
+)]
 pub mod shop_net;
 
-/// The shop as §11 seeds it: empty everywhere, `Orders` and `Promotions` the
-/// places a host may `inject` a string into, its ports. No parameters of
-/// either kind.
+/// The shop as loaded: empty everywhere, `Orders` and `Promotions` the
+/// places a host may `inject` an order or a promotion into, its ports. No
+/// parameters of either kind.
 pub fn shop(_: &petritype_runner::Params) -> Result<Net, LoadError> {
     shop_net::build_shop()
         .map(|shop| shop.net)
         .map_err(LoadError::from)
 }
 
-/// The `shop` entry, as PROTOCOL.md §11 names and describes it.
+/// The `shop` entry, named and described as its Python twin is.
 fn shop_entry() -> NetEntry {
     NetEntry::new("shop", shop)
         .description("Price orders with whatever promotions are running")
-        .hosting(Hosting::Manual)
+        .hosting(Hosting::Continuous)
 }
 
 /// The `shop` net alone, for the transcripts over it (PROTOCOL.md §11).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
 pub fn shop_registry() -> Vec<NetEntry> {
     vec![shop_entry()]
 }
 
 /// The protocol's conformance net `traffic-light` (PROTOCOL.md §11): cars
 /// waiting at a light that cycles red, green and amber, every one of them
-/// going in one firing of `Go` while it is green, through a drain edge, the
-/// other input edge that accepts an empty place, `"drain"` on the wire
-/// (§5.1); `Go` reads the light through a snapshot edge, and `Change` moves
-/// it on. It declares two controls, `car` and `change`, which `press` runs,
-/// and colours the light's token, which fills its place (§5.1). The file is
+/// going in one firing of `Go` while it is green, through a reset arc,
+/// which accepts an empty place, `"count": "all"` with `"at_least": 0` on
+/// the wire (§5.1); `Go` reads the light through a read arc, and `Change`
+/// moves it on. It declares two controls, `car` and `change`, which `press` runs,
+/// and gives the light's token a fill, which fills its place (§5.1). The file is
 /// the core's example (`petritype/examples/traffic_light/net.rs`), which
 /// depends on `petritype` and `serde` only, for this.
 #[path = "../../../petritype/examples/traffic_light/net.rs"]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "the core example's file, of which the runner uses the net alone"
+)]
 pub mod traffic_light_net;
 
-/// The light as §11 seeds it: red (`"red"` on the wire) in `Light`, nobody
+/// The light as loaded: red (`"red"` on the wire) in `Light`, nobody
 /// waiting, `Waiting` the one place a host may `inject` a car's name into,
 /// its port. No parameters of either kind. The net never quiesces: `Change`
-/// is always fireable.
+/// is always enabled.
 pub fn traffic_light(_: &petritype_runner::Params) -> Result<Net, LoadError> {
     traffic_light_net::build_traffic_light()
         .map(|light| light.net)
         .map_err(LoadError::from)
 }
 
-/// The `traffic-light` entry, as PROTOCOL.md §11 names and describes it.
+/// The `traffic-light` entry, named and described as its Python twin is.
 fn traffic_light_entry() -> NetEntry {
     NetEntry::new("traffic-light", traffic_light)
         .description(
@@ -358,7 +206,10 @@ fn traffic_light_entry() -> NetEntry {
 
 /// The `traffic-light` net alone, for the transcripts over it (PROTOCOL.md
 /// §11).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
 pub fn traffic_light_registry() -> Vec<NetEntry> {
     vec![traffic_light_entry()]
 }
@@ -366,13 +217,13 @@ pub fn traffic_light_registry() -> Vec<NetEntry> {
 /// The protocol's conformance net `stepping-rules` (PROTOCOL.md §11, §12.3):
 /// places of nets under each of the four stepping rules, and a second level,
 /// so that a transcript shows which transition each `step` fires. Its
-/// names, places, transitions, templates and seed are fixed by §11; the
-/// Python twin is `tests/protocol_nets/stepping_rules.py`. Every body
+/// names, places, transitions, templates and seed match its Python twin's,
+/// `tests/protocol_nets/stepping_rules.py`. Every body
 /// passes its job on unchanged, and every token is an integer or a net.
 pub mod stepping_rules {
     use std::error::Error;
 
-    use petritype::{Net, NetBuilder, Params, Stepping, TakeEdge, Templates};
+    use petritype::{Lent, Net, NetBuilder, Params, Stepping, TakeArc, Templates};
     use petritype_runner::LoadError;
 
     /// The parameters that build a worker with `jobs` jobs.
@@ -397,7 +248,12 @@ pub mod stepping_rules {
         b.serializable(todo);
         b.serializable(done);
         b.seed(todo, 0..jobs);
-        b.transition("Work", (TakeEdge(todo),), (done,), |job: u32| (job,));
+        b.transition(
+            "Work",
+            (TakeArc::new(todo).named("job"),),
+            (done.named("job"),),
+            |job: Lent<u32>| (job.pass_on(),),
+        );
         b.build()
     }
 
@@ -416,7 +272,12 @@ pub mod stepping_rules {
         b.stepping(helpers, Stepping::TakeTurns);
         b.seed(todo, [0]);
         b.seed(helpers, [workers.build("Worker", &jobs(2))?]);
-        b.transition("Plan", (TakeEdge(todo),), (done,), |job: u32| (job,));
+        b.transition(
+            "Plan",
+            (TakeArc::new(todo).named("job"),),
+            (done.named("job"),),
+            |job: Lent<u32>| (job.pass_on(),),
+        );
         Ok(b.build()?)
     }
 
@@ -430,7 +291,7 @@ pub mod stepping_rules {
         templates
     }
 
-    /// The net as §11 seeds it: `Late` (outer first) one worker with one
+    /// The net as loaded: `Late` (outer first) one worker with one
     /// job, `Ring` (take turns) one with two, `Early` (inner first) one
     /// team, `Shelf` (passive) one worker with five, `Inbox` `0`, `1` and
     /// `2`, `Outbox` nothing, and `Forward` from `Inbox` to `Outbox`. A token
@@ -466,12 +327,17 @@ pub mod stepping_rules {
         b.seed(early, [build("Team", &Params::new())?]);
         b.seed(shelf, [build("Worker", &jobs(5))?]);
         b.seed(inbox, 0..3);
-        b.transition("Forward", (TakeEdge(inbox),), (outbox,), |job: u32| (job,));
+        b.transition(
+            "Forward",
+            (TakeArc::new(inbox).named("job"),),
+            (outbox.named("job"),),
+            |job: Lent<u32>| (job.pass_on(),),
+        );
         Ok(b.build()?)
     }
 }
 
-/// The `stepping-rules` entry, as PROTOCOL.md §11 names and describes it.
+/// The `stepping-rules` entry, named and described as its Python twin is.
 fn stepping_rules_entry() -> NetEntry {
     NetEntry::new("stepping-rules", stepping_rules::stepping_rules)
         .description("Nets under each stepping rule take their turns")
@@ -480,149 +346,64 @@ fn stepping_rules_entry() -> NetEntry {
 
 /// The `stepping-rules` net alone, for the transcripts over it (PROTOCOL.md
 /// §11).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
 pub fn stepping_rules_registry() -> Vec<NetEntry> {
     vec![stepping_rules_entry()]
 }
 
 /// The protocol's conformance net `levels` (PROTOCOL.md §11, §12.7): a
-/// small world with two levels built from one template, a hero entering a
-/// level through one port place and leaving through another. Its names,
-/// places, transitions, guards, template and seed are fixed by §11; the
-/// Python twin is `tests/protocol_nets/levels.py`. It is not the core's
-/// `levels` example, whose heroes count the levels they clear and fight
-/// once on the way in: this one walks into the arena, fights there and
-/// wins, so that a transcript shows a firing out of a port, one wholly
-/// inside and one into a port.
-pub mod levels {
-    use petritype::{Net, NetBuilder, Params, PlaceId, TakeEdge, Templates};
-    use petritype_runner::LoadError;
-    use serde::{Deserialize, Serialize};
+/// world with two levels built from one template, a hero entering a level
+/// through one port place and leaving through another, and a level's
+/// reward its net parameter. The file is the core's example
+/// (`petritype/examples/levels/net.rs`), which depends on `petritype` and
+/// `serde` only, for this.
+#[path = "../../../petritype/examples/levels/net.rs"]
+#[allow(
+    dead_code,
+    reason = "the core example's file, of which the runner uses the net alone"
+)]
+pub mod levels_net;
 
-    /// A hero, and whether they have fought in the level they are in.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct Hero {
-        pub name: String,
-        pub fought: bool,
-    }
-
-    /// The hero at the front of `place`.
-    fn front(net: &Net, place: PlaceId) -> Option<&Hero> {
-        let (token, _) = net.tokens(place).next()?;
-        net.token::<Hero>(place, token)
-    }
-
-    /// The template `Level`: `Lobby -Walk In-> Arena -Fight-> Arena -Win->
-    /// Exit Hall`, the lobby and the exit hall its ports, every place
-    /// serializable and empty. `Walk In` sets `fought` false; `Fight`, for
-    /// a front hero who has not fought, sets it true; `Win`, for one who
-    /// has, hands them on. No parameters.
-    fn level(_: &Params) -> Result<Net, petritype::BuildError> {
-        let mut b = NetBuilder::new();
-        let lobby = b.place::<Hero>("Lobby");
-        let arena = b.place::<Hero>("Arena");
-        let exit = b.place::<Hero>("Exit Hall");
-        for place in [lobby, arena, exit] {
-            b.serializable(place);
-        }
-        b.port(lobby);
-        b.port(exit);
-        b.transition("Walk In", (TakeEdge(lobby),), (arena,), |hero: Hero| {
-            (Hero {
-                fought: false,
-                ..hero
-            },)
-        });
-        b.transition("Fight", (TakeEdge(arena),), (arena,), |hero: Hero| {
-            (Hero {
-                fought: true,
-                ..hero
-            },)
-        })
-        .guard(move |net: &Net| front(net, arena.id()).is_some_and(|hero| !hero.fought));
-        b.transition("Win", (TakeEdge(arena),), (exit,), |hero: Hero| (hero,))
-            .guard(move |net: &Net| front(net, arena.id()).is_some_and(|hero| hero.fought));
-        b.build()
-    }
-
-    /// `Level`, under its name, which builds both levels and stamps them.
-    pub fn templates() -> Templates {
-        let mut templates = Templates::new();
-        templates.register("Level", level);
-        templates
-    }
-
-    /// The world as §11 seeds it: `Door` holding Ada, who has not fought;
-    /// `Level 1` and `Level 2`, subnet places each holding a `Level`, inner
-    /// first; and `Outside`. `Enter` takes the hero from the door into
-    /// level 1's lobby, `Climb` from level 1's exit hall into level 2's
-    /// lobby, and `Leave` from level 2's exit hall to `Outside`. The world
-    /// marks no port and is closed, as every net not declared open is, so a
-    /// host's `inject` by the pair of a level's port on the world is
-    /// refused (`closed_net`).
-    pub fn levels(_: &petritype_runner::Params) -> Result<Net, LoadError> {
-        world(false)
-    }
-
-    /// The world of [`levels`] declared open, which the conformance net is
-    /// not: for this runner's own tests, which put a hero into a level's
-    /// port by the pair on the world. It is no conformance net, and the
-    /// example binary does not carry it.
-    #[allow(dead_code)]
-    pub fn open_levels(_: &petritype_runner::Params) -> Result<Net, LoadError> {
-        world(true)
-    }
-
-    /// The world, declared open when `open` is.
-    fn world(open: bool) -> Result<Net, LoadError> {
-        let templates = templates();
-        let level = || {
-            templates
-                .build("Level", &Params::new())
-                .map_err(|error| LoadError::Other(error.to_string()))
-        };
-        let mut b = NetBuilder::new();
-        b.templates(&templates);
-        if open {
-            b.open();
-        }
-        let door = b.place::<Hero>("Door");
-        let level_1 = b.subnet_place("Level 1", level()?);
-        let level_2 = b.subnet_place("Level 2", level()?);
-        let outside = b.place::<Hero>("Outside");
-        b.serializable(door);
-        b.serializable(outside);
-        let lobby_1 = b.port_of::<Hero>(level_1, "Lobby");
-        let exit_1 = b.port_of::<Hero>(level_1, "Exit Hall");
-        let lobby_2 = b.port_of::<Hero>(level_2, "Lobby");
-        let exit_2 = b.port_of::<Hero>(level_2, "Exit Hall");
-        b.seed(
-            door,
-            [Hero {
-                name: "Ada".to_owned(),
-                fought: false,
-            }],
-        );
-        b.transition("Enter", (TakeEdge(door),), (lobby_1,), |hero: Hero| (hero,));
-        b.transition("Climb", (TakeEdge(exit_1),), (lobby_2,), |hero: Hero| {
-            (hero,)
-        });
-        b.transition("Leave", (TakeEdge(exit_2),), (outside,), |hero: Hero| {
-            (hero,)
-        });
-        Ok(b.build()?)
-    }
+/// The world as loaded: Ada, Bram and Cato at `Door`, `Level 1` and
+/// `Level 2` each holding a `Level`, inner first, and `Outside`. The world
+/// marks no port and is encapsulated, so a host's `inject` by the pair of
+/// a level's port on the world is refused (`encapsulated_net`). No
+/// parameters of either kind: a level's `reward` is fixed by its template.
+pub fn levels(_: &petritype_runner::Params) -> Result<Net, LoadError> {
+    levels_net::build_levels().map_err(|error| LoadError::Other(error.to_string()))
 }
 
-/// The `levels` entry, as PROTOCOL.md §11 names and describes it.
+/// The world of [`levels`] declared exposed, which the conformance net is
+/// not: for this runner's own tests, which put a hero into a level's port
+/// by the pair on the world. The example binary does not carry it.
+#[allow(
+    dead_code,
+    reason = "for this crate's tests; the binary does not carry it"
+)]
+pub fn exposed_levels(_: &petritype_runner::Params) -> Result<Net, LoadError> {
+    let mut b =
+        levels_net::levels_builder().map_err(|error| LoadError::Other(error.to_string()))?;
+    b.exposed();
+    Ok(b.build()?)
+}
+
+/// The `levels` entry, named and described as its Python twin is.
 fn levels_entry() -> NetEntry {
-    NetEntry::new("levels", levels::levels)
-        .description("Heroes enter two levels through one port and leave through another")
+    NetEntry::new("levels", levels)
+        .description(
+            "Heroes clear two levels built from one template, entering by the lobby and leaving by the exit hall",
+        )
         .hosting(Hosting::Manual)
 }
 
 /// The `levels` net alone, for the transcripts over it (PROTOCOL.md §11).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
 pub fn levels_registry() -> Vec<NetEntry> {
     vec![levels_entry()]
 }
@@ -632,11 +413,11 @@ pub fn levels_registry() -> Vec<NetEntry> {
 /// port `Tray` of the subnet place `Box`, whose subnet seals them in a
 /// group of its own, `Sealing`, so that a transcript shows `groups` and
 /// `group` in the topology of a net and of an inner net. Its names, places,
-/// transitions, groups, template and seed are fixed by §11; the Python twin
-/// is `tests/protocol_nets/groups.py`. Every body hands its letter on
+/// transitions, groups, template and seed match its Python twin's,
+/// `tests/protocol_nets/groups.py`. Every body hands its letter on
 /// unchanged, and none fails.
 pub mod groups {
-    use petritype::{Net, NetBuilder, Params, TakeEdge, Templates};
+    use petritype::{Lent, Net, NetBuilder, Params, TakeArc, Templates};
     use petritype_runner::LoadError;
 
     /// The template `Box`: `Tray -Seal-> Sealed`, both of strings and
@@ -651,9 +432,12 @@ pub mod groups {
         b.serializable(sealed);
         b.port(tray);
         b.in_group(sealing, tray);
-        b.transition("Seal", (TakeEdge(tray),), (sealed,), |letter: String| {
-            (letter,)
-        })
+        b.transition(
+            "Seal",
+            (TakeArc::new(tray).named("letter"),),
+            (sealed.named("letter"),),
+            |letter: Lent<String>| (letter.pass_on(),),
+        )
         .group(sealing);
         b.build()
     }
@@ -665,7 +449,7 @@ pub mod groups {
         templates
     }
 
-    /// The net as §11 seeds it: `Inbox` holding `"Letter"`, in no group;
+    /// The net as loaded: `Inbox` holding `"Letter"`, in no group;
     /// `Sorted`, empty, in `Sorting`; and `Box`, a subnet place in
     /// `Packing` holding a `Box`, inner first. `Sort`, in `Sorting`, takes
     /// the letter from `Inbox` into `Sorted`, and `Pack`, in `Packing`, from
@@ -688,19 +472,25 @@ pub mod groups {
         b.in_group(packing, box_place);
         let tray = b.port_of::<String>(box_place, "Tray");
         b.seed(inbox, ["Letter".to_owned()]);
-        b.transition("Sort", (TakeEdge(inbox),), (sorted,), |letter: String| {
-            (letter,)
-        })
+        b.transition(
+            "Sort",
+            (TakeArc::new(inbox).named("letter"),),
+            (sorted.named("letter"),),
+            |letter: Lent<String>| (letter.pass_on(),),
+        )
         .group(sorting);
-        b.transition("Pack", (TakeEdge(sorted),), (tray,), |letter: String| {
-            (letter,)
-        })
+        b.transition(
+            "Pack",
+            (TakeArc::new(sorted).named("letter"),),
+            (tray.named("letter"),),
+            |letter: Lent<String>| (letter.pass_on(),),
+        )
         .group(packing);
         Ok(b.build()?)
     }
 }
 
-/// The `groups` entry, as PROTOCOL.md §11 names and describes it.
+/// The `groups` entry, named and described as its Python twin is.
 fn groups_entry() -> NetEntry {
     NetEntry::new("groups", groups::groups)
         .description(
@@ -710,7 +500,10 @@ fn groups_entry() -> NetEntry {
 }
 
 /// The `groups` net alone, for the transcripts over it (PROTOCOL.md §11).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
 pub fn groups_registry() -> Vec<NetEntry> {
     vec![groups_entry()]
 }
@@ -718,16 +511,27 @@ pub fn groups_registry() -> Vec<NetEntry> {
 /// The protocol's conformance net `workshop` (PROTOCOL.md §11, §6.3,
 /// §12.7): pots glazed on a bench and unloaded from a kiln through its
 /// port, where a cracked pot fails the firing that holds it, so that a
-/// transcript shows a failed firing that loses its token and one that gives
-/// it back, each also for a firing that took its token from a port place.
-/// Its names, places, transitions, template, load parameter and seed are
-/// fixed by §11; the Python twin is `tests/protocol_nets/workshop.py`.
+/// transcript shows a failed firing that puts its token back, also for a
+/// firing that took its token from a port place; a pot moulded into what
+/// the transition has no output for, a failure of kind `result`; and a pot
+/// that dries far longer than its transition's real-time limit, a failure
+/// of kind `timed_out` whose function is abandoned and holds the net until
+/// it returns. Its names, places, transitions, template and seed match its
+/// Python twin's, `tests/protocol_nets/workshop.py`.
 pub mod workshop {
     use std::fmt;
+    use std::time::Duration;
 
-    use petritype::{Net, NetBuilder, Params, TakeEdge, Templates};
+    use petritype::{
+        Distribution, Lent, Net, NetBuilder, Params, PassOn, PlaceRef, TakeArc, Templates,
+    };
     use petritype_runner::LoadError;
-    use serde::Deserialize;
+
+    /// How long a pot dries.
+    pub const DRYING: Duration = Duration::from_millis(550);
+
+    /// The most real time a firing of `Dry` may take.
+    pub const DRY_LIMIT: Duration = Duration::from_millis(50);
 
     /// Why a firing failed: the pot it held, whose text begins with
     /// `"Cracked"`, broke.
@@ -743,13 +547,26 @@ pub mod workshop {
     impl std::error::Error for Cracked {}
 
     /// Both transitions' body: a cracked pot fails the firing, and any
-    /// other moves on unchanged.
-    fn handle(pot: String) -> Result<(String,), Cracked> {
+    /// other is passed on unchanged.
+    fn handle(pot: Lent<'_, String>) -> Result<(PassOn<String>,), Cracked> {
         if pot.starts_with("Cracked") {
-            Err(Cracked(pot))
+            Err(Cracked((*pot).clone()))
         } else {
-            Ok((pot,))
+            Ok((pot.pass_on(),))
         }
+    }
+
+    /// `Dry`'s body: the pot, passed on once it has dried, long after its
+    /// firing ran out of time.
+    fn dry(pot: Lent<'_, String>) -> (PassOn<String>,) {
+        std::thread::sleep(DRYING);
+        (pot.pass_on(),)
+    }
+
+    /// `Mould`'s body: the pot, given to `clay`, which is no output of
+    /// `Mould`, so its result cannot be placed.
+    fn mould(clay: PlaceRef<String>) -> impl Fn(Lent<'_, String>) -> Distribution {
+        move |pot: Lent<'_, String>| Distribution::new().to(clay, (*pot).clone())
     }
 
     /// The template `Kiln`: one place, `Hatch`, its port, of strings and
@@ -769,27 +586,21 @@ pub mod workshop {
         templates
     }
 
-    /// `workshop`'s load parameter: `restore`, whether a failed firing puts
-    /// back what it took, `false` unless given.
-    #[derive(Deserialize)]
-    pub struct WorkshopParams {
-        #[serde(default)]
-        pub restore: bool,
-    }
-
-    /// The net as §11 seeds it: `Bench`, `Kiln` (a subnet place holding a
-    /// `Kiln`, inner first) and `Shelf`, every place empty. `Glaze` takes a
-    /// pot from the bench and `Unload` one from the kiln's `Hatch`, each
-    /// putting it on the shelf. The Python library restores tokens on
-    /// failure for a whole net and the core for each transition, so both
-    /// transitions take `restore`'s value.
+    /// The net as loaded: `Bench`, `Kiln` (a subnet place holding a
+    /// `Kiln`, inner first), `Shelf`, `Clay` and `Rack`, every place empty.
+    /// `Dry` takes a pot from the rack, with a real-time limit of
+    /// [`DRY_LIMIT`], and, since a pot that dries is waited for, not
+    /// worked on, ten of its bodies share one of a run's threads
+    /// (`per_thread`); `Mould` one from the clay; `Glaze` one from the
+    /// bench and `Unload` one from the kiln's `Hatch`; each puts it on the
+    /// shelf, `Mould` trying elsewhere. `Dry` and `Mould` are declared
+    /// first, so each is the one a step chooses once its place has a pot.
     ///
     /// `Bench` is the workshop's port, where pots come in, and the workshop
-    /// is declared open, so that a transcript's `inject` addressed to the
-    /// kiln by path lands at `Hatch`, the kiln's port: a closed net shields
-    /// the nets inside it from the program and the runner (PROTOCOL.md §11;
-    /// the Python library since 2026-11-27, this one since 2026-11-28).
-    pub fn workshop(params: WorkshopParams) -> Result<Net, LoadError> {
+    /// is declared exposed, so that a transcript's `inject` addressed to the
+    /// kiln by path lands at `Hatch`, the kiln's port: an encapsulated net shields
+    /// the nets inside it from the program and the runner (PROTOCOL.md §6.4).
+    pub fn workshop(_: &petritype_runner::Params) -> Result<Net, LoadError> {
         let templates = templates();
         let the_kiln = templates
             .build("Kiln", &Params::new())
@@ -799,34 +610,54 @@ pub mod workshop {
         let bench = b.place::<String>("Bench");
         let kiln_place = b.subnet_place("Kiln", the_kiln);
         let shelf = b.place::<String>("Shelf");
-        b.serializable(bench);
-        b.serializable(shelf);
+        let clay = b.place::<String>("Clay");
+        let rack = b.place::<String>("Rack");
+        for place in [bench, shelf, clay, rack] {
+            b.serializable(place);
+        }
         b.port(bench);
-        b.open();
+        b.exposed();
         let hatch = b.port_of::<String>(kiln_place, "Hatch");
+        b.transition(
+            "Dry",
+            (TakeArc::new(rack).named("pot"),),
+            (shelf.named("pot"),),
+            dry,
+        )
+        .real_time_limit(DRY_LIMIT)
+        .per_thread(10);
+        b.transition(
+            "Mould",
+            (TakeArc::new(clay).named("pot"),),
+            (shelf.named("pot"),),
+            mould(clay),
+        );
         for (name, from) in [("Glaze", bench), ("Unload", hatch)] {
-            let mut transition = b.transition(name, (TakeEdge(from),), (shelf,), handle);
-            if params.restore {
-                transition.restore_tokens_on_failure();
-            }
+            b.transition(
+                name,
+                (TakeArc::new(from).named("pot"),),
+                (shelf.named("pot"),),
+                handle,
+            );
         }
         Ok(b.build()?)
     }
 }
 
-/// The `workshop` entry, as PROTOCOL.md §11 names and describes it, with
-/// its one load parameter, `restore`.
+/// The `workshop` entry, named and described as its Python twin is.
 fn workshop_entry() -> NetEntry {
-    NetEntry::typed("workshop", workshop::workshop)
+    NetEntry::new("workshop", workshop::workshop)
         .description(
             "Pots are glazed on a bench and unloaded from a kiln, and a cracked pot fails the firing that holds it",
         )
-        .param(ParamSpec::new("restore", "bool").default(false))
         .hosting(Hosting::Manual)
 }
 
 /// The `workshop` net alone, for the transcripts over it (PROTOCOL.md §11).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
 pub fn workshop_registry() -> Vec<NetEntry> {
     vec![workshop_entry()]
 }
@@ -835,10 +666,10 @@ pub fn workshop_registry() -> Vec<NetEntry> {
 /// bottles on a rack in a cellar, a subnet place whose one port the net
 /// around it reaches from outside, so that a transcript shows a port's
 /// tokens read, changed and filtered by that net. Its names, places,
-/// transition, key, template and seed are fixed by §11; the Python twin is
+/// transition, key, template and seed match its Python twin's,
 /// `tests/protocol_nets/cellar.py`.
 pub mod cellar {
-    use petritype::{KeyValue, MutateEdge, Net, NetBuilder, Params, Templates};
+    use petritype::{Lent, Net, NetBuilder, Params, TakeArc, Templates};
     use petritype_runner::LoadError;
     use serde::{Deserialize, Serialize};
 
@@ -849,12 +680,9 @@ pub mod cellar {
         pub years: i64,
     }
 
-    /// The one key every place of bottles declares.
-    const KEY_NAMES: [&str; 1] = ["years"];
-
-    /// A bottle's key: its `years`.
-    fn keys_of(bottle: &Bottle) -> [KeyValue; 1] {
-        [KeyValue::Int(bottle.years)]
+    /// A bottle's key, which every place of bottles declares: its `years`.
+    fn years(bottle: &Bottle) -> i64 {
+        bottle.years
     }
 
     /// The template `Cellar`: one place, `Rack`, its port, holding Rioja at
@@ -863,7 +691,7 @@ pub mod cellar {
         let mut b = NetBuilder::new();
         let rack = b.place::<Bottle>("Rack");
         b.serializable(rack);
-        b.keys(rack, KEY_NAMES, keys_of);
+        b.key(rack, "years", years);
         b.port(rack);
         b.seed(
             rack,
@@ -883,16 +711,16 @@ pub mod cellar {
         templates
     }
 
-    /// The net as §11 seeds it: `Table`, holding Claret at 4 years, and
+    /// The net as loaded: `Table`, holding Claret at 4 years, and
     /// `Cellar`, a subnet place holding a `Cellar`, inner first. `Age`
-    /// mutates the bottle at the front of the cellar's `Rack`, one year
-    /// older, and has no output, so it is fireable whenever the rack holds
-    /// a bottle.
+    /// takes the bottle at the front of the cellar's `Rack` and puts back
+    /// a new bottle a year older, the newest in the rack, so it is enabled
+    /// whenever the rack holds a bottle.
     ///
-    /// The house is declared open, so that a transcript's `inject` by the
-    /// pair on the house brings a bottle into the rack: a closed net refuses
+    /// The house is declared exposed, so that a transcript's `inject` by the
+    /// pair on the house brings a bottle into the rack: an encapsulated net refuses
     /// a write from outside at the pair of a subnet's port, which is never
-    /// one of its own ports. The cellar is closed and takes the bottle
+    /// one of its own ports. The cellar is encapsulated and takes the bottle
     /// because `Rack` is its port.
     pub fn cellar(_: &petritype_runner::Params) -> Result<Net, LoadError> {
         let templates = templates();
@@ -904,8 +732,8 @@ pub mod cellar {
         let table = b.place::<Bottle>("Table");
         let cellar_place = b.subnet_place("Cellar", the_cellar);
         b.serializable(table);
-        b.keys(table, KEY_NAMES, keys_of);
-        b.open();
+        b.key(table, "years", years);
+        b.exposed();
         let rack = b.port_of::<Bottle>(cellar_place, "Rack");
         b.seed(
             table,
@@ -914,14 +742,22 @@ pub mod cellar {
                 years: 4,
             }],
         );
-        b.transition("Age", (MutateEdge(rack),), (), |bottle: &mut Bottle| {
-            bottle.years += 1;
-        });
+        b.transition(
+            "Age",
+            (TakeArc::new(rack).named("bottle"),),
+            (rack.named("bottle"),),
+            |bottle: Lent<Bottle>| {
+                (Bottle {
+                    years: bottle.years + 1,
+                    ..(*bottle).clone()
+                },)
+            },
+        );
         Ok(b.build()?)
     }
 }
 
-/// The `cellar` entry, as PROTOCOL.md §11 names and describes it.
+/// The `cellar` entry, named and described as its Python twin is.
 fn cellar_entry() -> NetEntry {
     NetEntry::new("cellar", cellar::cellar)
         .description("Bottles age on a rack in a cellar that the house reaches through its port")
@@ -929,7 +765,10 @@ fn cellar_entry() -> NetEntry {
 }
 
 /// The `cellar` net alone, for the transcripts over it (PROTOCOL.md §11).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
 pub fn cellar_registry() -> Vec<NetEntry> {
     vec![cellar_entry()]
 }
@@ -939,13 +778,13 @@ pub fn cellar_registry() -> Vec<NetEntry> {
 /// place, so that a transcript shows a subnet inside a net that a token
 /// carries, its path through the token's step, its path as the token moves,
 /// and its end when the token is consumed. Its names, places, transitions,
-/// templates and seed are fixed by §11; the Python twin is
+/// templates and seed match its Python twin's,
 /// `tests/protocol_nets/harbour.py`. Every body hands its token on
 /// unchanged, and none fails.
 pub mod harbour {
     use std::error::Error;
 
-    use petritype::{Net, NetBuilder, Params, TakeEdge, Templates};
+    use petritype::{Lent, Net, NetBuilder, Params, TakeArc, Templates};
     use petritype_runner::LoadError;
 
     /// The template `Hold`: `Hatch -Settle-> Bay`, both of strings,
@@ -957,9 +796,12 @@ pub mod harbour {
         b.serializable(hatch);
         b.serializable(bay);
         b.port(hatch);
-        b.transition("Settle", (TakeEdge(hatch),), (bay,), |cargo: String| {
-            (cargo,)
-        });
+        b.transition(
+            "Settle",
+            (TakeArc::new(hatch).named("crate"),),
+            (bay.named("crate"),),
+            |cargo: Lent<String>| (cargo.pass_on(),),
+        );
         b.build()
     }
 
@@ -977,9 +819,9 @@ pub mod harbour {
         b.seed(deck, ["Crate".to_owned()]);
         b.transition(
             "Stow",
-            (TakeEdge(deck),),
-            (hatch,),
-            |cargo: String| (cargo,),
+            (TakeArc::new(deck).named("crate"),),
+            (hatch.named("crate"),),
+            |cargo: Lent<String>| (cargo.pass_on(),),
         );
         Ok(b.build()?)
     }
@@ -995,7 +837,7 @@ pub mod harbour {
         templates
     }
 
-    /// The net as §11 seeds it: `Quay`, a place of nets holding one ship,
+    /// The net as loaded: `Quay`, a place of nets holding one ship,
     /// and `Sea`, a place of nets holding none, both inner first. `Sail`
     /// takes the ship from the quay and puts it to sea, its nets going with
     /// it, and `Scrap` takes it from the sea and puts nothing back. A token
@@ -1012,13 +854,23 @@ pub mod harbour {
         b.serializable(quay);
         b.serializable(sea);
         b.seed(quay, [the_ship]);
-        b.transition("Sail", (TakeEdge(quay),), (sea,), |ship: Net| (ship,));
-        b.transition("Scrap", (TakeEdge(sea),), (), |_: Net| {});
+        b.transition(
+            "Sail",
+            (TakeArc::new(quay).named("ship"),),
+            (sea.named("ship"),),
+            |ship: Lent<Net>| (ship.pass_on(),),
+        );
+        b.transition(
+            "Scrap",
+            (TakeArc::new(sea).named("ship"),),
+            (),
+            |_: Lent<Net>| {},
+        );
         Ok(b.build()?)
     }
 }
 
-/// The `harbour` entry, as PROTOCOL.md §11 names and describes it.
+/// The `harbour` entry, named and described as its Python twin is.
 fn harbour_entry() -> NetEntry {
     NetEntry::new("harbour", harbour::harbour)
         .description("A ship stows its crate in its hold, sails and is scrapped")
@@ -1026,7 +878,10 @@ fn harbour_entry() -> NetEntry {
 }
 
 /// The `harbour` net alone, for the transcripts over it (PROTOCOL.md §11).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
 pub fn harbour_registry() -> Vec<NetEntry> {
     vec![harbour_entry()]
 }
@@ -1036,11 +891,11 @@ pub fn harbour_registry() -> Vec<NetEntry> {
 /// each hold a slash, a hash, a space and a double quote, so that a
 /// transcript shows such names addressed by path and carried in requests,
 /// results, notifications and the log, compared exactly as given. Its
-/// names, places, transitions, template and seed are fixed by §11; the
-/// Python twin is `tests/protocol_nets/odd_names.py`. Every body hands its
+/// names, places, transitions, template and seed match its Python twin's,
+/// `tests/protocol_nets/odd_names.py`. Every body hands its
 /// memo on unchanged, and none fails.
 pub mod odd_names {
-    use petritype::{Net, NetBuilder, Params, TakeEdge, Templates};
+    use petritype::{Lent, Net, NetBuilder, Params, TakeArc, Templates};
     use petritype_runner::LoadError;
 
     /// The outer net's place that holds the memo.
@@ -1068,7 +923,12 @@ pub mod odd_names {
         b.serializable(tray);
         b.serializable(folder);
         b.port(tray);
-        b.transition(SORT, (TakeEdge(tray),), (folder,), |memo: String| (memo,));
+        b.transition(
+            SORT,
+            (TakeArc::new(tray).named("memo"),),
+            (folder.named("memo"),),
+            |memo: Lent<String>| (memo.pass_on(),),
+        );
         b.build()
     }
 
@@ -1080,7 +940,7 @@ pub mod odd_names {
         templates
     }
 
-    /// The net as §11 seeds it: [`INBOX`], holding `"Memo"`, and
+    /// The net as loaded: [`INBOX`], holding `"Memo"`, and
     /// [`CABINET`], a subnet place holding a cabinet, inner first;
     /// [`FILE_IT`] takes the memo from the inbox into the cabinet's
     /// [`TRAY`]. The inbox is the net's port, where a transcript `inject`s
@@ -1098,12 +958,17 @@ pub mod odd_names {
         b.port(inbox);
         let tray = b.port_of::<String>(cabinet_place, TRAY);
         b.seed(inbox, ["Memo".to_owned()]);
-        b.transition(FILE_IT, (TakeEdge(inbox),), (tray,), |memo: String| (memo,));
+        b.transition(
+            FILE_IT,
+            (TakeArc::new(inbox).named("memo"),),
+            (tray.named("memo"),),
+            |memo: Lent<String>| (memo.pass_on(),),
+        );
         Ok(b.build()?)
     }
 }
 
-/// The `odd-names` entry, as PROTOCOL.md §11 names and describes it.
+/// The `odd-names` entry, named and described as its Python twin is.
 fn odd_names_entry() -> NetEntry {
     NetEntry::new("odd-names", odd_names::odd_names)
         .description("Every name holds a slash, a hash, a space and a double quote")
@@ -1112,22 +977,25 @@ fn odd_names_entry() -> NetEntry {
 
 /// The `odd-names` net alone, for the transcripts over it (PROTOCOL.md
 /// §11).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
 pub fn odd_names_registry() -> Vec<NetEntry> {
     vec![odd_names_entry()]
 }
 
 /// The protocol's conformance net `couriers` (PROTOCOL.md §11, §13.5):
 /// orders loaded onto the courier each names, and calls that send the
-/// courier they name out, so that a transcript shows a keyed edge that
-/// chooses its token by another input of the firing, in both forms, a
-/// source token with no match passed over, and a failed firing putting both
-/// tokens back. Its names, places, keys, transitions and seed are fixed by
-/// §11; the Python twin is `tests/protocol_nets/couriers.py`.
+/// courier they name out, so that a transcript shows `same_key`, the guard
+/// that pairs two arcs by a key of each, on arcs that take, an order with
+/// no courier there passed over, and a failed firing
+/// putting both tokens back. Its names, places, keys, transitions and seed
+/// match its Python twin's, `tests/protocol_nets/couriers.py`.
 pub mod couriers {
     use std::fmt;
 
-    use petritype::{Filter, KeyValue, MutateWhereEdge, Net, NetBuilder, TakeEdge, TakeWhereEdge};
+    use petritype::{Guard, Lent, Net, NetBuilder, PassOn, TakeArc};
     use petritype_runner::LoadError;
     use serde::{Deserialize, Serialize};
 
@@ -1177,15 +1045,21 @@ pub mod couriers {
         }
     }
 
-    /// The net as §11 seeds it: `Couriers` (keyed by `name`) holding Ada,
+    /// The courier whose name is the courier key of the order or the call
+    /// taken by the arc named `arc`.
+    fn named_by(arc: &str) -> Guard {
+        Guard::same_key((arc, "courier"), ("courier", "name"))
+    }
+
+    /// The net as loaded: `Couriers` (keyed by `name`) holding Ada,
     /// Ben and Dot, none carrying anything; `Orders` (keyed by `courier`)
     /// holding a lamp for Cleo, a book for Ben and a kite for Ada; `Calls`
     /// (keyed by `courier`), `Loaded` and `On Road` empty. `Load` takes an
     /// order and hands its body the courier it names, which carries one
     /// parcel more, the order going on to `Loaded`; `Dispatch` takes a call
     /// and the courier it names, which goes on the road, or fails the
-    /// firing when it carries nothing. Both restore their inputs on
-    /// failure, as the Python net does for the whole net. `Couriers` and
+    /// firing when it carries nothing, its inputs back where they were.
+    /// `Couriers` and
     /// `Calls` are its ports, where a transcript `inject`s a courier and the
     /// calls.
     pub fn couriers(_: &petritype_runner::Params) -> Result<Net, LoadError> {
@@ -1202,15 +1076,9 @@ pub mod couriers {
         b.serializable(on_road);
         b.port(couriers);
         b.port(calls);
-        b.keys(couriers, ["name"], |c: &Courier| {
-            [KeyValue::from(c.name.as_str())]
-        });
-        b.keys(orders, ["courier"], |o: &Order| {
-            [KeyValue::from(o.courier.as_str())]
-        });
-        b.keys(calls, ["courier"], |c: &Call| {
-            [KeyValue::from(c.courier.as_str())]
-        });
+        b.key(couriers, "name", |c: &Courier| c.name.clone());
+        b.key(orders, "courier", |o: &Order| o.courier.clone());
+        b.key(calls, "courier", |c: &Call| c.courier.clone());
         b.seed(couriers, [courier("Ada"), courier("Ben"), courier("Dot")]);
         b.seed(
             orders,
@@ -1223,52 +1091,61 @@ pub mod couriers {
         b.transition(
             "Load",
             (
-                TakeEdge(orders),
-                MutateWhereEdge(
-                    couriers,
-                    Filter::new().key_is_input("name", orders, "courier"),
-                ),
+                TakeArc::new(orders).named("order"),
+                TakeArc::new(couriers).named("courier"),
             ),
-            (loaded,),
-            |order: Order, courier: &mut Courier| {
-                courier.parcels += 1;
-                (order,)
+            (loaded.named("order"), couriers.named("courier")),
+            |order: Lent<Order>, courier: Lent<Courier>| {
+                let loaded = Courier {
+                    parcels: courier.parcels + 1,
+                    ..(*courier).clone()
+                };
+                (order.pass_on(), loaded)
             },
         )
-        .restore_tokens_on_failure();
+        .guard(named_by("order"));
         b.transition(
             "Dispatch",
             (
-                TakeEdge(calls),
-                TakeWhereEdge(
-                    couriers,
-                    Filter::new().key_is_input("name", calls, "courier"),
-                ),
+                TakeArc::new(calls).named("call"),
+                TakeArc::new(couriers).named("courier"),
             ),
-            (on_road,),
-            |_: Call, courier: Courier| -> Result<(Courier,), NothingToCarry> {
+            (on_road.named("courier"),),
+            |_: Lent<Call>, courier: Lent<Courier>| -> Result<(PassOn<Courier>,), NothingToCarry> {
                 if courier.parcels == 0 {
-                    Err(NothingToCarry(courier.name))
+                    Err(NothingToCarry(courier.name.clone()))
                 } else {
-                    Ok((courier,))
+                    Ok((courier.pass_on(),))
                 }
             },
         )
-        .restore_tokens_on_failure();
+        .guard(named_by("call"));
         Ok(b.build()?)
     }
 }
 
-/// The protocol's conformance net `roll-call` (PROTOCOL.md §11, §5.1): a
-/// roll call that reads the squads in the barracks, tokens that are each a
-/// net, without taking or copying them, through each of the three read
-/// edges, so that a transcript shows them on the wire, firings that name no
-/// squad, and the squads' ids and their nets' ids unchanged. Its names,
-/// places, key, template, transitions, roll lines and seed are fixed by
-/// §11; the Python twin is `tests/protocol_nets/roll_call.py`.
+/// The protocol's conformance net `roll-call` (PROTOCOL.md §11, §5.1,
+/// §5.2): a roll call that reads the squads in the barracks, tokens that
+/// are each a net, without taking or copying them, through a survey arc, a
+/// read arc and a read arc paired with another input by `same_key`, so that
+/// a transcript shows them on the wire, firings that name no squad, and the
+/// squads' ids and their nets' ids unchanged. `Check the Front` has an
+/// auto-concurrency of 2, so two checks waiting give it an enabling degree
+/// of 2, and is inline, so that a `step` that launches both lands them
+/// within the request, in an order no thread can change. `Dismiss` takes a squad and waits while a call is pending, an
+/// inhibitor arc on `Calls`: so the launch of `Call the Roll`, which takes
+/// the last call and reads every squad, enables it waiting for a free
+/// token. Its priority, 1, is above the readers' 0: while it is firable,
+/// waiting or not, the readers are not, and once the roll has landed it is
+/// dismissed before any check. `Muster` takes a muster order, its priority
+/// its function's answer for the order: 2 for a parade, 0 for a drill, and
+/// for any other order not a number, so that its priority function fails
+/// and its state says so. Its names, places, key, template, transitions,
+/// roll lines and seed match its Python twin's,
+/// `tests/protocol_nets/roll_call.py`.
 pub mod roll_call {
     use petritype::{
-        Filter, KeyValue, Net, NetBuilder, Params, ReadAllEdge, ReadEdge, ReadWhereEdge, TakeEdge,
+        Guard, InhibitorArc, Lent, Net, NetBuilder, Params, Priority, ReadArc, SurveyArc, TakeArc,
         Templates,
     };
     use petritype_runner::LoadError;
@@ -1286,9 +1163,8 @@ pub mod roll_call {
     /// marking is loaded), and no transition. No net parameters, so nothing
     /// of `members` goes on the wire.
     ///
-    /// Since 2026-11-28 a squad starts with its members: it was built empty
-    /// and filled from outside before, which a squad, closed as every net
-    /// not declared open is, refuses.
+    /// A squad starts with its members because it cannot be filled from
+    /// outside: it is encapsulated, as every net not declared exposed is.
     fn squad(params: &Params) -> Result<Net, petritype::BuildError> {
         let names = params
             .get("members")
@@ -1342,13 +1218,17 @@ pub mod roll_call {
             .map_err(|error| LoadError::Other(error.to_string()))
     }
 
-    /// The net as §11 seeds it: `Barracks`, a place of nets keyed by
+    /// The net as loaded: `Barracks`, a place of nets keyed by
     /// `leader`, holding a squad of Ada and Ben and a squad of Cy; `Calls`,
-    /// `Checks`, `Inspections` (keyed by `leader`) and `Roll`, empty, the
-    /// first three its ports, where a transcript `inject`s requests. `Call
-    /// the Roll` reads every squad, `Check the Front` the front one, and
-    /// `Inspect` the one an inspection names, each taking its request and
-    /// writing one roll line.
+    /// `Checks`, `Inspections` (keyed by `leader`), `Dismissals` and
+    /// `Roll` and `Musters`, empty, all but `Roll` its ports, where a
+    /// transcript `inject`s requests. `Call the Roll` reads every squad,
+    /// `Check the Front` the front one, up to two at once, `Inspect` the one
+    /// an inspection names, and `Dismiss` takes the oldest, at priority 1
+    /// and only while `Calls` is empty (its inhibitor arc `pending`, declared
+    /// last), each taking its request and writing one roll line; `Muster`,
+    /// declared last, writes one for a muster order, at the priority `rank`
+    /// gives the order.
     pub fn roll_call(_: &petritype_runner::Params) -> Result<Net, LoadError> {
         let templates = templates();
         let squads = [
@@ -1361,29 +1241,36 @@ pub mod roll_call {
         let calls = b.place::<String>("Calls");
         let checks = b.place::<String>("Checks");
         let inspections = b.place::<Inspection>("Inspections");
+        let dismissals = b.place::<String>("Dismissals");
         let roll = b.place::<String>("Roll");
+        let musters = b.place::<String>("Musters");
         b.serializable(barracks);
         b.serializable(calls);
         b.serializable(checks);
         b.serializable(inspections);
+        b.serializable(dismissals);
         b.serializable(roll);
+        b.serializable(musters);
         b.port(calls);
         b.port(checks);
         b.port(inspections);
-        b.keys(barracks, ["leader"], |squad: &Net| {
-            [KeyValue::from(
-                members(squad).first().cloned().unwrap_or_default(),
-            )]
+        b.port(dismissals);
+        b.port(musters);
+        b.key(barracks, "leader", |squad: &Net| {
+            members(squad).first().cloned().unwrap_or_default()
         });
-        b.keys(inspections, ["leader"], |inspection: &Inspection| {
-            [KeyValue::from(inspection.leader.as_str())]
+        b.key(inspections, "leader", |inspection: &Inspection| {
+            inspection.leader.clone()
         });
         b.seed(barracks, squads);
         b.transition(
             "Call the Roll",
-            (TakeEdge(calls), ReadAllEdge(barracks)),
-            (roll,),
-            |caller: String, squads: Vec<&Net>| {
+            (
+                TakeArc::new(calls).named("caller"),
+                SurveyArc::new(barracks).named("squads"),
+            ),
+            (roll.named("entry"),),
+            |caller: Lent<String>, squads: Vec<&Net>| {
                 let lines: Vec<String> = squads.iter().map(|squad| line(squad)).collect();
                 if lines.is_empty() {
                     (format!("{caller}: nobody"),)
@@ -1394,22 +1281,58 @@ pub mod roll_call {
         );
         b.transition(
             "Check the Front",
-            (TakeEdge(checks), ReadEdge(barracks)),
-            (roll,),
-            |checker: String, squad: &Net| (format!("{checker}: {}", line(squad)),),
-        );
+            (
+                TakeArc::new(checks).named("checker"),
+                ReadArc::new(barracks).named("squad"),
+            ),
+            (roll.named("entry"),),
+            |checker: Lent<String>, squad: &Net| (format!("{checker}: {}", line(squad)),),
+        )
+        .auto_concurrency(2)
+        .inline();
         b.transition(
             "Inspect",
             (
-                TakeEdge(inspections),
-                ReadWhereEdge(
-                    barracks,
-                    Filter::new().key_is_input("leader", inspections, "leader"),
-                ),
+                TakeArc::new(inspections).named("inspection"),
+                ReadArc::new(barracks).named("squad"),
             ),
-            (roll,),
-            |_: Inspection, squad: &Net| (format!("Inspected {}", line(squad)),),
-        );
+            (roll.named("entry"),),
+            |_: Lent<Inspection>, squad: &Net| (format!("Inspected {}", line(squad)),),
+        )
+        .guard(Guard::same_key(
+            ("inspection", "leader"),
+            ("squad", "leader"),
+        ));
+        b.transition(
+            "Dismiss",
+            (
+                TakeArc::new(dismissals).named("order"),
+                TakeArc::new(barracks).named("squad"),
+            ),
+            (roll.named("entry"),),
+            |order: Lent<String>, squad: Lent<Net>| {
+                (format!("{order}: dismissed {}", line(&squad)),)
+            },
+        )
+        .inhibitor(InhibitorArc::new(calls).named("pending"))
+        .priority(1.0);
+        b.transition(
+            "Muster",
+            (TakeArc::new(musters).named("order"),),
+            (roll.named("entry"),),
+            |order: Lent<String>| (format!("muster: {}", *order),),
+        )
+        // A muster's priority: 2 for a parade, 0 for a drill, and not a
+        // number for any other order, which no rank is known for.
+        .priority(Priority::function(
+            "rank",
+            ("order",),
+            |order: &String| match order.as_str() {
+                "parade" => 2.0,
+                "drill" => 0.0,
+                _ => f64::NAN,
+            },
+        ));
         Ok(b.build()?)
     }
 }
@@ -1417,11 +1340,11 @@ pub mod roll_call {
 /// The protocol's conformance net `trays` (PROTOCOL.md §11, §5.1, §12): a
 /// unit, a token that is a net with two ports, handed an order through one
 /// and its shots collected from the other by the net around it, each outer
-/// edge naming the port it reaches. Its names, places, template,
-/// transitions, guard, shot and seed are fixed by §11; the Python twin is
+/// arc naming the port it reaches. Its names, places, template,
+/// transitions, guard, shot and seed match its Python twin's,
 /// `tests/protocol_nets/trays.py`.
 pub mod trays {
-    use petritype::{MutateEdge, Net, NetBuilder, Params, TakeEdge, Templates};
+    use petritype::{Guard, Lent, Net, NetBuilder, NetError, Params, PassOn, TakeArc, Templates};
     use petritype_runner::LoadError;
 
     /// The template `Unit`: `Orders In` and `Shots Out`, both of strings,
@@ -1437,9 +1360,9 @@ pub mod trays {
         b.port(shots_out);
         b.transition(
             "Fire",
-            (TakeEdge(orders_in),),
-            (shots_out,),
-            |order: String| (format!("Shot: {order}"),),
+            (TakeArc::new(orders_in).named("order"),),
+            (shots_out.named("shot"),),
+            |order: Lent<String>| (format!("Shot: {order}"),),
         );
         b.build()
     }
@@ -1451,26 +1374,18 @@ pub mod trays {
         templates
     }
 
-    /// Whether the front unit of `Field` has a shot in `Shots Out`:
-    /// `Collect`'s guard.
-    fn a_shot_waits(net: &Net) -> bool {
-        let Some(field) = net.place_named("Field") else {
-            return false;
-        };
-        net.tokens(field)
-            .next()
-            .and_then(|(token, _)| net.token::<Net>(field, token))
-            .is_some_and(|unit| {
-                unit.place_named("Shots Out")
-                    .is_some_and(|tray| unit.count(tray) > 0)
-            })
+    /// Whether the unit's `Shots Out` holds a shot: `Collect`'s guard.
+    fn a_shot_is_waiting(unit: &Net) -> bool {
+        unit.place_named("Shots Out")
+            .is_some_and(|tray| unit.count(tray) > 0)
     }
 
-    /// The net as §11 seeds it: `Orders` and `Reports` empty, and `Field`,
+    /// The net as loaded: `Orders` and `Reports` empty, and `Field`,
     /// a place of nets holding one unit, empty, inner first. `Hand Over`
     /// takes an order and puts it into the front unit's `Orders In`;
-    /// `Collect` takes every shot out of the front unit's `Shots Out` into
-    /// `Reports`, guarded on there being one. `Orders` is the net's port,
+    /// `Collect` takes every shot out of a unit's `Shots Out` into
+    /// `Reports`, the first unit its guard accepts, one with a shot
+    /// waiting. `Orders` is the net's port,
     /// where a transcript `inject`s the order.
     pub fn trays(_: &petritype_runner::Params) -> Result<Net, LoadError> {
         let templates = templates();
@@ -1489,94 +1404,95 @@ pub mod trays {
         b.seed(field, [the_unit]);
         b.transition(
             "Hand Over",
-            (TakeEdge(orders), MutateEdge(field).reaching(["Orders In"])),
-            (),
-            |order: String, unit: &mut Net| {
+            (
+                TakeArc::new(orders).named("order"),
+                TakeArc::new(field).reaching(["Orders In"]).named("unit"),
+            ),
+            (field.named("unit"),),
+            |order: Lent<String>, unit: Lent<Net>| -> Result<(PassOn<Net>,), NetError> {
                 if let Some(tray) = unit.place_ref::<String>("Orders In") {
-                    unit.put(tray, order);
+                    unit.net().put_lent(tray, order)?;
                 }
+                Ok((unit.pass_on(),))
             },
         );
         b.transition(
             "Collect",
-            (MutateEdge(field).reaching(["Shots Out"]),),
-            (reports,),
-            |unit: &mut Net| {
-                let Some(tray) = unit.place_ref::<String>("Shots Out") else {
-                    return (Vec::new(),);
-                };
-                let shots: Vec<(petritype::TokenId, String)> = unit
-                    .tokens(tray.id())
-                    .filter_map(|(id, _)| {
-                        unit.token::<String>(tray.id(), id)
-                            .map(|shot| (id, shot.clone()))
-                    })
-                    .collect();
-                for (id, _) in &shots {
-                    // The id was just read from the tray, so it is there.
-                    let _ = unit.remove(tray.id(), *id);
+            (TakeArc::new(field).reaching(["Shots Out"]).named("unit"),),
+            (reports.named("shots"), field.named("unit")),
+            |unit: Lent<Net>| -> Result<(Vec<String>, PassOn<Net>), NetError> {
+                let mut shots = Vec::new();
+                if let Some(tray) = unit.place_ref::<String>("Shots Out") {
+                    let held: Vec<petritype::TokenId> =
+                        unit.tokens(tray.id()).map(|(id, _)| id).collect();
+                    let net = unit.net();
+                    for id in held {
+                        shots.push(net.remove(tray, id)?.clone());
+                    }
                 }
-                (shots.into_iter().map(|(_, shot)| shot).collect::<Vec<_>>(),)
+                Ok((shots, unit.pass_on()))
             },
         )
-        .guard(a_shot_waits);
+        .guard(Guard::function(
+            "a_shot_is_waiting",
+            ("unit",),
+            a_shot_is_waiting,
+        ));
         Ok(b.build()?)
     }
 }
 
 /// The protocol's conformance net `post-office` (PROTOCOL.md §11, §12,
-/// DESIGN §6.9): posts, tokens that are each a net, one closed, as every
-/// net not declared open is, and one the same but declared open, so that a
+/// DESIGN §6.9): posts, tokens that are each a net, one encapsulated, as every
+/// net not declared exposed is, and one the same but declared exposed, so that a
 /// transcript shows a body's write at a port landing, an `inject` by path
-/// landing at a port, refused at a private place of the closed post, and
-/// landing there in the open one, and last a body's write into a private
+/// landing at a port, refused at a private place of the encapsulated post, and
+/// landing there in the exposed one, and last a body's write into a private
 /// place failing its firing. Its names, places, templates, transitions and
-/// seed follow §11; the Python twin is `tests/protocol_nets/post_office.py`.
+/// seed match its Python twin's, `tests/protocol_nets/post_office.py`.
 ///
-/// Neither transition restores its inputs: a transition that consumes a
-/// place of nets cannot, in this core, whose nets have no cloner
-/// (`BuildError::RestoreOfNoClonePlace`), so the refused `Forge` loses the
-/// forgery and the post it took, as any failure without a restore does.
+/// The refused `Forge` puts back the forgery and the post it took, the post
+/// with its net as it was: what a body writes into a net lands with its
+/// firing.
 pub mod post_office {
-    use petritype::{MutateEdge, Net, NetBuilder, NetError, Params, TakeEdge, Templates};
+    use petritype::{Lent, Net, NetBuilder, NetError, Params, PassOn, TakeArc, Templates};
     use petritype_runner::LoadError;
 
     /// A post: `Inbox` and `Ledger`, both of strings, serializable and
-    /// empty, `Inbox` a port, and no transitions; declared open when
-    /// `open` is.
-    fn post(open: bool) -> Result<Net, petritype::BuildError> {
+    /// empty, `Inbox` a port, and no transitions; declared exposed when
+    /// `exposed` is.
+    fn post(exposed: bool) -> Result<Net, petritype::BuildError> {
         let mut b = NetBuilder::new();
         let inbox = b.place::<String>("Inbox");
         let ledger = b.place::<String>("Ledger");
         b.serializable(inbox);
         b.serializable(ledger);
         b.port(inbox);
-        if open {
-            b.open();
+        if exposed {
+            b.exposed();
         }
         b.build()
     }
 
-    /// `Post`, closed as every net not declared open is, and `Open Post`,
-    /// the same declared open, each under its name. No parameters.
+    /// `Post`, encapsulated as every net not declared exposed is, and `Exposed Post`,
+    /// the same declared exposed, each under its name. No parameters.
     pub fn templates() -> Templates {
         let mut templates = Templates::new();
         templates.register("Post", |_: &Params| post(false));
-        templates.register("Open Post", |_: &Params| post(true));
+        templates.register("Exposed Post", |_: &Params| post(true));
         templates
     }
 
-    /// The net as §11 seeds it: `Letters` holding `"Dear Ada"`,
+    /// The net as loaded: `Letters` holding `"Dear Ada"`,
     /// `Forgeries` holding `"IOU"`, and `Posts`, a place of nets, inner
-    /// first, holding a `Post` and then an `Open Post`, both empty. The net
-    /// is declared open, so that each post is judged by its own rule: a
-    /// closed net shields the nets inside it from the program and the
-    /// runner (PROTOCOL.md §11; the Python library since 2026-11-27, this
-    /// one since 2026-11-28). `Deliver` takes a letter and puts
-    /// it into the front post's `Inbox`, the port its edge reaches; `Forge`
+    /// first, holding a `Post` and then an `Exposed Post`, both empty. The net
+    /// is declared exposed, so that each post is judged by its own rule: an
+    /// encapsulated net shields the nets inside it from the program and the
+    /// runner (PROTOCOL.md §6.4). `Deliver` takes a letter and puts
+    /// it into the front post's `Inbox`, the port its arc reaches; `Forge`
     /// takes a forgery and the front post, writes the forgery into the
-    /// post's `Ledger` and returns the post to `Posts`, and the closed post
-    /// refuses the write, failing the firing. Neither restores its inputs.
+    /// post's `Ledger` and passes the post on to `Posts`, and the
+    /// encapsulated post refuses the write, failing the firing.
     pub fn post_office(_: &petritype_runner::Params) -> Result<Net, LoadError> {
         let templates = templates();
         let build = |name: &str| {
@@ -1584,7 +1500,7 @@ pub mod post_office {
                 .build(name, &Params::new())
                 .map_err(|error| LoadError::Other(error.to_string()))
         };
-        let posts_seed = [build("Post")?, build("Open Post")?];
+        let posts_seed = [build("Post")?, build("Exposed Post")?];
         let mut b = NetBuilder::new();
         b.templates(&templates);
         let letters = b.place::<String>("Letters");
@@ -1596,27 +1512,33 @@ pub mod post_office {
         b.seed(letters, ["Dear Ada".to_owned()]);
         b.seed(forgeries, ["IOU".to_owned()]);
         b.seed(posts, posts_seed);
-        b.open();
+        b.exposed();
         b.transition(
             "Deliver",
-            (TakeEdge(letters), MutateEdge(posts).reaching(["Inbox"])),
-            (),
-            |letter: String, post: &mut Net| -> Result<(), NetError> {
+            (
+                TakeArc::new(letters).named("letter"),
+                TakeArc::new(posts).reaching(["Inbox"]).named("post"),
+            ),
+            (posts.named("post"),),
+            |letter: Lent<String>, post: Lent<Net>| -> Result<(PassOn<Net>,), NetError> {
                 if let Some(inbox) = post.place_ref::<String>("Inbox") {
-                    post.try_put(inbox, letter)?;
+                    post.net().put_lent(inbox, letter)?;
                 }
-                Ok(())
+                Ok((post.pass_on(),))
             },
         );
         b.transition(
             "Forge",
-            (TakeEdge(forgeries), TakeEdge(posts)),
-            (posts,),
-            |forgery: String, mut post: Net| -> Result<(Net,), NetError> {
+            (
+                TakeArc::new(forgeries).named("forgery"),
+                TakeArc::new(posts).named("post"),
+            ),
+            (posts.named("post"),),
+            |forgery: Lent<String>, post: Lent<Net>| -> Result<(PassOn<Net>,), NetError> {
                 if let Some(ledger) = post.place_ref::<String>("Ledger") {
-                    post.try_put(ledger, forgery)?;
+                    post.net().put(ledger, (*forgery).clone())?;
                 }
-                Ok((post,))
+                Ok((post.pass_on(),))
             },
         );
         Ok(b.build()?)
@@ -1625,16 +1547,16 @@ pub mod post_office {
 
 /// The protocol's conformance net `ballroom` (PROTOCOL.md §11, §5.1):
 /// `Dance` takes a lady and a gentleman from one floor through two keyed
-/// edges, the lady's first, and `Form a Set` takes two couples from one
-/// place through two plain take edges, so that a transcript shows the order
-/// of a topology's edges that a reader may rely on: each transition's
-/// consuming edges in the order its firings name their tokens. Its names,
-/// places, key, transitions and seed are fixed by §11; the Python twin is
+/// arcs, the lady's first, and `Form a Set` takes two couples from one
+/// place through two plain take arcs, so that a transcript shows a
+/// topology's arcs in the order §5.1 states, each transition's consuming
+/// arcs in the order its firings name their tokens. Its names,
+/// places, key, transitions and seed match its Python twin's,
 /// `tests/protocol_nets/ballroom.py`.
 pub mod ballroom {
     use std::fmt;
 
-    use petritype::{Filter, KeyValue, Net, NetBuilder, TakeEdge, TakeWhereEdge};
+    use petritype::{Filter, Lent, Net, NetBuilder, TakeArc};
     use petritype_runner::LoadError;
     use serde::{Deserialize, Serialize};
 
@@ -1658,15 +1580,14 @@ pub mod ballroom {
     impl std::error::Error for TwoLeftFeet {}
 
     fn role(name: &str) -> Filter {
-        Filter::new().key_in("role", [name])
+        Filter::equal("role", name)
     }
 
-    /// The net as §11 seeds it: `Floor` (keyed by `role`) holding Ben, Ada,
+    /// The net as loaded: `Floor` (keyed by `role`) holding Ben, Ada,
     /// Dan, Cleo, Eve and Fred, a gentleman in front; `Couples` and `Sets`
     /// empty. `Form a Set`, declared first so that a set forms as soon as
     /// two couples stand, takes two couples; `Dance` takes a lady and then
-    /// a gentleman and fails for Fred. Both restore their inputs on failure,
-    /// as the Python net does for the whole net.
+    /// a gentleman and fails for Fred, who goes back where he stood.
     pub fn ballroom(_: &petritype_runner::Params) -> Result<Net, LoadError> {
         let mut b = NetBuilder::new();
         let floor = b.place::<Dancer>("Floor");
@@ -1675,9 +1596,7 @@ pub mod ballroom {
         b.serializable(floor);
         b.serializable(couples);
         b.serializable(sets);
-        b.keys(floor, ["role"], |d: &Dancer| {
-            [KeyValue::from(d.role.as_str())]
-        });
+        b.key(floor, "role", |d: &Dancer| d.role.clone());
         b.seed(
             floor,
             [
@@ -1695,19 +1614,23 @@ pub mod ballroom {
         );
         b.transition(
             "Form a Set",
-            (TakeEdge(couples), TakeEdge(couples)),
-            (sets,),
-            |first: String, second: String| (format!("{first} with {second}"),),
-        )
-        .restore_tokens_on_failure();
+            (
+                TakeArc::new(couples).named("first"),
+                TakeArc::new(couples).named("second"),
+            ),
+            (sets.named("set"),),
+            |first: Lent<String>, second: Lent<String>| (format!("{first} with {second}"),),
+        );
         b.transition(
             "Dance",
             (
-                TakeWhereEdge(floor, role("lady")),
-                TakeWhereEdge(floor, role("gentleman")),
+                TakeArc::new(floor).filter(role("lady")).named("lady"),
+                TakeArc::new(floor)
+                    .filter(role("gentleman"))
+                    .named("gentleman"),
             ),
-            (couples,),
-            |lady: Dancer, gentleman: Dancer| -> Result<(String,), TwoLeftFeet> {
+            (couples.named("couple"),),
+            |lady: Lent<Dancer>, gentleman: Lent<Dancer>| -> Result<(String,), TwoLeftFeet> {
                 if gentleman.name == "Fred" {
                     return Err(TwoLeftFeet(format!(
                         "{} treads on {}'s toes",
@@ -1716,13 +1639,502 @@ pub mod ballroom {
                 }
                 Ok((format!("{} and {}", lady.name, gentleman.name),))
             },
-        )
-        .restore_tokens_on_failure();
+        );
         Ok(b.build()?)
     }
 }
 
-/// The `ballroom` entry, as PROTOCOL.md §11 names and describes it.
+/// The `kitchen` conformance net of PROTOCOL.md §11: inhibitor arcs,
+/// weights and leasts, each of which a transcript shows changing whether
+/// its transition is enabled. The Python twin is
+/// `tests/protocol_nets/kitchen.py`.
+pub mod kitchen {
+    use petritype::{
+        Filter, InhibitorArc, Lent, Net, NetBuilder, Offered, ReadArc, ResetArc, Selector,
+        SurveyArc, TakeArc, TransitionId,
+    };
+    use petritype_runner::LoadError;
+    use serde::{Deserialize, Serialize};
+
+    /// The kitchen's selector: `Serve Urgent` when it is offered, else the
+    /// first offered.
+    pub fn prefer_urgent(offered: &[Offered<'_>]) -> Option<TransitionId> {
+        offered
+            .iter()
+            .find(|o| o.name == "Serve Urgent")
+            .or_else(|| offered.first())
+            .map(|o| o.transition)
+    }
+
+    /// An order for a dish, `"urgent"` or `"routine"`.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Order {
+        pub dish: String,
+        pub priority: String,
+    }
+
+    /// A scrap of something, of a kind: `"food"` or anything else.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Scrap {
+        pub name: String,
+        pub kind: String,
+    }
+
+    fn priority(name: &str) -> Filter {
+        Filter::equal("priority", name)
+    }
+
+    fn order(dish: &str, priority: &str) -> Order {
+        Order {
+            dish: dish.to_owned(),
+            priority: priority.to_owned(),
+        }
+    }
+
+    /// The net as loaded. `Cook` takes three eggs, reads two recipes
+    /// and is held back by a sign in `Closed`, which `Open` takes down.
+    /// `Serve Routine` takes a routine order while fewer than two urgent
+    /// orders wait in the same place, and `Serve Urgent` takes an urgent
+    /// one. `Clear Crates` takes every crate once two stand, `Compost`
+    /// every scrap that is food once there is one, and `Brief Staff` takes
+    /// a notice and reads every member of staff once there is one. Every
+    /// body writes one line into `Log`. The kitchen's selector,
+    /// [`prefer_urgent`], serves an urgent order whenever that is one of
+    /// the things it could do, and otherwise does the first declared. Each
+    /// place the transcript writes into from outside is a port.
+    pub fn kitchen(_: &petritype_runner::Params) -> Result<Net, LoadError> {
+        let mut b = NetBuilder::new();
+        let closed = b.place::<String>("Closed");
+        let eggs = b.place::<String>("Eggs");
+        let recipes = b.place::<String>("Recipes");
+        let orders = b.place::<Order>("Orders");
+        let crates = b.place::<String>("Crates");
+        let scraps = b.place::<Scrap>("Scraps");
+        let notices = b.place::<String>("Notices");
+        let staff = b.place::<String>("Staff");
+        let log = b.place::<String>("Log");
+        for place in [closed, eggs, recipes, crates, notices, staff, log] {
+            b.serializable(place);
+        }
+        b.serializable(orders);
+        b.serializable(scraps);
+        for place in [closed, eggs, recipes, crates, staff] {
+            b.port(place);
+        }
+        b.port(orders);
+        b.port(scraps);
+        b.key(orders, "priority", |o: &Order| o.priority.clone());
+        b.key(scraps, "kind", |s: &Scrap| s.kind.clone());
+        b.seed(eggs, ["egg 1".to_owned(), "egg 2".to_owned()]);
+        b.seed(recipes, ["Basque".to_owned()]);
+        b.seed(orders, [order("toast", "routine"), order("soup", "urgent")]);
+        b.seed(crates, ["crate 1".to_owned()]);
+        b.seed(
+            scraps,
+            [Scrap {
+                name: "wrapper".to_owned(),
+                kind: "plastic".to_owned(),
+            }],
+        );
+        b.seed(notices, ["fire drill".to_owned()]);
+        b.transition(
+            "Open",
+            (TakeArc::new(closed).named("sign"),),
+            (log.named("opening"),),
+            |sign: Lent<String>| (format!("{sign} sign taken down"),),
+        );
+        b.transition(
+            "Cook",
+            (
+                TakeArc::new(eggs).count(3).named("eggs"),
+                ReadArc::new(recipes).count(2).named("recipes"),
+            ),
+            (log.named("omelette"),),
+            |eggs: Vec<Lent<String>>, recipes: Vec<&String>| {
+                let recipes: Vec<&str> = recipes.iter().map(|r| r.as_str()).collect();
+                (format!(
+                    "omelette of {} by {}",
+                    eggs.iter()
+                        .map(|egg| egg.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    recipes.join(" and ")
+                ),)
+            },
+        )
+        .inhibitor(InhibitorArc::new(closed).named("closed"));
+        b.transition(
+            "Serve Routine",
+            (TakeArc::new(orders)
+                .filter(priority("routine"))
+                .named("order"),),
+            (log.named("meal"),),
+            |order: Lent<Order>| (format!("{} served", order.dish),),
+        )
+        .inhibitor(
+            InhibitorArc::new(orders)
+                .count(2)
+                .filter(priority("urgent"))
+                .named("urgent"),
+        );
+        b.transition(
+            "Serve Urgent",
+            (TakeArc::new(orders)
+                .filter(priority("urgent"))
+                .named("order"),),
+            (log.named("meal"),),
+            |order: Lent<Order>| (format!("{} served", order.dish),),
+        );
+        b.transition(
+            "Clear Crates",
+            (ResetArc::new(crates).at_least(2).named("crates"),),
+            (log.named("stack"),),
+            |crates: Vec<Lent<String>>| (format!("{} crates stacked", crates.len()),),
+        );
+        b.transition(
+            "Compost",
+            (ResetArc::new(scraps)
+                .at_least(1)
+                .filter(Filter::equal("kind", "food"))
+                .named("food"),),
+            (log.named("compost"),),
+            |food: Vec<Lent<Scrap>>| {
+                let names: Vec<&str> = food.iter().map(|s| s.name.as_str()).collect();
+                (format!("composted {}", names.join(", ")),)
+            },
+        );
+        b.transition(
+            "Brief Staff",
+            (
+                TakeArc::new(notices).named("notice"),
+                SurveyArc::new(staff).at_least(1).named("staff"),
+            ),
+            (log.named("briefing"),),
+            |notice: Lent<String>, staff: Vec<&String>| {
+                let staff: Vec<&str> = staff.iter().map(|s| s.as_str()).collect();
+                (format!("{notice} read to {}", staff.join(", ")),)
+            },
+        );
+        b.selector(Selector::function("prefer_urgent", (), prefer_urgent));
+        Ok(b.build()?)
+    }
+}
+
+/// The `depot` conformance net of PROTOCOL.md §11: filters as functions,
+/// standard, a designer's and over all, a key with a fraction and a key
+/// that may be absent, and net parameters a filter compares with. The
+/// Python twin is `tests/protocol_nets/depot.py`.
+pub mod depot {
+    use petritype::{
+        Filter, InhibitorArc, Lent, Net, NetBuilder, Parameter, ResetArc, TakeArc, TieBreak,
+    };
+    use petritype_runner::LoadError;
+    use serde::{Deserialize, Serialize};
+
+    /// A parcel: its weight has a fraction, and it may have no courier yet.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Parcel {
+        pub id: String,
+        pub weight: f64,
+        pub zone: i64,
+        pub courier: Option<String>,
+    }
+
+    /// The two heaviest parcels handed, or every one if there are fewer,
+    /// ties going to the older: a filter over all the tokens.
+    pub fn two_heaviest<'a>(parcels: &[&'a Parcel]) -> Vec<&'a Parcel> {
+        let mut heaviest = parcels.to_vec();
+        // A stable sort keeps the older of two of one weight first.
+        heaviest.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+        heaviest.truncate(2);
+        heaviest
+    }
+
+    /// Whether a parcel's zone is an even number: a designer's filter.
+    pub fn even_zone(parcel: &Parcel) -> bool {
+        parcel.zone % 2 == 0
+    }
+
+    /// The net as loaded, with no tokens: the transcript injects
+    /// them at `Dock`, its port. Parameters `limit` (20.0) and `home` (1).
+    /// A parcel over the limit goes to `Heavy`; one within it to `Light`
+    /// if a courier has it and to `Held` if none has; `lift` takes the two
+    /// heaviest of `Heavy` to `Crane`, `load_van` every parcel of `Light`
+    /// for the home zone once two are there, and `load_truck` one for
+    /// another zone while no rush parcel (zone 7 or 9) waits at `Dock`;
+    /// `claim` takes a held parcel of an even zone. Where several stations
+    /// could work, the one declared last goes first
+    /// ([`TieBreak::LastDeclared`]), so that a parcel goes as far as it can
+    /// before the next is weighed.
+    pub fn depot(_: &petritype_runner::Params) -> Result<Net, LoadError> {
+        let mut b = NetBuilder::new();
+        let [dock, heavy, light, held, crane, van, truck, claimed] = [
+            "Dock", "Heavy", "Light", "Held", "Crane", "Van", "Truck", "Claimed",
+        ]
+        .map(|name| b.place::<Parcel>(name));
+        for place in [dock, heavy, light, held, crane, van, truck, claimed] {
+            b.serializable(place);
+        }
+        for place in [dock, heavy, light, held] {
+            b.key(place, "weight", |p: &Parcel| p.weight);
+            b.key(place, "zone", |p: &Parcel| p.zone);
+            b.key(place, "courier", |p: &Parcel| p.courier.clone());
+        }
+        b.port(dock);
+        b.serializable_param("limit", 20.0_f64);
+        b.serializable_param("home", 1_i64);
+        b.tie_break(TieBreak::LastDeclared);
+        let within = || Filter::at_most("weight", Parameter::named("limit"));
+        b.transition(
+            "weigh_heavy",
+            (TakeArc::new(dock)
+                .filter(Filter::greater_than("weight", Parameter::named("limit")))
+                .named("parcel"),),
+            (heavy.named("heavy"),),
+            |parcel: Lent<Parcel>| (parcel.pass_on(),),
+        );
+        b.transition(
+            "weigh_light",
+            (TakeArc::new(dock)
+                .filter(Filter::all_of([within(), Filter::present("courier")]))
+                .named("parcel"),),
+            (light.named("light"),),
+            |parcel: Lent<Parcel>| (parcel.pass_on(),),
+        );
+        b.transition(
+            "hold",
+            (TakeArc::new(dock)
+                .filter(Filter::all_of([within(), Filter::absent("courier")]))
+                .named("parcel"),),
+            (held.named("held"),),
+            |parcel: Lent<Parcel>| (parcel.pass_on(),),
+        );
+        b.transition(
+            "lift",
+            (ResetArc::new(heavy)
+                .at_least(1)
+                .filter_all("two_heaviest", two_heaviest)
+                .named("parcels"),),
+            (crane.named("lifted"),),
+            |parcels: Vec<Lent<Parcel>>| {
+                (parcels.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),)
+            },
+        );
+        b.transition(
+            "load_van",
+            (ResetArc::new(light)
+                .at_least(2)
+                .filter(Filter::equal("zone", Parameter::named("home")))
+                .named("parcels"),),
+            (van.named("loaded"),),
+            |parcels: Vec<Lent<Parcel>>| {
+                (parcels.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),)
+            },
+        );
+        b.transition(
+            "load_truck",
+            (TakeArc::new(light)
+                .filter(Filter::not_equal("zone", Parameter::named("home")))
+                .named("parcel"),),
+            (truck.named("loaded"),),
+            |parcel: Lent<Parcel>| (parcel.pass_on(),),
+        )
+        .inhibitor(
+            InhibitorArc::new(dock)
+                .filter(Filter::one_of("zone", [7, 9]))
+                .named("rush"),
+        );
+        b.transition(
+            "claim",
+            (TakeArc::new(held)
+                .filter(Filter::function("even_zone", even_zone))
+                .named("parcel"),),
+            (claimed.named("claimed"),),
+            |parcel: Lent<Parcel>| (parcel.pass_on(),),
+        );
+        Ok(b.build()?)
+    }
+}
+
+/// The `crew` conformance net of PROTOCOL.md §11: the search for a
+/// binding, going back over two arcs on one place and past a designer's
+/// guard that refuses its first choice. The Python twin is
+/// `tests/protocol_nets/crew.py`.
+pub mod crew {
+    use petritype::{Filter, Guard, Lent, Net, NetBuilder, TakeArc};
+    use petritype_runner::LoadError;
+    use serde::{Deserialize, Serialize};
+
+    /// A member of staff: an electrician, a supervisor, both or neither,
+    /// and the site they work at.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Worker {
+        pub name: String,
+        pub electrician: bool,
+        pub supervisor: bool,
+        pub site: String,
+    }
+
+    /// A task at a site, and whether it is electrical work.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Job {
+        pub task: String,
+        pub site: String,
+        pub electrical: bool,
+    }
+
+    /// An electrical job needs an electrician; any worker may do another.
+    pub fn qualified(job: &Job, worker: &Worker) -> bool {
+        worker.electrician || !job.electrical
+    }
+
+    fn worker(name: &str, electrician: bool, supervisor: bool, site: &str) -> Worker {
+        Worker {
+            name: name.to_owned(),
+            electrician,
+            supervisor,
+            site: site.to_owned(),
+        }
+    }
+
+    fn job(task: &str, site: &str, electrical: bool) -> Job {
+        Job {
+            task: task.to_owned(),
+            site: site.to_owned(),
+            electrical,
+        }
+    }
+
+    /// The net as the Python twin seeds it, so that neither transition is
+    /// enabled at load though each arc alone has a token it accepts. `Form Crew`
+    /// takes two electricians, then a supervisor, from `Staff`: Ada, the
+    /// oldest, is both, so the search tries the electricians' pairs in
+    /// order of age until one leaves her for the supervisor's arc. `Send
+    /// Worker` sends a job a worker of its site, an electrical job only an
+    /// electrician: Cy, at the electrical job's site, is none, so
+    /// `qualified` refuses that pair and the search goes on. `Staff` is the
+    /// port where a transcript injects the workers that give each a
+    /// binding.
+    pub fn crew(_: &petritype_runner::Params) -> Result<Net, LoadError> {
+        let mut b = NetBuilder::new();
+        let staff = b.place::<Worker>("Staff");
+        let jobs = b.place::<Job>("Jobs");
+        let crews = b.place::<String>("Crews");
+        let at_work = b.place::<String>("At Work");
+        b.serializable(staff);
+        b.serializable(jobs);
+        b.serializable(crews);
+        b.serializable(at_work);
+        b.port(staff);
+        b.key(staff, "electrician", |w: &Worker| w.electrician);
+        b.key(staff, "supervisor", |w: &Worker| w.supervisor);
+        b.key(staff, "site", |w: &Worker| w.site.clone());
+        b.key(jobs, "site", |j: &Job| j.site.clone());
+        b.key(jobs, "electrical", |j: &Job| j.electrical);
+        b.seed(
+            staff,
+            [
+                worker("Ada", true, true, "South"),
+                worker("Bram", true, false, "South"),
+                worker("Cy", false, false, "North"),
+            ],
+        );
+        b.seed(
+            jobs,
+            [
+                job("rewire the hall", "North", true),
+                job("sweep the yard", "East", false),
+            ],
+        );
+        b.transition(
+            "Form Crew",
+            (
+                TakeArc::new(staff)
+                    .filter(Filter::equal("electrician", true))
+                    .count(2)
+                    .named("electricians"),
+                TakeArc::new(staff)
+                    .filter(Filter::equal("supervisor", true))
+                    .named("supervisor"),
+            ),
+            (crews.named("crew"),),
+            |electricians: Vec<Lent<Worker>>, supervisor: Lent<Worker>| {
+                (format!(
+                    "{} and {} with {}",
+                    electricians[0].name, electricians[1].name, supervisor.name
+                ),)
+            },
+        );
+        b.transition(
+            "Send Worker",
+            (
+                TakeArc::new(jobs).named("job"),
+                TakeArc::new(staff).named("worker"),
+            ),
+            (at_work.named("assignment"),),
+            |job: Lent<Job>, worker: Lent<Worker>| (format!("{} to {}", worker.name, job.task),),
+        )
+        .guard(Guard::all_of([
+            Guard::same_key(("job", "site"), ("worker", "site")),
+            Guard::function("qualified", ("job", "worker"), qualified),
+        ]));
+        Ok(b.build()?)
+    }
+}
+
+/// The `crew` entry, named and described as its Python twin is.
+fn crew_entry() -> NetEntry {
+    NetEntry::new("crew", crew::crew)
+        .description(
+            "Two electricians and a supervisor form a crew, and a job is sent a worker of its site who can do it",
+        )
+        .hosting(Hosting::Manual)
+}
+
+/// The `crew` net alone, for the transcripts over it (PROTOCOL.md §11).
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
+pub fn crew_registry() -> Vec<NetEntry> {
+    vec![crew_entry()]
+}
+
+/// The `depot` entry, named and described as its Python twin is.
+fn depot_entry() -> NetEntry {
+    NetEntry::new("depot", depot::depot)
+        .description("Parcels are weighed, held, lifted and loaded by their keys")
+        .hosting(Hosting::Manual)
+}
+
+/// The `depot` net alone, for the transcripts over it (PROTOCOL.md §11).
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
+pub fn depot_registry() -> Vec<NetEntry> {
+    vec![depot_entry()]
+}
+
+/// The `kitchen` entry, named and described as its Python twin is.
+fn kitchen_entry() -> NetEntry {
+    NetEntry::new("kitchen", kitchen::kitchen)
+        .description(
+            "A kitchen waits for enough eggs, crates and staff, and for fewer urgent orders",
+        )
+        .hosting(Hosting::Manual)
+}
+
+/// The `kitchen` net alone, for the transcripts over it (PROTOCOL.md §11).
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
+pub fn kitchen_registry() -> Vec<NetEntry> {
+    vec![kitchen_entry()]
+}
+
+/// The `ballroom` entry, named and described as its Python twin is.
 fn ballroom_entry() -> NetEntry {
     NetEntry::new("ballroom", ballroom::ballroom)
         .description(
@@ -1732,12 +2144,15 @@ fn ballroom_entry() -> NetEntry {
 }
 
 /// The `ballroom` net alone, for the transcripts over it (PROTOCOL.md §11).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
 pub fn ballroom_registry() -> Vec<NetEntry> {
     vec![ballroom_entry()]
 }
 
-/// The `post-office` entry, as PROTOCOL.md §11 names and describes it.
+/// The `post-office` entry, named and described as its Python twin is.
 fn post_office_entry() -> NetEntry {
     NetEntry::new("post-office", post_office::post_office)
         .description(
@@ -1748,12 +2163,15 @@ fn post_office_entry() -> NetEntry {
 
 /// The `post-office` net alone, for the transcripts over it (PROTOCOL.md
 /// §11).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
 pub fn post_office_registry() -> Vec<NetEntry> {
     vec![post_office_entry()]
 }
 
-/// The `trays` entry, as PROTOCOL.md §11 names and describes it.
+/// The `trays` entry, named and described as its Python twin is.
 fn trays_entry() -> NetEntry {
     NetEntry::new("trays", trays::trays)
         .description(
@@ -1763,12 +2181,15 @@ fn trays_entry() -> NetEntry {
 }
 
 /// The `trays` net alone, for the transcripts over it (PROTOCOL.md §11).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
 pub fn trays_registry() -> Vec<NetEntry> {
     vec![trays_entry()]
 }
 
-/// The `roll-call` entry, as PROTOCOL.md §11 names and describes it.
+/// The `roll-call` entry, named and described as its Python twin is.
 fn roll_call_entry() -> NetEntry {
     NetEntry::new("roll-call", roll_call::roll_call)
         .description("A roll call reads the squads in the barracks without taking them")
@@ -1777,12 +2198,15 @@ fn roll_call_entry() -> NetEntry {
 
 /// The `roll-call` net alone, for the transcripts over it (PROTOCOL.md
 /// §11).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
 pub fn roll_call_registry() -> Vec<NetEntry> {
     vec![roll_call_entry()]
 }
 
-/// The `couriers` entry, as PROTOCOL.md §11 names and describes it.
+/// The `couriers` entry, named and described as its Python twin is.
 fn couriers_entry() -> NetEntry {
     NetEntry::new("couriers", couriers::couriers)
         .description(
@@ -1792,37 +2216,36 @@ fn couriers_entry() -> NetEntry {
 }
 
 /// The `couriers` net alone, for the transcripts over it (PROTOCOL.md §11).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
 pub fn couriers_registry() -> Vec<NetEntry> {
     vec![couriers_entry()]
 }
 
-/// The conformance net's entry, as PROTOCOL.md §11 names and describes it.
-fn conformance_entry() -> NetEntry {
-    NetEntry::new("parcel-distribution", conformance::parcel_distribution)
+/// The `parcel-distribution` entry, named and described as its Python twin
+/// is.
+fn parcel_distribution_entry() -> NetEntry {
+    NetEntry::new("parcel-distribution", parcel_distribution)
         .description("Sort, stage and dispatch parcels")
         .hosting(Hosting::Manual)
 }
 
-/// The conformance net alone: what PROTOCOL.md §11 says the shared
-/// transcripts are replayed against, so that they may pin `describe` in full.
-/// Used by `tests/transcripts.rs`, which includes this module; the example
-/// binary itself carries every net.
-#[allow(dead_code)]
-pub fn conformance_registry() -> Vec<NetEntry> {
-    vec![conformance_entry()]
+/// The `parcel-distribution` net alone, for the transcripts over it
+/// (PROTOCOL.md §11).
+#[allow(
+    dead_code,
+    reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
+)]
+pub fn parcel_distribution_registry() -> Vec<NetEntry> {
+    vec![parcel_distribution_entry()]
 }
 
 /// Every net the example binary carries.
 pub fn registry() -> Vec<NetEntry> {
     vec![
-        NetEntry::typed("parcel-fleet", parcel_fleet)
-            .description("Sort and dispatch parcels")
-            .param(ParamSpec::new("trucks", "u32").default(2)),
-        conformance_entry(),
-        NetEntry::new("parcel-intake", parcel_intake)
-            .description("Shelve parcels as they are injected")
-            .hosting(Hosting::Continuous),
+        parcel_distribution_entry(),
         transit_entry(),
         wildlife_entry(),
         shop_entry(),
@@ -1839,5 +2262,8 @@ pub fn registry() -> Vec<NetEntry> {
         trays_entry(),
         post_office_entry(),
         ballroom_entry(),
+        kitchen_entry(),
+        depot_entry(),
+        crew_entry(),
     ]
 }

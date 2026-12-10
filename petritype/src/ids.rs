@@ -88,9 +88,11 @@ pub struct TransitionId(pub(crate) u32);
 
 /// Identifies one token within one [`Net`](crate::Net).
 ///
-/// Token ids are handed out in increasing order and are never reused: a
-/// removed or consumed token retires its id for good, so a visualiser can key
-/// its own state by `TokenId` without fear of collision.
+/// Token ids are handed out in increasing order and never handed out again:
+/// a token passed on keeps its id while it stays in its net, and a token
+/// removed or used up retires its id for good, so a visualiser can key its
+/// own state by `TokenId` without fear of collision. Ids do not give a
+/// place's order: a token passed on arrives as the newest, under its id.
 ///
 /// It is the one id a `JsonCommand` speaks in: places and transitions
 /// travel by name there, but a token has no name, and its id is what the
@@ -100,6 +102,44 @@ pub struct TransitionId(pub(crate) u32);
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(transparent))]
 pub struct TokenId(pub(crate) u64);
+
+/// Identifies one firing within one [`Net`](crate::Net): given when the
+/// firing's tokens are taken, carried by its
+/// [`Launched`](crate::Event::Launched) and by the
+/// [`Landed`](crate::Event::Landed) or [`Failed`](crate::Event::Failed)
+/// that ends it, which is how a reader pairs the two.
+///
+/// Never used twice in one net. A net counts its own firings, and each net
+/// inside it has its own count, so the id says which firing only beside the
+/// net it belongs to. A net built, restored or duplicated starts its count
+/// afresh; a program that replaces a net by a rebuilt one, as a runner does
+/// at a reset, carries the count over with
+/// [`Net::continue_firing_ids`](crate::Net::continue_firing_ids). A save
+/// does not keep it.
+///
+/// Opaque: compare ids for equality, never by order or arithmetic, and do
+/// not read a count of firings from one. It prints as its bare number and,
+/// with the `serde` feature, is one, which is how a wire protocol carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
+pub struct FiringId(pub(crate) u64);
+
+impl FiringId {
+    /// The id a net gives its first firing.
+    pub(crate) const FIRST: FiringId = FiringId(1);
+
+    /// A firing id from its number: what `Display` prints and a wire
+    /// protocol carries. For a mirror of a net in another process.
+    pub const fn new(number: u64) -> FiringId {
+        FiringId(number)
+    }
+
+    /// The number this id is.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
 
 /// The ids print as their bare number, the spelling the `serde` feature
 /// uses, so a visualiser or a log can say `#7` without going through
@@ -113,7 +153,7 @@ macro_rules! display_as_number {
         }
     )*};
 }
-display_as_number!(NetId, PlaceId, TransitionId, TokenId);
+display_as_number!(NetId, PlaceId, TransitionId, TokenId, FiringId);
 
 /// The ids parse from their bare number, the inverse of `Display` and the
 /// spelling a wire protocol uses for a token id (`"17"`).
@@ -265,7 +305,7 @@ impl<T> Hash for PlaceRef<T> {
 /// [`NetBuilder::subnet_place`](crate::NetBuilder::subnet_place).
 ///
 /// A subnet place holds a net of its own, a *subnet*, and no tokens, so it
-/// is not a [`PlaceRef`]: no edge can name it, and that is a compile error.
+/// is not a [`PlaceRef`]: no arc can name it, and that is a compile error.
 /// The net around it reaches the subnet's ports, one typed handle each,
 /// through [`NetBuilder::port_of`](crate::NetBuilder::port_of), and sets the
 /// place's [`Stepping`](crate::Stepping) rule with

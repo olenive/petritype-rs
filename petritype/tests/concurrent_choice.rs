@@ -1,29 +1,30 @@
 //! A concurrent sweep launches what the net chooses (since 2026-11-28):
-//! each launch is the custom selector's choice if one is set, else the
-//! highest priority with ties by the tie-break, the round robin's cursor
-//! moving with each launch, among the transitions fireable now that the
-//! sweep has not launched yet. After each launch the choice is made afresh
-//! on the marking that launch left. Until then a sweep launched everything
-//! fireable in declaration order and never asked the selector.
+//! each launch is the net's selector's choice if it has one, else the
+//! tie-break's, the round robin's cursor moving with each launch. Since
+//! 2026-12-07 a sweep is a maximal step: it launches only transitions
+//! firable when it starts, which share the highest priority, and a
+//! transition of higher priority holds lower ones back while it is firable
+//! or in flight. After each launch the choice is made afresh, among those
+//! that can still launch, on the marking that launch left. Until 2026-11-28
+//! a sweep launched everything enabled in declaration order and never asked
+//! the selector.
 //!
-//! The Python library's concurrent sweep (`_launch_sweep` in
-//! `petritype/runtime.py`) asks its selector the same way. The cases here
-//! are ports of its tests: the priority, tie-break and selector cases of
-//! `tests/test_concurrent_token_locking.py`, the concurrent half of
-//! `TestANaNPriorityIsAnError` (`tests/test_guards_and_priorities.py`), the
-//! guard and bound-edge cases of
-//! `tests/test_sweep_replans_what_a_launch_changed.py`, and the selector
-//! and priority cases of `tests/test_concurrent_run_lands_in_flight.py`.
+//! The Python library's concurrent sweep asks its selector the same way.
+//! The cases here are ports of its tests: the priority, tie-break and
+//! selector cases of its concurrent token locking, the concurrent half of
+//! a priority that is not a number being an error, the guard and
+//! paired-arc cases of a sweep binding again what a launch changed, and the
+//! selector and priority cases of a concurrent run landing what is in
+//! flight.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use petritype::drivers::{self, DriverError, Limits, Mode, OnFailure};
+use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
 use petritype::{
-    Event, Filter, MutateEdge, Net, NetBuilder, PlaceId, PlaceRef, SelectionFault, TakeEdge,
-    TakeWhereEdge, TieBreak, TransitionId,
+    Event, Guard, Lent, Net, NetBuilder, Offered, PlaceId, PlaceRef, Priority, ReadArc,
+    SelectionFault, Selector, SurveyArc, TakeArc, TieBreak, TransitionId,
 };
 
 const TIE_BREAKS: [TieBreak; 3] = [
@@ -34,12 +35,12 @@ const TIE_BREAKS: [TieBreak; 3] = [
 
 /// One port, `In`, holding one token and feeding every named transition,
 /// each of which puts into an `Out` of its own, so exactly one of them can
-/// fire. `priority` gives each its priority, `None` for one that sets none.
-fn shared_input(
+/// fire. `priority` gives each the number its priority function answers,
+/// `None` for one that sets no priority.
+fn shared_input_builder(
     names: &[&str],
     priority: impl Fn(&str) -> Option<f64>,
-    tie_break: TieBreak,
-) -> (Net, PlaceRef<u32>, Vec<TransitionId>, Vec<PlaceId>) {
+) -> (NetBuilder, PlaceRef<u32>, Vec<TransitionId>, Vec<PlaceId>) {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("In");
     b.port(inbox);
@@ -48,20 +49,41 @@ fn shared_input(
     let mut outs = Vec::new();
     for name in names {
         let out = b.place::<u32>(format!("{name} Out"));
-        let mut transition = b.transition(*name, (TakeEdge(inbox),), (out,), |n: u32| (n,));
+        let mut transition = b.transition(
+            *name,
+            (TakeArc::new(inbox).named("inbox"),),
+            (out.named("out"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
         if let Some(score) = priority(name) {
-            transition.priority(move |_| score);
+            // A function, not a number: a number that is not finite is
+            // refused at build.
+            transition.priority(Priority::function(
+                format!("priority_of_{name}"),
+                ("inbox",),
+                move |_: &u32| score,
+            ));
         }
         ids.push(transition.id());
         outs.push(out.id());
     }
+    (b, inbox, ids, outs)
+}
+
+/// [`shared_input_builder`]'s net, built with `tie_break`.
+fn shared_input(
+    names: &[&str],
+    priority: impl Fn(&str) -> Option<f64>,
+    tie_break: TieBreak,
+) -> (Net, PlaceRef<u32>, Vec<TransitionId>, Vec<PlaceId>) {
+    let (mut b, inbox, ids, outs) = shared_input_builder(names, priority);
     b.tie_break(tie_break);
     (b.build().expect("the net builds"), inbox, ids, outs)
 }
 
 /// `width` independent transitions `Work0`, `Work1`, ..., each taking the
-/// one token of a place of its own.
-fn independent(width: u32) -> (Net, Vec<TransitionId>) {
+/// one token of a place of its own, in a net with `selector`, if any.
+fn independent(width: u32, selector: Option<Selector>) -> (Net, Vec<TransitionId>) {
     let mut b = NetBuilder::new();
     let mut ids = Vec::new();
     for i in 0..width {
@@ -71,14 +93,22 @@ fn independent(width: u32) -> (Net, Vec<TransitionId>) {
         ids.push(
             b.transition(
                 format!("Work{i}"),
-                (TakeEdge(inbox),),
-                (out,),
-                |n: u32| (n,),
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out"),),
+                |n: Lent<u32>| (n.pass_on(),),
             )
             .id(),
         );
     }
+    if let Some(selector) = selector {
+        b.selector(selector);
+    }
     (b.build().expect("independent transitions"), ids)
+}
+
+/// The ids of the transitions offered.
+fn ids_of(offered: &[Offered]) -> Vec<TransitionId> {
+    offered.iter().map(|o| o.transition).collect()
 }
 
 /// The transitions launched, in the order of their `Launched` events.
@@ -100,25 +130,26 @@ fn winner(net: &Net, outs: &[PlaceId]) -> Vec<usize> {
         .collect()
 }
 
+/// Enough threads, whatever the machine, for every launch of a sweep to
+/// start at once.
+fn enough_threads() -> Mode {
+    Mode::ConcurrentWith {
+        threads: std::num::NonZeroUsize::new(8).expect("not zero"),
+    }
+}
+
 fn concurrently(net: &mut Net) -> drivers::RunSummary {
-    drivers::run(net, Mode::Concurrent, Limits::default(), OnFailure::Stop).expect("nothing fails")
+    drivers::run(net, enough_threads(), Limits::default()).expect("nothing fails")
 }
 
 /// A concurrent `run_indefinitely` that stops once anything has fired.
-fn ticking(net: &mut Net) {
-    let stop = AtomicBool::new(false);
-    drivers::run_indefinitely(
-        net,
-        Mode::Concurrent,
-        Duration::from_millis(1),
-        &stop,
-        OnFailure::Stop,
-        |net| {
-            if net.fired_count() > 0 {
-                stop.store(true, Ordering::Release);
-            }
-        },
-    )
+fn endless(net: &mut Net) {
+    let bell = RunSignal::new();
+    drivers::run_indefinitely(net, Mode::Concurrent, None, &bell, |net| {
+        if net.counts().landed > 0 {
+            bell.stop();
+        }
+    })
     .expect("nothing fails");
 }
 
@@ -130,7 +161,7 @@ fn the_higher_priority_takes_the_token_though_declared_later() {
     assert_eq!(winner(&net, &outs), [1], "High's out");
 
     let (mut net, _, _, outs) = shared_input(&["Low", "High"], priority, TieBreak::FirstDeclared);
-    ticking(&mut net);
+    endless(&mut net);
     assert_eq!(
         winner(&net, &outs),
         [1],
@@ -154,6 +185,7 @@ fn a_tie_goes_by_the_tie_break() {
 #[test]
 fn the_round_robin_cursor_moves_with_each_concurrent_launch() {
     let (mut net, inbox, ids, _) = shared_input(&["A", "B", "C"], |_| None, TieBreak::RoundRobin);
+    net.record_events(true);
     let mut order = Vec::new();
     for n in 0..4 {
         if n > 0 {
@@ -164,7 +196,7 @@ fn the_round_robin_cursor_moves_with_each_concurrent_launch() {
     }
     assert_eq!(order, [ids[0], ids[1], ids[2], ids[0]], "in turn, wrapping");
     assert_eq!(
-        net.select().expect("no NaN"),
+        net.fire(None).expect("no NaN"),
         None,
         "nothing left to choose"
     );
@@ -172,22 +204,34 @@ fn the_round_robin_cursor_moves_with_each_concurrent_launch() {
 
 #[test]
 fn a_custom_selector_chooses_each_launch() {
-    let (mut net, _, ids, outs) = shared_input(&["A", "Picked"], |_| None, TieBreak::FirstDeclared);
-    let picked = ids[1];
-    net.set_selector(move |_, offered| offered.iter().copied().find(|&t| t == picked));
+    let (mut b, _, _, outs) = shared_input_builder(&["A", "Picked"], |_| None);
+    b.selector(Selector::function("picked", (), |offered: &[Offered]| {
+        offered
+            .iter()
+            .find(|o| o.name == "Picked")
+            .map(|o| o.transition)
+    }));
+    let mut net = b.build().expect("the net builds");
     concurrently(&mut net);
     assert_eq!(winner(&net, &outs), [1], "Picked's out");
 }
 
 #[test]
-fn the_selector_is_offered_what_is_still_fireable_after_each_launch() {
-    let (mut net, ids) = independent(3);
+fn the_selector_is_offered_what_is_still_enabled_after_each_launch() {
     let offers: Arc<Mutex<Vec<Vec<TransitionId>>>> = Arc::default();
     let log = Arc::clone(&offers);
-    net.set_selector(move |_, offered| {
-        log.lock().unwrap().push(offered.to_vec());
-        offered.last().copied()
-    });
+    let (mut net, ids) = independent(
+        3,
+        Some(Selector::function(
+            "last",
+            (),
+            move |offered: &[Offered]| {
+                log.lock().unwrap().push(ids_of(offered));
+                offered.last().map(|o| o.transition)
+            },
+        )),
+    );
+    net.record_events(true);
 
     let summary = concurrently(&mut net);
 
@@ -202,32 +246,55 @@ fn the_selector_is_offered_what_is_still_fireable_after_each_launch() {
 
 #[test]
 fn without_selector_priority_or_tie_break_the_sweep_launches_in_declaration_order() {
-    let (mut net, ids) = independent(5);
+    let (mut net, ids) = independent(5, None);
+    net.record_events(true);
     concurrently(&mut net);
     assert_eq!(launches(&mut net), ids);
 }
 
 #[test]
 fn each_launch_is_chosen_on_the_marking_the_launches_before_it_left() {
-    // `B` ranks by what `In` holds, `C` at 2.5: with three tokens `B`
-    // outranks `C`, and once `A` has taken one it no longer does.
+    // `A` and `C` rank at 1, `B` by the oldest token in `In`: 1 at first,
+    // so all three start the sweep at one level. `A`, declared first,
+    // launches and takes the 1; `B`'s oldest token is now 0, it ranks below
+    // the sweep's level and is not offered, and `C` launches. After that
+    // sweep `B` ranks at 7, alone at the top, and takes the 7.
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("In");
     let out = b.place::<u32>("Out");
-    b.seed(inbox, [1, 2, 3]);
+    b.seed(inbox, [1, 0, 7]);
     let a = b
-        .transition("A", (TakeEdge(inbox),), (out,), |n: u32| (n,))
-        .priority(|_| 10.0)
+        .transition(
+            "A",
+            (TakeArc::new(inbox).named("inbox"),),
+            (out.named("out"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        )
+        .priority(1.0)
         .id();
     let bee = b
-        .transition("B", (TakeEdge(inbox),), (out,), |n: u32| (n,))
-        .priority(move |net| net.count(inbox.id()) as f64)
+        .transition(
+            "B",
+            (TakeArc::new(inbox).named("inbox"),),
+            (out.named("out"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        )
+        .priority(Priority::function("oldest", ("inbox",), |n: &u32| {
+            f64::from(*n)
+        }))
         .id();
     let c = b
-        .transition("C", (TakeEdge(inbox),), (out,), |n: u32| (n,))
-        .priority(|_| 2.5)
+        .transition(
+            "C",
+            (TakeArc::new(inbox).named("inbox"),),
+            (out.named("out"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        )
+        .priority(1.0)
         .id();
     let mut net = b.build().expect("the net builds");
+    net.record_events(true);
+    assert_eq!(net.firable().expect("finite"), [a, bee, c]);
 
     concurrently(&mut net);
 
@@ -236,78 +303,102 @@ fn each_launch_is_chosen_on_the_marking_the_launches_before_it_left() {
 
 #[test]
 fn a_guard_is_asked_again_after_each_launch() {
-    // `Gated` takes from a place of its own, and its guard asks for a token
-    // in `Shared`, which `Taker`, declared first, takes from.
+    // `Gated` takes from a place of its own and reads `Signal`; its guard
+    // passes only a signal above nought, so on the first marking it reads
+    // the signal 1. `Clear`, declared first, takes that signal, and the
+    // token at the front of `Signal` is now 0: `Gated` is asked again, its
+    // guard passes no token there, and it does not launch.
     let mut b = NetBuilder::new();
-    let shared = b.place::<u32>("Shared");
+    let signal = b.place::<u32>("Signal");
+    let ticket = b.place::<u32>("Ticket");
     let own = b.place::<u32>("Own");
     let out = b.place::<u32>("Out");
-    b.seed(shared, [1]);
+    b.seed(signal, [1, 0]);
+    b.seed(ticket, [0]);
     b.seed(own, [2]);
-    let taker = b
-        .transition("Taker", (TakeEdge(shared),), (out,), |n: u32| (n,))
+    let clear = b
+        .transition(
+            "Clear",
+            (
+                TakeArc::new(signal).named("signal"),
+                TakeArc::new(ticket).named("ticket"),
+            ),
+            (out.named("out"),),
+            |n: Lent<u32>, _: Lent<u32>| (n.pass_on(),),
+        )
         .id();
     let gated = b
-        .transition("Gated", (TakeEdge(own),), (out,), |n: u32| (n,))
-        .guard(move |net| net.count(shared.id()) > 0)
+        .transition(
+            "Gated",
+            (
+                TakeArc::new(own).named("own"),
+                ReadArc::new(signal).named("signal"),
+            ),
+            (out.named("out"),),
+            |n: Lent<u32>, _: &u32| (n.pass_on(),),
+        )
+        .guard(Guard::function("signal_up", ("signal",), |signal: &u32| {
+            *signal > 0
+        }))
         .id();
     let mut net = b.build().expect("the net builds");
-    assert_eq!(net.fireable(), [taker, gated]);
+    net.record_events(true);
+    assert_eq!(net.enabled(), [clear, gated]);
 
     let summary = concurrently(&mut net);
 
     assert!(summary.quiesced);
-    assert_eq!(launches(&mut net), [taker], "Gated's guard said no");
+    assert_eq!(launches(&mut net), [clear], "Gated's guard said no");
     assert_eq!(net.count(own.id()), 1);
+    assert_eq!(net.count(signal.id()), 1, "the 0 is left");
 }
 
 #[test]
-fn a_bound_edge_pairs_on_the_marking_the_launch_before_it_left() {
-    // `Load` pairs an order with the courier it names: the oldest order
-    // with a courier, `y`. `Cancel`, which outranks it, launches first and
-    // takes the front order, `x`; `Load` then pairs `y` with `y`.
+fn a_paired_arc_pairs_on_the_marking_the_launch_before_it_left() {
+    // `Load` pairs an order with the courier it names (`same_key`): the
+    // oldest order with a courier, `y`. `Cancel`, declared first, launches
+    // first and takes the front order, `x`; `Load` then pairs `y` with `y`.
+    // Both are of one priority: had `Cancel` outranked `Load`, it would
+    // have held `Load` back.
     let mut b = NetBuilder::new();
     let orders = b.place::<String>("Orders");
     let couriers = b.place::<String>("Couriers");
     let cancelled = b.place::<String>("Cancelled");
     let loaded = b.place::<String>("Loaded");
-    b.keys(orders, ["courier"], |order: &String| {
-        [order.as_str().into()]
-    });
-    b.keys(couriers, ["name"], |name: &String| [name.as_str().into()]);
+    b.key(orders, "courier", |order: &String| order.clone());
+    b.key(couriers, "name", |name: &String| name.clone());
     b.seed(orders, ["x", "y", "z"].map(String::from));
     b.seed(couriers, ["y".to_owned()]);
     let paired: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
     let log = Arc::clone(&paired);
     b.transition(
         "Cancel",
-        (TakeEdge(orders),),
-        (cancelled,),
-        |order: String| (order,),
-    )
-    .priority(|_| 1.0);
+        (TakeArc::new(orders).named("orders"),),
+        (cancelled.named("cancelled"),),
+        |order: Lent<String>| (order.pass_on(),),
+    );
     b.transition(
         "Load",
         (
-            TakeEdge(orders),
-            TakeWhereEdge(
-                couriers,
-                Filter::new().key_is_input("name", orders, "courier"),
-            ),
+            TakeArc::new(orders).named("orders"),
+            TakeArc::new(couriers).named("couriers"),
         ),
-        (loaded,),
-        move |order: String, courier: String| {
-            log.lock().unwrap().push((order, courier.clone()));
-            (courier,)
+        (loaded.named("loaded"),),
+        move |order: Lent<String>, courier: Lent<String>| {
+            log.lock()
+                .unwrap()
+                .push(((*order).clone(), (*courier).clone()));
+            (courier.pass_on(),)
         },
-    );
+    )
+    .guard(Guard::same_key(("orders", "courier"), ("couriers", "name")));
     let mut net = b.build().expect("the net builds");
     let limits = Limits {
         stop_after_n_firings: Some(2),
         ..Limits::default()
     };
 
-    drivers::run(&mut net, Mode::Concurrent, limits, OnFailure::Stop).expect("nothing fails");
+    drivers::run(&mut net, enough_threads(), limits).expect("nothing fails");
 
     let names = |place: PlaceRef<String>| -> Vec<String> {
         net.tokens(place.id())
@@ -319,27 +410,45 @@ fn a_bound_edge_pairs_on_the_marking_the_launch_before_it_left() {
 }
 
 #[test]
-fn a_declining_selector_ends_the_sweep_and_the_run_is_at_rest() {
-    let (mut net, ids) = independent(3);
-    net.set_selector(|_, offered| (offered.len() > 1).then(|| offered[0]));
-
-    let summary = concurrently(&mut net);
-
-    assert!(
-        summary.quiesced,
-        "a declining selector is rest to this driver"
+fn a_declining_selector_stops_the_run_with_an_error() {
+    // Until 2026-12-07 a selector that declined ended the sweep, and the
+    // run was at rest.
+    let (mut net, ids) = independent(
+        3,
+        Some(Selector::function(
+            "decline_the_last",
+            (),
+            |offered: &[Offered]| (offered.len() > 1).then(|| offered[0].transition),
+        )),
     );
-    assert_eq!(summary.fired_count, 2);
-    assert_eq!(net.fireable(), [ids[2]], "fireable, and not chosen");
+
+    let error = drivers::run(&mut net, Mode::Concurrent, Limits::default())
+        .expect_err("the selector declines");
+
+    let DriverError::SelectionFailed { summary, error } = error else {
+        panic!("a choice, not {error:?}");
+    };
+    assert_eq!(
+        error.why,
+        SelectionFault::Declined {
+            offered: vec![(ids[2], "Work2".to_owned())],
+        }
+    );
+    assert!(!summary.quiesced);
+    assert_eq!(summary.counts.landed, 2, "the two launched landed");
+    assert!(net.in_flight().is_empty());
+    assert_eq!(net.enabled(), [ids[2]], "enabled, and not chosen");
 }
 
 #[test]
-fn an_inline_transition_has_one_turn_a_sweep() {
-    // `Bump` borrows `Live`, so it runs inside `launch`, and stays fireable
-    // while `Ticks` lasts; `Work` is detachable and slow.
+fn a_reading_transition_has_one_turn_a_sweep() {
+    // `Bump` reads `Live` and stays enabled while `Ticks` lasts; its body
+    // runs on a worker, as `Work`'s does, and it is in flight until it
+    // lands, so each sweep offers it once. `Work` is slow.
     let mut b = NetBuilder::new();
     let ticks = b.place::<u32>("Ticks");
     let live = b.place::<u32>("Live");
+    let sums = b.place::<u32>("Sums");
     let jobs = b.place::<u32>("Jobs");
     let done = b.place::<u32>("Done");
     b.seed(ticks, [1, 1, 1]);
@@ -348,40 +457,51 @@ fn an_inline_transition_has_one_turn_a_sweep() {
     let bump = b
         .transition(
             "Bump",
-            (TakeEdge(ticks), MutateEdge(live)),
-            (),
-            |tick: u32, live: &mut u32| {
-                *live += tick;
-            },
+            (
+                TakeArc::new(ticks).named("ticks"),
+                ReadArc::new(live).named("live"),
+            ),
+            (sums.named("sums"),),
+            |tick: Lent<u32>, live: &u32| (*live + *tick,),
         )
         .id();
     let work = b
-        .transition("Work", (TakeEdge(jobs),), (done,), |n: u32| {
-            thread::sleep(Duration::from_millis(30));
-            (n,)
-        })
+        .transition(
+            "Work",
+            (TakeArc::new(jobs).named("jobs"),),
+            (done.named("done"),),
+            |n: Lent<u32>| {
+                thread::sleep(Duration::from_millis(30));
+                (n.pass_on(),)
+            },
+        )
         .id();
-    let mut net = b.build().expect("the net builds");
     let offers: Arc<Mutex<Vec<Vec<TransitionId>>>> = Arc::default();
     let log = Arc::clone(&offers);
-    net.set_selector(move |_, offered| {
-        log.lock().unwrap().push(offered.to_vec());
-        offered.first().copied()
-    });
+    b.selector(Selector::function(
+        "first",
+        (),
+        move |offered: &[Offered]| {
+            log.lock().unwrap().push(ids_of(offered));
+            offered.first().map(|o| o.transition)
+        },
+    ));
+    let mut net = b.build().expect("the net builds");
 
     let summary = concurrently(&mut net);
 
-    assert_eq!(summary.fired_count, 4);
+    assert_eq!(summary.counts.landed, 4);
     assert_eq!(
         *offers.lock().unwrap(),
         [vec![bump, work], vec![work], vec![bump], vec![bump]],
-        "Bump is offered once a sweep; the driver waited for Work before the second"
+        "Bump is offered once a sweep, and again once it has landed"
     );
 }
 
 #[test]
 fn the_fuse_blames_the_transition_the_sweep_chose_next() {
-    // Three independent transitions, Work2 outranking the others.
+    // Three independent transitions, Work2 outranking the others and so
+    // launching alone; once it has landed the next sweep chooses Work0.
     let mut b = NetBuilder::new();
     let mut ids = Vec::new();
     for i in 0..3_u32 {
@@ -390,23 +510,24 @@ fn the_fuse_blames_the_transition_the_sweep_chose_next() {
         b.seed(inbox, [i]);
         let mut work = b.transition(
             format!("Work{i}"),
-            (TakeEdge(inbox),),
-            (out,),
-            |n: u32| (n,),
+            (TakeArc::new(inbox).named("inbox"),),
+            (out.named("out"),),
+            |n: Lent<u32>| (n.pass_on(),),
         );
         if i == 2 {
-            work.priority(|_| 1.0);
+            work.priority(1.0);
         }
         ids.push(work.id());
     }
     let mut net = b.build().expect("the net builds");
+    net.record_events(true);
     let limits = Limits {
         error_after_n_firings: Some(1),
         ..Limits::default()
     };
 
-    let error = drivers::run(&mut net, Mode::Concurrent, limits, OnFailure::Stop)
-        .expect_err("the second launch is refused");
+    let error =
+        drivers::run(&mut net, Mode::Concurrent, limits).expect_err("the second launch is refused");
 
     let DriverError::TooManyFirings {
         transition,
@@ -419,7 +540,7 @@ fn the_fuse_blames_the_transition_the_sweep_chose_next() {
     };
     assert_eq!(launches(&mut net), [ids[2]], "Work2 first, by priority");
     assert_eq!((transition, name.as_str()), (ids[0], "Work0"), "then Work0");
-    assert_eq!(summary.fired_count, 1);
+    assert_eq!(summary.counts.landed, 1);
     assert!(net.in_flight().is_empty());
 }
 
@@ -433,19 +554,31 @@ fn a_spent_fuse_blames_what_the_sweep_would_have_launched() {
         ..Limits::default()
     };
 
-    let error = drivers::run(&mut net, Mode::Concurrent, spent, OnFailure::Stop)
-        .expect_err("the fuse is spent");
+    let error = drivers::run(&mut net, Mode::Concurrent, spent).expect_err("the fuse is spent");
     let DriverError::TooManyFirings { transition, .. } = error else {
         panic!("TooManyFirings, not {error:?}");
     };
     assert_eq!(transition, ids[1], "High, the sweep's choice");
     assert_eq!(net.count(inbox.id()), 1);
 
-    // A selector that declines attempts nothing, so the fuse holds.
-    net.set_selector(|_, _| None);
-    let summary = drivers::run(&mut net, Mode::Concurrent, spent, OnFailure::Stop)
-        .expect("nothing was attempted");
-    assert!(summary.quiesced);
+    // A selector that declines attempts nothing, so the fuse holds; until
+    // 2026-12-07 the run was then at rest, and now the decline is an error.
+    let (mut b, inbox, ids, _) = shared_input_builder(&["Low", "High"], priority);
+    b.selector(Selector::function("none", (), |_: &[Offered]| None));
+    let mut net = b.build().expect("the net builds");
+    let error = drivers::run(&mut net, Mode::Concurrent, spent).expect_err("the selector declines");
+    let DriverError::SelectionFailed { summary, error } = error else {
+        panic!("a choice, not the fuse: {error:?}");
+    };
+    assert_eq!(
+        error.why,
+        SelectionFault::Declined {
+            offered: vec![(ids[1], "High".to_owned())],
+        },
+        "High alone is offered: it holds Low back"
+    );
+    assert_eq!(summary.counts.landed, 0);
+    assert_eq!(net.count(inbox.id()), 1);
 }
 
 #[test]
@@ -454,13 +587,9 @@ fn a_nan_priority_stops_a_concurrent_run_and_nothing_fires() {
         for nan_on in ["A", "B"] {
             let priority = |name: &str| (name == nan_on).then_some(f64::NAN);
             let (mut net, inbox, ids, _) = shared_input(&["A", "B"], priority, tie_break);
-            let error = drivers::run(
-                &mut net,
-                Mode::Concurrent,
-                Limits::default(),
-                OnFailure::Continue,
-            )
-            .expect_err("a NaN priority");
+            net.record_events(true);
+            let error = drivers::run(&mut net, Mode::Concurrent, Limits::default())
+                .expect_err("a NaN priority");
             let DriverError::SelectionFailed { summary, error } = error else {
                 panic!("{tie_break:?}, {nan_on}: a choice, not {error:?}");
             };
@@ -468,17 +597,15 @@ fn a_nan_priority_stops_a_concurrent_run_and_nothing_fires() {
                 panic!("a NaN priority, not {:?}", error.why);
             };
             assert_eq!(transition, ids[usize::from(nan_on == "B")]);
-            assert_eq!((summary.fired_count, summary.failed_count), (0, 0));
+            assert_eq!((summary.counts.landed, summary.counts.failed), (0, 0));
             assert_eq!(net.count(inbox.id()), 1, "{tie_break:?}, {nan_on}");
             assert!(launches(&mut net).is_empty());
 
-            let stop = AtomicBool::new(false);
             let error = drivers::run_indefinitely(
                 &mut net,
                 Mode::Concurrent,
-                Duration::from_millis(1),
-                &stop,
-                OnFailure::Stop,
+                None,
+                &RunSignal::new(),
                 |_| {},
             )
             .expect_err("a NaN priority");
@@ -493,7 +620,7 @@ fn a_nan_priority_stops_a_concurrent_run_and_nothing_fires() {
 
 /// `Slow` takes from `A` and `Other` from `B`, each into `Done`, `Slow`
 /// declared first and so launched first; `Slow`'s body takes 50 ms.
-fn two_lanes() -> (Net, [PlaceRef<u32>; 3], [TransitionId; 2]) {
+fn two_lanes() -> (NetBuilder, [PlaceRef<u32>; 3], [TransitionId; 2]) {
     let mut b = NetBuilder::new();
     let a = b.place::<u32>("A");
     let bee = b.place::<u32>("B");
@@ -501,19 +628,25 @@ fn two_lanes() -> (Net, [PlaceRef<u32>; 3], [TransitionId; 2]) {
     b.seed(a, [1]);
     b.seed(bee, [2]);
     let slow = b
-        .transition("Slow", (TakeEdge(a),), (done,), |n: u32| {
-            thread::sleep(Duration::from_millis(50));
-            (n * 10,)
-        })
+        .transition(
+            "Slow",
+            (TakeArc::new(a).named("a"),),
+            (done.named("done"),),
+            |n: Lent<u32>| {
+                thread::sleep(Duration::from_millis(50));
+                (*n * 10,)
+            },
+        )
         .id();
     let other = b
-        .transition("Other", (TakeEdge(bee),), (done,), |n: u32| (n,))
+        .transition(
+            "Other",
+            (TakeArc::new(bee).named("bee"),),
+            (done.named("done"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        )
         .id();
-    (
-        b.build().expect("the net builds"),
-        [a, bee, done],
-        [slow, other],
-    )
+    (b, [a, bee, done], [slow, other])
 }
 
 /// What two lanes look like after a run that stopped on its second choice:
@@ -528,64 +661,65 @@ fn slow_landed_first(net: &Net, places: [PlaceRef<u32>; 3]) {
         .map(|(id, _)| *net.token::<u32>(done.id(), id).unwrap())
         .collect();
     assert_eq!(landed, [10], "Slow landed");
-    assert_eq!(net.fired_count(), 1);
+    assert_eq!(net.counts().landed, 1);
 }
 
 #[test]
 fn a_choice_that_cannot_be_made_mid_sweep_lands_the_firing_in_flight_first() {
     for indefinitely in [false, true] {
         for what in ["selector", "priority"] {
-            let (mut net, places, [slow, other]) = two_lanes();
-            let asked = Arc::new(AtomicUsize::new(0));
-            if what == "selector" {
-                // The second time, it names Slow, which is in flight.
-                let asked = Arc::clone(&asked);
-                net.set_selector(
-                    move |_, offered| match asked.fetch_add(1, Ordering::SeqCst) {
-                        0 => offered.first().copied(),
-                        _ => Some(slow),
+            let (mut b, places, [slow, other]) = two_lanes();
+            let mut net = if what == "selector" {
+                // It names Slow, which the second time is in flight.
+                b.selector(Selector::function("slow", (), move |_: &[Offered]| {
+                    Some(slow)
+                }));
+                b.build().expect("the net builds")
+            } else {
+                // Other's priority is NaN once Slow has taken the token in
+                // `A`, which it surveys.
+                let mut b = NetBuilder::new();
+                let a = b.place::<u32>("A");
+                let bee = b.place::<u32>("B");
+                let done = b.place::<u32>("Done");
+                b.seed(a, [1]);
+                b.seed(bee, [2]);
+                b.transition(
+                    "Slow",
+                    (TakeArc::new(a).named("a"),),
+                    (done.named("done"),),
+                    |n: Lent<u32>| {
+                        thread::sleep(Duration::from_millis(50));
+                        (*n * 10,)
                     },
                 );
-            } else {
-                // Other's priority is NaN the second time it is asked.
-                net = {
-                    let mut b = NetBuilder::new();
-                    let a = b.place::<u32>("A");
-                    let bee = b.place::<u32>("B");
-                    let done = b.place::<u32>("Done");
-                    b.seed(a, [1]);
-                    b.seed(bee, [2]);
-                    b.transition("Slow", (TakeEdge(a),), (done,), |n: u32| {
-                        thread::sleep(Duration::from_millis(50));
-                        (n * 10,)
-                    });
-                    let asked = Arc::clone(&asked);
-                    b.transition("Other", (TakeEdge(bee),), (done,), |n: u32| (n,))
-                        .priority(move |_| match asked.fetch_add(1, Ordering::SeqCst) {
-                            0 => 0.0,
-                            _ => f64::NAN,
-                        });
-                    b.build().expect("the net builds")
-                };
-            }
+                b.transition(
+                    "Other",
+                    (
+                        TakeArc::new(bee).named("bee"),
+                        SurveyArc::new(a).named("a_all"),
+                    ),
+                    (done.named("done"),),
+                    |n: Lent<u32>, _: Vec<&u32>| (n.pass_on(),),
+                )
+                .priority(Priority::function(
+                    "nan_once_a_is_empty",
+                    ("a_all",),
+                    |a: &[&u32]| if a.is_empty() { f64::NAN } else { 0.0 },
+                ));
+                b.build().expect("the net builds")
+            };
 
             let error = if indefinitely {
-                let stop = AtomicBool::new(false);
                 drivers::run_indefinitely(
                     &mut net,
                     Mode::Concurrent,
-                    Duration::from_millis(1),
-                    &stop,
-                    OnFailure::Stop,
+                    None,
+                    &RunSignal::new(),
                     |_| {},
                 )
             } else {
-                drivers::run(
-                    &mut net,
-                    Mode::Concurrent,
-                    Limits::default(),
-                    OnFailure::Stop,
-                )
+                drivers::run(&mut net, Mode::Concurrent, Limits::default())
             }
             .expect_err("the second choice cannot be made");
 
@@ -618,19 +752,14 @@ fn sequential_and_concurrent_runs_give_a_contested_token_to_the_same_transition(
         |_| None,
         |name| (name == "C").then_some(1.0),
         |name| (name != "A").then_some(2.0),
-        |name| Some(if name == "B" { f64::INFINITY } else { 0.0 }),
+        |name| Some(if name == "B" { f64::MAX } else { 0.0 }),
     ];
     for tie_break in TIE_BREAKS {
         for ranking in rankings {
             let names = ["A", "B", "C"];
             let (mut sequential, _, _, outs) = shared_input(&names, ranking, tie_break);
-            drivers::run(
-                &mut sequential,
-                Mode::Sequential,
-                Limits::default(),
-                OnFailure::Stop,
-            )
-            .expect("nothing fails");
+            drivers::run(&mut sequential, Mode::Sequential, Limits::default())
+                .expect("nothing fails");
             let (mut concurrent, _, _, _) = shared_input(&names, ranking, tie_break);
             concurrently(&mut concurrent);
             assert_eq!(

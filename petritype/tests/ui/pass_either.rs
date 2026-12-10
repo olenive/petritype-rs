@@ -1,7 +1,7 @@
 //! `Either` routes two answers without an enum of one's own, and nests
 //! inside `Option` and `Result` like any other routed value.
 
-use petritype::{Either, NetBuilder, Routed, TakeEdge};
+use petritype::{Either, Lent, NetBuilder, Routed, TakeArc};
 
 // Each side of an `Either` is itself a routed value, so a payload struct
 // says so with the derive: it is a leaf, routed whole to the place of its
@@ -41,13 +41,13 @@ fn main() {
 
     b.transition(
         "Check",
-        (TakeEdge(inbox),),
-        (accepted, rejected),
-        |n: u32| {
-            if n % 2 == 0 {
-                Either::Left(Accepted(n))
+        (TakeArc::new(inbox).named("inbox"),),
+        (accepted.named("accepted"), rejected.named("rejected")),
+        |n: Lent<u32>| {
+            if *n % 2 == 0 {
+                Either::Left(Accepted(*n))
             } else {
-                Either::Right(Rejected(n))
+                Either::Right(Rejected(*n))
             }
         },
     );
@@ -56,14 +56,14 @@ fn main() {
     // form rather than replacing it, and `None` simply emits nothing.
     b.transition(
         "Log",
-        (TakeEdge(inbox),),
-        (logged, accepted, rejected),
-        |n: u32| -> Result<Option<Either<Logged, Verdict>>, Refused> {
-            match n {
+        (TakeArc::new(inbox).named("inbox"),),
+        (logged.named("logged"), accepted.named("accepted"), rejected.named("rejected")),
+        |n: Lent<u32>| -> Result<Option<Either<Logged, Verdict>>, Refused> {
+            match *n {
                 0 => Err(Refused),
                 1 => Ok(None),
-                2 => Ok(Some(Either::Left(Logged(n)))),
-                _ => Ok(Some(Either::Right(Verdict::Yes(Accepted(n))))),
+                2 => Ok(Some(Either::Left(Logged(*n)))),
+                n => Ok(Some(Either::Right(Verdict::Yes(Accepted(n))))),
             }
         },
     );

@@ -2,21 +2,22 @@
 //!
 //! A **place** is a FIFO queue of tokens of one Rust type. A **token** is one
 //! owned value with a stable [`TokenId`]. A **transition** consumes tokens,
-//! runs an ordinary Rust closure, and distributes the results. Every change to
+//! runs an ordinary Rust closure, and lands the results. Every change to
 //! the net is an [`Event`], so a visualiser can mirror the net in O(changes)
-//! rather than O(state).
+//! rather than O(state): an observer ([`Net::observe`]) is called at each,
+//! and a net asked to keep its record ([`Net::record_events`]) keeps them
+//! until read. A net that nothing observes builds no event at all.
 //!
 //! This version covers *declaring* a net (places, tokens, transitions and
-//! the edges between them), reading it back, and firing it, one transition at
+//! the arcs between them), reading it back, and firing it, one transition at
 //! a time or several at once. What a firing does when it goes wrong is
 //! settled too: an expected outcome is *data*, routed to an error place like
 //! any other token, while a body that returns `Err` or panics has **failed**:
 //! the panic is caught, the body goes back to its slot, nothing is
-//! distributed, and the tokens the firing consumed are lost, unless the
-//! transition was declared with
-//! [`restore_tokens_on_failure`](TransitionBuilder::restore_tokens_on_failure),
-//! which puts them back where they were. The wiring below is checked when it compiles. A
-//! body may return its outputs as a tuple, slot by slot, as one value to be
+//! landed, and the tokens the firing took are back where they were, with
+//! their ids, since a body is only lent what it takes ([`Lent`]). The wiring
+//! below is checked when it compiles. A body may return its outputs as a
+//! tuple with one element per output arc, as one value to be
 //! [routed to the output place of its type](routing), or as a
 //! [`Distribution`] of `(place, token)` pairs it names itself, which
 //! [`output_distribution`](OutputDistribution::output_distribution) lets an
@@ -27,7 +28,7 @@
 //! net left to itself stops.
 //!
 //! ```
-//! use petritype::{EdgeKind, Event, NetBuilder, SnapshotEdge, TakeEdge};
+//! use petritype::{Does, Event, FiringId, InputToken, Launch, Lent, NetBuilder, PlacedToken, ReadArc, TakeArc};
 //!
 //! #[derive(Debug, Clone, PartialEq)]
 //! struct Parcel {
@@ -49,26 +50,30 @@
 //! b.seed(config, [Config { max_weight: 10.0 }]);
 //!
 //! // A transition is a closure plus the wiring around it: one parameter per
-//! // input edge, one returned slot per output place. `TakeEdge` consumes the
-//! // parcel, `SnapshotEdge` only reads the config, and the `Option` slot says
-//! // that a light parcel produces no token at all.
+//! // input arc, one returned element per output arc, each arc named. `TakeArc`
+//! // takes the parcel, `ReadArc` lends the config to look at, and the
+//! // `Option` output says that a light parcel produces no token at all.
 //! let weigh = b
 //!     .transition(
 //!         "Weigh",
-//!         (TakeEdge(inbox), SnapshotEdge(config)),
-//!         (heavy,),
-//!         |parcel: Parcel, cfg: Config| (Some(parcel).filter(|p| p.weight > cfg.max_weight),),
+//!         (TakeArc::new(inbox).named("parcel"), ReadArc::new(config).named("config")),
+//!         (heavy.named("heavy"),),
+//!         |parcel: Lent<Parcel>, config: &Config| {
+//!             (if parcel.weight > config.max_weight { Some(parcel.pass_on()) } else { None },)
+//!         },
 //!     )
 //!     .id();
 //!
 //! let mut net = b.build()?;
+//! net.record_events(true);                                // keep what changes, to read
 //!
 //! // The declared net is where a view starts: no events, counters at zero.
 //! // It reads the topology with `places()` and `transitions()`, and the
 //! // marking with `tokens()`.
 //! let (id, info) = net.transitions().next().unwrap();
 //! assert_eq!((id, info.name), (weigh, "Weigh"));
-//! assert_eq!(info.inputs[1], (config.id(), EdgeKind::Snapshot));
+//! assert_eq!(info.input_names, ["parcel", "config"]);
+//! assert_eq!(info.inputs[1].1.does, Does::Read);
 //! assert_eq!(net.count(inbox.id()), 1);
 //! assert_eq!(net.state_counter(), 0);
 //! assert_eq!(net.drain_events().count(), 0);
@@ -83,86 +88,104 @@
 //! assert_eq!(net.state_counter(), 1);
 //! assert_eq!(
 //!     net.drain_events().collect::<Vec<_>>(),
-//!     [Event::Added { place: inbox.id(), token }],
+//!     [Event::Added { place: inbox.id(), token, firing: None }],
 //! );
 //!
-//! // Firing is the net running. `step` scans for the transitions that could
-//! // fire, asks the selector for one, and fires it inline. The first parcel
-//! // is light, so the `Option` slot produces nothing; the second is heavy.
-//! assert_eq!(net.fireable(), [weigh]);
-//! assert_eq!(net.step()?, Some(weigh));
+//! // Firing is the net running. `fire(None)` asks the selector for one of the
+//! // transitions that could fire and launches it, and `wait` lands it. The
+//! // first parcel is light, so the `Option` output produces nothing.
+//! assert_eq!(net.enabled(), [weigh]);
+//! let firing = net.fire(None)?.expect("Weigh is enabled");
+//! assert_eq!(firing.transition(), weigh);
+//! net.wait(&[firing])?;
 //! assert_eq!(net.count(heavy.id()), 0);
-//! assert_eq!(net.step()?, Some(weigh));
+//!
+//! // `Launch::WAIT` launches and waits in one call. The second parcel is heavy.
+//! net.fire_with(None, Launch::WAIT)?;
 //! assert_eq!(net.count(heavy.id()), 1);
 //!
-//! // Inbox is empty now, so nothing is fireable: the net is quiescent.
-//! assert!(net.fireable().is_empty());
-//! assert_eq!(net.step()?, None);
-//! assert_eq!(net.fired_count(), 2);
+//! // Inbox is empty now, so nothing is enabled: the net is quiescent.
+//! assert!(net.enabled().is_empty());
+//! assert_eq!(net.fire(None)?, None);
+//! assert_eq!(net.counts().landed, 2);
 //!
-//! // One `Fired` per firing, naming exactly which tokens it consumed and
-//! // which it produced: the second firing took the parcel put in above.
+//! // Two events per firing, sharing its id: `Launched` names every token it
+//! // took or read, each with its arc, and when it launched, and `Landed`
+//! // every token it produced. The second firing took the parcel put in above.
 //! let events: Vec<Event> = net.drain_events().collect();
 //! let landed = net.tokens(heavy.id()).next().unwrap().0;
-//! assert_eq!(events.len(), 2);
+//! let rules = net.tokens(config.id()).next().unwrap().0;
+//! let second = FiringId::new(2);
+//! assert_eq!(events.len(), 4);
+//! let Event::Launched { launched_at, .. } = events[2] else { unreachable!() };
 //! assert_eq!(
-//!     events[1],
-//!     Event::Fired {
-//!         transition: weigh,
-//!         consumed: vec![(inbox.id(), token)],
-//!         produced: vec![(heavy.id(), landed)],
-//!     },
+//!     events[2..],
+//!     [
+//!         Event::Launched {
+//!             firing: second,
+//!             transition: weigh,
+//!             launched_at,
+//!             tokens: vec![
+//!                 InputToken { arc: 0, place: inbox.id(), id: token, does: Does::Take },
+//!                 InputToken { arc: 1, place: config.id(), id: rules, does: Does::Read },
+//!             ],
+//!         },
+//!         Event::Landed {
+//!             firing: second,
+//!             transition: weigh,
+//!             produced: vec![PlacedToken { arc: 0, place: heavy.id(), id: landed }],
+//!         },
+//!     ],
 //! );
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! # Firing in three stages
+//! # Firing: launched, in flight, landed
 //!
-//! The [`step`](Net::step) above is three stages in one call. They are public
-//! one at a time as well, because the middle one need not happen where the
-//! net is:
+//! The [`fire`](Net::fire) above launches a firing and returns at once: its
+//! tokens are out of their places and its body runs on a thread of its own.
+//! The body's result waits with the net until a call lands it:
+//! [`wait`](Net::wait), which blocks until the firings it is given have
+//! ended, [`catch_up`](Net::catch_up), which lands what has returned and
+//! never blocks, for a program that draws frames, or the next `fire`,
+//! [`step`](Net::step) or [run](drivers).
 //!
 //! ```
-//! use petritype::{NetBuilder, TakeEdge};
+//! use petritype::{Lent, NetBuilder, TakeArc};
 //!
 //! let mut b = NetBuilder::new();
 //! let inbox = b.place::<u32>("Inbox");
 //! let out = b.place::<u32>("Out");
 //! b.seed(inbox, [21]);
 //! let double = b
-//!     .transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,))
+//!     .transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,))
 //!     .id();
 //! let mut net = b.build()?;
 //!
-//! // Stage 1: the token leaves Inbox now, and the body leaves its slot.
-//! let firing = net.launch(double)?;
+//! // Launch: the token leaves Inbox now, and the body starts.
+//! let firing = net.fire(double)?.expect("named: launched, or refused");
 //! assert_eq!(net.count(inbox.id()), 0);
 //! assert_eq!(net.in_flight(), [double]);
 //!
-//! // Stage 2: wherever you like. A `Firing` owns its tokens and its body.
-//! let completed = std::thread::spawn(move || firing.run())
-//!     .join()
-//!     .expect("the body did not panic");
-//!
-//! // Stage 3: the net writes, as it is the only thing that ever does.
-//! net.distribute(completed)?;
+//! // Landing: the net writes, as it is the only thing that ever does.
+//! let outcomes = net.wait(&[firing])?;
+//! assert!(outcomes[0].landed());
 //! assert!(net.in_flight().is_empty());
 //! let token = net.tokens(out.id()).next().expect("one token landed").0;
 //! assert_eq!(net.token::<u32>(out.id(), token), Some(&42));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! The split exists because a body may be slow, and may want a thread, a task
-//! pool or a later frame: [`Firing`] and [`Completed`] are `Send` and own
-//! everything they need, so stage two can run anywhere while the net remains
-//! the single writer: nothing but [`launch`](Net::launch) and
-//! [`distribute`](Net::distribute) touches a place. Taking the tokens at
-//! launch is also what resolves conflicts: a peer transition that wanted one
-//! of them is simply not fireable any more, with no locks anywhere. A
-//! transition whose body borrows a token in its place (through a mutating
-//! edge such as [`MutateEdge`], or a read edge such as [`ReadEdge`]) cannot
-//! leave the net, so `launch` runs it inline and hands back a `Firing` that
-//! is already done. A driver can then treat every transition alike.
+//! A body may be slow, so a program starts it and lands it a frame later,
+//! while the net remains the single writer: it changes only inside a call
+//! the program makes on it. Taking the tokens at launch is also what
+//! resolves conflicts: a peer transition that wanted one of them is simply
+//! not enabled any more, with no locks anywhere. A token a read arc such as
+//! [`ReadArc`] chose stays in its place, and the firing holds a share of it
+//! until it lands: any number of firings may read one token at once, and an
+//! arc that takes passes over it for the oldest free token. So every body
+//! runs while its firing is in flight, and a driver treats every transition
+//! alike.
 //!
 //! # Where things are
 //!
@@ -170,37 +193,33 @@
 //! - [`PlaceRef<T>`] is the typed handle a builder hands back, stamped with
 //!   the [`NetId`] of its net; [`PlaceId`], [`TransitionId`] and [`TokenId`]
 //!   are the erased ids that events and the read API speak in.
-//! - [`TakeEdge`], [`TakeAllEdge`], [`SnapshotEdge`] and [`MutateEdge`] say
-//!   how a transition reads a place, and so what its body is handed;
-//!   [`TakeWhereEdge`] and [`MutateWhereEdge`] do what `TakeEdge` and
-//!   `MutateEdge` do to the oldest token a [`Filter`] accepts rather than to
-//!   the front one, leaving every other token where it is (*keyed* edges,
-//!   with [`ReadWhereEdge`] below);
-//!   [`DrainEdge`] and [`SurveyEdge`] take or copy every token there is,
-//!   zero or more, and never hold their transition back; the read edges
-//!   [`ReadEdge`], [`ReadWhereEdge`] and [`ReadAllEdge`] lend the body the
-//!   front token, the oldest a filter accepts, or every token, to look at
-//!   where they lie, taking and copying nothing, so they ask no `Clone` and
-//!   read a place of net-carrying tokens (since 2026-11-23); [`EdgeKind`] is
-//!   the same thing with the type forgotten. Every edge but the takes and
-//!   the drain leaves its token in its place: these are the *non-consuming*
-//!   edges. Any edge on a place of net-carrying tokens may name the ports it
-//!   reaches in their nets, `.reaching(["Orders In"])` ([`Reaching`]): a
-//!   drawing shows them, and the body writes a closed net it is handed at
-//!   those ports alone.
-//! - [`#[derive(Inputs)]`](Inputs) binds a body's inputs **by name**
+//! - The input arcs say how a transition reads a place, and so what its
+//!   body is handed. Each is made from its place with `new`, given the
+//!   rest by chainable methods, and named last with `named` ([`NamedArc`]),
+//!   unless the field of a struct of inputs names it: [`TakeArc`] takes a token, the oldest a
+//!   [`Filter`] accepts if it has one; [`ResetArc`] takes every token,
+//!   waiting for one only with [`at_least(1)`](ResetArc::at_least);
+//!   [`ReadArc`] and [`SurveyArc`] lend one token or every token to look at
+//!   where they lie, so they ask no `Clone` and read a place of
+//!   net-carrying tokens. [`ArcKind`] is what an arc declares with its type
+//!   forgotten: what it [does](Does) and how many ([`Count`]). An output
+//!   arc is a place with its name, [`PlaceRef::named`]. An arc that takes
+//!   from a place of net-carrying tokens may name the ports it reaches in
+//!   their nets, `.reaching(["Orders In"])`: a drawing shows them, and the
+//!   body writes an encapsulated net it is lent at those ports alone.
+//! - [`#[derive(Inputs)]`](Inputs) wires a body's inputs **by name**
 //!   rather than by position: on a struct with one field per input, it
-//!   generates a struct of edges with the same field names, each field
+//!   generates a struct of arcs with the same field names, each field
 //!   wired to any input that [`Reads`] its type. The body takes the struct,
-//!   which names no place and no kind of edge, so one library function
-//!   serves nets that read its inputs differently; the struct of edges is
-//!   one position of the input tuple, its edges in field order.
+//!   which names no place and no kind of arc, so one library function
+//!   serves nets that read its inputs differently; the struct of arcs is
+//!   one position of the input tuple, its arcs in field order.
 //!   [`#[derive(Outputs)]`](Outputs) does the same for what a body
 //!   returns: a struct of outputs, each field wired to a place that
 //!   [`Accepts`] its type, which is the whole of the transition's outputs.
-//!   With [`#[derive(Routed)]`](Routed) these are the three ways to bind a
+//!   With [`#[derive(Routed)]`](Routed) these are the three ways to wire a
 //!   body: by position (tuples), by name (these), by type (routing).
-//! - [`IntoTokens`] decides how many tokens one returned slot is worth, and
+//! - [`IntoTokens`] decides how many tokens one returned output is worth, and
 //!   [`IntoOutcome`] tells outputs from failure.
 //! - [`RoutedOutput`] is the second output form: a body that returns a value
 //!   rather than a tuple has each payload sent to the output place of its
@@ -214,30 +233,38 @@
 //!   is a [`DistributionError`] that fails the firing without writing
 //!   anything.
 //! - [`Net::places`], [`Net::transitions`], [`Net::tokens`], [`Net::label`]
-//!   and [`Net::token`] read the net; [`Net::drain_events`] follows it.
-//! - [`Net::edges`] is that same wiring one edge at a time, as [`EdgeInfo`]:
-//!   place → transition with the [`EdgeKind`] saying how it is read, or
-//!   transition → place with the slot it is written from. It is what a
-//!   diagram draws.
+//!   and [`Net::token`] read the net. [`Net::observe`] follows it: an
+//!   observer is called at every change, with the event, the way down to the
+//!   net it happened in, and that net as the event left it. Its failure
+//!   disturbs no change: the net carries on and counts it
+//!   ([`Net::observer_failures`]), unless it was attached to stop
+//!   ([`Observing`]). [`Net::record_events`] asks the net to keep its record, which
+//!   [`Net::drain_events`] reads. Neither is on unless asked, and a net that
+//!   nothing observes builds no event (since 2026-12-07; until then every
+//!   net logged every event until drained).
+//! - [`Net::arcs`] is that same wiring one arc at a time, as [`ArcInfo`]:
+//!   place → transition with the [`ArcKind`] saying how it is read, or
+//!   transition → place with the name the body's result is given by. It is
+//!   what a diagram draws.
 //! - [`Net::extend`], [`Net::put`], [`Net::set_tokens`], [`Net::remove`] and
 //!   [`Net::replace`] change the marking from outside, and
 //!   [`Net::try_extend`], [`Net::try_put`] and [`Net::try_set_tokens`] are
 //!   the first three for a caller that handles a refusal.
-//! - Every net is **closed** unless its definition declares it open
+//! - Every net is **encapsulated** unless its definition declares it exposed
 //!   (since 2026-11-28): from outside it (a body of the net around it, the
 //!   program and its drivers, a runner's `inject`), tokens are written
 //!   only at its [ports](NetBuilder::port), and a write anywhere
-//!   else is [`NetError::ClosedNet`], which says the three ways to make it
+//!   else is [`NetError::EncapsulatedNet`], which says the three ways to make it
 //!   land: mark the place as a port, start the net with the token in its
-//!   definition, or declare the net open with [`NetBuilder::open`].
-//!   [`Net::is_closed`] and [`Net::is_open`] read it. Its own transitions,
-//!   controls and seeds are inside. A body writes a closed net it holds
-//!   only at the ports its edge names, and no closed net inside it; a
-//!   closed net shields the nets inside it from the program and the runner
-//!   ([`ClosedRefusal`] says which refusal it was). A body that holds a
-//!   net, closed or open, is refused its knobs and firing by name
-//!   ([`NetError::HeldByBody`]), which stay the program's; reading,
-//!   stepping and the whole-state acts stay allowed.
+//!   definition, or declare the net exposed with [`NetBuilder::exposed`].
+//!   [`Net::is_encapsulated`] and [`Net::is_exposed`] read it. Its own transitions,
+//!   controls and seeds are inside. A body writes an encapsulated net it holds
+//!   only at the ports its arc names, and no encapsulated net inside it; an
+//!   encapsulated net shields the nets inside it from the program and the runner
+//!   ([`EncapsulatedRefusal`] says which refusal it was). A body is lent a
+//!   net it takes as a [`CarriedNet`], which reads it and writes at its
+//!   ports and has no knobs: the knobs and firing by name are the
+//!   program's.
 //! - [`Command`] is that same input with the types forgotten, for a sender
 //!   that holds no `&mut Net`, across a channel from a UI thread, or from a
 //!   source that never knew the types. [`Net::apply`] carries one out,
@@ -247,17 +274,17 @@
 //!   `JsonCommand` is the same instruction addressed by name and carrying
 //!   `serde_json` values, which `Command::from_json`, `Command::to_json`
 //!   and `Net::apply_json` translate.
-//! - [`Param<T>`](Param) is an input that reads no place: a run-varying value
-//!   (a secret, a tuning constant, this run's configuration) declared
-//!   beside the edges as `Param::<T>::new()` and handed to the body as a
-//!   clone. [`NetBuilder::param`] gives the net its value, a declared
-//!   parameter without one is a [`BuildError::MissingParam`],
+//! - A net parameter is a named value the net carries that is not a token
+//!   (a secret, a tuning constant, this run's configuration), given with
+//!   [`NetBuilder::param`]. [`Param<T>`](Param) is the input that asks for
+//!   one by name, `Param::<T>::named("rate")`, beside the arcs, and hands
+//!   the body a clone; a name the net lacks is a [`BuildError::MissingParam`].
 //!   [`Net::set_param`] replaces it between steps (an
-//!   [`Event::ParamChanged`], and never a surprise for a
-//!   firing already in flight) and [`Net::param`] reads it, which is what
-//!   lets a guard depend on one. Parameters are not nodes: they are in no
-//!   [`EdgeInfo`], change no fireability, and appear in a diagram only as the
-//!   type names on [`TransitionInfo::params`].
+//!   [`Event::ParamChanged`], and never a surprise for a firing already in
+//!   flight), [`Net::param`] reads it, a [`Guard`] that names it is handed
+//!   it, and a standard filter compares a key with it ([`Parameter`]).
+//!   Parameters are not nodes: they are in no [`ArcInfo`], and appear in a
+//!   diagram only as the names on [`TransitionInfo::param_names`].
 //! - [`Net::snapshot`] is the net's state, owned and independent: the
 //!   marking, the switches, the in-flight set, the parameters and the
 //!   counters, for a renderer on another thread or a test comparing two
@@ -265,63 +292,71 @@
 //!   cloned (a what-if copy is a second `build()`), and it is a `Result`
 //!   because a [`place_no_clone`](NetBuilder::place_no_clone) place cannot
 //!   copy its tokens ([`NetError::NoClonePlace`]).
-//! - [`NetBuilder::keys`] declares the *keys* of a place's tokens: named
-//!   attributes (a string, an integer or a boolean each, a [`KeyValue`])
-//!   that an extractor the author writes derives from every token, so the
-//!   token type needs nothing for them. [`Net::keys`] reads one token's
-//!   [`Keys`]; [`Net::query`] finds every token a [`Filter`] of [`Clause`]s
-//!   lets through, as [`Match`]es in place order then token order, from an
-//!   index the net keeps up to date as tokens come, go and change; and
+//! - [`NetBuilder::key`] declares a *key* of a place's tokens: a named
+//!   attribute that a function the author writes derives from every token,
+//!   so the token type needs nothing for it. The function's return type,
+//!   a [`KeyType`], gives the key its [`KeyKind`] (a string, a whole
+//!   number, true or false, or a number with a fraction, compared by order
+//!   only); a number with a fraction that is not finite is refused where
+//!   the token would land ([`KeyRefused`]); a function that returns an
+//!   `Option` declares a key that may be absent. [`Net::keys`] reads one
+//!   token's [`Keys`]; [`Net::query`] finds every token a [`Query`] keeps,
+//!   its [`Filter`] and the places it is limited to, as [`Match`]es in place
+//!   order then token order, from an index the net keeps up to date as
+//!   tokens come, go and change; and
 //!   [`Net::distinct_values`] lists the values a key takes, in order of
 //!   first appearance, which is what a viewer makes its tabs of. A
 //!   [`Snapshot`] answers the same questions by scanning. The same index
-//!   lets a keyed edge find its token, and [`Net::first_match`] asks
-//!   which token that is, as a guard may want to know. A keyed edge may
-//!   choose its token by another input of the same firing, "the unit this
-//!   order names", with [`Filter::key_is_input`] ([`Clause::IsInput`], an
-//!   [`InputKey`]): the firing takes the oldest token of that other input
-//!   that has a match, with the oldest match for it (since 2026-11-23).
+//!   lets an arc with a filter find its token, and [`Net::first_match`] asks
+//!   which token that is. The [`filter`]
+//!   module is the filters: the standard ones, a designer's
+//!   ([`Filter::function`]), and the filter over all the tokens of a reset
+//!   or survey arc ([`ResetArc::filter_all`]). A transition chooses by
+//!   another input of the same firing, "the unit this order names", with
+//!   the guard [`Guard::same_key`], which pairs through the index.
 //! - [`Net::topology`] (and [`Snapshot::topology`]) is the net's *shape*,
-//!   owned: places, transitions and edges with no tokens and no switches, as
+//!   owned: places, transitions and arcs with no tokens and no switches, as
 //!   a [`Topology`] that a render thread or a runner can hold without a
-//!   borrow. [`Snapshot::edges`] is [`Net::edges`] on a snapshot.
-//! - **fireable** and **enabled** are two different questions:
-//!   [`Net::enable`] / [`Net::disable`] work the author's on/off switch,
-//!   while *fireable* means "could fire right now": switched on, input
-//!   places non-empty (holding a token the filter accepts, for a keyed
-//!   edge; anything, nothing included, for a drain or a survey edge), guard
-//!   saying yes.
-//! - [`Net::fireable`] and [`Net::is_fireable`] say what could fire now;
-//!   [`Net::step`] fires one transition, [`Net::fire`] fires a named one,
-//!   and a body that returns `Err` or panics gives [`FiringFailed`]. A step
-//!   returns a [`StepError`], which is that or a [`SelectionFailed`]: a
-//!   priority that is `NaN`, or a selector that named a transition it was
-//!   not offered.
-//! - [`TransitionBuilder::restore_tokens_on_failure`] is the one dial on
-//!   failure: with it, a failed firing puts the tokens it consumed back where
-//!   it found them; without it they are gone. [`BodyPanicked`] is what a
-//!   caught panic looks like once it is a failure like any other.
-//! - [`Net::launch`], [`Firing::run`] and [`Net::distribute`] are those same
-//!   three stages taken one at a time, with [`Net::in_flight`] and
-//!   [`Net::is_in_flight`] naming the transitions whose bodies are out.
-//!   Dropping a [`Firing`] or a [`Completed`] instead of distributing it
-//!   strands its transition in flight for good.
+//!   borrow. [`Snapshot::arcs`] is [`Net::arcs`] on a snapshot.
+//! - **enabled** and **switched on** are two different questions:
+//!   [`Net::switch_on`] / [`Net::switch_off`] work the author's on/off switch,
+//!   while *enabled* means "could fire right now": switched on, and a
+//!   binding exists, a choice of tokens for every input arc that the arcs'
+//!   filters and the guard accept, found by one search, arcs in
+//!   declaration order and tokens oldest first.
+//! - [`Net::enabled`] and [`Net::is_enabled`] say what could fire now.
+//!   [`Net::fire`] launches a named transition or the net's choice, and
+//!   [`Net::step`] a maximal step of the net's own transitions; each
+//!   returns at launch with its [`Firing`]s, which [`Net::wait`] and
+//!   [`Net::catch_up`] land, and [`Net::fire_with`] and [`Net::step_with`]
+//!   wait in the same call ([`Launch`]). A firing whose body returns `Err`
+//!   or panics fails: its [`Outcome`] holds a [`FiringFailed`]. A choice
+//!   that cannot be made is a [`SelectionFailed`]: a priority that is not a
+//!   finite number, or a selector that declined or named a transition it
+//!   was not offered. A named fire of a transition held back by a higher
+//!   one is refused, [`Outranked`].
+//! - A take arc lends its body the token, [`Lent`], which the body may pass
+//!   on to an output ([`PassOn`], beside new tokens in [`Out`]); a failed
+//!   firing has every token it took back where it was. [`BodyPanicked`] is
+//!   what a caught panic looks like once it is a failure like any other.
+//! - [`Net::in_flight`] and [`Net::is_in_flight`] name the transitions with
+//!   a firing in flight, and [`Net::firings_in_flight`] the firings. Up to a
+//!   transition's [auto-concurrency](TransitionBuilder::auto_concurrency) of
+//!   its firings may be in flight at once, and [`Net::enabling_degree`] says
+//!   how many more could start now.
 //! - [`Nested`] is a token type that carries Petri nets of its own, and
 //!   [`NetBuilder::place_nested`] the place that holds such tokens.
-//!   [`Net::nested`] reads a token's inner nets, [`Net::step_deep`]
-//!   fires one transition, in the net or in one of its inner nets, with a
-//!   [`DeepStep`] saying where, in the order each nested place's
+//!   [`Net::nested`] reads a token's inner nets. An unnamed [`Net::fire`]
+//!   fires one transition, in the net or in one of its inner nets, its
+//!   [`Firing::path`] saying where, in the order each nested place's
 //!   [`Stepping`] rule gives ([`NetBuilder::stepping`]: inner first, the
 //!   default, take turns, outer first, or passive, which leaves a place's
-//!   inner nets to the outer bodies that reach into them),
-//!   [`Net::step_deep_staged`] is the same step for a driver that fires the
-//!   net's own transitions in stages ([`StagedStep`]),
-//!   [`Net::step_deep_staged_with`] is that step telling an observer of the
-//!   inner body it runs just before the body starts ([`InnerBody`]), and
-//!   [`Net::is_quiescent_deep`] asks whether anything can happen at any
-//!   depth. [`Net::nested_scope`] is the reach inside for a
-//!   caller that is not a body. Whatever an inner net logs comes out in the
-//!   outer log as an [`Event::Nested`], with the place and token it
+//!   inner nets to the program), and [`Net::is_quiescent_deep`] asks
+//!   whether anything can happen at any depth. [`Net::nested_scope`] is the
+//!   reach inside for a caller that is not a body; a net inside is held
+//!   still while a firable transition of the net around waits for the
+//!   token that carries it ([`NetHeld`]). What an inner net records comes out in the
+//!   outer net's record as an [`Event::Nested`], with the place and token it
 //!   happened in and the inner net's own [`NetId`], which does not change as
 //!   the token moves; [`Net::place_ref`] finds an inner place's typed handle
 //!   by name. With the `serde` feature such tokens can be saved, restored
@@ -329,7 +364,7 @@
 //! - The [`style`] module is how a net's tokens and places look, as data a
 //!   viewer draws: [`NetBuilder::styled`] gives a place's tokens their
 //!   [`TokenStyle`](style::TokenStyle), [`Net::style`] reads one token's
-//!   colour, and [`NetBuilder::place_style`] fills a place with it.
+//!   fill, and [`NetBuilder::place_style`] fills a place with it.
 //! - A *group* is a named set of a net's places and transitions that only
 //!   drawings read, for a large flat net that is read by its parts:
 //!   [`NetBuilder::group`] declares one, [`NetBuilder::in_group`] and
@@ -340,27 +375,57 @@
 //! - The [`control`] module is the buttons a net declares:
 //!   [`NetBuilder::control`] adds a [`Control`](control::Control),
 //!   [`Net::controls`] lists them for a viewer's legend, and [`Net::press`]
-//!   runs one with its widget's value, every effect an ordinary [`Event`].
+//!   runs one with its widget's value, every effect an ordinary [`Event`];
+//!   a press of a fire control is a fire.
+//! - Every body runs on another thread unless its transition is
+//!   [`inline`](TransitionBuilder::inline), within a capacity in threads
+//!   that every launch is judged against, the machine's unless the call
+//!   states one ([`Launch`]): a body that would exceed it waits for a
+//!   thread ([`WaitingForThread`]). Every firing keeps to its
+//!   transition's [`real_time_limit`](TransitionBuilder::real_time_limit),
+//!   five minutes unless the net or the transition says otherwise. A firing
+//!   past it fails; a body still running is abandoned, and the net and every
+//!   net inside it launch nothing until it returns ([`Net::abandoned`]). A
+//!   body may ask for its firing with [`AskFiring`].
 //! - [`drivers::run`] drives a net until it has nothing left to fire, and
-//!   [`drivers::run_indefinitely`] drives it on a clock until a flag says
-//!   stop. [`Mode`](drivers::Mode) picks the loop: sequential, where the
+//!   [`drivers::run_indefinitely`] drives it until its
+//!   [`RunSignal`](drivers::RunSignal) says stop, by rounds in both: each
+//!   launches, lands what has come home, and goes again at once if anything
+//!   changed, else waits for a body, the signal or a time-out, never for a
+//!   fixed time.
+//!   [`Mode`](drivers::Mode) picks the loop: sequential, where the
 //!   selector chooses one transition at a time, or concurrent, where
-//!   everything fireable is launched at once, each launch the selector's
+//!   everything enabled is launched at once, each launch the selector's
 //!   choice, in the net and in the nets inside it as their stepping rules
-//!   let them go, and the bodies run on a bounded pool of worker threads;
+//!   let them go, each only when its body can start within the run's
+//!   capacity in threads, a body using `1 / per_thread` of it
+//!   ([`TransitionBuilder::per_thread`]);
 //!   [`Limits`](drivers::Limits) paces a run or blows a fuse on one that will
-//!   not stop; [`OnFailure`](drivers::OnFailure) says whether a failed firing
-//!   ends the run, switches its transition off, or is merely counted; and
+//!   not stop; a failed firing ends the run; and
 //!   [`RunSummary`](drivers::RunSummary) reports what the call did.
-//! - [`TransitionBuilder::guard`] and [`TransitionBuilder::priority`] decide
-//!   what is fireable and which of the fireable ones the default
-//!   [`Selector`] picks, with ties going by the net's [`TieBreak`] (first
-//!   declared, last declared for flow order, or round robin for turns);
-//!   [`Net::set_selector`] replaces that choice,
-//!   [`Net::clear_selector`] puts it back, [`Net::select`] reports it
-//!   without firing, [`Net::choose`] takes it for a firing made in stages,
-//!   and [`Net::enable`] /
-//!   [`Net::disable`] switch a transition off and on.
+//! - [`TransitionBuilder::guard`], given a [`Guard`] handed the input
+//!   arcs and parameters it names ([`Guard::function`], [`Guard::same_key`],
+//!   [`Guard::all_of`]), decides what is enabled. A [`Priority`]
+//!   ([`TransitionBuilder::priority`], a number or a function of the same
+//!   inputs) holds lower transitions back: a transition is
+//!   [firable](Net::is_firable) while no transition of higher priority is
+//!   firable or in flight. Of the firable transitions that can launch, the
+//!   net's [`Selector`] ([`NetBuilder::selector`]) picks one, or its
+//!   [`TieBreak`] (first declared, last declared for flow order, or round
+//!   robin for turns), and [`Net::switch_on`] / [`Net::switch_off`] switch a
+//!   transition on and off.
+//! - A net keeps what it works out of each transition, its binding, priority
+//!   and enabling degree, and works it out again only once a change that can
+//!   reach it has come: a token arriving, leaving, read or freed on one of
+//!   its places or changing in a net it carries, a parameter it names, its
+//!   switch, its own firings. So a guard, a filter and a priority depend
+//!   only on the tokens they are handed and the parameters they name, and a
+//!   key function only on its token, unless the transition declares
+//!   [`TransitionBuilder::reads_external_state`]: then it is asked again at
+//!   every choice and reading. A lock inside a token, changed without the
+//!   net knowing, is external state; where outside state can be a parameter
+//!   or a token, that is better, being drawn and followed exactly.
+//!   [`Net::check_kept_answers`] has a net check what it keeps, for tests.
 //! - [`NetBuilder::assert_acyclic`] and
 //!   [`NetBuilder::assert_no_source_transitions`] are the two opt-in checks
 //!   [`NetBuilder::build`] makes: no loop in the token flow, and every
@@ -376,12 +441,12 @@
 //!   that want structure rather than a `Debug` string, and `JsonCommand`
 //!   with `Command::from_json`, `Command::to_json` and `Net::apply_json`, for
 //!   input that arrives as JSON rather than as Rust values.
-//!   `NetBuilder::serializable_param` is the parameter half of that, giving a
-//!   parameter type the wire name a `set_param` command addresses it by. [`PlaceId`],
+//!   `NetBuilder::serializable_param` is the parameter half of that, giving
+//!   the net a parameter a `set_param` command may set by its name. [`PlaceId`],
 //!   [`TransitionId`] and [`TokenId`] become `Serialize`/`Deserialize` as
 //!   bare numbers; [`NetId`] becomes `Serialize` only, as the opaque,
 //!   process-local id an [`Event::Nested`] names its inner net by, never
-//!   something to read back. [`Event`], [`EdgeInfo`], [`EdgeKind`] and [`Topology`]
+//!   something to read back. [`Event`], [`ArcInfo`], [`ArcKind`] and [`Topology`]
 //!   become `Serialize` (never `Deserialize`) in that id form, for logs and
 //!   tests; [`PlaceInfo::serializable`] says which places were marked.
 //!   `Net::export_marking` writes every place's tokens as a `Marking` (JSON
@@ -389,109 +454,141 @@
 //!   whole marking with one, emitting a single [`Event::Resynced`]. A
 //!   `Templates` registry builds nets by name and stamps them, so that a
 //!   `Net` is itself `Serialize` (`{"template", "marking", "params",
-//!   "enabled"}`) and `Deserialize`, rebuilt from the registry in
-//!   `Templates::scope`, and `Net::fork` copies one: which is how a token
+//!   "switched_on"}`) and `Deserialize`, rebuilt from the registry in
+//!   `Templates::scope`, and `Net::duplicate` copies one: which is how a token
 //!   that carries a net is saved, loaded, and snapshotted
-//!   ([`Nested`] gains `fork`). [`KeyValue`] becomes `Serialize` and
-//!   `Deserialize` as the bare JSON string, integer or boolean it is,
-//!   [`Keys`] `Serialize` as an object, and [`Filter`] and [`Clause`]
-//!   `Serialize` and `Deserialize` in the protocol's shape (places by id); a
-//!   keyed edge's filter is then on its [`EdgeInfo`]. A [`Clause::IsParam`]
-//!   compares a key with a parameter by the wire name `serializable_param`
-//!   gave it, and so accepts nothing without the feature. (All of these are
+//!   ([`Nested`] gains `duplicate`). [`KeyValue`] becomes `Serialize` and
+//!   `Deserialize` as the bare JSON string, integer, boolean or number it
+//!   is, [`KeyKind`] and [`KeyInfo`] `Serialize`, [`Keys`] `Serialize` as an
+//!   object, and [`Filter`] `Serialize` in the protocol's shape (places by
+//!   id); an arc's filter is then on its [`ArcInfo`]. (All of these are
 //!   hidden from this page unless the feature is on.)
 
 #![warn(missing_docs, missing_debug_implementations, unreachable_pub)]
 #![forbid(unsafe_code)]
 
+mod arc;
 mod arity;
-#[doc(hidden)]
-pub mod binding;
 mod body;
 mod builder;
-mod closed;
+mod capacity;
+mod carried;
+mod clock;
 mod command;
 pub mod control;
 mod deep;
 mod distribution;
 pub mod drivers;
-mod edge;
+mod encapsulated;
 mod erased;
 mod error;
 mod event;
+pub mod filter;
 mod firing;
+mod firing_info;
+pub mod guard;
 mod ids;
 mod index;
 #[cfg(feature = "serde")]
 mod json_form;
+mod kept;
 mod keys;
+mod lent;
 #[cfg(feature = "serde")]
 mod marking;
 mod nested;
 mod net;
-mod pairing;
+mod observe;
 mod param;
 mod place;
+pub mod priority;
 pub mod routing;
 mod said;
 mod sealed;
+mod search;
 mod sharing;
 mod snapshot;
 pub mod style;
+mod summary;
 #[cfg(feature = "serde")]
 mod template;
 mod topology;
 mod transition;
+#[doc(hidden)]
+pub mod wiring;
 
+pub use arc::{
+    ArcInfo, ArcKind, Count, Does, InhibitorArc, InputArc, InputArcs, NamedArc, OutputArc, ReadArc,
+    Reads, ResetArc, SurveyArc, TakeArc, Weighted,
+};
 pub use body::{
     Accepts, IntoOutcome, IntoTokens, OutputPlaces, PositionalOutputs, TransitionBody, marker,
 };
 pub use builder::NetBuilder;
+pub use carried::CarriedNet;
+/// The wall-clock time a launch is stamped with (`launched_at`): std's
+/// `SystemTime`, or on `wasm32`, where std has no clock, `web-time`'s, which
+/// reads the page's and has the same methods.
+pub use clock::SystemTime;
 pub use command::Command;
 #[cfg(feature = "serde")]
 pub use command::JsonCommand;
 pub use distribution::{
     Distribution, DistributionError, OutputDistribution, WithOutputDistribution,
 };
-pub use edge::{
-    DrainEdge, EdgeInfo, EdgeKind, InputEdge, InputEdges, MutateEdge, MutateWhereEdge, Reaching,
-    ReadAllEdge, ReadEdge, ReadWhereEdge, Reads, SnapshotEdge, SurveyEdge, TakeAllEdge, TakeEdge,
-    TakeWhereEdge,
-};
 pub use error::{
-    BodyPanicked, BuildError, ClosedRefusal, CommandError, ControlError, DistributeError,
-    FiringFailed, Named, NetError, PathStep, PressError, SelectionFailed, SelectionFault,
-    StepError,
+    BodyPanicked, BuildError, CommandError, ControlError, EncapsulatedRefusal, FilterRefusal,
+    FiringFailed, FunctionRefusal, FunctionStillRunning, GuardRefusal, KeyFault, KeyRefused, Named,
+    NetError, NetHeld, NotEnabledReason, Outranked, PassOnFault, PassOnRefused, PathStep,
+    PressError, SelectionFailed, SelectionFault, ThreadUnavailable, TimedOut, WaitingForThread,
 };
 #[cfg(feature = "serde")]
 pub use error::{NoJsonForm, TemplateError};
-pub use event::Event;
-pub use firing::{Completed, Firing, Selector, TieBreak};
-pub use ids::{GroupRef, NetId, PlaceHandle, PlaceId, PlaceRef, SubnetRef, TokenId, TransitionId};
-pub use keys::{Clause, Filter, InputKey, KeyValue, Keys, Match};
+pub use event::{Event, FailureKind, InputToken, PlacedToken};
+pub use filter::{Comparison, Filter, FilterFunction, FilterOverAll, Operand, Parameter, Query};
+pub use firing::{
+    Firing, FiringInFlight, Holder, Launch, Outcome, Outranker, Standing, TakenToken, TieBreak,
+};
+pub use firing_info::{AskFiring, FiringInfo};
+pub use guard::{ArcKey, Guard, GuardFn, GuardFunction, GuardInfo};
+pub use ids::{
+    FiringId, GroupRef, NetId, PlaceHandle, PlaceId, PlaceRef, SubnetRef, TokenId, TransitionId,
+};
+pub use keys::{KeyInfo, KeyKind, KeyType, KeyValue, Keys, Match};
+pub use lent::{Lent, Out, PassOn, PassOnAll};
 #[cfg(feature = "serde")]
 pub use marking::Marking;
-pub use nested::{DeepStep, InnerBody, Nested, StagedStep, Stepping};
+pub use nested::{Nested, Stepping};
 pub use net::{Net, PlaceInfo};
+pub use observe::{Inside, ObserverId, Observing};
 pub use param::Param;
+pub use priority::{
+    Offered, Priority, PriorityFn, PriorityFunction, PriorityInfo, Selector, SelectorFn,
+};
 pub use routing::{Either, RoutedOutput};
 pub use said::NetMention;
 pub use snapshot::Snapshot;
+pub use summary::{InFlightSummary, LongestFiring};
 #[cfg(feature = "serde")]
 pub use template::{Params, Templates};
 pub use topology::{Topology, TopologyPlace, TopologyTransition};
-pub use transition::{TransitionBuilder, TransitionInfo};
+pub use transition::{Abandoned, Counts, ExternalState, TransitionBuilder, TransitionInfo};
+
+/// The real-time limit of a transition that gives none of its own in a net
+/// that gives no default (since 2026-12-06): five minutes. See
+/// [`TransitionBuilder::real_time_limit`].
+pub const DEFAULT_REAL_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Routes a returned value to the output place of its type; see
 /// [`RoutedOutput`] and the [`routing`] module.
 pub use petritype_derive::Routed;
 
-/// Binds a body's inputs to a net by field name: generates, for a struct
-/// with one field per input, the struct of edges that wires it; see
+/// Wires a body's inputs to a net by field name: generates, for a struct
+/// with one field per input, the struct of arcs that wires it; see
 /// [`Reads`].
 pub use petritype_derive::Inputs;
 
-/// Binds a body's outputs to a net by field name: generates, for a struct
+/// Wires a body's outputs to a net by field name: generates, for a struct
 /// the body returns, the struct of outputs that wires each field to a place;
 /// see [`Accepts`].
 pub use petritype_derive::Outputs;
@@ -500,3 +597,90 @@ pub use petritype_derive::Outputs;
 /// of [`Net::json`] need not match its version by hand.
 #[cfg(feature = "serde")]
 pub use serde_json;
+
+/// What the library's own unit tests share: one firing launched and waited
+/// for, its failure the error, built on `fire` and `wait`; and a gate that
+/// holds a body.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
+    use std::time::Duration;
+
+    use crate::{Firing, Launch, Net, NetError, Outcome, TransitionId};
+
+    /// One firing launched and waited for, its failure the error.
+    pub(crate) trait Waiting {
+        /// Fires `transition` and waits for it to land, its failure the
+        /// error.
+        fn fire_and_wait(&mut self, transition: TransitionId) -> Result<(), NetError>;
+
+        /// Fires the net's choice, here or inside, and waits for it, its
+        /// failure the error; `None` when nothing could fire.
+        fn fire_choice_and_wait(&mut self) -> Result<Option<Firing>, NetError>;
+
+        /// The transition [`fire_choice_and_wait`](Waiting::fire_choice_and_wait)
+        /// fired.
+        fn step_one(&mut self) -> Result<Option<TransitionId>, NetError> {
+            Ok(self
+                .fire_choice_and_wait()?
+                .map(|firing| firing.transition()))
+        }
+    }
+
+    impl Waiting for Net {
+        fn fire_and_wait(&mut self, transition: TransitionId) -> Result<(), NetError> {
+            let firing = self
+                .fire_with(transition, Launch::WAIT)?
+                .expect("a named fire launches or is refused");
+            ended(&firing)
+        }
+
+        fn fire_choice_and_wait(&mut self) -> Result<Option<Firing>, NetError> {
+            let Some(firing) = self.fire_with(None, Launch::WAIT)? else {
+                return Ok(None);
+            };
+            ended(&firing)?;
+            Ok(Some(firing))
+        }
+    }
+
+    /// `Ok` for a firing that landed, its failure for one that failed.
+    pub(crate) fn ended(firing: &Firing) -> Result<(), NetError> {
+        match firing.outcome() {
+            Some(Outcome::Failed(failed)) => Err(NetError::FiringFailed(failed.clone())),
+            Some(_) => Ok(()),
+            None => panic!("{firing:?} has not ended"),
+        }
+    }
+
+    /// A gate bodies wait at until the test opens it, for good; its clones
+    /// are the same gate. The integration tests' own is in
+    /// `tests/support/gate.rs`.
+    #[derive(Clone, Default)]
+    pub(crate) struct Gate(Arc<(Mutex<bool>, Condvar)>);
+
+    /// How long a body waits at a shut gate before it panics, so that a
+    /// test that fails does so rather than hang.
+    const PATIENCE: Duration = Duration::from_secs(20);
+
+    impl Gate {
+        /// What a body calls: waits until the gate is open.
+        pub(crate) fn pass(&self) {
+            let (open, changed) = &*self.0;
+            let open = open.lock().unwrap_or_else(PoisonError::into_inner);
+            let (open, waited) = changed
+                .wait_timeout_while(open, PATIENCE, |open| !*open)
+                .unwrap_or_else(PoisonError::into_inner);
+            drop(open);
+            assert!(!waited.timed_out(), "the test never opened the gate");
+        }
+
+        /// Opens the gate: every body waiting there goes on, and every one
+        /// that comes later passes at once.
+        pub(crate) fn open(&self) {
+            let (open, changed) = &*self.0;
+            *open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+            changed.notify_all();
+        }
+    }
+}

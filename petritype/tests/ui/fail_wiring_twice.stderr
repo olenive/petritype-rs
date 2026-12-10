@@ -1,0 +1,17 @@
+error: `arcs` is given more than once in `#[wiring(..)]`: give it once
+ --> tests/ui/fail_wiring_twice.rs:6:26
+  |
+6 | #[wiring(arcs = "First", arcs = "Second")]
+  |                          ^^^^
+
+error: `outputs` is given more than once in `#[wiring(..)]`: give it once
+  --> tests/ui/fail_wiring_twice.rs:13:10
+   |
+13 | #[wiring(outputs = "Second")]
+   |          ^^^^^^^
+
+error: `crate` is given more than once in `#[routed(..)]`: give it once
+  --> tests/ui/fail_wiring_twice.rs:19:33
+   |
+19 | #[routed(crate = "::petritype", crate = "::petritype")]
+   |                                 ^^^^^

@@ -1,32 +1,92 @@
 //! Erased token storage and the per-place vtable of monomorphised functions.
 
 use std::any::{Any, TypeId, type_name};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::ops::Deref;
+use std::sync::Arc;
 
 use crate::ids::{PlaceId, TokenId, TransitionId};
+use crate::index::KeyValues;
 use crate::keys::KeysVtable;
 use crate::nested::{NestedVtable, Stepping};
 use crate::net::Net;
 use crate::style::{PlaceStyle, StyleFn};
 
-/// A token as the net stores it: owned, type-erased, and safe to move to
-/// another thread with the net.
-pub(crate) type ErasedToken = Box<dyn Any + Send + Sync>;
-
-/// Erases a batch of typed tokens, keeping their order.
+/// A token as the net stores it: type-erased, behind a pointer that can be
+/// shared between threads, and safe to move to another thread with the net.
 ///
-/// Written once because both halves of external input need it: the typed
-/// methods on [`Net`](crate::Net), which erase on the way in, and the typed
-/// constructors of [`Command`](crate::Command), which erase on the way to a
-/// channel.
+/// Shared so that a body on another thread can hold a share of a token
+/// while the engine keeps it: a firing holds a share of each token it took,
+/// beside the one its place keeps ([`Taken`]), and of each token it reads,
+/// which stays in its place's queue, until it lands. So a token in a queue
+/// that anything else holds a share of is being read ([`is_read`]). Every
+/// path that changes a token where it lies takes exclusive access through
+/// [`exclusive`], which a token being read is refused, and each such path
+/// passes the token over or refuses the act.
+pub(crate) type ErasedToken = Arc<dyn Any + Send + Sync>;
+
+/// Whether a token in a place's queue is being read: a firing in flight
+/// holds a share of it. Only the engine's thread makes a share, at a
+/// launch, so a token found free stays free until the engine reads it
+/// again; a share given back on another thread only frees it sooner.
+pub(crate) fn is_read(token: &ErasedToken) -> bool {
+    Arc::strong_count(token) > 1
+}
+
+/// Exclusive access to a stored token, to change it where it lies: the
+/// nets inside a token stepped, marked or drained in place, and a caller's
+/// replace. `None` while a firing reads it, which every caller passes over
+/// or refuses.
+pub(crate) fn exclusive(token: &mut ErasedToken) -> Option<&mut (dyn Any + Send + Sync)> {
+    Arc::get_mut(token)
+}
+
+/// A value moved out of its pointer: a parameter's clone, which no one else
+/// holds.
+///
+/// # Panics
+///
+/// If the token is not a `T`, which the typed handle that chose it rules
+/// out, or if anything else holds a share of it, which nothing does: a
+/// parameter's clone is made for one firing and handed to its body alone.
+pub(crate) fn into_value<T: Send + Sync + 'static>(token: ErasedToken) -> T {
+    let token = token
+        .downcast::<T>()
+        .unwrap_or_else(|_| panic!("a token has the type of its place"));
+    Arc::into_inner(token).expect("a parameter's clone is its firing's alone")
+}
+
+/// A token on its way into a net, owned outright: what a
+/// [`Command`](crate::Command) carries and what a JSON decoder makes. It
+/// becomes an [`ErasedToken`] where it is stored.
+pub(crate) type BoxedToken = Box<dyn Any + Send + Sync>;
+
+/// Erases a batch of typed tokens for storing, keeping their order: what the
+/// typed methods on [`Net`](crate::Net) erase on the way in.
 pub(crate) fn erase_all<T: Send + Sync + 'static>(
     tokens: impl IntoIterator<Item = T>,
 ) -> Vec<ErasedToken> {
     tokens
         .into_iter()
-        .map(|token| Box::new(token) as ErasedToken)
+        .map(|token| Arc::new(token) as ErasedToken)
         .collect()
+}
+
+/// Erases a batch of typed tokens for a [`Command`](crate::Command), keeping
+/// their order: what its typed constructors erase on the way to a channel.
+pub(crate) fn box_all<T: Send + Sync + 'static>(
+    tokens: impl IntoIterator<Item = T>,
+) -> Vec<BoxedToken> {
+    tokens
+        .into_iter()
+        .map(|token| Box::new(token) as BoxedToken)
+        .collect()
+}
+
+/// Tokens on their way in, as the net stores them.
+pub(crate) fn store_all(tokens: Vec<BoxedToken>) -> Vec<ErasedToken> {
+    tokens.into_iter().map(ErasedToken::from).collect()
 }
 
 /// Renders a token for a label. See [`debug_of`].
@@ -41,7 +101,7 @@ pub(crate) type ToJsonFn = fn(&dyn Any) -> Result<serde_json::Value, serde_json:
 
 /// Deserialises a token. See [`from_json_of`].
 #[cfg(feature = "serde")]
-pub(crate) type FromJsonFn = fn(serde_json::Value) -> Result<ErasedToken, serde_json::Error>;
+pub(crate) type FromJsonFn = fn(serde_json::Value) -> Result<BoxedToken, serde_json::Error>;
 
 /// Everything the net knows about a place other than its tokens.
 ///
@@ -65,16 +125,11 @@ pub(crate) struct PlaceMeta {
     /// `clone_of::<T>`, or `None` for a place created with
     /// [`NetBuilder::place_no_clone`](crate::NetBuilder::place_no_clone).
     ///
-    /// Its absence is what
-    /// [`build`](crate::NetBuilder::build) rejects a snapshot edge, and a
-    /// consuming edge of a transition that
-    /// [restores its inputs](crate::TransitionBuilder::restore_tokens_on_failure),
-    /// for. It is called by snapshot edges, by the clone stage one takes for
-    /// such a transition, and by
-    /// [`Net::snapshot`](crate::Net::snapshot), which is refused outright
+    /// It is called by [`Net::snapshot`](crate::Net::snapshot), which is
+    /// refused outright
     /// when any place lacks it
     /// ([`NetError::NoClonePlace`](crate::NetError::NoClonePlace)), except a
-    /// nested place under the `serde` feature, whose tokens it forks.
+    /// nested place under the `serde` feature, whose tokens it duplicates.
     pub(crate) clone: Option<CloneFn>,
     /// `to_json_of::<T>`, `Some` only for a place marked
     /// [`serializable`](crate::NetBuilder::serializable).
@@ -91,7 +146,7 @@ pub(crate) struct PlaceMeta {
     /// engine find, step and drain the inner nets of a token whose type it
     /// has forgotten (DESIGN §6.6). Such a place is also a no-clone place,
     /// so `clone` is `None` beside it; with the `serde` feature the vtable
-    /// carries `T::fork` instead, which is what
+    /// carries `T::duplicate` instead, which is what
     /// [`Net::snapshot`](crate::Net::snapshot) copies its tokens with.
     pub(crate) nested: Option<NestedVtable>,
     /// How the nets this place holds take their turns beside the net around
@@ -100,11 +155,11 @@ pub(crate) struct PlaceMeta {
     /// [`InnerFirst`](Stepping::InnerFirst), until then. Read only for a
     /// place that [holds nets](PlaceMeta::holds_nets).
     pub(crate) stepping: Stepping,
-    /// The key names and the extractor declared with
-    /// [`NetBuilder::keys`](crate::NetBuilder::keys), or `None` for a place
-    /// whose tokens have no keys (DESIGN §8.3). Unlike the entries above it
-    /// holds a closure, in an `Arc`, so cloning the metadata shares it.
-    pub(crate) keys: Option<KeysVtable>,
+    /// The keys declared with [`NetBuilder::key`](crate::NetBuilder::key),
+    /// or `None` for a place whose tokens have no keys (DESIGN §8.3).
+    /// Unlike the entries above it holds closures, in an `Arc`, so cloning
+    /// the metadata shares it.
+    pub(crate) keys: Option<std::sync::Arc<KeysVtable>>,
     /// The function declared with
     /// [`NetBuilder::style`](crate::NetBuilder::style) (or
     /// [`styled`](crate::NetBuilder::styled)) that gives each token its
@@ -151,7 +206,7 @@ impl PlaceMeta {
 ///
 /// A window is a real place of the net around the subnet, with its own
 /// [`PlaceId`] there, the port's name and a copy of the port's metadata, so
-/// that edges, guards, the read API and external input name it as any other
+/// that arcs, guards, the read API and external input name it as any other
 /// place. Its own queue stays empty: every function that touches a place's
 /// tokens finds the port's queue in the subnet through this, along with the
 /// subnet's key index and token counter, so that the port has one queue and
@@ -169,7 +224,7 @@ pub(crate) struct Window {
 pub(crate) struct Subnet {
     /// The subnet itself, for the outer net's whole life.
     pub(crate) net: Net,
-    /// Every transition of the outer net with an edge on one of this
+    /// Every transition of the outer net with an arc on one of this
     /// subnet's windows, in declaration order: while one of them is in
     /// flight the subnet takes no turn and cannot be entered.
     pub(crate) through: Vec<TransitionId>,
@@ -201,32 +256,73 @@ impl fmt::Debug for PlaceMeta {
 /// One place: its metadata and its tokens, oldest first.
 pub(crate) struct PlaceSlot {
     pub(crate) meta: PlaceMeta,
-    /// FIFO: tokens are pushed at the back and consumed from the front.
-    /// Always empty for a subnet place and for a window.
-    pub(crate) tokens: VecDeque<(TokenId, ErasedToken)>,
+    /// The tokens free to arcs, counts and queries, in order of arrival,
+    /// oldest first. Always empty for a subnet place and for a window.
+    pub(crate) tokens: Queue,
+    /// The tokens firings in flight took from this place, in id order, to
+    /// be found by id: out of the queue, so that no arc, count or query sees
+    /// them, and kept here until their firing lands, or fails and puts them
+    /// back.
+    pub(crate) taken: Vec<Taken>,
     /// The subnet of a subnet place, boxed so that every other place pays
     /// one pointer for it; `None` for every other place.
     pub(crate) subnet: Option<Box<Subnet>>,
 }
 
+/// A token a firing in flight took, as its place keeps it.
+pub(crate) struct Taken {
+    /// Its id.
+    pub(crate) token: TokenId,
+    /// When it arrived in the place, which is where it goes back to.
+    pub(crate) arrival: Arrival,
+    /// The place's share of it.
+    pub(crate) value: ErasedToken,
+    /// Its key values when it was taken, which it is indexed by again if
+    /// it comes back; `None` for a place without keys.
+    pub(crate) keys: Option<KeyValues>,
+}
+
 impl PlaceSlot {
+    /// An empty place with this metadata.
+    pub(crate) fn new(meta: PlaceMeta, subnet: Option<Box<Subnet>>) -> PlaceSlot {
+        PlaceSlot {
+            meta,
+            tokens: Queue::default(),
+            taken: Vec::new(),
+            subnet,
+        }
+    }
+
     /// The index of `token` in this place, or `None` if it holds no such
     /// token.
-    ///
-    /// A binary search first: a place is in id order almost always, since a
-    /// token joins at the back with the largest id yet, and a token's id is
-    /// its own in the place, so a search that finds it has the one index
-    /// it has. A place out of order (a failed firing that put its tokens
-    /// back at the front, see the key index's "Token order") can hide a
-    /// token from the search, and a token that is not there is never found,
-    /// so a miss reads the place through. Reading every token of a place by
-    /// id, as a walk of a nested place does, is then not quadratic in its
-    /// tokens.
     pub(crate) fn position(&self, token: TokenId) -> Option<usize> {
-        match self.tokens.binary_search_by_key(&token, |(id, _)| *id) {
-            Ok(at) => Some(at),
-            Err(_) => self.tokens.iter().position(|(id, _)| *id == token),
-        }
+        self.tokens.position(token)
+    }
+
+    /// Keeps a token a firing took, out of the queue.
+    pub(crate) fn keep_taken(&mut self, taken: Taken) {
+        let at = self.taken.partition_point(|each| each.token < taken.token);
+        self.taken.insert(at, taken);
+    }
+
+    /// The entry of a token a firing took, out of the place's keeping.
+    ///
+    /// # Panics
+    ///
+    /// If the place keeps no such token: a firing finds what it took where
+    /// it left it, since nothing else moves a taken token.
+    pub(crate) fn release_taken(&mut self, token: TokenId) -> Taken {
+        let at = self
+            .taken
+            .binary_search_by_key(&token, |each| each.token)
+            .expect("a place keeps the tokens a firing in flight took");
+        self.taken.remove(at)
+    }
+
+    /// Puts a token a failed firing took back where it stood among the
+    /// tokens here.
+    pub(crate) fn put_back(&mut self, token: TokenId, value: ErasedToken, arrival: Arrival) {
+        self.tokens.put_back(token, value, arrival);
     }
 
     /// A deep copy of this place (the same tokens under the same ids), or
@@ -237,7 +333,7 @@ impl PlaceSlot {
     /// This is what [`Net::snapshot`](crate::Net::snapshot) is built from,
     /// and the `None` is the whole of
     /// [`NetError::NoClonePlace`](crate::NetError::NoClonePlace), but for a
-    /// nested place under the `serde` feature, which the snapshot forks token
+    /// nested place under the `serde` feature, which the snapshot duplicates token
     /// by token instead. The [`PlaceMeta`] comes along, so a copied place
     /// answers the read API (labels, JSON, counts) exactly as the original
     /// does.
@@ -248,14 +344,173 @@ impl PlaceSlot {
             // `meta.clone()` would be the metadata's own `Clone`, which is
             // what is wanted here but reads like a typo.
             meta: Clone::clone(&self.meta),
+            tokens: self.tokens.copied(clone),
+            // A copy reads the marking as it stands, without the tokens
+            // firings in flight took.
+            taken: Vec::new(),
+            // A subnet place records no cloner, so it never gets this far.
+            subnet: None,
+        })
+    }
+}
+
+/// When a token arrived in its place, counted per place: the order a place
+/// keeps its tokens in, oldest first. A token passed on keeps its id and
+/// arrives as the newest in its new place, so ids do not give this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Arrival(pub(crate) u64);
+
+/// A place's free tokens as `(id, token)`, in order of arrival, oldest
+/// first, each with when it arrived.
+///
+/// It reads as the queue it keeps (`Deref`), and is changed only through
+/// its own methods, which keep each token's arrival beside it: a token joins
+/// at the back as the newest, and one a failed firing took goes back where
+/// its arrival puts it. A token is found by id through its arrival, by
+/// binary search.
+#[derive(Default)]
+pub(crate) struct Queue {
+    tokens: VecDeque<(TokenId, ErasedToken)>,
+    /// When each token in `tokens` arrived, by id.
+    arrivals: HashMap<TokenId, Arrival>,
+    /// The arrival the next token to join is given. Never wound back, so a
+    /// token a firing in flight took, which keeps its arrival, goes back
+    /// before every token that joined since.
+    next: u64,
+}
+
+/// Why a token in a queue always has an arrival.
+const ARRIVED: &str = "every token in a queue has its arrival";
+
+impl Queue {
+    /// Adds a token at the back, as the newest, and gives when it arrived.
+    pub(crate) fn push_back(&mut self, token: TokenId, value: ErasedToken) -> Arrival {
+        let arrival = Arrival(self.next);
+        self.next += 1;
+        self.arrivals.insert(token, arrival);
+        self.tokens.push_back((token, value));
+        arrival
+    }
+
+    /// Puts a token back where `arrival` puts it, before every token that
+    /// arrived after it.
+    pub(crate) fn put_back(&mut self, token: TokenId, value: ErasedToken, arrival: Arrival) {
+        let at = self
+            .tokens
+            .partition_point(|(id, _)| self.arrivals[id] < arrival);
+        self.arrivals.insert(token, arrival);
+        self.tokens.insert(at, (token, value));
+    }
+
+    /// Takes the token at `at` out, with when it arrived.
+    pub(crate) fn remove(&mut self, at: usize) -> Option<(TokenId, ErasedToken, Arrival)> {
+        let (token, value) = self.tokens.remove(at)?;
+        let arrival = self.arrivals.remove(&token).expect(ARRIVED);
+        Some((token, value, arrival))
+    }
+
+    /// Empties the queue: the start of an import. Arrivals go on from where
+    /// they were.
+    #[cfg(feature = "serde")]
+    pub(crate) fn clear(&mut self) {
+        self.tokens.clear();
+        self.arrivals.clear();
+    }
+
+    /// The token at `at`, its value open to change where it lies.
+    pub(crate) fn get_mut(&mut self, at: usize) -> Option<(&TokenId, &mut ErasedToken)> {
+        self.tokens
+            .get_mut(at)
+            .map(|(token, value)| (&*token, value))
+    }
+
+    /// The value of the token at `at`, open to change where it lies.
+    ///
+    /// # Panics
+    ///
+    /// If `at` is past the end, as indexing is.
+    pub(crate) fn value_mut(&mut self, at: usize) -> &mut ErasedToken {
+        &mut self.tokens[at].1
+    }
+
+    /// Where `token` stands, or `None` if the queue holds no such token.
+    pub(crate) fn position(&self, token: TokenId) -> Option<usize> {
+        self.find(*self.arrivals.get(&token)?)
+    }
+
+    /// Where the token that arrived at `arrival` stands, or `None` if the
+    /// queue holds no such token.
+    pub(crate) fn find(&self, arrival: Arrival) -> Option<usize> {
+        self.tokens
+            .binary_search_by_key(&arrival, |(id, _)| self.arrivals[id])
+            .ok()
+    }
+
+    /// When the token at `at` arrived.
+    ///
+    /// # Panics
+    ///
+    /// If `at` is past the end, as indexing is.
+    pub(crate) fn arrival_at(&self, at: usize) -> Arrival {
+        self.arrivals[&self.tokens[at].0]
+    }
+
+    /// A copy: the same tokens, each copied with `clone`, under the same ids
+    /// and arrivals.
+    pub(crate) fn copied(&self, clone: CloneFn) -> Queue {
+        Queue {
             tokens: self
                 .tokens
                 .iter()
                 .map(|(id, value)| (*id, clone(&**value)))
                 .collect(),
-            // A subnet place records no cloner, so it never gets this far.
-            subnet: None,
-        })
+            arrivals: self.arrivals.clone(),
+            next: self.next,
+        }
+    }
+
+    /// Whether every token's arrival is kept and the tokens are in order of
+    /// arrival: what the key index's check asks of each place.
+    #[cfg(test)]
+    pub(crate) fn in_order(&self) -> bool {
+        self.arrivals.len() == self.tokens.len()
+            && self
+                .tokens
+                .iter()
+                .all(|(id, _)| self.arrivals.contains_key(id))
+            && self
+                .tokens
+                .iter()
+                .is_sorted_by_key(|(id, _)| self.arrivals[id])
+    }
+}
+
+impl Deref for Queue {
+    type Target = VecDeque<(TokenId, ErasedToken)>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.tokens
+    }
+}
+
+impl<'a> IntoIterator for &'a Queue {
+    type Item = &'a (TokenId, ErasedToken);
+    type IntoIter = std::collections::vec_deque::Iter<'a, (TokenId, ErasedToken)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.tokens.iter()
+    }
+}
+
+/// A queue of these tokens, oldest first, as they arrive: what a load and a
+/// restored save build a place from.
+impl FromIterator<(TokenId, ErasedToken)> for Queue {
+    fn from_iter<I: IntoIterator<Item = (TokenId, ErasedToken)>>(tokens: I) -> Queue {
+        let mut queue = Queue::default();
+        for (token, value) in tokens {
+            queue.push_back(token, value);
+        }
+        queue
     }
 }
 
@@ -296,11 +551,9 @@ pub(crate) fn debug_of<T: fmt::Debug + 'static>(value: &dyn Any) -> String {
 /// `clone_of::<T>` deep-copies an erased token.
 ///
 /// Recorded by [`NetBuilder::place`](crate::NetBuilder::place) and never
-/// called unless the author asks for a snapshot, a snapshot edge or token
-/// restoration on failure (once per consumed token per firing, in that last
-/// case).
+/// called unless the author asks for a snapshot.
 pub(crate) fn clone_of<T: Clone + Send + Sync + 'static>(value: &dyn Any) -> ErasedToken {
-    Box::new(
+    Arc::new(
         value
             .downcast_ref::<T>()
             .expect("token in a place is always of the place's type")
@@ -342,11 +595,11 @@ pub(crate) fn json_of(
 
 /// `from_json_of::<T>` parses a token from JSON, erasing it again.
 #[cfg(feature = "serde")]
-pub(crate) fn from_json_of<T>(value: serde_json::Value) -> Result<ErasedToken, serde_json::Error>
+pub(crate) fn from_json_of<T>(value: serde_json::Value) -> Result<BoxedToken, serde_json::Error>
 where
     T: serde::de::DeserializeOwned + Send + Sync + 'static,
 {
-    serde_json::from_value::<T>(value).map(|value| Box::new(value) as ErasedToken)
+    serde_json::from_value::<T>(value).map(|value| Box::new(value) as BoxedToken)
 }
 
 #[cfg(test)]
@@ -355,21 +608,56 @@ mod tests {
 
     #[test]
     fn debug_of_uses_the_concrete_type() {
-        let token: ErasedToken = Box::new(vec![1_u8, 2]);
+        let token: ErasedToken = Arc::new(vec![1_u8, 2]);
         let debug: DebugFn = debug_of::<Vec<u8>>;
         assert_eq!(debug(&*token), "[1, 2]");
     }
 
     #[test]
     fn debug_of_does_not_panic_on_the_wrong_type() {
-        let token: ErasedToken = Box::new(7_u32);
+        let token: ErasedToken = Arc::new(7_u32);
         let debug: DebugFn = debug_of::<String>;
         assert!(debug(&*token).starts_with("<not a "));
     }
 
+    /// Exclusive access to a stored token changes it where it lies.
+    #[test]
+    fn exclusive_access_changes_a_token_no_one_shares() {
+        let mut token: ErasedToken = Arc::new(1_u32);
+        assert!(!is_read(&token));
+        *exclusive(&mut token)
+            .expect("no one else holds it")
+            .downcast_mut::<u32>()
+            .unwrap() += 1;
+        assert_eq!(token.downcast_ref::<u32>(), Some(&2));
+    }
+
+    /// A token a firing holds a share of is being read, and is refused
+    /// exclusive access until the share goes back.
+    #[test]
+    fn a_shared_token_is_read_and_refused_exclusive_access() {
+        let mut token: ErasedToken = Arc::new(1_u32);
+        let reader = Arc::clone(&token);
+        assert!(is_read(&token));
+        assert!(exclusive(&mut token).is_none(), "a share is out");
+        drop(reader);
+        assert!(!is_read(&token));
+        assert!(exclusive(&mut token).is_some(), "the share went back");
+    }
+
+    /// A take moves the value out of its pointer, not a copy of it.
+    #[test]
+    fn into_value_moves_the_value_out() {
+        let token: ErasedToken = Arc::new(vec![1_u8, 2, 3]);
+        let buffer = token.downcast_ref::<Vec<u8>>().unwrap().as_ptr();
+        let value: Vec<u8> = into_value(token);
+        assert_eq!(value, [1, 2, 3]);
+        assert_eq!(value.as_ptr(), buffer, "the same buffer, moved");
+    }
+
     #[test]
     fn clone_of_round_trips() {
-        let token: ErasedToken = Box::new(String::from("x"));
+        let token: ErasedToken = Arc::new(String::from("x"));
         let clone: CloneFn = clone_of::<String>;
         let copy = clone(&*token);
         assert_eq!(copy.downcast_ref::<String>().unwrap(), "x");

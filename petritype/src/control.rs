@@ -5,7 +5,7 @@
 //! slider, a select or a text box) with a name, a label, and a handler written
 //! beside the net that does whatever pressing it means, through the net's
 //! public API: [`put`](Net::put), [`fire`](Net::fire),
-//! [`enable`](Net::enable). [`NetBuilder::control`](crate::NetBuilder::control)
+//! [`switch_on`](Net::switch_on). [`NetBuilder::control`](crate::NetBuilder::control)
 //! declares one, [`Net::controls`] lists them in declaration order, and
 //! [`Net::press`] runs one with the [`Value`] the widget gave, which the
 //! net checks against the kind first. Every effect of a press is an
@@ -20,12 +20,12 @@
 //!
 //! ```
 //! use petritype::control::{Control, Pressed, Value};
-//! use petritype::{NetBuilder, PressError, TakeEdge};
+//! use petritype::{Lent, NetBuilder, NetError, PressError, TakeArc};
 //!
 //! let mut b = NetBuilder::new();
 //! let inbox = b.place::<u32>("Inbox");
 //! let out = b.place::<u32>("Out");
-//! let double = b.transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,)).id();
+//! let double = b.transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,)).id();
 //! b.control(Control::inject("add", "+ 21", inbox, |_, _| 21));
 //! b.control(Control::fire("double", "Double", double));
 //! let mut net = b.build()?;
@@ -33,9 +33,16 @@
 //! let names: Vec<&str> = net.controls().iter().map(|c| c.name()).collect();
 //! assert_eq!(names, ["add", "double"]);
 //!
-//! assert_eq!(net.press("double", Value::None)?, Pressed::Nothing("Double is not fireable".into()));
+//! // A press of a fire control is a fire of its transition.
+//! assert!(matches!(
+//!     net.press("double", Value::None),
+//!     Err(PressError::Fire(NetError::NotEnabled { .. }))
+//! ));
 //! assert_eq!(net.press("add", Value::None)?, Pressed::Applied);
-//! assert_eq!(net.press("double", Value::None)?, Pressed::Applied);
+//! let Pressed::Fired(firing) = net.press("double", Value::None)? else {
+//!     panic!("Double fires");
+//! };
+//! net.wait(&[firing])?;
 //! let (token, _) = net.tokens(out.id()).next().unwrap();
 //! assert_eq!(net.token::<u32>(out.id(), token), Some(&42));
 //!
@@ -48,7 +55,6 @@ use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
-use crate::closed::PRESS;
 use crate::error::{ControlError, NetError, PressError};
 use crate::ids::{PlaceId, PlaceRef, TransitionId, foreign_place};
 use crate::net::Net;
@@ -163,20 +169,20 @@ impl ControlKind {
 pub enum Action {
     /// Puts a token into the control's place; always lit.
     Inject,
-    /// Fires the control's transition; lit while it is fireable.
+    /// Fires the control's transition; lit while it is enabled.
     Fire,
     /// Switches the control's transition on or off; a toggle whose state is
-    /// the transition's enabled flag.
-    Enable,
+    /// the transition's switch.
+    Switch,
 }
 
 impl Action {
-    /// The action's name on the wire: `"inject"`, `"fire"` or `"enable"`.
+    /// The action's name on the wire: `"inject"`, `"fire"` or `"switch"`.
     pub fn name(self) -> &'static str {
         match self {
             Action::Inject => "inject",
             Action::Fire => "fire",
-            Action::Enable => "enable",
+            Action::Switch => "switch",
         }
     }
 }
@@ -199,12 +205,19 @@ pub enum Value {
 
 /// What a press did.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Pressed {
     /// The control applied something; its events are in the net's log.
     Applied,
-    /// The control chose to do nothing, and says why: a fire control whose
-    /// transition is not fireable, `"Change is not fireable"`.
+    /// The control chose to do nothing, and says why. A fire control whose
+    /// transition cannot launch is refused instead (since 2026-12-07;
+    /// until then it said `"Change is not enabled"` here).
     Nothing(String),
+    /// A [fire control](Control::fire) launched its transition (since
+    /// 2026-12-07): the firing, at launch, as
+    /// [`Net::fire`](crate::Net::fire) hands it back. Its body runs like
+    /// any other, and a failure is its outcome.
+    Fired(crate::Firing),
 }
 
 /// The place or transition a control acts on, for the viewer: the legend
@@ -217,9 +230,18 @@ pub enum Node {
     Transition(TransitionId),
 }
 
-/// What a press runs: the net, and the value the core has already checked
-/// against the control's kind.
-type Handler = Arc<dyn Fn(&mut Net, Value) -> Result<Pressed, String> + Send + Sync>;
+/// Code a press runs, handed the net and the value the core has already
+/// checked against the control's kind.
+type Code = Arc<dyn Fn(&mut Net, Value) -> Result<Pressed, String> + Send + Sync>;
+
+/// What a press runs.
+#[derive(Clone)]
+enum Handler {
+    /// The author's code, or code written for an action.
+    Code(Code),
+    /// A [`Control::fire`]: a `fire` of the transition.
+    Fire(TransitionId),
+}
 
 /// A control a net declares: a widget, the node it acts on, and the code a
 /// press runs. See the [module](self).
@@ -231,7 +253,7 @@ type Handler = Arc<dyn Fn(&mut Net, Value) -> Result<Pressed, String> + Send + S
 /// [`slider`](Control::slider), [`select`](Control::select),
 /// [`text`](Control::text)) with a handler of the author's, and the three
 /// actions ([`inject`](Control::inject), [`fire`](Control::fire),
-/// [`enable`](Control::enable)) with one written for them. A handler
+/// [`switch`](Control::switch)) with one written for them. A handler
 /// returns `Ok(`[`Pressed`]`)`, or `Err` with a message when it cannot do
 /// what it was asked, which [`Net::press`] gives back as
 /// [`PressError::Refused`].
@@ -341,7 +363,7 @@ impl Control {
             node: None,
             action: None,
             initial,
-            handler: Arc::new(f),
+            handler: Handler::Code(Arc::new(f)),
         }
     }
 
@@ -482,45 +504,45 @@ impl Control {
     }
 
     /// Fires `transition`: a button, its node the transition and its action
-    /// [`Action::Fire`]. A transition that is not fireable is
-    /// [`Pressed::Nothing`], `"<transition> is not fireable"`, and the net is
-    /// untouched; a body that fails is refused with the failure's message,
-    /// its events in the log as for any failed firing.
+    /// [`Action::Fire`]. A press is a [`fire`](Net::fire) of it (since
+    /// 2026-12-07): [`Pressed::Fired`] at launch, and a transition that
+    /// cannot launch is refused with the reason,
+    /// [`PressError::Fire`], the net untouched; a
+    /// body that fails is its firing's [`Outcome`](crate::Outcome).
     pub fn fire(
         name: impl Into<String>,
         label: impl Into<String>,
         transition: TransitionId,
     ) -> Control {
-        let mut control = Control::button(name, label, move |net, _| match net.fire(transition) {
-            Ok(()) => Ok(Pressed::Applied),
-            Err(NetError::NotFireable { name, .. }) => {
-                Ok(Pressed::Nothing(format!("{name} is not fireable")))
-            }
-            Err(error) => Err(error.to_string()),
-        });
-        control.node = Some(Node::Transition(transition));
-        control.action = Some(Action::Fire);
-        control
+        Control {
+            name: name.into(),
+            label: label.into(),
+            kind: ControlKind::Button,
+            node: Some(Node::Transition(transition)),
+            action: Some(Action::Fire),
+            initial: None,
+            handler: Handler::Fire(transition),
+        }
     }
 
     /// Switches `transition` on or off: a toggle, initially on, its node the
-    /// transition and its action [`Action::Enable`].
-    pub fn enable(
+    /// transition and its action [`Action::Switch`].
+    pub fn switch(
         name: impl Into<String>,
         label: impl Into<String>,
         transition: TransitionId,
     ) -> Control {
         let mut control = Control::toggle(name, label, true, move |net, value| {
             let switched = match value {
-                Value::Bool(true) => net.enable(transition),
-                Value::Bool(false) => net.disable(transition),
-                _ => return Err("an enable control takes a boolean".to_owned()),
+                Value::Bool(true) => net.switch_on(transition),
+                Value::Bool(false) => net.switch_off(transition),
+                _ => return Err("a switch control takes a boolean".to_owned()),
             };
             switched.map_err(|error| error.to_string())?;
             Ok(Pressed::Applied)
         });
         control.node = Some(Node::Transition(transition));
-        control.action = Some(Action::Enable);
+        control.action = Some(Action::Switch);
         control
     }
 
@@ -574,28 +596,31 @@ impl Net {
     /// Presses the control called `name` with `value`: checks the value
     /// against the control's [`ControlKind`] and runs its handler.
     ///
-    /// Whatever the handler does goes through the net's own API, so its
-    /// effects are ordinary [`Event`](crate::Event)s in the log, and
-    /// [`Pressed`] says whether it applied anything.
+    /// A [fire control](Control::fire) is a [`fire`](Net::fire) of its
+    /// transition (since 2026-12-07; until then its body ran within the
+    /// press): it returns at launch with the firing, [`Pressed::Fired`],
+    /// the body runs like any other, a failure is the firing's
+    /// [`Outcome`](crate::Outcome), and a transition that cannot launch is
+    /// refused with the reason, [`PressError::Fire`]. A code handler goes
+    /// through the net's own API, so its effects are ordinary
+    /// [`Event`](crate::Event)s in the log, and [`Pressed`] says whether it
+    /// applied anything.
     ///
     /// # Errors
     ///
     /// [`PressError::UnknownControl`] for a name the net does not declare,
     /// [`PressError::WrongKind`] for a value its kind cannot take (an
     /// option it does not list, or a number outside a slider's bounds,
-    /// included), the net untouched in both cases, and
+    /// included), the net untouched in both cases;
     /// [`PressError::Refused`] with the handler's message when it returns
-    /// `Err`. Also `Refused`, with the message of a
-    /// [`NetError::HeldByBody`], the handler not run, when a body of the net
-    /// around this one holds it, whatever the net: a net's controls are the
-    /// program's and the runner's, and the body's firing fails with that
-    /// error.
+    /// `Err`; and [`PressError::Fire`] with the reason a fire control's
+    /// transition could not launch, as [`fire`](Net::fire) gives it.
     ///
-    /// # Closed nets
+    /// # Encapsulated nets
     ///
     /// A handler is inside its net: while it runs, it writes to any of the
     /// net's places, ports or not, even on a
-    /// [closed](Net::is_closed) net, as the net's own transitions do. A
+    /// [encapsulated](Net::is_encapsulated) net, as the net's own transitions do. A
     /// net it reaches inside a token or a subnet place is under that net's
     /// own rule.
     ///
@@ -603,8 +628,42 @@ impl Net {
     ///
     /// If the handler panics: the panic is the handler's, not caught here.
     pub fn press(&mut self, name: &str, value: Value) -> Result<Pressed, PressError> {
-        self.admit_knob(PRESS)
-            .map_err(|refusal| PressError::Refused(refusal.to_string()))?;
+        self.press_with(name, value, crate::Launch::default())
+    }
+
+    /// [`press`](Net::press), a fire control's firing judged against the
+    /// capacity in threads `launch` states and, with `launch.wait`, waited
+    /// for, as [`fire_with`](Net::fire_with) does (since 2026-12-07). `press`
+    /// is this with [`Launch::default()`](crate::Launch).
+    ///
+    /// # Errors
+    ///
+    /// As [`press`](Net::press)'s.
+    ///
+    /// # Panics
+    ///
+    /// As [`press`](Net::press)'s.
+    pub fn press_with(
+        &mut self,
+        name: &str,
+        value: Value,
+        launch: crate::Launch,
+    ) -> Result<Pressed, PressError> {
+        self.press_handler(name, value, &mut |net, transition| {
+            net.fire_with(transition, launch)
+                .map(|fired| Pressed::Fired(fired.expect("a named fire launches or is refused")))
+        })
+    }
+
+    /// A press written once: the control found, its value checked, and its
+    /// handler run inside the net, a fire control's by `fire`.
+    fn press_handler(
+        &mut self,
+        name: &str,
+        value: Value,
+        fire: &mut dyn FnMut(&mut Net, TransitionId) -> Result<Pressed, NetError>,
+    ) -> Result<Pressed, PressError> {
+        self.sweep_firings();
         let control = self
             .controls
             .iter()
@@ -619,18 +678,18 @@ impl Net {
                 control: name.to_owned(),
                 reason,
             })?;
-        // The handler is the net's own, and is handed the net mutably: the
-        // `Arc` is cloned first so that nothing of `self` is borrowed while
-        // it runs.
-        let handler = Arc::clone(&control.handler);
+        // The handler is the net's own, and is handed the net mutably: it
+        // is cloned first so that nothing of `self` is borrowed while it
+        // runs.
+        let handler = control.handler.clone();
         // Inside the net while it runs, and outside again however it ends.
         let was_inside = std::mem::replace(&mut self.inside, true);
-        let pressed = catch_unwind(AssertUnwindSafe(|| handler(self, value)));
+        let pressed = catch_unwind(AssertUnwindSafe(|| match handler {
+            Handler::Code(code) => code(self, value).map_err(PressError::Refused),
+            Handler::Fire(transition) => fire(self, transition).map_err(PressError::Fire),
+        }));
         self.inside = was_inside;
-        match pressed {
-            Ok(pressed) => pressed.map_err(PressError::Refused),
-            Err(payload) => resume_unwind(payload),
-        }
+        pressed.unwrap_or_else(|payload| resume_unwind(payload))
     }
 }
 
@@ -772,6 +831,6 @@ mod tests {
         assert_eq!(ControlKind::Button.name(), "button");
         assert_eq!(ControlKind::Text { placeholder: None }.name(), "text");
         assert_eq!(Action::Inject.name(), "inject");
-        assert_eq!(Action::Enable.name(), "enable");
+        assert_eq!(Action::Switch.name(), "switch");
     }
 }

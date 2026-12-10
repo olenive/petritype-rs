@@ -1,19 +1,25 @@
-//! A key extractor that panics leaves a place and its key index agreeing
+//! A key function that panics leaves a place and its key index agreeing
 //! (since 2026-11-28): each writer reads a token's keys, old and new,
 //! before the token moves or changes, so a panic comes before anything does
 //! and the token is where it was, indexed as it was. A query asks the
 //! index, so it answers with what the place holds.
 //!
-//! An extractor should not panic (`NetBuilder::keys`): what a firing does
+//! A key function should not panic (`NetBuilder::key`): what a firing does
 //! when one does is not these tests' subject, only that the marking and the
 //! index stay one.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
-use petritype::{Filter, Net, NetBuilder, PlaceRef, TakeEdge, TokenId};
+use petritype::{
+    Filter, KeyFault, KeyRefused, Lent, Net, NetBuilder, NetError, PlaceRef, Query, TakeArc,
+    TokenId,
+};
 
-/// A place of names keyed by the name, whose extractor panics on the name
+mod support;
+use support::Waiting;
+
+/// A place of names keyed by the name, whose key function panics on the name
 /// in `fragile` while there is one, and a transition that takes a name out
 /// of it.
 struct Fixture {
@@ -29,18 +35,23 @@ fn fixture() -> Fixture {
     let gone = b.place::<String>("Gone");
     b.port(names);
     let breaks = Arc::clone(&fragile);
-    b.keys(names, ["name"], move |name: &String| {
+    b.key(names, "name", move |name: &String| {
         let fragile = *breaks
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         assert!(
             fragile != Some(name.as_str()),
-            "the extractor broke on {name}"
+            "the key function broke on {name}"
         );
-        [name.as_str().into()]
+        name.clone()
     });
     b.seed(names, ["Ada".to_owned(), "Bram".to_owned()]);
-    b.transition("Leave", (TakeEdge(names),), (gone,), |name: String| (name,));
+    b.transition(
+        "Leave",
+        (TakeArc::new(names).named("names"),),
+        (gone.named("gone"),),
+        |name: Lent<String>| (name.pass_on(),),
+    );
     Fixture {
         net: b.build().expect("a keyed place"),
         names,
@@ -57,8 +68,8 @@ fn held(net: &Net, names: PlaceRef<String>) -> Vec<(TokenId, String)> {
 
 /// The token the index names for `name`, if any.
 fn indexed(net: &Net, name: &str) -> Vec<TokenId> {
-    net.query(&Filter::new().key_in("name", [name]))
-        .expect("every place exists")
+    net.query(&Query::from(Filter::equal("name", name)))
+        .expect("Names declares name")
         .into_iter()
         .map(|found| found.token)
         .collect()
@@ -79,14 +90,14 @@ fn agree(f: &Fixture, names: &[&str]) {
     }
 }
 
-/// Runs `act` while the extractor panics on `name`.
+/// Runs `act` while the key function panics on `name`.
 fn broken<R>(f: &mut Fixture, name: &'static str, act: impl FnOnce(&mut Net) -> R) {
     *f.fragile.lock().unwrap() = Some(name);
     let outcome = catch_unwind(AssertUnwindSafe(|| act(&mut f.net)));
     *f.fragile
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-    assert!(outcome.is_err(), "the extractor panicked");
+    assert!(outcome.is_err(), "the key function panicked");
 }
 
 #[test]
@@ -98,14 +109,41 @@ fn a_put_whose_keys_panic_adds_nothing() {
     assert!(indexed(&f.net, "Cato").is_empty());
 }
 
+/// A key function that panics on the value a replace brings is caught: the
+/// replace is refused, naming the key, and the old token stays, indexed.
 #[test]
-fn a_replace_whose_new_keys_panic_keeps_the_old_token_indexed() {
+fn a_replace_whose_new_keys_panic_is_refused_and_keeps_the_old_token_indexed() {
     let mut f = fixture();
     let (ada, _) = held(&f.net, f.names)[0].clone();
-    let names = f.names;
-    broken(&mut f, "Cato", |net| {
-        net.replace(names, ada, "Cato".to_owned())
-    });
+    *f.fragile.lock().unwrap() = Some("Cato");
+    let refused = f.net.replace(f.names, ada, "Cato".to_owned());
+    *f.fragile.lock().unwrap() = None;
+    assert!(
+        matches!(&refused, Err(NetError::KeyRefused(KeyRefused { key: "name", why: KeyFault::Panicked(message), .. }))
+            if message.contains("the key function broke on Cato")),
+        "{refused:?}"
+    );
+    agree(&f, &["Ada", "Bram"]);
+}
+
+/// An inject whose key function panics is refused the same way, the net
+/// unchanged.
+#[test]
+fn an_inject_whose_keys_panic_is_refused() {
+    let mut f = fixture();
+    *f.fragile.lock().unwrap() = Some("Cato");
+    let refused = f.net.try_put(f.names, "Cato".to_owned());
+    *f.fragile.lock().unwrap() = None;
+    assert!(
+        matches!(
+            &refused,
+            Err(NetError::KeyRefused(KeyRefused {
+                why: KeyFault::Panicked(_),
+                ..
+            }))
+        ),
+        "{refused:?}"
+    );
     agree(&f, &["Ada", "Bram"]);
 }
 
@@ -131,6 +169,6 @@ fn a_set_tokens_whose_keys_panic_on_the_way_out_clears_nothing() {
 #[test]
 fn a_take_whose_keys_panic_leaves_the_token_in_its_place() {
     let mut f = fixture();
-    broken(&mut f, "Ada", |net| net.step());
+    broken(&mut f, "Ada", |net| net.step_one());
     agree(&f, &["Ada", "Bram"]);
 }

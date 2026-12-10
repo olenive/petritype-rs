@@ -1,32 +1,33 @@
 //! The key index: per key name, per value, the tokens that hold it (DESIGN
 //! §8.3).
 //!
-//! What lets [`Net::query`] cost about what it finds. A filter with clauses
-//! asks the index which tokens hold each clause's values, starts from the
-//! clause that names the fewest, and reads only those tokens; a scan of the
+//! What lets [`Net::query`] cost about what it finds. A filter that asks
+//! keys for equality (`equal`, `one_of`, inside `all_of` too) asks the index
+//! which tokens hold each one's values, starts from the one the fewest
+//! tokens hold, and reads only those tokens; a scan of the
 //! marking would read them all. [`Net::distinct_values`] reads the index
 //! alone.
 //!
 //! # Keeping it right
 //!
 //! The index holds no copy of any token's keys. Keys are derived from the
-//! value by the place's extractor, which is pure, so a token's entries are
+//! value by the place's key functions, which are pure, so a token's entries are
 //! found again by extracting its keys once more, from the value about to
 //! leave, or from the value as it stood before a body changed it. Every point
 //! where the net moves a token is a point where the value is in hand:
 //!
 //! - a token **enters** a place through `insert_erased` (seeds, `put`,
 //!   `extend`, `set_tokens`, the outputs of a firing, an import) and through
-//!   a failed firing that restores what it took;
-//! - it **leaves** through a consuming edge at launch, `remove`, and the
+//!   a failed firing that puts back what it took, under the keys it was
+//!   taken with;
+//! - it **leaves** through a consuming arc at launch, `remove`, and the
 //!   clearing `set_tokens` does;
-//! - it **changes in place** through a [`MutateEdge`](crate::MutateEdge)
-//!   body, whose token's keys are taken before the body runs and after, and
-//!   through `replace`, which has the old value and the new;
-//! - its inner nets change it, for a nested place whose extractor reads
+//! - it **changes in place** through `replace`, which has the old value
+//!   and the new;
+//! - its inner nets change it, for a nested place whose key functions read
 //!   them: `nested_scope`, which reads the token's keys before it lends
-//!   the nets and tells the index of the change afterwards, as for a
-//!   mutating body, and an inner firing of `step_deep`. There the old value
+//!   the nets and tells the index of the change afterwards, and a firing
+//!   in one of them. There the old value
 //!   is gone by the time the change is known, and a key the firing changed
 //!   is found by looking through its values ([`KeyIndex::forget`]).
 //!
@@ -34,30 +35,27 @@
 //! index is never saved: a marking carries values, and keys follow from
 //! them.
 //!
-//! # Keyed edges
+//! # Arcs with filters
 //!
-//! A [`TakeWhereEdge`](crate::TakeWhereEdge) or
-//! [`MutateWhereEdge`](crate::MutateWhereEdge) asks the index the one
+//! An input arc with a [filter](crate::TakeArc::filter) asks the index the one
 //! question it was built to answer quickly: does this place hold a token the
-//! filter accepts, and which is the first ([`first_match`])? The clause
-//! whose values the fewest tokens hold gives the candidates, already in id
-//! order, and the first of them that the other clauses' postings also hold
-//! is the answer, found without extracting a single key. What the edge then
+//! filter accepts, and which is the first ([`first_match`])? For a filter
+//! of equalities alone, the equality whose values the fewest tokens hold
+//! gives the candidates, already in order of arrival, and the first of them that
+//! the other equalities' postings also hold is the answer, found without
+//! extracting a single key. A filter that asks more (an order, a designer's
+//! function, whether a key is there) is asked of those candidates, or of
+//! every token in queue order where it asks no equality. What the arc then
 //! does goes through the same points as everything else: a token taken from
-//! the middle of a place leaves it like one taken from the front, and a
-//! token mutated where it stands is re-extracted like a front one.
+//! the middle of a place leaves it like one taken from the front.
 //!
 //! # Token order
 //!
-//! Each value's tokens are kept as `(PlaceId, TokenId)` in an ordered set, so
-//! they come out in place order and, within a place, in id order. A place's
-//! queue is in id order too, almost always: tokens join at the back with a
-//! fresh id, the largest yet, and leave from anywhere without disturbing the
-//! rest. The one exception is a failed firing that restores its tokens to
-//! the front of a place that has since received a token older than them
-//! (two restoring firings of one place landing out of order). Such a place is
-//! marked *unordered* until it next empties, and a query reads its tokens in
-//! queue order instead of id order.
+//! Each value's tokens are kept as `(PlaceId, Arrival)` in an ordered set, so
+//! they come out in place order and, within a place, in the order the place
+//! keeps them, which is the order they arrived in ([`Arrival`]), not that of
+//! their ids, since a token passed on keeps its id. A posting finds its
+//! token in the place by binary search on arrival.
 
 use std::any::Any;
 use std::collections::hash_map::Entry;
@@ -65,14 +63,25 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 use crate::deep::Busy;
+use crate::filter::{Filter, FilterOverAll, Query, Resolved, resolve};
 use crate::ids::{PlaceId, TokenId};
-use crate::keys::{Filter, KeyValue, Keys, Match, Resolved, keys_or_none, match_of};
+use crate::keys::{KeyValue, Match, keys_or_none, match_of};
 use crate::net::{Net, slot_of};
 use crate::param::ParamSlot;
-use crate::place::{PlaceMeta, PlaceSlot, Window};
+use crate::place::{Arrival, PlaceMeta, PlaceSlot, Window};
 
-/// The tokens holding one value of one key, in place order then id order.
-type Postings = BTreeSet<(PlaceId, TokenId)>;
+/// One token's values, in its place's key order, `None` for a key it
+/// lacks.
+pub(crate) type KeyValues = Vec<Option<KeyValue>>;
+
+/// The tokens holding one value of one key, in place order then order of
+/// arrival.
+type Postings = BTreeSet<(PlaceId, Arrival)>;
+
+/// Every posting of one place.
+fn within(place: PlaceId) -> std::ops::RangeInclusive<(PlaceId, Arrival)> {
+    (place, Arrival(0))..=(place, Arrival(u64::MAX))
+}
 
 /// Per key name, per value, the tokens that hold it. See the module docs.
 #[derive(Default)]
@@ -81,9 +90,6 @@ pub(crate) struct KeyIndex {
     /// is removed, and so is a key with no values left, so every value here
     /// is held by at least one token.
     postings: HashMap<&'static str, HashMap<KeyValue, Postings>>,
-    /// Places whose queue is not in id order: see "Token order" in the
-    /// module docs.
-    unordered: HashSet<PlaceId>,
 }
 
 impl KeyIndex {
@@ -92,46 +98,46 @@ impl KeyIndex {
         KeyIndex::default()
     }
 
-    /// Indexes a token that has just entered `place`. Nothing for a place
+    /// Indexes a token that has just entered `place`, by its key values
+    /// read already ([`before`](KeyIndex::before)). Nothing for a place
     /// without keys.
-    pub(crate) fn enter(
+    pub(crate) fn enter_values(
         &mut self,
         meta: &PlaceMeta,
         place: PlaceId,
-        token: TokenId,
-        value: &dyn Any,
+        arrival: Arrival,
+        values: Option<KeyValues>,
     ) {
-        let Some(keys) = &meta.keys else {
+        let (Some(keys), Some(values)) = (&meta.keys, values) else {
             return;
         };
-        let values = keys.values(value);
-        self.enter_values(keys.names.iter().copied(), values, place, token);
+        self.enter_values_of(keys.names.iter().copied(), values, place, arrival);
     }
 
     /// Unindexes a token that has left `place`, by its key values as they
     /// were read before it left ([`before`](KeyIndex::before)).
     ///
-    /// Read first and handed over, so that a key extractor that panics does
+    /// Read first and handed over, so that a key function that panics does
     /// so before anything moves: the token stays in its place and the index
     /// as it was. The place and the index change together or not at all.
     pub(crate) fn left(
         &mut self,
         meta: &PlaceMeta,
         place: PlaceId,
-        token: TokenId,
-        before: Option<Vec<KeyValue>>,
+        arrival: Arrival,
+        before: Option<KeyValues>,
     ) {
         let (Some(keys), Some(before)) = (&meta.keys, before) else {
             return;
         };
-        self.leave_values(keys.names.iter().copied(), before, place, token);
+        self.leave_values(keys.names.iter().copied(), before, place, arrival);
     }
 
     /// The values of a token's keys as they are now, to be handed back to
     /// [`changed`](KeyIndex::changed) once something has written to it, or
     /// to [`left`](KeyIndex::left) once it has left its place: `None` for a
     /// place without keys.
-    pub(crate) fn before(meta: &PlaceMeta, value: &dyn Any) -> Option<Vec<KeyValue>> {
+    pub(crate) fn before(meta: &PlaceMeta, value: &dyn Any) -> Option<KeyValues> {
         meta.keys.as_ref().map(|keys| keys.values(value))
     }
 
@@ -142,8 +148,8 @@ impl KeyIndex {
         &mut self,
         meta: &PlaceMeta,
         place: PlaceId,
-        token: TokenId,
-        before: Option<Vec<KeyValue>>,
+        arrival: Arrival,
+        before: Option<KeyValues>,
         value: &dyn Any,
     ) {
         let (Some(keys), Some(before)) = (&meta.keys, before) else {
@@ -153,18 +159,18 @@ impl KeyIndex {
         if after == before {
             return;
         }
-        self.leave_values(keys.names.iter().copied(), before, place, token);
-        self.enter_values(keys.names.iter().copied(), after, place, token);
+        self.leave_values(keys.names.iter().copied(), before, place, arrival);
+        self.enter_values_of(keys.names.iter().copied(), after, place, arrival);
     }
 
     /// Reindexes a token about to be replaced in its place by `new`: both
-    /// values' keys are read first, so an extractor that panics on either
+    /// values' keys are read first, so a key function that panics on either
     /// leaves the index as it was, and the caller then puts `new` in.
     pub(crate) fn replacing(
         &mut self,
         meta: &PlaceMeta,
         place: PlaceId,
-        token: TokenId,
+        arrival: Arrival,
         old: &dyn Any,
         new: &dyn Any,
     ) {
@@ -176,14 +182,14 @@ impl KeyIndex {
         if after == before {
             return;
         }
-        self.leave_values(keys.names.iter().copied(), before, place, token);
-        self.enter_values(keys.names.iter().copied(), after, place, token);
+        self.leave_values(keys.names.iter().copied(), before, place, arrival);
+        self.enter_values_of(keys.names.iter().copied(), after, place, arrival);
     }
 
     /// Reindexes a token whose old value is gone, by its value now: for a
     /// change the net learns of only afterwards, an inner net of a nested
-    /// token firing in a deep step. Its new values are read first, so an
-    /// extractor that panics leaves its old entries where they were.
+    /// token firing. Its new values are read first, so a
+    /// key function that panics leaves its old entries where they were.
     ///
     /// A token holds one value of each of its place's keys, so a key whose
     /// new value already lists the token did not change, and is left as it
@@ -194,7 +200,7 @@ impl KeyIndex {
         &mut self,
         meta: &PlaceMeta,
         place: PlaceId,
-        token: TokenId,
+        arrival: Arrival,
         value: &dyn Any,
     ) {
         let Some(keys) = &meta.keys else {
@@ -203,32 +209,24 @@ impl KeyIndex {
         let after = keys.values(value);
         for (name, value) in keys.names.iter().zip(after) {
             let values = self.postings.entry(name).or_default();
-            if values
-                .get(&value)
-                .is_some_and(|postings| postings.contains(&(place, token)))
-            {
+            if value.as_ref().is_some_and(|value| {
+                values
+                    .get(value)
+                    .is_some_and(|postings| postings.contains(&(place, arrival)))
+            }) {
                 continue;
             }
             values.retain(|_, postings| {
-                postings.remove(&(place, token));
+                postings.remove(&(place, arrival));
                 !postings.is_empty()
             });
-            values.entry(value).or_default().insert((place, token));
-        }
-    }
-
-    /// The place has no tokens left: whatever order it was in, it is in id
-    /// order now.
-    pub(crate) fn emptied(&mut self, place: PlaceId) {
-        self.unordered.remove(&place);
-    }
-
-    /// A token went back to the front of its place, ahead of `front`, the
-    /// token that was first until then. The place stays in id order only if
-    /// the newcomer is the older of the two.
-    pub(crate) fn pushed_front(&mut self, place: PlaceId, token: TokenId, front: Option<TokenId>) {
-        if front.is_some_and(|front| front < token) {
-            self.unordered.insert(place);
+            // A key the token now lacks is in no posting.
+            if let Some(value) = value {
+                values.entry(value).or_default().insert((place, arrival));
+            }
+            if values.is_empty() {
+                self.postings.remove(name);
+            }
         }
     }
 
@@ -236,81 +234,27 @@ impl KeyIndex {
     #[cfg(feature = "serde")]
     pub(crate) fn clear(&mut self) {
         self.postings.clear();
-        self.unordered.clear();
-    }
-
-    /// The tokens that could pass `resolved`, in place order and then id
-    /// order: those holding one of the values of the clause whose values the
-    /// fewest tokens hold, in `only` alone if it is given. Empty when none
-    /// could, as for a clause whose key, or every one of whose values, no
-    /// token holds. A value a clause names twice is counted once.
-    fn candidates(
-        &self,
-        resolved: &Resolved<'_>,
-        only: Option<PlaceId>,
-    ) -> Vec<(PlaceId, TokenId)> {
-        let within = |postings: &Postings| match only {
-            None => postings.len(),
-            Some(place) => postings
-                .range((place, TokenId(0))..=(place, TokenId(u64::MAX)))
-                .count(),
-        };
-        let mut best: Option<(usize, Vec<&Postings>)> = None;
-        for clause in &resolved.clauses {
-            let Some(values) = self.postings.get(clause.key) else {
-                return Vec::new();
-            };
-            let mut seen: Vec<&KeyValue> = Vec::new();
-            let mut sets = Vec::new();
-            for value in clause.values() {
-                if seen.contains(&value) {
-                    continue;
-                }
-                seen.push(value);
-                if let Some(postings) = values.get(value) {
-                    sets.push(postings);
-                }
-            }
-            let held: usize = sets.iter().map(|postings| within(postings)).sum();
-            if held == 0 {
-                return Vec::new();
-            }
-            if best.as_ref().is_none_or(|(fewest, _)| held < *fewest) {
-                best = Some((held, sets));
-            }
-        }
-        let Some((held, sets)) = best else {
-            return Vec::new();
-        };
-        let mut candidates: Vec<(PlaceId, TokenId)> = Vec::with_capacity(held);
-        for postings in sets {
-            match only {
-                None => candidates.extend(postings.iter().copied()),
-                Some(place) => candidates.extend(
-                    postings
-                        .range((place, TokenId(0))..=(place, TokenId(u64::MAX)))
-                        .copied(),
-                ),
-            }
-        }
-        candidates
     }
 
     /// Adds one token to the postings of each of these values.
-    fn enter_values(
+    fn enter_values_of(
         &mut self,
         names: impl Iterator<Item = &'static str>,
-        values: Vec<KeyValue>,
+        values: KeyValues,
         place: PlaceId,
-        token: TokenId,
+        arrival: Arrival,
     ) {
+        // A key the token lacks is in no posting.
         for (name, value) in names.zip(values) {
+            let Some(value) = value else {
+                continue;
+            };
             self.postings
                 .entry(name)
                 .or_default()
                 .entry(value)
                 .or_default()
-                .insert((place, token));
+                .insert((place, arrival));
         }
     }
 
@@ -318,16 +262,19 @@ impl KeyIndex {
     fn leave_values(
         &mut self,
         names: impl Iterator<Item = &'static str>,
-        values: Vec<KeyValue>,
+        values: KeyValues,
         place: PlaceId,
-        token: TokenId,
+        arrival: Arrival,
     ) {
         for (name, value) in names.zip(values) {
+            let Some(value) = value else {
+                continue;
+            };
             let Entry::Occupied(mut values) = self.postings.entry(name) else {
                 continue;
             };
             if let Entry::Occupied(mut entry) = values.get_mut().entry(value) {
-                entry.get_mut().remove(&(place, token));
+                entry.get_mut().remove(&(place, arrival));
                 if entry.get().is_empty() {
                     entry.remove();
                 }
@@ -338,124 +285,103 @@ impl KeyIndex {
         }
     }
 
-    /// The first token of `place` in queue order whose keys pass every
-    /// resolved clause, with where it stands: [`first_match`] once the
-    /// place is known to declare keys and the filter to have clauses.
+    /// The first token of `place` in queue order that holds one of the
+    /// values of every equality, with where it stands: [`first_resolved`]
+    /// for a filter the index alone decides, once the place is known to
+    /// declare keys.
     ///
-    /// Asked of the postings alone. Per clause, the sets of the values it
-    /// accepts; a key or a clause no token holds ends the question at once.
-    /// In a place in id order the candidates are the tokens of this place
-    /// holding the clause with the fewest tokens, walked in id order per
-    /// value until one is held by every other clause too; the earliest of
-    /// those is the answer, and its position is found by binary search. An
-    /// unordered place is walked in queue order instead.
+    /// Asked of the postings alone. Per equality, the sets of the values it
+    /// accepts; a key or an equality no token holds ends the question at
+    /// once. The candidates are the tokens of this place holding the
+    /// equality with the fewest tokens, walked in order of arrival per value
+    /// until one is held by every other equality too; the earliest of those
+    /// is the answer, and its position is found by binary search.
     fn first_in(
         &self,
         slot: &PlaceSlot,
         place: PlaceId,
-        resolved: &Resolved<'_>,
+        equalities: &[(&str, &[KeyValue])],
     ) -> Option<(usize, TokenId)> {
-        let clauses = self.held(resolved)?;
-        let passes = |token: TokenId| passes(&clauses, place, token);
-
-        if self.unordered.contains(&place) {
-            return slot
-                .tokens
-                .iter()
-                .position(|(token, _)| passes(*token))
-                .map(|at| (at, slot.tokens[at].0));
-        }
-
-        let fewest = clauses
+        let held = self.held(equalities)?;
+        let passes = |arrival: Arrival| passes(&held, place, arrival);
+        let fewest = held
             .iter()
             .min_by_key(|sets| sets.iter().map(|postings| postings.len()).sum::<usize>())?;
-        let here = (place, TokenId(0))..=(place, TokenId(u64::MAX));
         // A token the index names and the place does not hold is passed
         // over, and the next one asked: the answer is always a token that is
         // there.
-        let at = |token: TokenId| slot.tokens.binary_search_by_key(&token, |(id, _)| *id).ok();
-        fewest
+        let (_, at) = fewest
             .iter()
             .filter_map(|postings| {
                 postings
-                    .range(here.clone())
-                    .map(|&(_, token)| token)
-                    .filter(|&token| passes(token))
-                    .find_map(|token| at(token).map(|at| (at, token)))
+                    .range(within(place))
+                    .map(|&(_, arrival)| arrival)
+                    .filter(|&arrival| passes(arrival))
+                    .find_map(|arrival| slot.tokens.find(arrival).map(|at| (arrival, at)))
             })
-            .min_by_key(|&(_, token)| token)
+            .min_by_key(|&(arrival, _)| arrival)?;
+        Some((at, slot.tokens[at].0))
     }
 
-    /// Per resolved clause, the postings of the values it accepts; `None`
-    /// when a key or a whole clause is held by no token, which no token can
-    /// then pass.
-    fn held(&self, resolved: &Resolved<'_>) -> Option<Vec<Vec<&Postings>>> {
-        let mut clauses: Vec<Vec<&Postings>> = Vec::with_capacity(resolved.clauses.len());
-        for clause in &resolved.clauses {
-            let values = self.postings.get(clause.key)?;
-            let sets: Vec<&Postings> = clause
-                .values()
+    /// Per equality, the postings of the values it accepts; `None` when a
+    /// key or a whole equality is held by no token, which no token can then
+    /// pass.
+    fn held<'s>(&'s self, equalities: &[(&str, &[KeyValue])]) -> Option<Vec<Vec<&'s Postings>>> {
+        let mut held: Vec<Vec<&Postings>> = Vec::with_capacity(equalities.len());
+        for (key, accepted) in equalities {
+            let values = self.postings.get(*key)?;
+            let sets: Vec<&Postings> = accepted
                 .iter()
                 .filter_map(|value| values.get(value))
                 .collect();
             if sets.is_empty() {
                 return None;
             }
-            clauses.push(sets);
+            held.push(sets);
         }
-        Some(clauses)
+        Some(held)
     }
 
-    /// Every token of `place` in queue order whose keys pass every resolved
-    /// clause, with where it stands: [`first_in`](KeyIndex::first_in) for
-    /// them all, as a source of a bound edge tries them (DESIGN §8.3).
+    /// Every token of `place` in queue order that holds one of the values
+    /// of every equality, with where it stands: [`first_in`](KeyIndex::first_in)
+    /// for them all, as the earlier arc of a `same_key` tries them, and the
+    /// candidates of any filter with equalities in it.
     ///
-    /// In a place in id order the candidates are the tokens of this place
-    /// holding the clause with the fewest tokens, sorted by id, each kept if
-    /// every other clause holds it too and found by binary search; an
-    /// unordered place is walked in queue order. Lazy, so a firing that
-    /// pairs its first candidate reads no further.
+    /// The candidates are the tokens of this place holding the equality
+    /// with the fewest tokens, in order of arrival, each kept if every other
+    /// equality holds it too and found by binary search. Lazy, so a firing
+    /// that pairs its first candidate reads no further.
     fn all_in<'a>(
         &'a self,
         slot: &'a PlaceSlot,
         place: PlaceId,
-        resolved: &Resolved<'_>,
+        equalities: &[(&str, &[KeyValue])],
     ) -> Box<dyn Iterator<Item = (usize, TokenId)> + 'a> {
-        let Some(clauses) = self.held(resolved) else {
+        let Some(held) = self.held(equalities) else {
             return Box::new(std::iter::empty());
         };
-        if self.unordered.contains(&place) {
-            return Box::new(
-                slot.tokens
-                    .iter()
-                    .enumerate()
-                    .filter(move |(_, (token, _))| passes(&clauses, place, *token))
-                    .map(|(at, (token, _))| (at, *token)),
-            );
-        }
-        let Some(fewest) = clauses
+        let Some(fewest) = held
             .iter()
             .min_by_key(|sets| sets.iter().map(|postings| postings.len()).sum::<usize>())
         else {
             return Box::new(std::iter::empty());
         };
-        let here = (place, TokenId(0))..=(place, TokenId(u64::MAX));
-        let mut tokens: Vec<TokenId> = fewest
+        let mut arrivals: Vec<Arrival> = fewest
             .iter()
-            .flat_map(|postings| postings.range(here.clone()).map(|&(_, token)| token))
+            .flat_map(|postings| postings.range(within(place)).map(|&(_, arrival)| arrival))
             .collect();
-        // A value a clause names twice gives its tokens twice.
-        tokens.sort_unstable();
-        tokens.dedup();
+        // A value an equality names twice gives its tokens twice.
+        arrivals.sort_unstable();
+        arrivals.dedup();
         Box::new(
-            tokens
+            arrivals
                 .into_iter()
-                .filter(move |&token| passes(&clauses, place, token))
+                .filter(move |&arrival| passes(&held, place, arrival))
                 // A token the index names and the place does not hold is
                 // passed over, as in `first_in`.
-                .filter_map(move |token| {
-                    let at = slot.tokens.binary_search_by_key(&token, |(id, _)| *id);
-                    Some((at.ok()?, token))
+                .filter_map(move |arrival| {
+                    let at = slot.tokens.find(arrival)?;
+                    Some((at, slot.tokens[at].0))
                 }),
         )
     }
@@ -467,20 +393,16 @@ impl KeyIndex {
         let mut index = KeyIndex::new();
         for (position, slot) in places.iter().enumerate() {
             let place = PlaceId(position as u32);
-            for (token, value) in &slot.tokens {
-                index.enter(&slot.meta, place, *token, &**value);
-            }
-            if !slot.tokens.iter().is_sorted_by_key(|(token, _)| *token) {
-                index.unordered.insert(place);
+            for (at, (_, value)) in slot.tokens.iter().enumerate() {
+                let values = KeyIndex::before(&slot.meta, &**value);
+                index.enter_values(&slot.meta, place, slot.tokens.arrival_at(at), values);
             }
         }
         index
     }
 
-    /// Whether this index says what a fresh one would: the same postings,
-    /// and every place that is out of id order marked so (a mark on a place
-    /// that has come back into order is allowed, and only costs a query a
-    /// pass over that place).
+    /// Whether this index says what a fresh one would, the same postings,
+    /// and every place is in order of arrival.
     #[cfg(test)]
     pub(crate) fn agrees_with(&self, places: &[PlaceSlot]) -> Result<(), String> {
         let fresh = KeyIndex::rebuild(places);
@@ -490,21 +412,20 @@ impl KeyIndex {
                 self.postings, fresh.postings
             ));
         }
-        if let Some(place) = fresh.unordered.difference(&self.unordered).next() {
-            return Err(format!("{place:?} is out of id order but not marked"));
+        if let Some(at) = places.iter().position(|slot| !slot.tokens.in_order()) {
+            return Err(format!(
+                "{:?} is out of order of arrival",
+                PlaceId(at as u32)
+            ));
         }
         Ok(())
     }
 }
 
-/// The first token of `place`, in queue order, whose keys pass every clause
-/// of `filter`, its parameters read from `params`, with its position in the
-/// place: the token a keyed input edge takes or hands over (DESIGN §8.3).
-/// `None` when there is none, or no such place.
-///
-/// The filter's `places` and `prefix` are not consulted: an edge reads one
-/// place, and says which. A filter without clauses accepts the front token;
-/// one with clauses accepts nothing in a place without keys.
+/// The first token of `place`, in queue order, that `filter` accepts, its
+/// parameters read from `params`, with its position in the place: the
+/// token an arc with a filter takes or hands over (DESIGN §8.3). `None`
+/// when there is none, or no such place.
 pub(crate) fn first_match(
     places: &[PlaceSlot],
     params: &[ParamSlot],
@@ -516,8 +437,11 @@ pub(crate) fn first_match(
 }
 
 /// [`first_match`] for a filter already resolved against the net's
-/// parameters, and perhaps [bound](Resolved::bind) to a source token: what
-/// a bound edge asks for each source token tried, one lookup each.
+/// parameters, and perhaps [pinned](Resolved::pin) to another arc's token:
+/// what the later arc of a `same_key` asks for each token tried. A filter
+/// that asks keys
+/// for equality alone costs one lookup; any other reads the place, from its
+/// candidates when it has equalities.
 pub(crate) fn first_resolved(
     places: &[PlaceSlot],
     index: &KeyIndex,
@@ -528,36 +452,119 @@ pub(crate) fn first_resolved(
     if let Some(window) = slot.meta.window {
         return first_in_port(places, window, resolved);
     }
-    if resolved.clauses.is_empty() {
+    if resolved.is_everything() {
         return slot.tokens.front().map(|(token, _)| (0, *token));
     }
-    slot.meta.keys.as_ref()?;
-    index.first_in(slot, place, resolved)
+    if resolved.by_index() && slot.meta.keys.is_some() {
+        return index.first_in(slot, place, &resolved.equalities());
+    }
+    all_resolved(places, index, place, resolved).next()
 }
 
-/// [`first_match`] for an edge that passes over busy tokens: the first
-/// token the filter accepts that `busy`, already given for the edge, does
-/// not hold ([`Busy::for_edge`]). With no `busy` it is `first_match`.
-pub(crate) fn first_free_match(
+/// Up to `most` tokens of `place` in queue order that `filter` accepts
+/// (every token, for an arc without one), that `busy` does not hold and
+/// that do not stand at a position in `aside`, as `(position, token)`: the
+/// tokens an arc of several chooses, oldest first, and the tokens a least
+/// or an inhibitor arc counts. For a filter over all, the tokens it chose
+/// from the free ones, oldest first. Positions are as [`first_resolved`]
+/// gives them, a window's in its port.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn free_matches(
     places: &[PlaceSlot],
     params: &[ParamSlot],
     index: &KeyIndex,
     place: PlaceId,
-    filter: &Filter,
-    busy: Option<Busy<'_>>,
-) -> Option<(usize, TokenId)> {
-    first_free_resolved(places, index, place, &filter.resolve_in(params), busy)
+    filter: Option<&Filter>,
+    busy: Option<Busy>,
+    aside: &[usize],
+    most: usize,
+) -> Vec<(usize, TokenId)> {
+    if let Some(over_all) = filter.and_then(Filter::over_all) {
+        let mut chosen = over_all_matches(places, place, over_all, busy, aside);
+        chosen.truncate(most);
+        return chosen;
+    }
+    let resolved = resolve(filter, params);
+    let slot = slot_of(places, place);
+    all_resolved(places, index, place, &resolved)
+        .filter(|&(at, _)| !aside.contains(&at))
+        .filter(|&(at, _)| match (busy, slot) {
+            (Some(busy), Some(slot)) => !busy.holds(slot, at),
+            _ => true,
+        })
+        .take(most)
+        .collect()
 }
 
-/// [`first_resolved`] for an edge that passes over busy tokens, as
-/// [`first_free_match`]: the first match, and when `busy` holds it, the
-/// first of the others in queue order that it does not.
+/// The tokens a filter over all chooses from the tokens of `place` that
+/// `busy` does not hold and that do not stand at a position in `aside`,
+/// handed to it oldest first, as `(position, token)` in queue order
+/// whatever order it returned them in.
+///
+/// # Panics
+///
+/// When the filter returns a token it was not handed, or one twice, as
+/// [`FilterOverAll::choose`] says; and when it panics itself.
+fn over_all_matches(
+    places: &[PlaceSlot],
+    place: PlaceId,
+    over_all: &FilterOverAll,
+    busy: Option<Busy>,
+    aside: &[usize],
+) -> Vec<(usize, TokenId)> {
+    let Some(slot) = slot_of(places, place) else {
+        return Vec::new();
+    };
+    let free: Vec<usize> = (0..slot.tokens.len())
+        .filter(|&at| !aside.contains(&at) && busy.is_none_or(|busy| !busy.holds(slot, at)))
+        .collect();
+    let handed: Vec<&dyn Any> = free
+        .iter()
+        .map(|&at| &*slot.tokens[at].1 as &dyn Any)
+        .collect();
+    over_all
+        .choose(&handed)
+        .into_iter()
+        .map(|chosen| {
+            let at = free[chosen];
+            (at, slot.tokens[at].0)
+        })
+        .collect()
+}
+
+/// Whether `busy` holds a token of `place` that `filter` accepts (any
+/// token, for an arc without one, and for one with a filter over all, which
+/// cannot be asked about a token it is not handed): what holds a reset arc
+/// back, which waits for the busy tokens it would take and for no other.
+pub(crate) fn busy_match(
+    places: &[PlaceSlot],
+    params: &[ParamSlot],
+    index: &KeyIndex,
+    place: PlaceId,
+    filter: Option<&Filter>,
+    busy: Option<Busy>,
+) -> bool {
+    let (Some(busy), Some(slot)) = (busy, slot_of(places, place)) else {
+        return false;
+    };
+    match filter {
+        Some(filter) if filter.over_all().is_none() => {
+            let resolved = filter.resolve_in(params);
+            all_resolved(places, index, place, &resolved).any(|(at, _)| busy.holds(slot, at))
+        }
+        _ => Busy::any_in(Some(busy), slot),
+    }
+}
+
+/// [`first_resolved`] for an arc that passes over busy tokens: the first
+/// match, and when `busy` holds it, the first of the others in queue order
+/// that it does not.
 pub(crate) fn first_free_resolved(
     places: &[PlaceSlot],
     index: &KeyIndex,
     place: PlaceId,
     resolved: &Resolved<'_>,
-    busy: Option<Busy<'_>>,
+    busy: Option<Busy>,
 ) -> Option<(usize, TokenId)> {
     let found = first_resolved(places, index, place, resolved)?;
     let Some(busy) = busy else {
@@ -586,14 +593,16 @@ fn first_in_port(
 
 /// Every token of `place` that `resolved` accepts, in queue order, with
 /// where each stands: the candidates a source with a filter of its own
-/// offers, or, for a filter without clauses, every token. A window's are its
-/// port's, asked of its subnet's index. Nothing for a place without keys
-/// when there are clauses, or no such place.
+/// offers, or, for no filter, every token. A window's are its port's, asked
+/// of its subnet's index. A filter with equalities in it is asked of the
+/// candidates the index gives for them, and, unless the index alone
+/// decides, of each candidate's keys and value; any other is asked of every
+/// token. Nothing for no such place.
 pub(crate) fn all_resolved<'a>(
     places: &'a [PlaceSlot],
     index: &'a KeyIndex,
     place: PlaceId,
-    resolved: &Resolved<'_>,
+    resolved: &'a Resolved<'_>,
 ) -> Box<dyn Iterator<Item = (usize, TokenId)> + 'a> {
     let Some(slot) = places.get(place.0 as usize) else {
         return Box::new(std::iter::empty());
@@ -608,31 +617,40 @@ pub(crate) fn all_resolved<'a>(
         let subnet = &subnet.net;
         return all_resolved(&subnet.places, &subnet.index, window.port, resolved);
     }
-    if resolved.clauses.is_empty() {
-        return Box::new(
-            slot.tokens
-                .iter()
-                .enumerate()
-                .map(|(at, (token, _))| (at, *token)),
-        );
+    let every = slot
+        .tokens
+        .iter()
+        .enumerate()
+        .map(|(at, (token, _))| (at, *token));
+    if resolved.is_everything() {
+        return Box::new(every);
     }
-    if slot.meta.keys.is_none() {
-        return Box::new(std::iter::empty());
+    let accepts = move |at: usize| {
+        let value = &*slot.tokens[at].1;
+        resolved.accepts(&keys_or_none(slot, value), value)
+    };
+    let equalities = resolved.equalities();
+    if equalities.is_empty() || slot.meta.keys.is_none() {
+        return Box::new(every.filter(move |&(at, _)| accepts(at)));
     }
-    index.all_in(slot, place, resolved)
+    let candidates = index.all_in(slot, place, &equalities);
+    if resolved.by_index() {
+        return candidates;
+    }
+    Box::new(candidates.filter(move |&(at, _)| accepts(at)))
 }
 
-/// Whether the token `token` of `place` is held by some set of every
-/// clause: the postings alone decide, no key is extracted.
-fn passes(clauses: &[Vec<&Postings>], place: PlaceId, token: TokenId) -> bool {
-    clauses.iter().all(|sets| {
+/// Whether the token of `place` that arrived at `arrival` is held by some
+/// set of every equality: the postings alone decide, no key is extracted.
+fn passes(held: &[Vec<&Postings>], place: PlaceId, arrival: Arrival) -> bool {
+    held.iter().all(|sets| {
         sets.iter()
-            .any(|postings| postings.contains(&(place, token)))
+            .any(|postings| postings.contains(&(place, arrival)))
     })
 }
 
-/// [`first_match`] by reading the place front to back and extracting each
-/// token's keys: what the indexed answer is checked against.
+/// [`first_match`] by reading the place front to back and asking the
+/// filter of each token: what the indexed answer is checked against.
 #[cfg(test)]
 pub(crate) fn first_match_scan(
     places: &[PlaceSlot],
@@ -641,13 +659,10 @@ pub(crate) fn first_match_scan(
     filter: &Filter,
 ) -> Option<(usize, TokenId)> {
     let slot = slot_of(places, place)?;
-    if !filter.clauses.is_empty() && slot.meta.keys.is_none() {
-        return None;
-    }
     let resolved = filter.resolve_in(params);
     slot.tokens
         .iter()
-        .position(|(_, value)| resolved.accepts(&keys_or_none(slot, &**value)))
+        .position(|(_, value)| resolved.accepts(&keys_or_none(slot, &**value), &**value))
         .map(|at| (at, slot.tokens[at].0))
 }
 
@@ -660,133 +675,58 @@ impl fmt::Debug for KeyIndex {
             .iter()
             .map(|(name, values)| (*name, values.len()))
             .collect();
-        f.debug_struct("KeyIndex")
-            .field("values", &values)
-            .field("unordered", &self.unordered.len())
-            .finish()
+        f.debug_struct("KeyIndex").field("values", &values).finish()
     }
 }
 
 impl Net {
-    /// [`Net::query`] once the filter's places are known to exist: from the
-    /// index when there are clauses, by reading the covered places when
-    /// there are none.
-    pub(crate) fn query_indexed(&self, filter: &Filter) -> Vec<Match> {
+    /// [`Net::query`] once the query is known to be one it answers: from
+    /// the index where the filter has equalities, by reading the covered
+    /// places otherwise.
+    pub(crate) fn query_indexed(&self, query: &Query) -> Vec<Match> {
         let mut found = Vec::new();
-        self.visit_matches(filter, |slot, place, token, value, keys| {
-            let keys = keys.unwrap_or_else(|| keys_or_none(slot, value));
+        self.visit_matches(query, |slot, place, token, value| {
+            let keys = keys_or_none(slot, value);
             found.push(match_of(slot, place, token, value, keys, self.label_limit));
         });
         found
     }
 
-    /// [`Net::query_ids`] once the filter's places are known to exist: the
+    /// [`Net::query_ids`] once the query is known to be one it answers: the
     /// same tokens as [`query_indexed`](Net::query_indexed), with nothing
     /// rendered.
-    pub(crate) fn query_ids_indexed(&self, filter: &Filter) -> Vec<(PlaceId, TokenId)> {
+    pub(crate) fn query_ids_indexed(&self, query: &Query) -> Vec<(PlaceId, TokenId)> {
         let mut found = Vec::new();
-        self.visit_matches(filter, |_, place, token, _, _| found.push((place, token)));
+        self.visit_matches(query, |_, place, token, _| found.push((place, token)));
         found
     }
 
-    /// Calls `found` with each token `filter` lets through, in place order
-    /// then token order: its place's slot, the place, the token, its value,
-    /// and its keys when they were extracted to decide (`None` for a filter
-    /// without clauses, which keeps every token of the places it covers and
-    /// extracts nothing).
+    /// Calls `found` with each token `query` keeps, in place order then
+    /// token order: its place's slot (its port's, for a window), the place,
+    /// the token and its value. A place the filter does not take part in
+    /// ([`Filter::takes_part`]) contributes nothing.
     fn visit_matches(
         &self,
-        filter: &Filter,
-        mut found: impl FnMut(&PlaceSlot, PlaceId, TokenId, &dyn Any, Option<Keys>),
+        query: &Query,
+        mut found: impl FnMut(&PlaceSlot, PlaceId, TokenId, &dyn Any),
     ) {
-        let resolved = filter.resolve_in(&self.params);
-
-        if resolved.clauses.is_empty() {
-            for (position, slot) in self.places.iter().enumerate() {
-                let place = PlaceId(position as u32);
-                if !filter.covers(place, &slot.meta.name) {
-                    continue;
-                }
-                // A window's tokens are its port's.
-                let Some(slot) = slot_of(&self.places, place) else {
-                    continue;
-                };
-                for (token, value) in &slot.tokens {
-                    found(slot, place, *token, &**value, None);
-                }
-            }
-            return;
-        }
-
-        // The candidates of this net's own places, from its index, and of
-        // each window the filter covers, from its subnet's index about the
-        // port, under the window's id here.
-        let mut candidates = self.index.candidates(&resolved, None);
-        for (position, slot) in self.places.iter().enumerate() {
-            let Some(window) = slot.meta.window else {
-                continue;
-            };
+        let resolved = resolve(query.filter.as_ref(), &self.params);
+        for (position, own) in self.places.iter().enumerate() {
             let place = PlaceId(position as u32);
-            if !filter.covers(place, &slot.meta.name) {
+            if !query.covers(place, &own.meta.name)
+                || query
+                    .filter
+                    .as_ref()
+                    .is_some_and(|filter| !filter.takes_part(&own.meta))
+            {
                 continue;
             }
-            let Some(subnet) = self.places[window.subnet.0 as usize].subnet.as_deref() else {
+            // A window's tokens are its port's.
+            let Some(slot) = slot_of(&self.places, place) else {
                 continue;
             };
-            let found = subnet.net.index.candidates(&resolved, Some(window.port));
-            candidates.extend(found.into_iter().map(|(_, token)| (place, token)));
-        }
-        // One token has one value per key, so the sets are disjoint, and
-        // sorting puts them in place order then id order.
-        candidates.sort_unstable();
-
-        for group in candidates.chunk_by(|a, b| a.0 == b.0) {
-            let place = group[0].0;
-            let own = &self.places[place.0 as usize];
-            if !filter.covers(place, &own.meta.name) {
-                continue;
-            }
-            // Where the tokens are, and whether their queue is in id order:
-            // a window's answer is its port's, in the subnet.
-            let (slot, unordered) = match own.meta.window {
-                None => (own, self.index.unordered.contains(&place)),
-                Some(window) => {
-                    let Some(subnet) = self.places[window.subnet.0 as usize].subnet.as_deref()
-                    else {
-                        continue;
-                    };
-                    let subnet = &subnet.net;
-                    (
-                        &subnet.places[window.port.0 as usize],
-                        subnet.index.unordered.contains(&window.port),
-                    )
-                }
-            };
-            let mut keep = |token: TokenId, value: &dyn Any| {
-                let keys = keys_or_none(slot, value);
-                if resolved.accepts(&keys) {
-                    found(slot, place, token, value, Some(keys));
-                }
-            };
-            if unordered {
-                // Queue order is not id order here: one pass, in queue order.
-                for (token, value) in &slot.tokens {
-                    if group
-                        .binary_search_by_key(token, |(_, token)| *token)
-                        .is_ok()
-                    {
-                        keep(*token, &**value);
-                    }
-                }
-            } else {
-                for &(_, token) in group {
-                    // A token the index names and the place does not hold is
-                    // passed over, as in `first_in`.
-                    let found_at = slot.tokens.binary_search_by_key(&token, |(id, _)| *id);
-                    if let Ok(position) = found_at {
-                        keep(token, &*slot.tokens[position].1);
-                    }
-                }
+            for (at, token) in all_resolved(&self.places, &self.index, place, &resolved) {
+                found(slot, place, token, &*slot.tokens[at].1);
             }
         }
     }
@@ -861,19 +801,13 @@ impl Net {
     }
 
     /// Where the first of these tokens stands in `place`, as a number that
-    /// orders the tokens of that one place: its id in a place in id order,
-    /// its position in an unordered one; `u64::MAX` if none is there.
+    /// orders the tokens of that one place: its arrival; `u64::MAX` if none
+    /// is there.
     fn earliest(&self, postings: &Postings, place: PlaceId) -> u64 {
-        let mut here = postings.range((place, TokenId(0))..=(place, TokenId(u64::MAX)));
-        if !self.index.unordered.contains(&place) {
-            return here.next().map_or(u64::MAX, |(_, token)| token.0);
-        }
-        let held: HashSet<TokenId> = here.map(|&(_, token)| token).collect();
-        self.places[place.0 as usize]
-            .tokens
-            .iter()
-            .position(|(token, _)| held.contains(token))
-            .map_or(u64::MAX, |position| position as u64)
+        postings
+            .range(within(place))
+            .next()
+            .map_or(u64::MAX, |(_, arrival)| arrival.0)
     }
 
     /// Whether the index agrees with one built afresh from the marking.
@@ -887,10 +821,8 @@ impl Net {
 mod tests {
     use super::*;
     use crate::keys::{distinct_scan, query_scan};
-    use crate::{
-        Command, KeyValue, MutateEdge, MutateWhereEdge, NetBuilder, PlaceRef, TakeAllEdge,
-        TakeEdge, TakeWhereEdge,
-    };
+    use crate::test_support::Waiting;
+    use crate::{Command, KeyValue, Lent, NetBuilder, PlaceRef, ResetArc, TakeArc};
 
     #[derive(Debug, Clone, PartialEq)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -920,19 +852,15 @@ mod tests {
     impl std::error::Error for Broken {}
 
     fn declare_keys(b: &mut NetBuilder, place: PlaceRef<Animal>) {
-        b.keys(place, ["name", "class", "legs"], |a: &Animal| {
-            [
-                a.name.as_str().into(),
-                a.class.as_str().into(),
-                a.legs.into(),
-            ]
-        });
+        b.key(place, "name", |a: &Animal| a.name.clone());
+        b.key(place, "class", |a: &Animal| a.class.clone());
+        b.key(place, "legs", |a: &Animal| a.legs);
     }
 
     /// `Field` and `Barn` declare keys, `Pen` does not; transitions that
-    /// take one, take all, mutate (renaming, so a key changes) and fail, and
-    /// keyed ones that take a bird, shear a mammal (changing a key) and fail
-    /// on a bird, restoring it.
+    /// take one, take every token, rename (a new token back in its place, so a key
+    /// changes) and fail, and keyed ones that take a bird, shear a mammal
+    /// (changing a key) and fail on a bird, restoring it.
     struct Farm {
         net: Net,
         field: PlaceRef<Animal>,
@@ -962,55 +890,70 @@ mod tests {
         b.seed(barn, [animal("Cat", "Mammal", 4)]);
         b.seed(pen, [animal("Pig", "Mammal", 4)]);
         // The tests write every place from outside, by every method.
-        b.open();
-        b.transition("Move", (TakeEdge(field),), (barn,), |a: Animal| (a,));
-        b.transition("Herd", (TakeAllEdge(field),), (pen,), |all: Vec<Animal>| {
-            (all,)
-        });
-        b.transition("Rename", (MutateEdge(barn),), (), |a: &mut Animal| {
-            a.name.push('!');
-            a.legs += 1;
-        });
+        b.exposed();
+        b.transition(
+            "Move",
+            (TakeArc::new(field).named("field"),),
+            (barn.named("barn"),),
+            |a: Lent<Animal>| (a.pass_on(),),
+        );
+        b.transition(
+            "Herd",
+            (ResetArc::new(field).at_least(1).named("field"),),
+            (pen.named("pen"),),
+            |all: Vec<Lent<Animal>>| (all.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),),
+        );
+        b.transition(
+            "Rename",
+            (TakeArc::new(barn).named("barn"),),
+            (barn.named("barn"),),
+            |a: Lent<Animal>| {
+                let mut a = (*a).clone();
+                a.name.push('!');
+                a.legs += 1;
+                (a,)
+            },
+        );
         b.transition(
             "Fail",
-            (TakeEdge(barn),),
-            (field,),
-            |_: Animal| -> Result<(Animal,), Broken> { Err(Broken) },
-        )
-        .restore_tokens_on_failure();
+            (TakeArc::new(barn).named("barn"),),
+            (field.named("field"),),
+            |_: Lent<Animal>| -> Result<(Animal,), Broken> { Err(Broken) },
+        );
         b.transition(
             "Pick",
-            (TakeWhereEdge(
-                field,
-                Filter::new().key_in("class", ["Bird"]),
-            ),),
-            (barn,),
-            |a: Animal| (a,),
+            (TakeArc::new(field)
+                .filter(Filter::equal("class", "Bird"))
+                .named("field"),),
+            (barn.named("barn"),),
+            |a: Lent<Animal>| (a.pass_on(),),
         );
         b.transition(
             "Shear",
-            (MutateWhereEdge(
-                barn,
-                Filter::new().key_in("class", ["Mammal"]),
-            ),),
-            (),
-            |a: &mut Animal| {
+            (TakeArc::new(barn)
+                .filter(Filter::equal("class", "Mammal"))
+                .named("barn"),),
+            (barn.named("barn"),),
+            |a: Lent<Animal>| {
+                let mut a = (*a).clone();
                 a.name.push('~');
                 a.legs -= 1;
+                (a,)
             },
         );
         b.transition(
             "Drop a bird",
-            (TakeWhereEdge(barn, Filter::new().key_in("class", ["Bird"])),),
-            (field,),
-            |_: Animal| -> Result<(Animal,), Broken> { Err(Broken) },
-        )
-        .restore_tokens_on_failure();
+            (TakeArc::new(barn)
+                .filter(Filter::equal("class", "Bird"))
+                .named("barn"),),
+            (field.named("field"),),
+            |_: Lent<Animal>| -> Result<(Animal,), Broken> { Err(Broken) },
+        );
         let mut net = b.build().expect("the farm builds");
         // Every transition fires only when a test fires it by name.
         let all: Vec<_> = net.transitions().map(|(id, _)| id).collect();
         for transition in all {
-            net.disable(transition).unwrap();
+            net.switch_off(transition).unwrap();
         }
         Farm {
             net,
@@ -1022,9 +965,9 @@ mod tests {
 
     fn fire(net: &mut Net, name: &str) -> Result<(), crate::NetError> {
         let transition = net.transition_named(name).expect("a transition");
-        net.enable(transition)?;
-        let fired = net.fire(transition);
-        net.disable(transition)?;
+        net.switch_on(transition)?;
+        let fired = net.fire_and_wait(transition);
+        net.switch_off(transition)?;
         fired
     }
 
@@ -1033,31 +976,52 @@ mod tests {
     fn check(net: &Net) {
         net.index_agrees().unwrap();
         let places: Vec<PlaceId> = net.places().map(|(id, _)| id).collect();
-        let mut filters = vec![
-            Filter::new(),
-            Filter::new().key_in("class", ["Nothing"]),
-            Filter::new().key_in("nope", ["Bird"]),
-            Filter::new().key_in("legs", [KeyValue::Int(2), KeyValue::Str("4".into())]),
-            Filter::new().key_in("class", ["Bird", "Bird"]),
-            Filter::new().key_in("class", ["Mammal"]).with_prefix("B"),
-            Filter::new().with_prefix("P"),
+        let mut queries = vec![
+            Query::new(),
+            Query::from(Filter::equal("class", "Nothing")),
+            Query::from(Filter::equal("nope", "Bird")),
+            Query::from(Filter::one_of("legs", [2, 4])),
+            Query::from(Filter::one_of(
+                "legs",
+                [KeyValue::Int(2), KeyValue::Str("4".into())],
+            )),
+            Query::from(Filter::one_of("class", ["Bird", "Bird"])),
+            Query::from(Filter::equal("class", "Mammal")).with_prefix("B"),
+            Query::new().with_prefix("P"),
+            Query::from(Filter::not_equal("class", "Bird")),
+            Query::from(Filter::greater_than("legs", 2)),
+            Query::from(Filter::all_of([
+                Filter::equal("class", "Mammal"),
+                Filter::at_most("legs", 4),
+            ])),
+            Query::from(Filter::present("name")),
+            Query::from(Filter::absent("name")),
+            Query::from(Filter::function("short", |a: &Animal| a.name.len() <= 3)),
         ];
         for key in ["name", "class", "legs"] {
             for value in distinct_scan(&net.places, key, None) {
-                filters.push(Filter::new().key_in(key, [value.clone()]));
-                filters.push(
-                    Filter::new()
-                        .key_in(key, [value.clone()])
-                        .key_in("class", ["Bird", "Mammal"])
-                        .in_places(places[..2].iter().copied()),
+                queries.push(Query::from(Filter::equal(key, value.clone())));
+                queries.push(
+                    Query::from(Filter::all_of([
+                        Filter::equal(key, value.clone()),
+                        Filter::one_of("class", ["Bird", "Mammal"]),
+                    ]))
+                    .in_places(places[..2].iter().copied()),
                 );
             }
         }
-        for filter in &filters {
-            let scanned = query_scan(&net.places, &net.params, net.label_limit, filter).unwrap();
-            assert_eq!(net.query(filter).unwrap(), scanned, "{filter:?}");
-            // What a keyed edge would choose, from the index and by reading
+        for query in &queries {
+            let scanned = query_scan(&net.places, &net.params, net.label_limit, query);
+            assert_eq!(
+                net.query(query).map_err(|refused| refused.to_string()),
+                scanned.map_err(|refused| refused.to_string()),
+                "{query:?}"
+            );
+            // What an arc with a filter would choose, from the index and by reading
             // the place front to back.
+            let Some(filter) = &query.filter else {
+                continue;
+            };
             for &place in &places {
                 assert_eq!(
                     first_match(&net.places, &net.params, &net.index, place, filter),
@@ -1121,21 +1085,21 @@ mod tests {
             .unwrap();
         check(&net);
 
-        // The staged path: launch, distribute.
+        // Launched and landed in separate calls.
         let rename = net.transition_named("Rename").unwrap();
-        net.enable(rename).unwrap();
+        net.switch_on(rename).unwrap();
         let firing = net.launch(rename).unwrap();
         check(&net);
-        net.distribute(firing.run()).unwrap();
+        net.land(firing.run()).unwrap();
         check(&net);
     }
 
-    /// The keyed edges move tokens through the same points as the plain
+    /// The arcs with filters move tokens through the same points as the plain
     /// ones: a token taken from the middle leaves the index, one sheared
-    /// where it stands is indexed again, and one put back at the front marks
-    /// its place out of order.
+    /// comes back new and is indexed again, and one a failed firing took
+    /// goes back where it stood, in order of arrival, and into the index.
     #[test]
-    fn the_index_follows_the_keyed_edges() {
+    fn the_index_follows_the_keyed_arcs() {
         let Farm {
             mut net,
             field,
@@ -1153,43 +1117,44 @@ mod tests {
         );
         check(&net);
 
+        fire(&mut net, "Shear").unwrap();
+        check(&net);
         fire(&mut net, "Pick").unwrap();
         check(&net);
         let names: Vec<String> = net
-            .query(&Filter::new().in_places([field.id()]))
+            .query(&Query::new().in_places([field.id()]))
             .unwrap()
             .into_iter()
             .map(|found| found.keys.get("name").unwrap().to_string())
             .collect();
         assert_eq!(names, ["Cow", "Ram", "Duck"], "the hen, from between them");
 
-        fire(&mut net, "Shear").unwrap();
-        check(&net);
         fire(&mut net, "Pick").unwrap();
         check(&net);
 
         // The barn holds Cat~ (sheared), Hen, Duck; a failing pick of a bird
-        // puts the hen back in front of the cat, out of id order.
-        assert!(!net.index.unordered.contains(&barn.id()));
+        // puts the hen back behind the cat, where it stood.
+        let before: Vec<TokenId> = net.tokens(barn.id()).map(|(token, _)| token).collect();
         fire(&mut net, "Drop a bird").expect_err("the body fails, the hen goes back");
         check(&net);
-        assert!(net.index.unordered.contains(&barn.id()));
-        let birds = Filter::new().key_in("class", ["Bird"]);
-        let (front, _) = net.tokens(barn.id()).next().unwrap();
+        let after: Vec<TokenId> = net.tokens(barn.id()).map(|(token, _)| token).collect();
+        assert_eq!(after, before, "the hen is where it was, with its id");
+        let birds = Filter::equal("class", "Bird");
         assert_eq!(
             first_match(&net.places, &net.params, &net.index, barn.id(), &birds),
-            Some((0, front)),
-            "the restored hen, first in queue order"
+            Some((1, before[1])),
+            "the hen, second in the queue and found by the index"
         );
         fire(&mut net, "Shear").unwrap();
         check(&net);
     }
 
-    /// Two restoring firings of one place land in the opposite order to the
-    /// one they launched in, behind a token put in meanwhile: the place is
-    /// out of id order, and a query and a distinct still follow the queue.
+    /// Two failing firings of one place land in the opposite order to the
+    /// one they launched in, behind a token put in meanwhile: each token
+    /// goes back where it stood, so the place stays in order of arrival,
+    /// and a query and a distinct read it in that order.
     #[test]
-    fn a_place_out_of_id_order_is_read_in_queue_order() {
+    fn tokens_put_back_out_of_order_stand_where_they_stood() {
         let mut b = NetBuilder::new();
         let field = b.place::<Animal>("Field");
         let out = b.place::<Animal>("Out");
@@ -1199,14 +1164,22 @@ mod tests {
             field,
             [animal("Hen", "Bird", 2), animal("Cow", "Mammal", 4)],
         );
-        let failing = |_: Animal| -> Result<(Animal,), Broken> { Err(Broken) };
+        let failing = |_: Lent<Animal>| -> Result<(Animal,), Broken> { Err(Broken) };
         let first = b
-            .transition("First", (TakeEdge(field),), (out,), failing)
-            .restore_tokens_on_failure()
+            .transition(
+                "First",
+                (TakeArc::new(field).named("field"),),
+                (out.named("out"),),
+                failing,
+            )
             .id();
         let second = b
-            .transition("Second", (TakeEdge(field),), (out,), failing)
-            .restore_tokens_on_failure()
+            .transition(
+                "Second",
+                (TakeArc::new(field).named("field"),),
+                (out.named("out"),),
+                failing,
+            )
             .id();
         let mut net = b.build().unwrap();
         let hen_first = net.launch(first).unwrap();
@@ -1214,27 +1187,26 @@ mod tests {
         check(&net);
         net.put(field, animal("Owl", "Bird", 2));
         check(&net);
-        net.distribute(hen_first.run()).unwrap_err();
+        net.land(hen_first.run()).unwrap_err();
         check(&net);
-        net.distribute(cow_second.run()).unwrap_err();
+        net.land(cow_second.run()).unwrap_err();
         check(&net);
 
         let order: Vec<String> = net
-            .query(&Filter::new().key_in("class", ["Bird", "Mammal"]))
+            .query(&Query::from(Filter::one_of("class", ["Bird", "Mammal"])))
             .unwrap()
             .into_iter()
             .map(|found| found.keys.get("name").unwrap().to_string())
             .collect();
-        assert_eq!(order, ["Cow", "Hen", "Owl"], "queue order, not id order");
+        assert_eq!(
+            order,
+            ["Hen", "Cow", "Owl"],
+            "where each stood, in order of arrival"
+        );
         assert_eq!(
             net.distinct_values("class", None),
-            [KeyValue::from("Mammal"), KeyValue::from("Bird")]
+            [KeyValue::from("Bird"), KeyValue::from("Mammal")]
         );
-
-        // Emptied, the place is in order again.
-        net.set_tokens(field, []);
-        check(&net);
-        assert!(!net.index.unordered.contains(&field.id()));
     }
 
     /// A key that reads a nested token's inner net changes when the inner
@@ -1245,33 +1217,39 @@ mod tests {
         let todo = inner.place::<u32>("Todo");
         inner.port(todo);
         inner.seed(todo, [1, 2]);
-        inner.transition("Done", (TakeEdge(todo),), (), |_: u32| {});
+        inner.transition(
+            "Done",
+            (TakeArc::new(todo).named("todo"),),
+            (),
+            |_: Lent<u32>| {},
+        );
         let inner = inner.build().unwrap();
 
         let mut b = NetBuilder::new();
         let desk = b.place_nested::<Net>("Desk");
-        b.keys(desk, ["todo"], move |net: &Net| {
-            [KeyValue::Int(net.count(todo.id()) as i64)]
-        });
+        b.key(desk, "todo", move |net: &Net| net.count(todo.id()) as i64);
         b.seed(desk, [inner]);
-        // Open, so that the program may reach the desk's net through
-        // `nested_scope`: a closed net shields the nets inside it.
-        b.open();
+        // Exposed, so that the program may reach the desk's net through
+        // `nested_scope`: an encapsulated net shields the nets inside it.
+        b.exposed();
         let mut net = b.build().unwrap();
         let todo_is = |net: &Net, n: i64| {
-            net.query(&Filter::new().key_in("todo", [KeyValue::Int(n)]))
+            net.query(&Query::from(Filter::equal("todo", KeyValue::Int(n))))
                 .unwrap()
                 .len()
         };
         net.index_agrees().unwrap();
         assert_eq!(todo_is(&net, 2), 1);
 
-        net.step_deep().unwrap().expect("the inner net fires");
+        net.fire_choice_and_wait()
+            .unwrap()
+            .expect("the inner net fires");
         net.index_agrees().unwrap();
         assert_eq!((todo_is(&net, 2), todo_is(&net, 1)), (0, 1));
 
         let (token, _) = net.tokens(desk.id()).next().unwrap();
-        net.nested_scope(desk.id(), token, |nets| nets[0].1.put(todo, 9));
+        net.nested_scope(desk.id(), token, |nets| nets[0].1.put(todo, 9))
+            .expect("a desk");
         net.index_agrees().unwrap();
         assert_eq!(todo_is(&net, 2), 1);
     }
@@ -1291,7 +1269,12 @@ mod tests {
             let place = inner.place::<u32>("Todo");
             inner.port(place);
             inner.seed(place, 0..n);
-            inner.transition("Done", (TakeEdge(place),), (), |_: u32| {});
+            inner.transition(
+                "Done",
+                (TakeArc::new(place).named("place"),),
+                (),
+                |_: Lent<u32>| {},
+            );
             todo = Some(place);
             inner.build().unwrap()
         };
@@ -1300,20 +1283,16 @@ mod tests {
 
         let mut b = NetBuilder::new();
         let desk = b.place_nested::<Net>("Desk");
-        b.keys(desk, ["net", "todo"], move |net: &Net| {
-            [
-                KeyValue::Int(net.id().get() as i64),
-                KeyValue::Int(net.count(todo.id()) as i64),
-            ]
-        });
+        b.key(desk, "net", move |net: &Net| net.id().get() as i64);
+        b.key(desk, "todo", move |net: &Net| net.count(todo.id()) as i64);
         b.seed(desk, workers);
         b.stepping(desk, crate::Stepping::TakeTurns);
-        b.open();
+        b.exposed();
         let mut net = b.build().unwrap();
         net.index_agrees().unwrap();
 
         let mut steps = 0;
-        while net.step_deep().unwrap().is_some() {
+        while net.fire_choice_and_wait().unwrap().is_some() {
             steps += 1;
             net.index_agrees().unwrap();
         }
@@ -1325,16 +1304,21 @@ mod tests {
         );
 
         let tokens: Vec<TokenId> = net.tokens(desk.id()).map(|(token, _)| token).collect();
-        net.nested_scope(desk.id(), tokens[2], |nets| nets[0].1.count(todo.id()));
+        net.nested_scope(desk.id(), tokens[2], |nets| nets[0].1.count(todo.id()))
+            .expect("a desk");
         net.index_agrees().unwrap();
         net.nested_scope(desk.id(), tokens[4], |nets| {
             let inner = &mut nets[0].1;
             let todo = inner.place_ref::<u32>("Todo").unwrap();
             inner.put(todo, 9)
-        });
+        })
+        .expect("a desk");
         net.index_agrees().unwrap();
-        let busy = Filter::new().key_in("todo", [KeyValue::Int(1)]);
-        assert_eq!(net.query_ids(&busy).unwrap(), [(desk.id(), tokens[4])]);
+        let busy = Filter::equal("todo", 1);
+        assert_eq!(
+            net.query_ids(&Query::from(busy.clone())).unwrap(),
+            [(desk.id(), tokens[4])]
+        );
     }
 
     /// A port's tokens are indexed by its subnet, under the port's id
@@ -1356,12 +1340,11 @@ mod tests {
         );
         b.transition(
             "Graze",
-            (TakeWhereEdge(
-                field,
-                Filter::new().key_in("class", ["Mammal"]),
-            ),),
-            (barn,),
-            |a: Animal| (a,),
+            (TakeArc::new(field)
+                .filter(Filter::equal("class", "Mammal"))
+                .named("field"),),
+            (barn.named("barn"),),
+            |a: Lent<Animal>| (a.pass_on(),),
         );
         let level = b.build().expect("a level");
 
@@ -1370,41 +1353,46 @@ mod tests {
         declare_keys(&mut b, pen);
         let farm = b.subnet_place("Farm", level);
         let w_field = b.port_of::<Animal>(farm, "Field");
-        // The test writes the window from outside, which an open farm lets
+        // The test writes the window from outside, which an exposed farm lets
         // through to the level's port.
-        b.open();
+        b.exposed();
         b.seed(pen, [animal("Duck", "Bird", 2), animal("Ram", "Mammal", 4)]);
-        b.transition("Let In", (TakeEdge(pen),), (w_field,), |a: Animal| (a,));
-        let birds = Filter::new().key_in("class", ["Bird"]);
+        b.transition(
+            "Let In",
+            (TakeArc::new(pen).named("pen"),),
+            (w_field.named("w_field"),),
+            |a: Lent<Animal>| (a.pass_on(),),
+        );
+        let birds = Filter::equal("class", "Bird");
         b.transition(
             "Pick",
-            (TakeWhereEdge(w_field, birds.clone()),),
-            (pen,),
-            |a: Animal| (a,),
+            (TakeArc::new(w_field).filter(birds.clone()).named("w_field"),),
+            (pen.named("pen"),),
+            |a: Lent<Animal>| (a.pass_on(),),
         );
         b.transition(
             "Shear",
-            (MutateWhereEdge(
-                w_field,
-                Filter::new().key_in("class", ["Mammal"]),
-            ),),
-            (),
-            |a: &mut Animal| {
+            (TakeArc::new(w_field)
+                .filter(Filter::equal("class", "Mammal"))
+                .named("w_field"),),
+            (w_field.named("w_field"),),
+            |a: Lent<Animal>| {
+                let mut a = (*a).clone();
                 a.name.push('~');
                 a.legs -= 1;
+                (a,)
             },
         );
         b.transition(
             "Drop a bird",
-            (TakeWhereEdge(w_field, birds),),
-            (pen,),
-            |_: Animal| -> Result<(Animal,), Broken> { Err(Broken) },
-        )
-        .restore_tokens_on_failure();
+            (TakeArc::new(w_field).filter(birds).named("w_field"),),
+            (pen.named("pen"),),
+            |_: Lent<Animal>| -> Result<(Animal,), Broken> { Err(Broken) },
+        );
         let mut net = b.build().expect("a farm around a field");
         let all: Vec<_> = net.transitions().map(|(id, _)| id).collect();
         for transition in all {
-            net.disable(transition).unwrap();
+            net.switch_off(transition).unwrap();
         }
         let both = |net: &Net| {
             check(net);
@@ -1425,17 +1413,17 @@ mod tests {
         net.replace(w_field, fox, animal("Vixen", "Mammal", 3))
             .unwrap();
         both(&net);
-        net.subnet_scope(farm.id(), |level| level.step().unwrap())
+        net.subnet_scope(farm.id(), |level| level.step_one().unwrap())
             .unwrap()
             .expect("Graze takes a mammal into the barn");
         both(&net);
         net.remove(w_field.id(), fox).unwrap();
         both(&net);
         let pick = net.transition_named("Pick").unwrap();
-        net.enable(pick).unwrap();
+        net.switch_on(pick).unwrap();
         let firing = net.launch(pick).unwrap();
         both(&net);
-        net.distribute(firing.run()).unwrap();
+        net.land(firing.run()).unwrap();
         both(&net);
         net.set_tokens(w_field, [animal("Yak", "Mammal", 4)]);
         both(&net);
@@ -1470,7 +1458,7 @@ mod tests {
     #[test]
     fn the_first_match_passes_over_a_token_the_place_does_not_hold() {
         let Farm { mut net, field, .. } = farm();
-        let birds = Filter::new().key_in("class", ["Bird"]);
+        let birds = Filter::equal("class", "Bird");
         let first =
             |net: &Net| first_match(&net.places, &net.params, &net.index, field.id(), &birds);
         let ids: Vec<TokenId> = net.tokens(field.id()).map(|(token, _)| token).collect();
@@ -1478,7 +1466,7 @@ mod tests {
         assert_eq!(first(&net), Some((0, hen)));
         // The hen goes behind the index's back: it is named there still, the
         // oldest bird, and the place holds the cow and the duck.
-        net.places[field.id().0 as usize].tokens.pop_front();
+        net.places[field.id().0 as usize].tokens.remove(0);
         assert_eq!(first(&net), Some((1, duck)), "the duck, which is there");
     }
 }

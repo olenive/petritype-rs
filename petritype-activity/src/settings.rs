@@ -205,17 +205,17 @@ pub struct ActivitySettings {
     /// share, and an evenly busy node of a seven-node net, hit by a seventh
     /// of the firings, sits near a half.
     pub ember: LayerSettings,
-    /// The hit a transition takes when it distributes, as a fraction of each
+    /// The hit a transition takes when it lands, as a fraction of each
     /// layer's jump: 0.5 by default.
     #[cfg_attr(
         feature = "serde",
         serde(deserialize_with = "crate::checked::finite_non_negative_f32")
     )]
-    pub distribute_hit: f32,
+    pub landing_hit: f32,
     /// The staleness dim's half-life in seconds: while some layer runs on
     /// the [firings clock](Clock::Firings), the whole thumbnail fades toward
     /// its [floor](ActivitySettings::stale_floor) at this rate, and the next
-    /// fire, launch, distribute or failure restores it. `None` turns the dim
+    /// fire, launch, landing or failure restores it. `None` turns the dim
     /// off. 30 s by default.
     #[cfg_attr(
         feature = "serde",
@@ -268,7 +268,7 @@ impl Default for ActivitySettings {
         Self {
             pulse: LayerSettings::PULSE,
             ember: LayerSettings::EMBER,
-            distribute_hit: 0.5,
+            landing_hit: 0.5,
             stale_half_life_secs: Some(30.0),
             stale_floor: 0.25,
             glow: GlowMode::Peak,
@@ -325,7 +325,7 @@ mod tests {
         assert_eq!((s.ember.jump, s.ember.half_life_secs), (0.05, 20.0));
         assert_eq!(s.ember.half_life_firings, 50.0);
         assert_eq!((s.pulse.clock, s.ember.clock), (Clock::Wall, Clock::Wall));
-        assert_eq!(s.distribute_hit, 0.5);
+        assert_eq!(s.landing_hit, 0.5);
         assert_eq!(s.stale_half_life_secs, Some(30.0));
         assert_eq!(s.stale_floor, 0.25);
         assert_eq!(s.glow, GlowMode::Peak);

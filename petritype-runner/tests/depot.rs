@@ -1,0 +1,929 @@
+//! The `depot` conformance net (PROTOCOL.md §11), tested on its own, as
+//! the shared transcript over it does not need to be for these to hold:
+//! one test per transition, the queries over its keys, the wire's shapes,
+//! and what is refused, at build, in a query and on the wire.
+
+use std::time::{Duration, UNIX_EPOCH};
+
+use petritype::{
+    BuildError, Filter, FilterRefusal, InhibitorArc, KeyValue, Launch, Lent, Net, NetBuilder,
+    NetError, Outcome, Param, Parameter, PlaceRef, Query, ResetArc, TakeArc,
+};
+use petritype_runner::protocol::Request;
+use petritype_runner::{Input, Outgoing, Owner};
+use serde_json::{Value, json};
+
+#[path = "common/gate.rs"]
+#[allow(dead_code)]
+mod gate;
+
+use gate::{Wakes, settle};
+
+#[path = "../examples/parcel_runner/nets.rs"]
+#[allow(dead_code)]
+mod nets;
+
+use nets::depot::Parcel;
+
+fn parcel(id: &str, weight: f64, zone: i64, courier: Option<&str>) -> Parcel {
+    Parcel {
+        id: id.to_owned(),
+        weight,
+        zone,
+        courier: courier.map(str::to_owned),
+    }
+}
+
+fn depot() -> Net {
+    nets::depot::depot(&petritype_runner::Params::new()).expect("depot builds")
+}
+
+fn place(net: &Net, name: &str) -> PlaceRef<Parcel> {
+    net.place_ref::<Parcel>(name).expect("a place of parcels")
+}
+
+/// The ids of the parcels in a place, oldest first.
+fn ids(net: &Net, name: &str) -> Vec<String> {
+    let place = place(net, name);
+    net.tokens(place.id())
+        .map(|(token, _)| net.token::<Parcel>(place.id(), token).unwrap().id.clone())
+        .collect()
+}
+
+/// Fires the transition of this name once and waits for it to land.
+fn fire(net: &mut Net, name: &str) {
+    let transition = net.transition_named(name).expect("a transition");
+    let firing = net
+        .fire_with(transition, Launch::WAIT)
+        .expect("it launches")
+        .expect("named, so launched");
+    assert!(
+        firing.outcome().is_some_and(Outcome::landed),
+        "it fires: {firing:?}"
+    );
+}
+
+fn enabled(net: &Net, name: &str) -> bool {
+    net.is_enabled(net.transition_named(name).expect("a transition"))
+}
+
+/// `Dock` holding these parcels, put in from outside at its port.
+fn docked(parcels: impl IntoIterator<Item = Parcel>) -> Net {
+    let mut net = depot();
+    let dock = place(&net, "Dock");
+    for parcel in parcels {
+        net.put(dock, parcel);
+    }
+    net
+}
+
+// ----- one test per transition ----------------------------------------------------
+
+#[test]
+fn weigh_heavy_takes_a_parcel_over_the_limit_and_not_one_at_it() {
+    let mut net = docked([
+        parcel("at", 20.0, 2, None),
+        parcel("over", 20.5, 3, Some("Ben")),
+    ]);
+    assert!(enabled(&net, "weigh_heavy"));
+    fire(&mut net, "weigh_heavy");
+    assert_eq!(ids(&net, "Heavy"), ["over"]);
+    assert!(!enabled(&net, "weigh_heavy"), "20.0 is not over 20.0");
+}
+
+#[test]
+fn weigh_light_takes_a_parcel_within_the_limit_that_a_courier_has() {
+    let mut net = docked([
+        parcel("free", 12.5, 2, None),
+        parcel("claimed", 20.0, 1, Some("Ada")),
+    ]);
+    fire(&mut net, "weigh_light");
+    assert_eq!(
+        ids(&net, "Light"),
+        ["claimed"],
+        "at the limit, with a courier"
+    );
+    assert!(!enabled(&net, "weigh_light"));
+}
+
+#[test]
+fn hold_takes_a_parcel_within_the_limit_that_no_courier_has() {
+    let mut net = docked([
+        parcel("claimed", 12.5, 2, Some("Ada")),
+        parcel("free", 20.0, 1, None),
+        parcel("heavy", 30.0, 1, None),
+    ]);
+    fire(&mut net, "hold");
+    assert_eq!(ids(&net, "Held"), ["free"]);
+    assert!(!enabled(&net, "hold"), "the heavy one is over the limit");
+}
+
+/// `lift` is handed every parcel in `Heavy`, oldest first, takes the two
+/// heaviest, the older first of two of one weight, and hands them on
+/// oldest first; with one parcel it takes that one.
+#[test]
+fn lift_takes_the_two_heaviest_ties_to_the_older_handed_on_oldest_first() {
+    let mut net = docked([
+        parcel("a", 35.0, 4, None),
+        parcel("b", 45.0, 5, Some("Cy")),
+        parcel("c", 35.0, 6, None),
+        parcel("d", 21.0, 3, None),
+    ]);
+    for _ in 0..4 {
+        fire(&mut net, "weigh_heavy");
+    }
+    assert_eq!(ids(&net, "Heavy"), ["a", "b", "c", "d"]);
+    fire(&mut net, "lift");
+    assert_eq!(
+        ids(&net, "Crane"),
+        ["a", "b"],
+        "b and a, the older of a and c, handed on oldest first"
+    );
+    assert_eq!(ids(&net, "Heavy"), ["c", "d"]);
+    let mut net = docked([parcel("alone", 25.0, 4, None)]);
+    fire(&mut net, "weigh_heavy");
+    fire(&mut net, "lift");
+    assert_eq!(ids(&net, "Crane"), ["alone"], "fewer than two: every one");
+    assert!(!enabled(&net, "lift"), "at least one");
+}
+
+/// `load_van` takes every light parcel for the home zone once there are
+/// two, and leaves the others.
+#[test]
+fn load_van_takes_every_parcel_for_the_home_zone_once_there_are_two() {
+    let mut net = docked([
+        parcel("home 1", 5.0, 1, Some("Ada")),
+        parcel("away", 5.0, 3, Some("Ben")),
+    ]);
+    fire(&mut net, "weigh_light");
+    fire(&mut net, "weigh_light");
+    assert!(!enabled(&net, "load_van"), "one parcel for zone 1");
+    let dock = place(&net, "Dock");
+    net.put(dock, parcel("home 2", 8.0, 1, Some("Cy")));
+    fire(&mut net, "weigh_light");
+    fire(&mut net, "load_van");
+    assert_eq!(ids(&net, "Van"), ["home 1", "home 2"]);
+    assert_eq!(ids(&net, "Light"), ["away"]);
+}
+
+/// `load_truck` takes a light parcel for another zone than home, but not
+/// while a rush parcel, zone 7 or 9, waits at the dock.
+#[test]
+fn load_truck_waits_while_a_rush_parcel_is_at_the_dock() {
+    let mut net = docked([
+        parcel("home", 5.0, 1, Some("Ada")),
+        parcel("away", 5.0, 3, Some("Ben")),
+    ]);
+    fire(&mut net, "weigh_light");
+    fire(&mut net, "weigh_light");
+    let dock = place(&net, "Dock");
+    net.put(dock, parcel("rush", 25.0, 7, None));
+    assert!(!enabled(&net, "load_truck"), "a zone 7 parcel waits");
+    fire(&mut net, "weigh_heavy");
+    assert!(enabled(&net, "load_truck"), "it has gone");
+    fire(&mut net, "load_truck");
+    assert_eq!(ids(&net, "Truck"), ["away"], "home stays for the van");
+    net.put(dock, parcel("not rush", 25.0, 8, None));
+    assert_eq!(ids(&net, "Light"), ["home"]);
+    assert!(!enabled(&net, "load_truck"), "nothing for another zone");
+}
+
+#[test]
+fn claim_takes_a_held_parcel_of_an_even_zone() {
+    let mut net = docked([parcel("odd", 5.0, 3, None), parcel("even", 6.0, 4, None)]);
+    fire(&mut net, "hold");
+    fire(&mut net, "hold");
+    fire(&mut net, "claim");
+    assert_eq!(ids(&net, "Claimed"), ["even"]);
+    assert!(!enabled(&net, "claim"), "3 is odd");
+}
+
+/// A change of `limit` changes what the weighing filters keep at once.
+#[test]
+fn a_change_of_the_limit_moves_the_weighing() {
+    let mut net = docked([parcel("p", 10.0, 2, None)]);
+    assert!(enabled(&net, "hold") && !enabled(&net, "weigh_heavy"));
+    net.set_param("limit", 4.0).unwrap();
+    assert!(!enabled(&net, "hold") && enabled(&net, "weigh_heavy"));
+    assert!(matches!(
+        net.set_param("limit", 4_i64),
+        Err(NetError::ParamTypeMismatch { .. })
+    ));
+}
+
+// ----- the key that may be absent, and queries ---------------------------------
+
+/// The six parcels the shared transcript injects.
+fn six() -> Net {
+    docked([
+        parcel("p1", 12.5, 2, None),
+        parcel("p2", 20.0, 1, Some("Ada")),
+        parcel("p3", 20.5, 3, Some("Ben")),
+        parcel("p4", 35.0, 4, None),
+        parcel("p5", 45.0, 5, Some("Cy")),
+        parcel("p6", 35.0, 6, None),
+    ])
+}
+
+fn found(net: &Net, filter: Filter) -> Vec<String> {
+    net.query(&Query::from(filter))
+        .expect("the query is answered")
+        .iter()
+        .map(|found| {
+            net.token::<Parcel>(found.place, found.token)
+                .unwrap()
+                .id
+                .clone()
+        })
+        .collect()
+}
+
+#[test]
+fn a_parcel_with_no_courier_lacks_the_key() {
+    let net = six();
+    let dock = place(&net, "Dock");
+    let (p1, _) = net.tokens(dock.id()).next().unwrap();
+    let keys = net.keys(dock.id(), p1).unwrap();
+    assert_eq!(keys.names().collect::<Vec<_>>(), ["weight", "zone"]);
+    assert_eq!(keys.get("courier"), None);
+    let (_, info) = net.places().find(|(_, info)| info.name == "Dock").unwrap();
+    let optional: Vec<(&str, bool)> = info.keys.iter().map(|k| (k.name, k.optional)).collect();
+    assert_eq!(
+        optional,
+        [("weight", false), ("zone", false), ("courier", true)]
+    );
+    assert_eq!(
+        net.distinct_values("courier", None),
+        [
+            KeyValue::from("Ada"),
+            KeyValue::from("Ben"),
+            KeyValue::from("Cy")
+        ],
+        "values only"
+    );
+}
+
+#[test]
+fn queries_over_the_parcels() {
+    let net = six();
+    assert_eq!(
+        found(&net, Filter::greater_than("weight", 20.0)),
+        ["p3", "p4", "p5", "p6"]
+    );
+    assert_eq!(found(&net, Filter::absent("courier")), ["p1", "p4", "p6"]);
+    assert_eq!(found(&net, Filter::present("courier")), ["p2", "p3", "p5"]);
+    assert_eq!(
+        found(&net, Filter::not_equal("courier", "Ada")),
+        ["p1", "p3", "p4", "p5", "p6"],
+        "a parcel with no courier is not Ada's"
+    );
+    assert_eq!(found(&net, Filter::equal("courier", "Ada")), ["p2"]);
+    assert_eq!(
+        found(&net, Filter::less_than("courier", "Z")),
+        ["p2", "p3", "p5"],
+        "a missing key has no order"
+    );
+    assert_eq!(found(&net, Filter::one_of("zone", [5, 6])), ["p5", "p6"]);
+    assert_eq!(
+        found(
+            &net,
+            Filter::all_of([
+                Filter::at_most("weight", Parameter::named("limit")),
+                Filter::present("courier"),
+            ])
+        ),
+        ["p2"]
+    );
+    assert_eq!(
+        found(&net, Filter::function("even_zone", nets::depot::even_zone)),
+        ["p1", "p4", "p6"]
+    );
+    let crane = place(&net, "Crane");
+    assert_eq!(
+        net.query(&Query::from(Filter::absent("courier")).in_places([crane.id()]))
+            .unwrap(),
+        [],
+        "Crane declares no courier key, and contributes nothing"
+    );
+}
+
+/// A query asks each place it covers only what that place can answer: a
+/// key no covered place declares is no error and matches nothing, whatever
+/// the filter compares it with.
+#[test]
+fn a_query_is_checked_only_where_a_covered_place_declares_the_key() {
+    let net = six();
+    let crane = place(&net, "Crane");
+    for filter in [
+        Filter::equal("colour", Parameter::named("nowhere")),
+        Filter::equal("colour", 2.5),
+        Filter::less_than("colour", true),
+    ] {
+        assert_eq!(
+            found(&net, filter.clone()),
+            Vec::<String>::new(),
+            "{filter:?}"
+        );
+    }
+    assert_eq!(
+        net.query(&Query::from(Filter::equal("weight", 20.0)).in_places([crane.id()]))
+            .unwrap(),
+        [],
+        "Crane declares no weight, so the equality is not asked of it"
+    );
+}
+
+#[test]
+fn queries_that_are_refused() {
+    let net = six();
+    let refusal = |filter: Filter| match net.query(&Query::from(filter)) {
+        Err(NetError::FilterRefused(refusal)) => *refusal,
+        other => panic!("refused, not {other:?}"),
+    };
+    assert!(matches!(
+        refusal(Filter::equal("weight", 20.0)),
+        FilterRefusal::EqualityOnFraction { ref key, .. } if key == "weight"
+    ));
+    assert!(matches!(
+        refusal(Filter::one_of("weight", [20.0])),
+        FilterRefusal::EqualityOnFraction { .. }
+    ));
+    assert!(matches!(
+        refusal(Filter::equal("zone", "two")),
+        FilterRefusal::ValueOfAnotherKind { .. }
+    ));
+    assert!(matches!(
+        refusal(Filter::greater_than("weight", Parameter::named("ceiling"))),
+        FilterRefusal::NoSuchParameter { .. }
+    ));
+    assert!(matches!(
+        refusal(Filter::one_of("zone", Vec::<i64>::new())),
+        FilterRefusal::EmptyOneOf { .. }
+    ));
+    assert!(matches!(
+        refusal(Filter::all_of([])),
+        FilterRefusal::EmptyAllOf
+    ));
+    let dock = place(&net, "Dock");
+    let (p1, _) = net.tokens(dock.id()).next().unwrap();
+    assert!(
+        net.matches(&Query::from(Filter::equal("weight", 12.5)), dock.id(), p1)
+            .is_err(),
+        "refused, never a quiet no"
+    );
+    assert!(
+        net.first_match(dock.id(), &Filter::equal("weight", 12.5))
+            .is_err()
+    );
+}
+
+// ----- what the build refuses --------------------------------------------------
+
+/// A depot-like net with one arc on `Dock` whose filter is `filter`.
+fn with_filter(filter: Filter) -> Result<Net, BuildError> {
+    let mut b = NetBuilder::new();
+    let dock = b.place::<Parcel>("Dock");
+    let out = b.place::<Parcel>("Out");
+    b.key(dock, "weight", |p: &Parcel| p.weight);
+    b.key(dock, "zone", |p: &Parcel| p.zone);
+    b.key(dock, "courier", |p: &Parcel| p.courier.clone());
+    b.key(dock, "rush", |p: &Parcel| p.zone == 7);
+    b.param("limit", 20.0);
+    b.param("label", "depot".to_owned());
+    #[derive(Clone)]
+    struct Opaque;
+    b.param("opaque", Opaque);
+    b.transition(
+        "move",
+        (TakeArc::new(dock).filter(filter).named("parcel"),),
+        (out.named("out"),),
+        |parcel: Lent<Parcel>| (parcel.pass_on(),),
+    );
+    b.build()
+}
+
+fn refused(filter: Filter) -> FilterRefusal {
+    match with_filter(filter) {
+        Err(BuildError::FilterRefused {
+            transition,
+            arc,
+            refusal,
+            ..
+        }) => {
+            assert_eq!((transition.as_str(), arc.as_str()), ("move", "parcel"));
+            *refusal
+        }
+        other => panic!("refused at build, not {other:?}"),
+    }
+}
+
+#[test]
+fn what_a_standard_filter_is_refused_for_at_build() {
+    assert!(with_filter(Filter::greater_than("weight", Parameter::named("limit"))).is_ok());
+    assert!(
+        with_filter(Filter::at_least("weight", 20)).is_ok(),
+        "a whole number stands for a fraction"
+    );
+    assert!(
+        with_filter(Filter::absent("zone")).is_ok(),
+        "absent on a key that always has one"
+    );
+    assert!(with_filter(Filter::present("zone")).is_ok());
+    assert!(with_filter(Filter::equal("label", Parameter::named("label"))).is_err());
+    assert_eq!(
+        refused(Filter::equal("colour", "red")),
+        FilterRefusal::KeyNotDeclared {
+            place: "Dock".into(),
+            key: "colour".into()
+        }
+    );
+    for filter in [
+        Filter::equal("weight", 20.0),
+        Filter::not_equal("weight", 20.0),
+        Filter::one_of("weight", [20.0]),
+    ] {
+        assert!(
+            matches!(
+                refused(filter.clone()),
+                FilterRefusal::EqualityOnFraction { .. }
+            ),
+            "{filter:?}"
+        );
+    }
+    for filter in [
+        Filter::less_than("rush", true),
+        Filter::at_most("rush", true),
+        Filter::greater_than("rush", false),
+        Filter::at_least("rush", false),
+    ] {
+        assert!(
+            matches!(
+                refused(filter.clone()),
+                FilterRefusal::OrderOnBoolean { .. }
+            ),
+            "{filter:?}"
+        );
+    }
+    for filter in [
+        Filter::equal("zone", "seven"),
+        Filter::equal("zone", true),
+        Filter::greater_than("zone", 2.5),
+        Filter::one_of("courier", [KeyValue::from("Ada"), KeyValue::Int(3)]),
+    ] {
+        assert!(
+            matches!(
+                refused(filter.clone()),
+                FilterRefusal::ValueOfAnotherKind { .. }
+            ),
+            "{filter:?}"
+        );
+    }
+    assert!(matches!(
+        refused(Filter::equal("zone", Parameter::named("home"))),
+        FilterRefusal::NoSuchParameter { .. }
+    ));
+    assert!(matches!(
+        refused(Filter::equal("zone", Parameter::named("limit"))),
+        FilterRefusal::ParameterOfAnotherKind { .. }
+    ));
+    assert!(matches!(
+        refused(Filter::equal("courier", Parameter::named("opaque"))),
+        FilterRefusal::ParameterOfAnotherType { .. }
+    ));
+    assert!(matches!(
+        refused(Filter::one_of("zone", Vec::<i64>::new())),
+        FilterRefusal::EmptyOneOf { .. }
+    ));
+    assert!(matches!(
+        refused(Filter::all_of([])),
+        FilterRefusal::EmptyAllOf
+    ));
+    assert!(matches!(
+        refused(Filter::function("short", |name: &String| name.len() < 4)),
+        FilterRefusal::FunctionOfAnotherType { .. }
+    ));
+}
+
+/// A filter over all is written only on a reset or a survey arc (the
+/// others have no `filter_all`); one taken from such an arc and put on
+/// another arc, or inside `all_of`, is refused at build.
+#[test]
+fn a_filter_over_all_anywhere_but_alone_on_an_arc_of_all_is_refused() {
+    let net = depot();
+    let lift = net
+        .transitions()
+        .find(|(_, info)| info.name == "lift")
+        .map(|(_, info)| info.filters[0].clone().expect("lift's filter"))
+        .unwrap();
+    assert_eq!(lift.name(), "two_heaviest");
+    for filter in [lift.clone(), Filter::all_of([lift.clone()])] {
+        assert!(
+            matches!(refused(filter), FilterRefusal::OverAllMisplaced { .. }),
+            "on a take arc"
+        );
+    }
+    let mut b = NetBuilder::new();
+    let dock = b.place::<Parcel>("Dock");
+    let out = b.place::<Parcel>("Out");
+    b.transition("hold", (), (out.named("out"),), || (None::<Parcel>,))
+        .inhibitor(InhibitorArc::new(dock).filter(lift).named("rush"));
+    assert!(matches!(
+        b.build(),
+        Err(BuildError::FilterRefused { refusal, .. })
+            if matches!(*refusal, FilterRefusal::OverAllMisplaced { .. })
+    ));
+}
+
+/// A filter over all that returns a token it was not handed fails as a
+/// guard that panics does: the panic goes on to the caller, and the net
+/// is left as it was.
+#[test]
+fn a_filter_over_all_that_returns_a_stranger_panics_and_moves_nothing() {
+    static STRANGER: Parcel = Parcel {
+        id: String::new(),
+        weight: 0.0,
+        zone: 0,
+        courier: None,
+    };
+    let mut b = NetBuilder::new();
+    let heap = b.place::<Parcel>("Heap");
+    let out = b.place::<Parcel>("Out");
+    b.seed(heap, [parcel("a", 1.0, 1, None)]);
+    b.transition(
+        "take",
+        (ResetArc::new(heap)
+            .at_least(1)
+            .filter_all("stranger", |_: &[&Parcel]| vec![&STRANGER])
+            .named("parcels"),),
+        (out.named("out"),),
+        |parcels: Vec<Lent<Parcel>>| (parcels.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),),
+    );
+    let mut net = b.build().unwrap();
+    let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.step()));
+    let message = step.expect_err("the filter's error is a panic");
+    let message = message
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        message.contains("filter over all \"stranger\" returned a token it was not handed"),
+        "{message}"
+    );
+    assert_eq!(net.count(heap.id()), 1, "nothing moved");
+    assert!(net.in_flight().is_empty());
+}
+
+/// A designer's filter that panics fails as a guard that panics does.
+#[test]
+fn a_designer_s_filter_that_panics_goes_on_to_the_caller() {
+    let mut b = NetBuilder::new();
+    let held = b.place::<Parcel>("Held");
+    let out = b.place::<Parcel>("Out");
+    b.seed(held, [parcel("a", 1.0, 1, None)]);
+    b.transition(
+        "claim",
+        (TakeArc::new(held)
+            .filter(Filter::function("broken", |_: &Parcel| -> bool {
+                panic!("the filter broke")
+            }))
+            .named("parcel"),),
+        (out.named("out"),),
+        |parcel: Lent<Parcel>| (parcel.pass_on(),),
+    );
+    let mut net = b.build().unwrap();
+    let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.step()));
+    assert!(step.is_err());
+    assert_eq!(net.count(held.id()), 1, "nothing moved");
+}
+
+/// A transition asks for a parameter by name and type; the net refuses a
+/// name it lacks, a name at another type, an arc named as a parameter, and
+/// a name given twice.
+#[test]
+fn named_parameters_are_checked_at_build() {
+    fn net(asked: impl FnOnce(&mut NetBuilder, PlaceRef<Parcel>, PlaceRef<Parcel>)) -> BuildError {
+        let mut b = NetBuilder::new();
+        let dock = b.place::<Parcel>("Dock");
+        let out = b.place::<Parcel>("Out");
+        b.param("limit", 20.0);
+        asked(&mut b, dock, out);
+        b.build().expect_err("refused")
+    }
+    let missing = net(|b, dock, out| {
+        b.transition(
+            "weigh",
+            (
+                TakeArc::new(dock).named("parcel"),
+                Param::<f64>::named("ceiling"),
+            ),
+            (out.named("out"),),
+            |parcel: Lent<Parcel>, _: f64| (parcel.pass_on(),),
+        );
+    });
+    assert!(matches!(missing, BuildError::MissingParam { ref name, .. } if name == "ceiling"));
+    let mismatch = net(|b, dock, out| {
+        b.transition(
+            "weigh",
+            (
+                TakeArc::new(dock).named("parcel"),
+                Param::<i64>::named("limit"),
+            ),
+            (out.named("out"),),
+            |parcel: Lent<Parcel>, _: i64| (parcel.pass_on(),),
+        );
+    });
+    assert!(matches!(mismatch, BuildError::ParamTypeMismatch { ref name, .. } if name == "limit"));
+    let clash = net(|b, dock, out| {
+        b.transition(
+            "weigh",
+            (TakeArc::new(dock).named("limit"),),
+            (out.named("out"),),
+            |parcel: Lent<Parcel>| (parcel.pass_on(),),
+        );
+    });
+    assert!(matches!(clash, BuildError::InputNamedAsParam { ref name, .. } if name == "limit"));
+    let twice = net(|b, _, _| b.param("limit", 30.0));
+    assert!(matches!(twice, BuildError::DuplicateParamName { ref name } if name == "limit"));
+}
+
+// ----- the wire ----------------------------------------------------------------
+
+/// The depot behind an `Owner`, loaded, and the returns of its bodies.
+struct Wire {
+    owner: Owner,
+    wakes: Wakes,
+    next: u64,
+}
+
+impl Wire {
+    fn loaded() -> Wire {
+        let mut owner = Owner::new(
+            nets::depot_registry(),
+            Default::default(),
+            Duration::from_secs(30),
+        );
+        let wakes = Wakes::of(&mut owner);
+        let mut wire = Wire {
+            owner,
+            wakes,
+            next: 0,
+        };
+        wire.send("load", json!({"net": "depot", "threads": 4}));
+        wire
+    }
+
+    /// The lines of a request, and those of each body's return while a
+    /// firing is in flight.
+    fn send(&mut self, method: &str, params: Value) -> Vec<Value> {
+        self.next += 1;
+        let now = UNIX_EPOCH + Duration::from_millis(1_791_020_102_413);
+        let request = Input::Request(Request {
+            id: self.next.to_string(),
+            method: method.into(),
+            params,
+        });
+        settle(&mut self.owner, &self.wakes, request, now, true)
+            .into_iter()
+            .filter_map(|outgoing| match outgoing {
+                Outgoing::Line(line) => Some(serde_json::from_str(&line).unwrap()),
+                Outgoing::Exit => None,
+            })
+            .collect()
+    }
+
+    fn result(&mut self, method: &str, params: Value) -> Value {
+        let lines = self.send(method, params);
+        let last = lines.last().cloned().expect("a response");
+        assert!(last.get("result").is_some(), "{last}");
+        last["result"].clone()
+    }
+
+    fn error(&mut self, method: &str, params: Value) -> String {
+        let lines = self.send(method, params);
+        lines.last().unwrap()["error"]["code"]
+            .as_str()
+            .unwrap_or_else(|| panic!("an error, not {lines:?}"))
+            .to_owned()
+    }
+}
+
+/// Every arc's filter goes out in the shape the brief gives, `function`
+/// first, and a key that may be absent says so.
+#[test]
+fn the_topology_says_every_filter_and_the_optional_key() {
+    let mut wire = Wire::loaded();
+    let state = wire.result("get_state", json!({}));
+    let topology = &state["topology"];
+    assert_eq!(
+        topology["places"][0]["keys"],
+        json!([{"name": "weight", "kind": "real"}, {"name": "zone", "kind": "whole"},
+               {"name": "courier", "kind": "string", "optional": true}])
+    );
+    assert!(
+        topology["places"][4].get("keys").is_none(),
+        "Crane declares none"
+    );
+    let filters: Vec<(String, String, Value)> = topology["arcs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|arc| arc.get("filter").is_some())
+        .map(|arc| {
+            (
+                arc["transition"].as_str().unwrap().to_owned(),
+                arc["name"].as_str().unwrap().to_owned(),
+                arc["filter"].clone(),
+            )
+        })
+        .collect();
+    let limit = json!({"function": "at_most", "key": "weight", "parameter": "limit"});
+    assert_eq!(
+        filters,
+        [
+            (
+                "weigh_heavy".into(),
+                "parcel".into(),
+                json!({"function": "greater_than", "key": "weight", "parameter": "limit"})
+            ),
+            (
+                "weigh_light".into(),
+                "parcel".into(),
+                json!({"function": "all_of", "filters": [limit, {"function": "present", "key": "courier"}]})
+            ),
+            (
+                "hold".into(),
+                "parcel".into(),
+                json!({"function": "all_of", "filters": [limit, {"function": "absent", "key": "courier"}]})
+            ),
+            (
+                "lift".into(),
+                "parcels".into(),
+                json!({"function": "two_heaviest", "over": "all"})
+            ),
+            (
+                "load_van".into(),
+                "parcels".into(),
+                json!({"function": "equal", "key": "zone", "parameter": "home"})
+            ),
+            (
+                "load_truck".into(),
+                "parcel".into(),
+                json!({"function": "not_equal", "key": "zone", "parameter": "home"})
+            ),
+            (
+                "load_truck".into(),
+                "rush".into(),
+                json!({"function": "one_of", "key": "zone", "values": [7, 9]})
+            ),
+            (
+                "claim".into(),
+                "parcel".into(),
+                json!({"function": "even_zone"})
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_parcel_with_no_courier_has_the_key_left_off_on_the_wire() {
+    let mut wire = Wire::loaded();
+    let lines = wire.send(
+        "inject",
+        json!({"place": "Dock", "token": {"id": "p1", "weight": 12.5, "zone": 2}}),
+    );
+    let added = lines
+        .iter()
+        .find(|line| line["method"] == "added")
+        .expect("added");
+    assert_eq!(added["params"]["keys"], json!({"weight": 12.5, "zone": 2}));
+    wire.send(
+        "inject",
+        json!({"place": "Dock", "token": {"id": "p2", "weight": 20.0, "zone": 1, "courier": "Ada"}}),
+    );
+    let values = wire.result("distinct", json!({"key": "courier"}));
+    assert_eq!(values["values"], json!(["Ada"]));
+    let none = wire.result(
+        "query",
+        json!({"filter": {"function": "not_equal", "key": "courier", "value": "Ada"}}),
+    );
+    assert_eq!(none["count"], 1);
+    assert_eq!(
+        none["matches"][0]["token"]["keys"],
+        json!({"weight": 12.5, "zone": 2})
+    );
+    let over = wire.result(
+        "query",
+        json!({"filter": {"function": "greater_than", "key": "weight", "value": 20}}),
+    );
+    assert_eq!(over["count"], 0, "20.0 is not over 20");
+}
+
+/// A request's filter is the standard ones alone, in their shape: a
+/// function the runner does not have, a filter over all, equality on the
+/// fraction key, and a value beside a parameter are each `invalid_params`.
+#[test]
+fn a_request_s_filter_that_is_refused_is_invalid_params() {
+    let mut wire = Wire::loaded();
+    for filter in [
+        json!({"function": "equal", "key": "weight", "value": 20.0}),
+        json!({"function": "even_zone"}),
+        json!({"function": "two_heaviest", "over": "all"}),
+        json!({"function": "greater_than", "key": "weight", "value": 20.0, "parameter": "limit"}),
+        json!({"function": "less_than", "key": "zone", "value": "north"}),
+        json!({"key": "zone", "values": [7]}),
+    ] {
+        assert_eq!(
+            wire.error("query", json!({ "filter": filter })),
+            "invalid_params",
+            "{filter}"
+        );
+        assert_eq!(
+            wire.error("set_filter", json!({ "filter": filter })),
+            "invalid_params",
+            "{filter}"
+        );
+    }
+    let set = wire.result(
+        "set_filter",
+        json!({"filter": {"function": "present", "key": "courier"}, "places": ["Dock"]}),
+    );
+    assert!(set.get("marking_version").is_some());
+}
+
+#[test]
+fn set_param_changes_the_limit_a_filter_reads() {
+    let mut wire = Wire::loaded();
+    wire.send(
+        "inject",
+        json!({"place": "Dock", "token": {"id": "p", "weight": 10.0, "zone": 2}}),
+    );
+    let within = json!({"filter": {"function": "at_most", "key": "weight", "parameter": "limit"}});
+    assert_eq!(wire.result("query", within.clone())["count"], 1);
+    let lines = wire.send("set_param", json!({"param": "limit", "value": 4.0}));
+    assert_eq!(lines[0]["method"], "param_changed");
+    assert_eq!(lines[0]["params"]["param"], "limit");
+    assert_eq!(wire.result("query", within.clone())["count"], 0);
+    wire.send("set_param", json!({"param": "limit", "value": 12}));
+    assert_eq!(
+        wire.result("query", within)["count"],
+        1,
+        "a whole number is taken for a parameter with a fraction"
+    );
+    assert_eq!(
+        wire.error("set_param", json!({"param": "limit", "value": "heavy"})),
+        "invalid_params"
+    );
+}
+
+/// A transition's constants are fixed when the net is built, so a
+/// `set_param` that names a transition is refused and changes nothing; a
+/// `null` there is an absent field.
+#[test]
+fn set_param_refuses_a_transition() {
+    let mut wire = Wire::loaded();
+    let before = wire.result("get_state", json!({}));
+    assert_eq!(
+        wire.error(
+            "set_param",
+            json!({"param": "limit", "value": 4.0, "transition": "Load"})
+        ),
+        "invalid_params"
+    );
+    assert_eq!(wire.result("get_state", json!({})), before);
+    let lines = wire.send(
+        "set_param",
+        json!({"param": "limit", "value": 4.0, "transition": null}),
+    );
+    assert_eq!(lines[0]["method"], "param_changed");
+}
+
+/// One name stands for one designer's filter in a net: the same function
+/// on two arcs is allowed, two functions under one name are refused.
+#[test]
+fn two_functions_under_one_filter_name_are_refused() {
+    fn net(second: Filter) -> Result<Net, BuildError> {
+        let mut b = NetBuilder::new();
+        let held = b.place::<Parcel>("Held");
+        let out = b.place::<Parcel>("Out");
+        let even = Filter::function("even_zone", nets::depot::even_zone);
+        for (name, filter) in [("first", even), ("second", second)] {
+            b.transition(
+                name,
+                (TakeArc::new(held).filter(filter).named("parcel"),),
+                (out.named("out"),),
+                |parcel: Lent<Parcel>| (parcel.pass_on(),),
+            );
+        }
+        b.build()
+    }
+    assert!(net(Filter::function("even_zone", nets::depot::even_zone)).is_ok());
+    for other in [
+        Filter::function("even_zone", |p: &Parcel| p.zone % 2 == 1),
+        Filter::all_of([Filter::function("even_zone", |p: &Parcel| p.zone == 2)]),
+    ] {
+        assert!(matches!(
+            net(other),
+            Err(BuildError::DuplicateFunctionName { ref name }) if name == "even_zone"
+        ));
+    }
+}

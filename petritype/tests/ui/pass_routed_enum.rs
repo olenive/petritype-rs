@@ -1,7 +1,7 @@
 //! The DESIGN §4.5 web-scrape shape: a routed enum, whose variants pick the
 //! output place by the type they carry rather than by position.
 
-use petritype::{NetBuilder, Routed, TakeEdge};
+use petritype::{Lent, NetBuilder, Routed, TakeArc};
 
 #[derive(Debug, Clone)]
 struct ScrapedData(String);
@@ -29,24 +29,24 @@ fn main() {
     // are a set, and a `Vec` of them is a batch.
     b.transition(
         "Interpret",
-        (TakeEdge(scraped),),
-        (uncertain, successes),
-        |data: ScrapedData| {
+        (TakeArc::new(scraped).named("scraped"),),
+        (uncertain.named("uncertain"), successes.named("successes")),
+        |data: Lent<ScrapedData>| {
             if data.0.is_empty() {
                 Outcome::Nothing
             } else if data.0.contains('?') {
-                Outcome::Unsure(UncertainScrapeResult(data.0))
+                Outcome::Unsure(UncertainScrapeResult(data.0.clone()))
             } else {
-                Outcome::Ok(SuccessfulScrape(data.0))
+                Outcome::Ok(SuccessfulScrape(data.0.clone()))
             }
         },
     );
 
     b.transition(
         "Interpret many",
-        (TakeEdge(scraped),),
-        (successes, uncertain),
-        |data: ScrapedData| vec![Outcome::Ok(SuccessfulScrape(data.0))],
+        (TakeArc::new(scraped).named("scraped"),),
+        (successes.named("successes"), uncertain.named("uncertain")),
+        |data: Lent<ScrapedData>| vec![Outcome::Ok(SuccessfulScrape(data.0.clone()))],
     );
 
     let net = b.build().unwrap();

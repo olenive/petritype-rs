@@ -1,14 +1,14 @@
 //! Routed outputs: a returned value goes to the output place of its type.
 //!
-//! The positional form in [`crate::IntoTokens`] matches slots to places by
-//! order. The routed form matches them by **type**: a body returns one value,
+//! The positional form in [`crate::IntoTokens`] matches a tuple's elements to
+//! output places by order. The routed form matches them by **type**: a body returns one value,
 //! and each payload inside it lands in the one output place that holds a
 //! payload of that type. The order the outputs were declared in does not
 //! matter, and a two-way answer is a two-variant enum rather than a tuple of
 //! `Option`s where exactly one is `Some`.
 //!
 //! ```
-//! use petritype::{NetBuilder, Routed, TakeEdge};
+//! use petritype::{Launch, Lent, NetBuilder, Routed, TakeArc};
 //!
 //! #[derive(Debug, Clone)]
 //! struct Parsed(u32);
@@ -29,17 +29,17 @@
 //!
 //! b.transition(
 //!     "Parse",
-//!     (TakeEdge(inbox),),
-//!     (parsed, rejected),
-//!     |line: String| match line.parse::<u32>() {
+//!     (TakeArc::new(inbox).named("inbox"),),
+//!     (parsed.named("parsed"), rejected.named("rejected")),
+//!     |line: Lent<String>| match line.parse::<u32>() {
 //!         Ok(n) => Outcome::Parsed(Parsed(n)),
-//!         Err(_) => Outcome::Rejected(Rejected(line)),
+//!         Err(_) => Outcome::Rejected(Rejected((*line).clone())),
 //!     },
 //! );
 //! let mut net = b.build()?;
 //!
 //! net.put(inbox, String::from("41"));
-//! net.step()?;
+//! net.fire_with(None, Launch::WAIT)?;
 //! assert_eq!(net.count(parsed.id()), 1);
 //! assert_eq!(net.count(rejected.id()), 0);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
@@ -63,7 +63,7 @@
 //!
 //! There is deliberately **no** impl for a bare `T`: it would overlap
 //! `Option<T>` and `Vec<T>`, and a std type has no place of its own to be
-//! routed to anyway. A single value goes in a one-slot tuple, `(value,)`, or
+//! routed to anyway. A single value goes in a one-element tuple, `(value,)`, or
 //! in a struct of its own with `Routed` derived on it.
 //!
 //! # What is checked, and when
@@ -80,12 +80,13 @@
 //!   two output places of one type, so the type no longer picks one;
 //! - [`BuildError::UnreachableOutput`](crate::BuildError::UnreachableOutput):
 //!   an output place nothing can reach, because a diagram that draws an
-//!   edge no token can travel is lying.
+//!   arc no token can travel is lying.
 
 use std::any::{TypeId, type_name};
 use std::fmt;
+use std::sync::Arc;
 
-use crate::erased::{OutputTarget, RouteTable};
+use crate::erased::{ErasedOutput, OutputTarget, Produced, RouteTable};
 use crate::place::ErasedToken;
 
 /// A value that knows which output places its contents belong in.
@@ -109,7 +110,7 @@ use crate::place::ErasedToken;
 /// find out where it goes, so a net's wiring is known before it runs.
 ///
 /// ```
-/// use petritype::{NetBuilder, Routed, TakeEdge};
+/// use petritype::{Launch, Lent, NetBuilder, Routed, TakeArc};
 ///
 /// // A struct with the derive on it is a leaf: one payload, its own type.
 /// #[derive(Debug, Clone, Routed)]
@@ -131,12 +132,12 @@ use crate::place::ErasedToken;
 /// let rejected = b.place::<Rejected>("Rejected");
 /// b.seed(inbox, [1]);
 ///
-/// b.transition("Judge", (TakeEdge(inbox),), (accepted, rejected), |n: u32| {
-///     if n == 0 { Verdict::Undecided } else { Verdict::No(Rejected(n)) }
+/// b.transition("Judge", (TakeArc::new(inbox).named("inbox"),), (accepted.named("accepted"), rejected.named("rejected")), |n: Lent<u32>| {
+///     if *n == 0 { Verdict::Undecided } else { Verdict::No(Rejected(*n)) }
 /// });
 /// let mut net = b.build()?;
 ///
-/// net.step()?;
+/// net.fire_with(None, Launch::WAIT)?;
 /// assert_eq!(net.count(rejected.id()), 1);
 /// assert_eq!(net.count(accepted.id()), 0, "this firing chose the other variant");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -202,15 +203,12 @@ pub struct RouteSink<'a> {
     /// The `TypeId -> output index` table for this transition.
     routes: &'a RouteTable,
     /// The tokens produced so far, in the order they were pushed.
-    out: &'a mut Vec<(OutputTarget, ErasedToken)>,
+    out: &'a mut Produced,
 }
 
 impl<'a> RouteSink<'a> {
     /// A sink writing into one firing's token list.
-    pub(crate) fn new(
-        routes: &'a RouteTable,
-        out: &'a mut Vec<(OutputTarget, ErasedToken)>,
-    ) -> Self {
+    pub(crate) fn new(routes: &'a RouteTable, out: &'a mut Produced) -> Self {
         RouteSink { routes, out }
     }
 
@@ -231,8 +229,10 @@ impl<'a> RouteSink<'a> {
                 type_name::<P>()
             );
         };
-        self.out
-            .push((OutputTarget::Index(index), Box::new(value) as ErasedToken));
+        self.out.push((
+            OutputTarget::Index(index),
+            ErasedOutput::New(Arc::new(value) as ErasedToken),
+        ));
     }
 }
 
@@ -258,7 +258,7 @@ impl fmt::Debug for RouteSink<'_> {
 /// public API of the crate carries no dependency that authors have to match.
 ///
 /// ```
-/// # use petritype::{Either, NetBuilder, Routed, TakeEdge};
+/// # use petritype::{Either, Lent, NetBuilder, Routed, TakeArc};
 /// #[derive(Debug, Clone, Routed)]
 /// struct Accepted(u32);
 /// #[derive(Debug, Clone, Routed)]
@@ -267,8 +267,8 @@ impl fmt::Debug for RouteSink<'_> {
 /// # let inbox = b.place::<u32>("Inbox");
 /// let accepted = b.place::<Accepted>("Accepted");
 /// let rejected = b.place::<Rejected>("Rejected");
-/// b.transition("Check", (TakeEdge(inbox),), (accepted, rejected), |n: u32| {
-///     if n % 2 == 0 { Either::Left(Accepted(n)) } else { Either::Right(Rejected(n)) }
+/// b.transition("Check", (TakeArc::new(inbox).named("inbox"),), (accepted.named("accepted"), rejected.named("rejected")), |n: Lent<u32>| {
+///     if *n % 2 == 0 { Either::Left(Accepted(*n)) } else { Either::Right(Rejected(*n)) }
 /// });
 /// # let net = b.build()?;
 /// # Ok::<(), petritype::BuildError>(())

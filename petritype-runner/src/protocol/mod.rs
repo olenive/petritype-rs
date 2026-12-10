@@ -8,10 +8,8 @@
 //! does not own cannot freeze the core's types.
 //!
 //! Optional fields are omitted, never `null`, unless the protocol says
-//! otherwise (`progress.last_fired`, `progress.last_progress_at` and the
-//! heartbeat's `step_started_at` and `executing_transition` are `null` by
-//! design, and so is the colour of a `produced` entry that carries keys,
-//! [`Produced`]).
+//! otherwise (`progress.last_landed` and `progress.last_progress_at` are
+//! `null` by design).
 //!
 //! A key's value is the core's [`KeyValue`](petritype::KeyValue): a string,
 //! an integer or a boolean, written as the bare JSON value (PROTOCOL.md
@@ -24,35 +22,40 @@
 mod address;
 mod filter;
 mod framing;
+mod guard;
 mod notifications;
 mod results;
 mod state;
 mod topology;
 
 pub use address::{PathStep, PlaceName, parse_path};
-pub use filter::{Clause, Filter, InputKey};
+pub use filter::Filter;
 pub use framing::{ErrorBody, ErrorCode, Malformed, Outcome, Request, Response};
-pub use notifications::{HiddenKind, Keys, Notification, Produced};
+pub use guard::{ArcKey, Guard};
+pub use notifications::{
+    Capacity, EnabledTransitions, Enabling, FailureKind, FiringToken, HiddenKind, Keys, Longest,
+    Notification, OutrankedBy, Produced, PutBack,
+};
 pub use results::{
-    Describe, DistinctResult, LogEntry, NetDescription, ParamDescription, PlaceTokens, QueryMatch,
-    QueryResult, TokenBody, TokenValue,
+    Describe, DistinctResult, Fired, FiringStatus, Firings, LogEntry, NetDescription,
+    ParamDescription, PlaceTokens, Pressed, QueryMatch, QueryResult, TokenBody, TokenValue,
 };
 pub use state::{
-    InnerNet, Marking, PlaceEntry, PlaceMarking, Progress, State, SubnetEntry, SubnetMarking,
-    Token, TransitionState,
+    AbandonedFiring, Counts, Holder, InFlightFiring, InFlightToken, InnerNet, Marking, PlaceEntry,
+    PlaceMarking, Progress, State, SubnetEntry, SubnetMarking, Token, TransitionState,
 };
 pub use topology::{
-    Control, ControlConfig, Direction, Edge, EdgeKind, Fill, Place, PlaceStyle, Stepping, Topology,
-    Transition, TransitionDetail,
+    Control, ControlConfig, Count, Direction, Does, ExternalState, Fill, Key, KeyKind, Place,
+    PlaceStyle, Priority, Stepping, TieBreak, Topology, TopologyArc, Transition, TransitionDetail,
 };
 
 #[cfg(test)]
 pub(crate) use framing::to_value;
 pub(crate) use framing::{HEARTBEAT_WRITES, to_line};
 
-/// The protocol version this crate speaks. A reader of version 2 does not
-/// read version 1 (PROTOCOL.md §10).
-pub const PROTOCOL_VERSION: u32 = 2;
+/// The protocol version this crate speaks. A reader of version 3 does not
+/// read version 2 (PROTOCOL.md §10).
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// What every Rust runner reports as its `runtime`.
 pub const RUNTIME: &str = "rust";

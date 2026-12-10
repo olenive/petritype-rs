@@ -3,13 +3,15 @@
 //! connection's projection, and §19.3.17 for subnet places).
 //!
 //! [`Owner`] owns the registry and the loaded net and turns each [`Input`]
-//! into the [`Outgoing`] lines and firings it causes. It creates no threads,
-//! takes the time of day only from the `now` it is handed, and writes
-//! nothing, so every behaviour of the protocol can be tested by feeding it
-//! inputs and reading what comes out. The one clock it reads itself is a
-//! stopwatch ([`Instant`](std::time::Instant)) round a core call that runs a
-//! body inline, on the owner's thread, whose time is that firing's
-//! `duration_ms`.
+//! into the [`Outgoing`] lines it causes. It creates no threads of its own:
+//! the net starts a thread for each body that is not inline, and the
+//! function given to [`Owner::wake_on_return`] tells the caller when a body
+//! returns, for it to feed [`Input::Returned`]. It takes the time of day only
+//! from the `now` it is handed, and writes nothing, so every behaviour of
+//! the protocol can be tested by feeding it inputs and reading what comes
+//! out. The one clock it reads itself is the monotonic one
+//! ([`Instant`](std::time::Instant)): how long a firing took, and when a
+//! firing in flight runs out of time ([`Owner::wake_in`]).
 
 mod address;
 mod args;
@@ -21,40 +23,95 @@ mod hosted;
 mod lifted;
 mod naming;
 mod reads;
+mod room;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant};
 
-use petritype::{Completed, Firing, Net, NetId, PlaceId, TokenId, Topology, TransitionId};
+use petritype::{FiringId, Net, NetId, PlaceId, SystemTime, TokenId, Topology};
 
-use crate::errors::{CoreError, Reached, closed_message, code_of};
+use crate::errors::{CoreError, Reached, code_of, encapsulated_message};
 use crate::projection::Projection;
 use crate::protocol::{
     self, Describe, ErrorCode, LogEntry, Notification, PathStep, Request, Response,
 };
 use crate::registry::{NetEntry, Params};
+use crate::time::iso8601;
 use crate::translate::Names;
 
-use events::fireable_names;
-use hosted::HostFlight;
+use events::enablings;
+use room::Room;
 
-/// What the heartbeat thread reads: the transition whose body is running,
-/// when it started, and, for a body that runs inside an inner net, where
-/// that net is; `None` when no body runs.
+/// What the heartbeat thread reads: what is in flight in the loaded net's
+/// tree ([`InFlightNow`]), as the owner last read it from the library.
 ///
 /// The owner writes it ([`Owner::new`] says when) and a heartbeat reads it:
-/// [`main`](crate::main)'s writes the name as `executing_transition`, the
-/// time as `step_started_at`, and the [`InnerAddress`], when there is one,
-/// as `path` and `nested_id`. The third element is `None` for a body of the
-/// loaded net.
-pub type StatusCell = Arc<Mutex<Option<(String, SystemTime, Option<InnerAddress>)>>>;
+/// [`main`](crate::main)'s writes it as the heartbeat's `in_flight`,
+/// `abandoned` and `longest`.
+pub type StatusCell = Arc<Mutex<InFlightNow>>;
+
+/// What is in flight in the loaded net's tree, as a heartbeat tells it
+/// (PROTOCOL.md §7.2), read from the library's
+/// [`Net::in_flight_summary`]: how many firings, how many abandoned
+/// functions still run, and the firing launched earliest. All nothing
+/// while no net is loaded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct InFlightNow {
+    /// The firings in flight, in the loaded net and every net inside it.
+    pub in_flight: usize,
+    /// The abandoned functions that still run and keep it from launching.
+    pub abandoned: usize,
+    /// The firing in flight launched earliest, if one is.
+    pub longest: Option<LongestNow>,
+}
+
+/// The firing in flight launched earliest, as [`InFlightNow`] names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LongestNow {
+    /// The firing's id, in its net.
+    pub firing: u64,
+    /// Its transition's name, in its net.
+    pub transition: String,
+    /// When it was launched.
+    pub launched_at: SystemTime,
+    /// Where its net is, for a net inside the loaded one; `None` for the
+    /// loaded net's own.
+    pub address: Option<InnerAddress>,
+}
+
+impl InFlightNow {
+    /// The heartbeat that tells this, with the version and whether the net
+    /// runs.
+    pub(crate) fn heartbeat(self, marking_version: u64, running: bool) -> Notification {
+        Notification::Heartbeat {
+            in_flight: self.in_flight as u64,
+            abandoned: self.abandoned as u64,
+            longest: self.longest.map(|longest| {
+                let (path, nested_id) = longest.address.map_or((None, None), |address| {
+                    (Some(address.path), Some(address.nested_id))
+                });
+                protocol::Longest {
+                    firing: longest.firing,
+                    transition: longest.transition,
+                    launched_at: iso8601(longest.launched_at),
+                    path,
+                    nested_id,
+                }
+            }),
+            marking_version,
+            running,
+        }
+    }
+}
 
 /// Where an inner net is, as the wire names it (PROTOCOL.md §12.1): its
 /// `path` from the loaded net and its `nested_id`, the two fields that a
-/// `step` result and a log entry carry for a firing inside an inner net.
-/// The [`StatusCell`] holds one while a body runs in an inner net.
+/// `fire` answer and a log entry carry for a firing inside an inner net.
+/// [`LongestNow`] holds one for a firing in an inner net.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct InnerAddress {
@@ -67,17 +124,22 @@ pub struct InnerAddress {
 /// How many entries `get_log` keeps (PROTOCOL.md §8).
 const LOG_CAPACITY: usize = 1000;
 
+/// What a body's return calls ([`Owner::wake_on_return`]).
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
 /// One thing that happened to the runner.
 #[derive(Debug)]
 pub enum Input {
     /// A request line, already parsed.
     Request(Request),
-    /// A body that ran on some thread, coming home: the result of
-    /// [`Firing::run`] on a firing this owner handed out as
-    /// [`Outgoing::Launch`].
-    Completed(Completed),
-    /// The ticker: a running net that is free looks for its next firing, and
-    /// a `"24/7"` net that is idle checks again.
+    /// A body of the loaded net has returned, a function the engine
+    /// abandoned among them: what the function given to
+    /// [`Owner::wake_on_return`] says. The owner lands what has returned,
+    /// tells what that changed, and answers the requests it ended.
+    Returned,
+    /// The time [`Owner::wake_in`] asked for has come, or the owner
+    /// [wants one](Owner::wants_tick): a firing in flight whose time is up
+    /// fails, and a running net that is free takes its next turn.
     Tick,
 }
 
@@ -87,9 +149,6 @@ pub enum Outgoing {
     /// A notification or a response, serialised, without its newline. Lines
     /// must be written in the order they come.
     Line(String),
-    /// A detachable firing to run on some thread; its [`Firing::run`] result
-    /// comes back as [`Input::Completed`].
-    Launch(Firing),
     /// `shutdown` was answered: stop reading and exit once the lines before
     /// this one are written.
     Exit,
@@ -123,15 +182,18 @@ pub struct Owner {
     /// Never decreases, and continues across `load` and `reset`.
     marking_version: u64,
     loaded: Option<Loaded>,
-    /// Set when a run fired an inline body during the last `handle` and could
-    /// fire again at once.
+    /// Set when a run's turn ended within the last `handle`, an inline body
+    /// or a firing inside, and it could take the next at once.
     poke: bool,
     /// The loaded net is the host program's ([`Owner::hosted`]): the wire
     /// reads it and never loads, fires or changes it.
     hosted: bool,
-    /// The staged firings a host has launched and not yet landed, oldest
-    /// first: what each took and when, for its log entry.
-    host_flights: Vec<HostFlight>,
+    /// What the caller gave [`Owner::wake_on_return`], which every net the
+    /// owner installs calls when a body returns.
+    wake: Option<Wake>,
+    /// Set by a body's return, so that whichever input comes next lands
+    /// what has returned first.
+    returned: Arc<AtomicBool>,
     /// Someone reads the lines that tell of a hosted net's changes. While
     /// nobody does, [`host_changes`](Owner::host_changes) builds no line
     /// and keeps the rest. Always true for a net the wire loads.
@@ -149,18 +211,43 @@ struct Loaded {
     topology: Topology,
     names: Names,
     running: bool,
-    in_flight: Option<InFlight>,
-    deferred: VecDeque<Request>,
-    last_fireable: Vec<String>,
+    /// The capacity in threads, and the bodies on threads as the lines told
+    /// them (PROTOCOL.md §5, §6.3).
+    room: Room,
+    /// What is in use as the last `enabled` told it, or `[]` from `load`.
+    last_in_use: Vec<(u32, u64)>,
+    /// The loaded net's own firings told launched and not yet landed or
+    /// failed, oldest first: what each took and when, for its log entry,
+    /// its `duration_ms` and its time limit.
+    flights: Vec<Flight>,
+    /// The firings of the nets inside told launched and not yet landed or
+    /// failed, by their net's nested id and their id there: what each took
+    /// and when, for its log entry.
+    inner_flights: HashMap<(NetId, FiringId), InnerFlight>,
+    /// How each firing that a request or the run waits for ended, as its
+    /// `landed` or `failed` told it, by its net and its id there; kept from
+    /// its line until the answer is written.
+    ends: HashMap<(NetId, FiringId), End>,
+    /// The `fire` and `step` requests whose answer waits for their firings
+    /// to end, in arrival order.
+    waits: Vec<Waiting>,
+    /// The run's own firing in flight: the next turn comes once it has
+    /// ended.
+    turn: Option<petritype::Firing>,
+    /// The functions this net took on from the nets it replaced, still
+    /// running: what an entry of `abandoned` and a `function_returned` of
+    /// one name, which the library cannot, the nets being gone.
+    carried: Vec<Carried>,
+    /// Every transition's entry as the last `enabled` left it, or as it
+    /// stood at `load` or `reset`.
+    last_enabled: Vec<(String, protocol::Enabling)>,
     log: VecDeque<Logged>,
     log_seq: u64,
     progress: ProgressKept,
     idle: bool,
-    /// The wire name of the parameter the `set_param` being served sets.
-    pending_param: Option<String>,
     /// One record per live inner net, by nested id (PROTOCOL.md §12.3).
     inner: HashMap<NetId, Inner>,
-    /// Inner nets that have had events since their fireable set was last
+    /// Inner nets that have had events since their enabled set was last
     /// compared or taken afresh, in the order they first had them.
     touched: Vec<NetId>,
     /// The connection's projection of the outer net (PROTOCOL.md §13.4),
@@ -240,7 +327,9 @@ struct Inner {
     /// Its name tables, empty while `topology` is `None`.
     names: Names,
     progress: ProgressKept,
-    last_fireable: Vec<String>,
+    /// As [`Loaded`]'s: empty until its baseline is taken or the first
+    /// `enabled` told, every transition then standing at degree 0.
+    last_enabled: Vec<(String, protocol::Enabling)>,
     /// The template that built it, when one did.
     template: Option<String>,
     /// The path it was last found at or reported under.
@@ -259,16 +348,21 @@ struct Inner {
 
 impl Inner {
     /// A record for `net`, found at `path`, a subnet of the net `around`
-    /// says or a token's net for `None`. `silent` records its fireable set
-    /// as already known, as a `load` does for the outer net; otherwise the
-    /// first non-empty set is announced.
-    fn new(net: Option<&Net>, path: Vec<PathStep>, silent: bool, around: Option<Around>) -> Inner {
+    /// says or a token's net for `None`. `silent` records its entries as
+    /// already known, judged against `room`, as a `load` does for the outer
+    /// net; otherwise the first non-empty set is announced.
+    fn new(
+        net: Option<&Net>,
+        path: Vec<PathStep>,
+        silent: Option<&Room>,
+        around: Option<Around>,
+    ) -> Inner {
         let mut inner = Inner {
             marking_version: 0,
             topology: None,
             names: Names::default(),
             progress: ProgressKept::default(),
-            last_fireable: Vec::new(),
+            last_enabled: Vec::new(),
             template: None,
             last_path: path,
             projection: None,
@@ -278,8 +372,8 @@ impl Inner {
         };
         if let Some(net) = net {
             inner.see(net);
-            if silent {
-                inner.last_fireable = fireable_names(net, &inner.names);
+            if let Some(room) = silent {
+                inner.last_enabled = enablings(net, &inner.names, room);
             }
         }
         inner
@@ -319,45 +413,89 @@ struct Logged {
     chain: Vec<NetId>,
 }
 
-/// The one firing that is airborne, or running inline.
-struct InFlight {
-    transition: TransitionId,
+/// A function the loaded net took on from a net it replaced, still running:
+/// that net, the firing's id there, its transition's name there, and the
+/// generation that net was (PROTOCOL.md §6.3).
+#[derive(Debug, Clone)]
+struct Carried {
+    net: NetId,
+    firing: FiringId,
     name: String,
-    started_at: SystemTime,
-    /// The `step` request waiting for this firing to land, if one launched it.
-    step_id: Option<String>,
-    /// What the launch took, read off its `Launched` event: a detachable
-    /// firing's launch is drained before it lands.
+    generation: u64,
+}
+
+/// A firing of the loaded net told launched and not yet landed or failed.
+#[derive(Debug, Clone)]
+struct Flight {
+    firing: FiringId,
+    /// What it took, as its `launched` told it: what its log entry's
+    /// `consumed` names.
     consumed: Vec<(PlaceId, TokenId)>,
-    /// For a body that ran inside `launch`, how long that call took: its
-    /// `launched` and `distributed` are reported as one `fired`, which
-    /// carries this time. `None` for a detachable body, which runs
-    /// elsewhere and is timed from `started_at` to its landing.
-    inline: Option<Duration>,
+    /// When the library launched it, as its `launched` told it: its log
+    /// entry's `started_at`.
+    started_at: SystemTime,
+    /// When its `launched` was told, by the monotonic clock: what its
+    /// `duration_ms` counts from.
+    started: Instant,
+    /// When its time is up, by the owner's clock, a little after the
+    /// core's own reckoning, so that the core finds it out of time then
+    /// ([`Owner::wake_in`]).
+    deadline: Instant,
 }
 
-impl InFlight {
-    /// How long the body took, for a landing at `now`.
-    fn duration_ms(&self, now: SystemTime) -> f64 {
-        self.inline
-            .map_or_else(|| duration_ms(self.started_at, now), millis)
-    }
+/// A firing of a net inside the loaded one told launched and not yet landed
+/// or failed.
+#[derive(Debug, Clone)]
+struct InnerFlight {
+    /// What it took, as its `launched` told it: what its log entry's
+    /// `consumed` names.
+    consumed: Vec<(PlaceId, TokenId)>,
+    /// When the library launched it, as its `launched` told it: its log
+    /// entry's `started_at`.
+    launched_at: SystemTime,
 }
 
-/// One net's progress (PROTOCOL.md §5.4) besides its `step_count`, which is
-/// the core's `fired_count`: what the net's own transitions did, by their
-/// own names. A firing in an inner net is that net's progress alone.
+/// How a firing ended, as its `landed` or `failed` told it: what an answer
+/// that names it carries (PROTOCOL.md §6.3).
+#[derive(Debug, Clone)]
+struct End {
+    /// The address of the net it was in, for a net inside the loaded one.
+    path: Option<Vec<PathStep>>,
+    nested_id: Option<String>,
+    /// Its transition's name in its net.
+    transition: String,
+    /// What it produced, or how it failed.
+    how: Result<Vec<protocol::Produced>, (protocol::FailureKind, String)>,
+}
+
+/// A `fire` or a `step` to answer: at once, or, with `wait`, once each
+/// firing it launched has ended.
+#[derive(Debug)]
+struct Waiting {
+    id: String,
+    /// Each firing it launched, in launch order: its net, its id, and its
+    /// transition's name.
+    firings: Vec<((NetId, FiringId), String)>,
+    /// Whether it waits for them to end; one that does not is answered as
+    /// soon as what its call told is told.
+    wait: bool,
+}
+
+/// One net's progress (PROTOCOL.md §5.4) besides its `counts`, which are
+/// the core's: the transition of this net whose firing landed most
+/// recently, by the order of the net's own `Landed` events, by its own
+/// name, and when. A failed or cancelled firing moves neither. A firing in
+/// an inner net is that net's progress alone. A reset or a load starts it
+/// afresh, and a save does not keep it.
 #[derive(Default)]
 struct ProgressKept {
-    last_fired: Option<String>,
-    fired_counts: BTreeMap<String, u64>,
+    last_landed: Option<String>,
     last_progress_at: Option<SystemTime>,
 }
 
 impl ProgressKept {
-    fn fired(&mut self, transition: &str, now: SystemTime) {
-        self.last_fired = Some(transition.to_owned());
-        *self.fired_counts.entry(transition.to_owned()).or_default() += 1;
+    fn landed(&mut self, transition: &str, now: SystemTime) {
+        self.last_landed = Some(transition.to_owned());
         self.last_progress_at = Some(now);
     }
 }
@@ -377,18 +515,17 @@ impl std::fmt::Debug for Owner {
 impl Owner {
     /// An owner serving `nets`, with nothing loaded.
     ///
-    /// `status` is the heartbeat thread's view: the owner sets it to the
-    /// transition and the `now` of each launch of the loaded net's own,
-    /// before the body can start, and clears it when the firing lands. For a
-    /// firing inside an inner net, which a deep step makes inline, it sets
-    /// it to the transition, the `now` of the step and the net's
-    /// [`InnerAddress`] just before the body starts, and clears it when the
-    /// step returns, the body having fired or failed. A step or a launch
-    /// that the net's own code panics in (a selector, a priority, a guard)
-    /// clears it too, and is answered as an error, the run stopping, while
-    /// the owner goes on serving. `heartbeat` is the period the caller
-    /// should run its heartbeat and ticker at; see
-    /// [`heartbeat`](Owner::heartbeat).
+    /// `status` is the heartbeat thread's view: after each input the owner
+    /// sets it to the body that runs, of those of the loaded net in flight
+    /// the one launched earliest, by its transition and the `now` of its
+    /// launch, or clears it when none runs. While a firing inside an inner
+    /// net runs within a request, which an unnamed `fire` makes, and no body
+    /// of the loaded net runs, it names that body, with the net's
+    /// [`InnerAddress`]. `heartbeat` is the period the caller should write
+    /// its heartbeat at; see [`heartbeat`](Owner::heartbeat).
+    ///
+    /// Give it [`wake_on_return`](Owner::wake_on_return) before the first
+    /// `load`: without it nothing tells the caller that a body returned.
     pub fn new(nets: Vec<NetEntry>, status: StatusCell, heartbeat: Duration) -> Self {
         Owner {
             nets,
@@ -400,12 +537,33 @@ impl Owner {
             loaded: None,
             poke: false,
             hosted: false,
-            host_flights: Vec::new(),
+            wake: None,
+            returned: Arc::default(),
             listening: true,
         }
     }
 
-    /// The heartbeat and tick period this owner was made with.
+    /// Has every net this owner installs call `wake`, on the body's thread,
+    /// each time a body of a firing it launched returns, an abandoned
+    /// function among them (`Net::wake_on_return`): the caller then feeds
+    /// [`Input::Returned`], which lands it. It must be quick, and must not
+    /// call the owner: sending on the caller's own channel is the use.
+    /// Whatever input comes next lands what has returned first, so a wake
+    /// the caller drops, its channel full, loses nothing.
+    pub fn wake_on_return(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        let returned = Arc::clone(&self.returned);
+        let wake: Wake = Arc::new(move || {
+            returned.store(true, Ordering::Release);
+            wake();
+        });
+        if let Some(loaded) = self.loaded.as_mut().filter(|_| !self.hosted) {
+            let call = Arc::clone(&wake);
+            loaded.net.wake_on_return(move || call());
+        }
+        self.wake = Some(wake);
+    }
+
+    /// The heartbeat period this owner was made with.
     pub fn heartbeat(&self) -> Duration {
         self.heartbeat
     }
@@ -421,24 +579,58 @@ impl Owner {
         }
     }
 
-    /// Whether a run fired an inline (mutate-edge) body, or a firing inside
-    /// an inner net, in the last [`handle`](Owner::handle) and is free to
-    /// fire again at once.
+    /// Whether a running net's turn ended within the last
+    /// [`handle`](Owner::handle), an inline body or a firing inside, and it
+    /// is free to take the next at once.
     ///
-    /// An inline body lands inside `handle`, so no [`Input::Completed`] will
-    /// come to prompt the next firing. A caller that sees `true` should feed
-    /// an [`Input::Tick`] once every input already waiting has been handled,
-    /// rather than wait for the ticker. Feeding it after them, instead of
-    /// looping inside `handle`, is what lets a `stop` that arrived meanwhile
-    /// be heard before the net fires again; [`main`](crate::main) holds the
-    /// ticker's ticks back in the same way, taking one only when nothing
-    /// else waits.
+    /// Such a turn lands inside `handle`, so no [`Input::Returned`] will
+    /// come to prompt the next. A caller that sees `true` should feed an
+    /// [`Input::Tick`] once every input already waiting has been handled.
+    /// Feeding it after them, instead of looping inside `handle`, is what
+    /// lets a `stop` that arrived meanwhile be heard before the net fires
+    /// again.
     pub fn wants_tick(&self) -> bool {
         self.poke
             && self
                 .loaded
                 .as_ref()
-                .is_some_and(|l| l.running && l.in_flight.is_none())
+                .is_some_and(|l| l.running && l.turn.is_none())
+    }
+
+    /// How long until the earliest real-time limit of a firing of the loaded
+    /// net in flight, when the caller feeds [`Input::Tick`] for the owner to
+    /// fail it, or, while a run goes, until the net asks again what reads
+    /// outside it ([`Net::recheck_in`](petritype::Net::recheck_in)); `None`
+    /// while neither is due. A body's return is told by
+    /// [`wake_on_return`](Owner::wake_on_return).
+    pub fn wake_in(&self) -> Option<Duration> {
+        let loaded = self.loaded.as_ref().filter(|_| !self.hosted)?;
+        let out = loaded
+            .flights
+            .iter()
+            .map(|flight| flight.deadline)
+            .min()
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        // A run asks again what reads outside the net when its answer's time
+        // is up.
+        let recheck = loaded.running.then(|| loaded.net.recheck_in()).flatten();
+        match (out, recheck) {
+            (Some(out), Some(recheck)) => Some(out.min(recheck)),
+            (out, recheck) => out.or(recheck),
+        }
+    }
+
+    /// Whether a body of the loaded net, or a function the engine abandoned
+    /// in it or in a net inside it, still runs: what will call the function
+    /// given to [`wake_on_return`](Owner::wake_on_return) when it returns.
+    /// For a caller that waits for that, a test say.
+    pub fn bodies_running(&self) -> bool {
+        self.loaded
+            .as_ref()
+            .filter(|_| !self.hosted)
+            .is_some_and(|loaded| {
+                !loaded.flights.is_empty() || loaded.net.function_still_running().is_some()
+            })
     }
 
     pub(crate) fn gauges(&self) -> Arc<Gauges> {
@@ -449,12 +641,21 @@ impl Owner {
     pub fn handle(&mut self, input: Input, now: SystemTime) -> Vec<Outgoing> {
         let mut out = Vec::new();
         self.poke = false;
+        // What has returned lands first, whatever the input: a wake whose
+        // own input is still on its way is heard here.
+        if self.returned.swap(false, Ordering::AcqRel) || matches!(input, Input::Tick) {
+            self.catch_up(now, &mut out);
+        }
         match input {
             Input::Request(request) => self.request(request, now, &mut out),
-            Input::Completed(completed) => self.completed(completed, now, &mut out),
-            Input::Tick => self.drive(now, &mut out),
+            Input::Returned | Input::Tick => {}
         }
+        self.drive(now, &mut out);
+        self.read_in_flight();
         self.mirror_gauges();
+        if let Some(loaded) = &mut self.loaded {
+            loaded.forget_ends();
+        }
         out
     }
 
@@ -491,6 +692,17 @@ impl Owner {
 }
 
 impl Loaded {
+    /// Forgets how each firing ended that no request waits for any more:
+    /// an end is kept from its line until the answer that names it.
+    fn forget_ends(&mut self) {
+        let waits = &self.waits;
+        self.ends.retain(|key, _| {
+            waits
+                .iter()
+                .any(|each| each.firings.iter().any(|(firing, _)| firing == key))
+        });
+    }
+
     fn push_log(&mut self, entry: LogEntry, chain: Vec<NetId>) {
         if self.log.len() == LOG_CAPACITY {
             self.log.pop_front();
@@ -520,7 +732,7 @@ impl RpcError {
     /// The answer to an error of the core's or a factory's: the code
     /// [`code_of`] gives it, and the error's `Display` as the message, but
     /// for an error of the JSON route, which names a place by its name
-    /// alone (since 2026-11-30; [`petritype::CommandError::message_naming`]).
+    /// alone ([`petritype::CommandError::message_naming`]).
     fn core(error: CoreError<'_>) -> RpcError {
         let message = match error {
             CoreError::Command(error) => error.message_naming(None, None),
@@ -533,10 +745,10 @@ impl RpcError {
     }
 
     /// [`core`](RpcError::core) for an error that a write at a net a
-    /// request named met: a refusal of the rule of closed nets names the
-    /// nets `reached` gives as the wire names them ([`closed_message`]).
+    /// request named met: a refusal of the rule of encapsulated nets names the
+    /// nets `reached` gives as the wire names them ([`encapsulated_message`]).
     fn core_reached(error: CoreError<'_>, reached: Option<&Reached>) -> RpcError {
-        match reached.and_then(|reached| closed_message(error, reached)) {
+        match reached.and_then(|reached| encapsulated_message(error, reached)) {
             Some(message) => RpcError::new(code_of(error), message),
             None => RpcError::core(error),
         }
@@ -601,10 +813,6 @@ fn path_text(path: &[protocol::PathStep]) -> String {
 fn lock<T>(cell: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     // The cell holds plain data; a panic elsewhere cannot leave it torn.
     cell.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn duration_ms(from: SystemTime, to: SystemTime) -> f64 {
-    millis(to.duration_since(from).unwrap_or_default())
 }
 
 /// A span as the wire's `duration_ms`: milliseconds, fractions kept.

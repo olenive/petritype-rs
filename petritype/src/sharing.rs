@@ -1,88 +1,72 @@
-//! Edges that share a place: two or more input edges of one transition on
-//! one place, each taking a token of its own (DESIGN §4.4, since 0.4.0).
+//! Arcs that share a place: two or more input arcs of one transition on
+//! one place, each taking tokens of its own (DESIGN §4.4, since 0.4.0).
 //!
-//! # Which edges may
+//! # Which arcs may
 //!
-//! The edges that take one token: [`TakeEdge`](crate::TakeEdge) and
-//! [`TakeWhereEdge`](crate::TakeWhereEdge), in any mix. Two oxygen radicals
-//! taken from one place by two take edges make one molecule, and the
-//! transition is fireable only while the place holds two; from a ballroom,
-//! one keyed edge takes a lady and another a gentleman, fireable only while
-//! the ballroom holds one of each, and the two never take the same token.
-//! There is no count on a single edge: an edge is what gives each token its
-//! argument.
+//! The arcs that take a number of tokens: [`TakeArc`](crate::TakeArc)s,
+//! with filters and [counts](crate::TakeArc::count) or not, in any mix. Two
+//! oxygen radicals taken from one place by two take arcs make one molecule,
+//! and the transition is enabled only while the place holds two; from a
+//! ballroom, one arc filtered by role takes a lady and another a gentleman,
+//! enabled only while the ballroom holds one of each, and the two never
+//! take the same token. An [`InhibitorArc`](crate::InhibitorArc) takes no
+//! token and chooses none, so it may share a place with any arc, and is no
+//! shared arc here.
 //!
-//! Every other kind beside another edge on its place is refused when the
-//! net is built ([`check`], [`BuildError::EdgeCannotSharePlace`]): a
-//! mutating or a read edge lends the body a token where it lies, a snapshot
-//! or a survey copies one or all, and a take-all or a drain takes every
-//! token, each a token another edge of the same firing may take. A bound
-//! edge and its source ([`Clause::IsInput`](crate::Clause::IsInput)) choose
-//! their tokens as a pair, and are refused on a shared place as well
-//! ([`BuildError::BoundPlaceShared`], from
-//! [`bindings`](crate::pairing::bindings)).
+//! Every other kind beside another arc on its place is refused when the
+//! net is built ([`check`], [`BuildError::ArcCannotSharePlace`]): a read
+//! arc lends the body a token where it lies, a survey arc lends every
+//! token, and a reset arc takes every token, each a token another arc of
+//! the same firing may take. An arc a
+//! [`Guard::same_key`](crate::Guard::same_key) names is refused on a
+//! shared place as well.
 //!
 //! # Which tokens
 //!
-//! The edges on one place choose in declaration order, each the first token
-//! in queue order that no edge before it chose: a take edge the front one
-//! left, a take-where edge the first left that its filter accepts. The
-//! choice is greedy, as Python petritype's planning is: an edge never gives
-//! its token up for a later edge. So when the first of two filters takes
-//! the only token the second also accepts, the transition is not fireable,
-//! though the other way round it would have been; declare the edge with the
-//! narrower filter first.
-//!
-//! Fireability asks [`share`], and stage one asks it again of the same
-//! marking before anything moves, so it takes the tokens fireability found.
+//! The [search](crate::search) chooses them: a token an earlier arc chose
+//! is not a candidate for a later one, and when a later arc finds none the
+//! search goes back and tries the earlier arc's next candidate. Of an
+//! electrician who is also a supervisor and one who is not, a take filtered
+//! to electricians and then one filtered to supervisors are enabled
+//! together, the first taking the second token.
 
 use std::collections::HashMap;
 
-use crate::deep::Busy;
 use crate::error::BuildError;
-use crate::ids::{PlaceId, TokenId};
-use crate::index::{KeyIndex, all_resolved, first_resolved};
-use crate::net::slot_of;
-use crate::param::ParamSlot;
+use crate::ids::PlaceId;
 use crate::place::PlaceSlot;
 use crate::transition::TransitionSlot;
 
-/// The tokens the shared edges chose, as `(edge, position, token)`, in edge
-/// order: the same shape as a pairing's
-/// [`Chosen`](crate::pairing::Chosen), so that stage one reads both alike.
-/// The position is the token's place in its queue (its port's, for a
-/// window) as the marking stands before anything moves.
-pub(crate) type Shared = Vec<(usize, usize, TokenId)>;
-
-/// The input edges of a transition whose place another of its input edges
-/// reads, in edge order: what [`TransitionSlot::shared`] holds. Empty when
-/// every edge reads a place of its own.
-pub(crate) fn shared_edges(inputs: &[(PlaceId, crate::edge::EdgeKind)]) -> Vec<usize> {
-    let mut edges_on: HashMap<PlaceId, usize> = HashMap::with_capacity(inputs.len());
-    for (place, _) in inputs {
-        *edges_on.entry(*place).or_default() += 1;
+/// The input arcs of a transition whose place another of its input arcs
+/// reads, in arc order, inhibitor arcs left out on both sides: what
+/// [`TransitionSlot::shared`] holds. Empty when every arc that chooses
+/// tokens reads a place of its own.
+pub(crate) fn shared_arcs(inputs: &[(PlaceId, crate::arc::ArcKind)]) -> Vec<usize> {
+    let mut arcs_on: HashMap<PlaceId, usize> = HashMap::with_capacity(inputs.len());
+    for (place, _) in inputs.iter().filter(|(_, kind)| !kind.inhibits()) {
+        *arcs_on.entry(*place).or_default() += 1;
     }
     inputs
         .iter()
         .enumerate()
-        .filter(|(_, (place, _))| edges_on[place] > 1)
-        .map(|(edge, _)| edge)
+        .filter(|(_, (place, kind))| !kind.inhibits() && arcs_on[place] > 1)
+        .map(|(arc, _)| arc)
         .collect()
 }
 
-/// Refuses a transition that reads one place through two or more edges of
-/// which one cannot share it: [`BuildError::EdgeCannotSharePlace`] for the
-/// first place in edge order that a second edge reads, naming the first
-/// kind there that is neither a take nor a take-where.
+/// Refuses a transition that reads one place through two or more arcs of
+/// which one cannot share it: [`BuildError::ArcCannotSharePlace`] for the
+/// first place in arc order that a second arc reads, naming the first
+/// kind there that is not a take arc.
 pub(crate) fn check(transition: &TransitionSlot, places: &[PlaceSlot]) -> Result<(), BuildError> {
-    for &edge in &transition.shared {
-        let (place, _) = transition.inputs[edge];
+    for &arc in &transition.shared {
+        let (place, _) = transition.inputs[arc];
         if let Some(&(_, kind)) = transition
             .inputs
             .iter()
-            .find(|(other, kind)| *other == place && !kind.takes_one())
+            .find(|(other, kind)| *other == place && !kind.inhibits() && !kind.takes_a_number())
         {
-            return Err(BuildError::EdgeCannotSharePlace {
+            return Err(BuildError::ArcCannotSharePlace {
                 transition: transition.name.clone(),
                 place: places[place.0 as usize].meta.name.clone(),
                 kind,
@@ -92,61 +76,15 @@ pub(crate) fn check(transition: &TransitionSlot, places: &[PlaceSlot]) -> Result
     Ok(())
 }
 
-/// The token each shared edge of the transition takes now, by the greedy
-/// rule of the module docs, or `None` when one of them has none left to
-/// take. Empty for a transition with no shared edge.
-///
-/// A take-where edge asks the key index for its first match, and only when
-/// an earlier edge chose that one reads on through every match in queue
-/// order; a take edge counts from the front past the positions chosen.
-///
-/// With `busy`, the concurrent driver's, every edge also passes over the
-/// busy tokens ([`Busy::for_edge`]), as it passes over a token an edge
-/// before it chose.
-pub(crate) fn share(
-    places: &[PlaceSlot],
-    params: &[ParamSlot],
-    index: &KeyIndex,
-    transition: &TransitionSlot,
-    busy: Option<Busy<'_>>,
-) -> Option<Shared> {
-    let mut chosen: Shared = Vec::with_capacity(transition.shared.len());
-    for &edge in &transition.shared {
-        let (place, kind) = transition.inputs[edge];
-        let slot = slot_of(places, place)?;
-        let passed = Busy::for_edge(busy, kind);
-        let taken = |at: usize| {
-            passed.is_some_and(|busy| busy.holds(slot, at))
-                || chosen
-                    .iter()
-                    .any(|&(other, there, _)| there == at && transition.inputs[other].0 == place)
-        };
-        let found = match &transition.filters[edge] {
-            None => (0..slot.tokens.len())
-                .find(|&at| !taken(at))
-                .map(|at| (at, slot.tokens[at].0)),
-            Some(filter) => {
-                let resolved = filter.resolve_in(params);
-                match first_resolved(places, index, place, &resolved) {
-                    Some((at, token)) if !taken(at) => Some((at, token)),
-                    Some(_) => {
-                        all_resolved(places, index, place, &resolved).find(|&(at, _)| !taken(at))
-                    }
-                    None => None,
-                }
-            }
-        };
-        let (at, token) = found?;
-        chosen.push((edge, at, token));
-    }
-    Some(chosen)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edge::EdgeKind;
-    use crate::{Filter, KeyValue, Net, NetBuilder, PlaceRef, TakeWhereEdge};
+    use crate::arc::{ArcKind, Count, Does};
+    use crate::deep::Busy;
+    use crate::ids::TokenId;
+    use crate::search::{Chosen, search};
+    use crate::test_support::Waiting;
+    use crate::{Filter, Lent, NamedArc, Net, NetBuilder, PlaceRef, TakeArc};
 
     #[derive(Debug, Clone, PartialEq)]
     struct Dancer {
@@ -159,43 +97,51 @@ mod tests {
     }
 
     fn role(role: &str) -> Filter {
-        Filter::new().key_in("role", [role])
+        Filter::equal("role", role)
     }
 
     /// A ballroom of dancers keyed by role, and a transition `Pair` that
-    /// takes through `edges`.
+    /// takes through `arcs`.
     fn ballroom(
         seed: &[Dancer],
-        edges: impl FnOnce(PlaceRef<Dancer>) -> (TakeWhereEdge<Dancer>, TakeWhereEdge<Dancer>),
+        arcs: impl FnOnce(PlaceRef<Dancer>) -> (NamedArc<TakeArc<Dancer>>, NamedArc<TakeArc<Dancer>>),
     ) -> (Net, PlaceRef<Dancer>) {
         let mut b = NetBuilder::new();
         let hall = b.place::<Dancer>("Ballroom");
         let floor = b.place::<(Dancer, Dancer)>("Floor");
-        b.keys(hall, ["role"], |d: &Dancer| [KeyValue::from(d.role)]);
+        b.key(hall, "role", |d: &Dancer| d.role);
         b.seed(hall, seed.iter().cloned());
-        b.transition("Pair", edges(hall), (floor,), |a: Dancer, c: Dancer| {
-            ((a, c),)
-        });
+        b.transition(
+            "Pair",
+            arcs(hall),
+            (floor.named("floor"),),
+            |a: Lent<Dancer>, c: Lent<Dancer>| (((*a).clone(), (*c).clone()),),
+        );
         (b.build().unwrap(), hall)
     }
 
     #[test]
-    fn the_shared_edges_are_those_on_a_place_another_edge_reads() {
+    fn the_shared_arcs_are_those_on_a_place_another_arc_reads() {
         let (a, c, d) = (PlaceId(0), PlaceId(1), PlaceId(2));
-        let take = EdgeKind::Take;
-        assert!(shared_edges(&[(a, take), (c, take)]).is_empty());
+        let take = ArcKind {
+            does: Does::Take,
+            count: Count::Number(1),
+        };
+        assert!(shared_arcs(&[(a, take), (c, take)]).is_empty());
         assert_eq!(
-            shared_edges(&[(a, take), (c, take), (a, take), (d, take), (c, take)]),
+            shared_arcs(&[(a, take), (c, take), (a, take), (d, take), (c, take)]),
             [0, 1, 2, 4]
         );
     }
 
-    /// Each edge chooses past the tokens the edges before it chose, through
+    /// Each arc chooses past the tokens the arcs before it chose, through
     /// the index or by reading on, and the index stays right as the tokens
     /// leave from the middle and come back to the front.
     #[test]
-    fn a_shared_choice_skips_what_an_earlier_edge_chose_and_the_index_follows() {
-        let any = Filter::new();
+    fn a_shared_choice_skips_what_an_earlier_arc_chose_and_the_index_follows() {
+        // Every dancer has a role: a filter that accepts any of them, and
+        // is not answered by the index.
+        let any = Filter::present("role");
         let seed = [
             dancer("Ada", "lady"),
             dancer("Ben", "gentleman"),
@@ -204,31 +150,78 @@ mod tests {
         ];
         let (mut net, hall) = ballroom(&seed, |hall| {
             (
-                TakeWhereEdge(hall, role("lady")),
-                TakeWhereEdge(hall, any.clone()),
+                TakeArc::new(hall).filter(role("lady")).named("hall"),
+                TakeArc::new(hall).filter(any.clone()).named("hall_2"),
             )
         });
-        let transition = &net.transitions[0];
         let ids: Vec<TokenId> = net.tokens(hall.id()).map(|(id, _)| id).collect();
         assert_eq!(
-            share(&net.places, &net.params, &net.index, transition, None),
-            Some(vec![(0, 0, ids[0]), (1, 1, ids[1])]),
+            found(&net),
+            Some(vec![Chosen::One(0, ids[0]), Chosen::One(1, ids[1])]),
             "the first lady, then the first dancer she leaves"
         );
-        net.step().unwrap();
+        net.step_one().unwrap();
         net.index_agrees().unwrap();
-        let transition = &net.transitions[0];
         assert_eq!(
-            share(&net.places, &net.params, &net.index, transition, None),
-            Some(vec![(0, 0, ids[2]), (1, 1, ids[3])])
+            found(&net),
+            Some(vec![Chosen::One(0, ids[2]), Chosen::One(1, ids[3])])
         );
-        net.step().unwrap();
+        net.step_one().unwrap();
         net.index_agrees().unwrap();
         assert_eq!(net.count(hall.id()), 0);
-        let transition = &net.transitions[0];
+        assert_eq!(found(&net), None);
+    }
+
+    /// The binding the search finds for the net's first transition.
+    fn found(net: &Net) -> Option<Vec<Chosen>> {
+        search(
+            &net.places,
+            &net.params,
+            &net.index,
+            &net.transitions[0],
+            Busy::enabling(),
+        )
+    }
+
+    /// Of an electrician who is also a supervisor, and older, and one who
+    /// is not, a take filtered to electricians and then one filtered to
+    /// supervisors are enabled: the first arc gives up the older for the
+    /// second, where a greedy choice would leave the transition waiting.
+    #[test]
+    fn a_later_arc_that_finds_nothing_sends_the_search_back() {
+        let mut b = NetBuilder::new();
+        let crew = b.place::<(&'static str, bool)>("Crew");
+        let team = b.place::<(&'static str, &'static str)>("Team");
+        b.key(crew, "electrician", |_: &(&'static str, bool)| true);
+        b.key(crew, "supervisor", |worker: &(&'static str, bool)| worker.1);
+        b.seed(crew, [("Ada", true), ("Ben", false)]);
+        let wire = b
+            .transition(
+                "Wire",
+                (
+                    TakeArc::new(crew)
+                        .filter(Filter::equal("electrician", true))
+                        .named("electrician"),
+                    TakeArc::new(crew)
+                        .filter(Filter::equal("supervisor", true))
+                        .named("supervisor"),
+                ),
+                (team.named("team"),),
+                |electrician: Lent<(&'static str, bool)>,
+                 supervisor: Lent<(&'static str, bool)>| {
+                    ((electrician.0, supervisor.0),)
+                },
+            )
+            .id();
+        let mut net = b.build().unwrap();
+        let ids: Vec<TokenId> = net.tokens(crew.id()).map(|(id, _)| id).collect();
         assert_eq!(
-            share(&net.places, &net.params, &net.index, transition, None),
-            None
+            found(&net),
+            Some(vec![Chosen::One(1, ids[1]), Chosen::One(0, ids[0])])
         );
+        net.fire_and_wait(wire).unwrap();
+        let (token, _) = net.tokens(team.id()).next().unwrap();
+        assert_eq!(net.token(team.id(), token), Some(&("Ben", "Ada")));
+        net.index_agrees().unwrap();
     }
 }

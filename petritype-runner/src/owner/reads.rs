@@ -2,9 +2,8 @@
 //! `get_token` and `query`.
 
 use std::collections::HashMap;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use petritype::{Filter, Net, NetError, NetId, PlaceId, TokenId, Topology};
+use petritype::{Net, NetError, NetId, PlaceId, Query, TokenId, Topology};
 
 use crate::errors::CoreError;
 use crate::projection::Projection;
@@ -15,9 +14,9 @@ use crate::protocol::{
 use crate::time::iso8601;
 use crate::translate::{self, Names};
 
-use super::address::{Target, descend};
+use super::address::{Level, Target, descend};
 use super::args::{Args, filter_error, optional, page_limit};
-use super::events::is_fireable;
+use super::events::{enabling, is_enabled};
 use super::{Inner, Outgoing, Owner, ProgressKept, RpcError, Seat, path_text, respond};
 
 /// One net as a read sees it: the outer net, or an inner net with its
@@ -40,6 +39,65 @@ pub(super) struct View<'a> {
     /// Every inner net's record: its subnets' among them, whose projections
     /// project their ports (§12.7).
     records: &'a HashMap<NetId, Inner>,
+    /// How the firings that hold its tokens are named.
+    naming: Naming<'a>,
+    /// For a subnet, the net around it and the place it has for each port:
+    /// `(port, window)` pairs, through which a port's token is held from
+    /// both sides (§5.3).
+    around: Option<(&'a Net, Vec<(PlaceId, PlaceId)>)>,
+}
+
+/// How a read names the firings that hold a token or a net (PROTOCOL.md
+/// §5.3, §12.3): each with its transition's name in its net, and that net's
+/// nested id when it is not the loaded net.
+#[derive(Clone, Copy)]
+pub(super) struct Naming<'a> {
+    loaded: NetId,
+    names: &'a Names,
+    records: &'a HashMap<NetId, Inner>,
+}
+
+impl Naming<'_> {
+    /// The library's holders, as the wire names them.
+    fn wire(&self, holders: Vec<petritype::Holder>) -> Vec<protocol::Holder> {
+        holders
+            .into_iter()
+            .map(|holder| {
+                let own = holder.net == self.loaded;
+                let names = if own {
+                    Some(self.names)
+                } else {
+                    self.records.get(&holder.net).map(|record| &record.names)
+                };
+                protocol::Holder {
+                    firing: holder.firing.get(),
+                    transition: names.map_or_else(
+                        || holder.transition.to_string(),
+                        |names| names.transition(holder.transition),
+                    ),
+                    nested_id: (!own).then(|| holder.net.to_string()),
+                }
+            })
+            .collect()
+    }
+}
+
+/// Where the firings that hold the tokens of one place are read: a net,
+/// its place, and how they are named. A port's tokens are read in the net
+/// around its subnet, through the place it has for the port, which names
+/// the firings of both nets ([`Net::token_held_by`]).
+#[derive(Clone, Copy)]
+pub(super) struct Held<'a> {
+    net: &'a Net,
+    place: PlaceId,
+    naming: Naming<'a>,
+}
+
+impl Held<'_> {
+    /// The firings that hold `token`, oldest launched first.
+    pub(super) fn of(&self, token: TokenId) -> Vec<protocol::Holder> {
+        self.naming.wire(self.net.token_held_by(self.place, token))
+    }
 }
 
 struct InnerView {
@@ -57,6 +115,9 @@ pub(super) struct PortRead<'a> {
     net: &'a Net,
     /// The port's id in the subnet.
     place: PlaceId,
+    /// The net that reads the port, and the place it has for it, where the
+    /// firings that hold the port's tokens are read.
+    held: Held<'a>,
     /// The port's name.
     name: String,
     /// The subnet's path, which the paths of its tokens' nets extend.
@@ -79,8 +140,8 @@ impl<'a> PortRead<'a> {
             self.place,
             &self.name,
             self.projection,
-            offset,
-            limit,
+            (offset, limit),
+            self.held,
         )
     }
 }
@@ -94,15 +155,16 @@ pub(super) fn page(
     place: PlaceId,
     name: &str,
     projection: Option<&Projection>,
-    offset: usize,
-    limit: usize,
+    (offset, limit): (usize, usize),
+    held: Held<'_>,
 ) -> (usize, Option<usize>, Vec<protocol::Token>) {
     let count = net.count(place);
+    let held = &|token| held.of(token);
     match projection {
         None => (
             count,
             None,
-            translate::tokens(net, path, place, name, offset, limit),
+            translate::tokens(net, path, place, name, (offset, limit), held),
         ),
         Some(projection) => {
             let kept = projection.kept_in(net, place);
@@ -110,7 +172,7 @@ pub(super) fn page(
                 .iter()
                 .skip(offset)
                 .take(limit)
-                .map(|&token| translate::entry(net, path, place, name, token))
+                .map(|&token| translate::entry(net, path, place, name, token, held))
                 .collect();
             (count, Some(kept.len()), tokens)
         }
@@ -148,6 +210,11 @@ impl<'a> View<'a> {
         Some(PortRead {
             net,
             place,
+            held: Held {
+                net: self.net,
+                place: window,
+                naming: self.naming,
+            },
             name: self.names.place(window),
             path,
             projection: self
@@ -162,9 +229,84 @@ impl<'a> View<'a> {
     /// (§12.1).
     fn entry(&self, place: PlaceId, token: TokenId) -> protocol::Token {
         match self.port(place) {
-            Some(port) => translate::entry(port.net, &port.path, port.place, &port.name, token),
-            None => translate::entry(self.net, &self.path, place, &self.names.place(place), token),
+            Some(port) => translate::entry(
+                port.net,
+                &port.path,
+                port.place,
+                &port.name,
+                token,
+                &|token| port.held.of(token),
+            ),
+            None => translate::entry(
+                self.net,
+                &self.path,
+                place,
+                &self.names.place(place),
+                token,
+                &|token| self.held(place).of(token),
+            ),
         }
+    }
+
+    /// Where the firings that hold the tokens of `place`, a place of this
+    /// net's own, are read: here, or, for a port of a subnet, in the net
+    /// around it through the place it has for the port.
+    pub(super) fn held(&self, place: PlaceId) -> Held<'a> {
+        let around = self.around.as_ref().and_then(|(around, windows)| {
+            windows
+                .iter()
+                .find(|&&(port, _)| port == place)
+                .map(|&(_, window)| (*around, window))
+        });
+        let (net, place) = around.unwrap_or((self.net, place));
+        Held {
+            net,
+            place,
+            naming: self.naming,
+        }
+    }
+
+    /// The entry of a token a firing in flight of this net took or reads,
+    /// as its transition's state lists it: one taken read where its place
+    /// keeps it, a window's in its subnet, as [`entry`](View::entry) reads
+    /// one in its place. `None` for a token the connection's filter hides
+    /// (§13.4), a window's under its subnet's, one taken judged as it was
+    /// taken.
+    fn in_flight_entry(&self, token: &petritype::InputToken) -> Option<protocol::Token> {
+        let kept = match self.port(token.place) {
+            Some(port) => port
+                .projection
+                .is_none_or(|projection| projection.keeps(Some(port.net), port.place, token.id)),
+            None => self
+                .projection
+                .is_none_or(|projection| projection.keeps(Some(self.net), token.place, token.id)),
+        };
+        if !kept {
+            return None;
+        }
+        if token.does != petritype::Does::Take {
+            return Some(self.entry(token.place, token.id));
+        }
+        let taken = match self.port(token.place) {
+            Some(port) => {
+                translate::taken_entry(port.net, &port.path, port.place, &port.name, token.id)
+            }
+            None => translate::taken_entry(
+                self.net,
+                &self.path,
+                token.place,
+                &self.names.place(token.place),
+                token.id,
+            ),
+        };
+        Some(taken.unwrap_or_else(|| protocol::Token {
+            id: token.id.to_string(),
+            label: String::new(),
+            fill: None,
+            keys: None,
+            nets: Vec::new(),
+            held_by: Vec::new(),
+        }))
     }
 
     /// The place a request names by `place` and `port` (PROTOCOL.md
@@ -177,6 +319,26 @@ impl<'a> View<'a> {
     pub(super) fn place(&self, place: &str, port: Option<&str>) -> Result<PlaceId, RpcError> {
         resolve_place(self.net, place, port)
     }
+}
+
+/// For the subnet `subnet`, which `levels` lead to from `loaded`, the net
+/// around it and the place that net has for each of its ports, as
+/// `(port, window)` pairs; `None` for a net that is no subnet.
+fn around_subnet<'a>(
+    loaded: &'a Net,
+    levels: &[Level],
+    subnet: &Net,
+) -> Option<(&'a Net, Vec<(PlaceId, PlaceId)>)> {
+    let (Level::Subnet { place: seat }, above) = levels.split_last()? else {
+        return None;
+    };
+    let around = descend(loaded, above)?;
+    let windows = around
+        .places()
+        .filter(|(_, info)| info.port_of == Some(*seat))
+        .filter_map(|(window, info)| Some((subnet.place_named(info.name)?, window)))
+        .collect();
+    Some((around, windows))
 }
 
 /// [`View::place`], for any net.
@@ -212,17 +374,19 @@ pub(super) fn resolve_place(
 }
 
 impl Owner {
-    /// `query {filter?, token_limit?, path?, nested_id?}` (PROTOCOL.md
-    /// §13.3): the tokens `filter` keeps (or, without one, the connection's
-    /// filter, or else every token) in place order then token order, from
-    /// the key index; `count` all of them, and the first `token_limit` in
-    /// full, each with its JSON where its place is serializable.
+    /// `query {filter?, places?, prefix?, token_limit?, path?, nested_id?}`
+    /// (PROTOCOL.md §13.3): the tokens `filter` keeps in the places `places`
+    /// and `prefix` limit it to (or, with none of the three, what the
+    /// connection's filter keeps, or else every token) in place order then
+    /// token order, from the key index; `count` all of them, and the first
+    /// `token_limit` in full, each with its JSON where its place is
+    /// serializable.
     ///
     /// The ports of the net's subnet places are covered at their subnet
-    /// place's position, each match there naming the pair (§12.7). Without
-    /// a `filter` a port is projected by its subnet's connection filter and
-    /// the net's own places by the net's; a `filter` of the request's own
-    /// applies to every place, ports included.
+    /// place's position, each match there naming the pair (§12.7). With
+    /// none of the three a port is projected by its subnet's connection
+    /// filter and the net's own places by the net's; a query of the
+    /// request's own applies to every place, ports included.
     pub(super) fn query(
         &mut self,
         id: &str,
@@ -230,42 +394,42 @@ impl Owner {
         out: &mut Vec<Outgoing>,
     ) -> Result<(), RpcError> {
         let limit = page_limit(args, "token_limit")?;
-        let target = self.target(args)?;
+        let target = self.target(args, super::dispatch::Method::Query)?;
         let view = self.view(&target)?;
         let net = view.net;
         let failed = |error: NetError| RpcError::core(CoreError::Net(&error));
-        let found: Vec<(PlaceId, TokenId)> = match optional(args, "filter") {
-            Some(value) => {
-                let given = translate::filter(value, net).map_err(filter_error)?;
-                net.query_ids(&given).map_err(failed)?
-            }
-            None => {
-                let mut found: Vec<(PlaceId, TokenId)> = match view.projection {
-                    Some(projection) => projection.kept(net),
-                    None => net
-                        .query_ids(&Filter::new())
-                        .map_err(failed)?
-                        .into_iter()
-                        .filter(|&(place, _)| view.names.window(place).is_none())
-                        .collect(),
-                };
-                for seat in view.seats {
-                    for &(window, _) in &seat.windows {
-                        let Some(port) = view.port(window) else {
-                            continue;
-                        };
-                        let kept = match port.projection {
-                            Some(projection) => projection.kept_in(port.net, port.place),
-                            None => port.net.tokens(port.place).map(|(t, _)| t).collect(),
-                        };
-                        found.extend(kept.into_iter().map(|token| (window, token)));
+        let [filter, places, prefix] =
+            ["filter", "places", "prefix"].map(|key| optional(args, key));
+        let found: Vec<(PlaceId, TokenId)> =
+            match translate::query(filter, places, prefix, net).map_err(filter_error)? {
+                Some(given) => net.query_ids(&given).map_err(failed)?,
+                None => {
+                    let mut found: Vec<(PlaceId, TokenId)> = match view.projection {
+                        Some(projection) => projection.kept(net),
+                        None => net
+                            .query_ids(&Query::new())
+                            .map_err(failed)?
+                            .into_iter()
+                            .filter(|&(place, _)| view.names.window(place).is_none())
+                            .collect(),
+                    };
+                    for seat in view.seats {
+                        for &(window, _) in &seat.windows {
+                            let Some(port) = view.port(window) else {
+                                continue;
+                            };
+                            let kept = match port.projection {
+                                Some(projection) => projection.kept_in(port.net, port.place),
+                                None => port.net.tokens(port.place).map(|(t, _)| t).collect(),
+                            };
+                            found.extend(kept.into_iter().map(|token| (window, token)));
+                        }
                     }
+                    // Place order: a window's id follows its subnet place's.
+                    found.sort_by_key(|&(place, _)| place);
+                    found
                 }
-                // Place order: a window's id follows its subnet place's.
-                found.sort_by_key(|&(place, _)| place);
-                found
-            }
-        };
+            };
         let matches = found
             .iter()
             .take(limit)
@@ -297,6 +461,11 @@ impl Owner {
     /// The net `target` names, as a read sees it.
     pub(super) fn view(&self, target: &Target) -> Result<View<'_>, RpcError> {
         let loaded = self.loaded_ref();
+        let naming = Naming {
+            loaded: loaded.net.id(),
+            names: &loaded.names,
+            records: &loaded.inner,
+        };
         let Target::Inner(found) = target else {
             return Ok(View {
                 net: &loaded.net,
@@ -309,6 +478,8 @@ impl Owner {
                 projection: loaded.projection.as_ref(),
                 seats: &loaded.seats,
                 records: &loaded.inner,
+                naming,
+                around: None,
             });
         };
         let gone = || {
@@ -335,31 +506,50 @@ impl Owner {
             projection: inner.projection.as_ref(),
             seats: &inner.seats,
             records: &loaded.inner,
+            naming,
+            around: around_subnet(&loaded.net, &found.levels, net),
         })
     }
 
     pub(super) fn state(&self, target: &Target, token_limit: usize) -> Result<State, RpcError> {
         let view = self.view(target)?;
         let net = view.net;
+        // Each priority as its binding gives it, left out where there is
+        // none and where it cannot be told (§5.2): a function that panics or
+        // answers what is not a finite number, whose transition is then
+        // told not firable and holds nothing back, as the Python runner does.
+        let standing = net.standing();
+        let in_flight = net.firings_in_flight();
         let transitions = view
             .topology
             .transitions
             .iter()
             .map(|t| {
-                // Left out where it cannot be told (§5.2): a closure that
-                // panics, a NaN, which is an error, and an infinity, which
-                // JSON has no number for, as the Python runner does.
-                let priority = catch_unwind(AssertUnwindSafe(|| net.priority_of(t.id)))
-                    .ok()
-                    .and_then(Result::ok)
-                    .filter(|priority| priority.is_finite());
+                let standing = standing[t.id.index() as usize];
+                let enabling = enabling(net, view.names, t.id, standing);
+                let room = &self.loaded_ref().room;
+                let waiting_for_thread = room.waits(
+                    t.inline,
+                    t.per_thread,
+                    enabling.firable,
+                    enabling.enabling_degree,
+                );
                 (
                     t.name.clone(),
                     protocol::TransitionState {
-                        enabled: net.is_enabled(t.id),
-                        fireable: is_fireable(net, t.id),
-                        in_flight: net.is_in_flight(t.id),
-                        priority,
+                        switched_on: net.is_switched_on(t.id),
+                        enabled: is_enabled(net, t.id),
+                        enabling_degree: enabling.enabling_degree,
+                        waiting_for_free_token: enabling.waiting_for_free_token,
+                        firable: enabling.firable,
+                        waiting_for_thread,
+                        in_flight: view
+                            .names
+                            .in_flight(t.id, &in_flight, |token| view.in_flight_entry(token)),
+                        counts: net.transition_counts(t.id).into(),
+                        priority: standing.priority,
+                        outranked_by: enabling.outranked_by,
+                        priority_failed: enabling.priority_failed,
                     },
                 )
             })
@@ -412,17 +602,21 @@ impl Owner {
                     };
                     return (p.name.clone(), PlaceEntry::Subnet(entry));
                 }
+                let held = view.held(p.id);
+                let held = &|token| held.of(token);
                 let (matching, tokens) = match &kept {
                     None => (
                         None,
-                        translate::tokens(net, &view.path, p.id, &p.name, 0, token_limit),
+                        translate::tokens(net, &view.path, p.id, &p.name, (0, token_limit), held),
                     ),
                     Some(kept) => {
                         let ids = kept.get(&p.id).map_or(&[][..], Vec::as_slice);
                         let tokens = ids
                             .iter()
                             .take(token_limit)
-                            .map(|&token| translate::entry(net, &view.path, p.id, &p.name, token))
+                            .map(|&token| {
+                                translate::entry(net, &view.path, p.id, &p.name, token, held)
+                            })
                             .collect();
                         (Some(ids.len()), tokens)
                     }
@@ -468,14 +662,47 @@ impl Owner {
             progress: protocol::Progress {
                 // Per net (§5.4): this net's own firings, none of those in
                 // the nets inside it.
-                step_count: net.fired_count(),
-                last_fired: view.progress.last_fired.clone(),
-                fired_counts: view.progress.fired_counts.clone(),
+                counts: net.counts().into(),
+                last_landed: view.progress.last_landed.clone(),
                 last_progress_at: view.progress.last_progress_at.map(iso8601),
             },
+            abandoned: net
+                .abandoned()
+                .into_iter()
+                .map(|each| {
+                    // A function the net took on from a net it replaced is
+                    // named as that net named it, with its generation.
+                    let carried = (each.net != net.id())
+                        .then(|| {
+                            loaded.carried.iter().find(|carried| {
+                                carried.net == each.net && carried.firing == each.firing
+                            })
+                        })
+                        .flatten();
+                    let (transition, generation) = match carried {
+                        Some(carried) => (carried.name.clone(), Some(carried.generation)),
+                        None => (view.names.transition(each.transition), None),
+                    };
+                    protocol::AbandonedFiring {
+                        firing: each.firing.get(),
+                        transition,
+                        generation,
+                        kind: match each.kind {
+                            petritype::FailureKind::TimedOut => protocol::FailureKind::TimedOut,
+                            _ => protocol::FailureKind::Cancelled,
+                        },
+                        launched_at: iso8601(each.launched_at),
+                    }
+                })
+                .collect(),
+            capacity: loaded.room.wire(),
             path,
-            nested_id,
             template: view.inner.as_ref().and_then(|inner| inner.template.clone()),
+            held_by: match &nested_id {
+                Some(_) => self.held_by(target),
+                None => Vec::new(),
+            },
+            nested_id,
         })
     }
 
@@ -522,6 +749,24 @@ impl Owner {
             path,
             nested_id,
             nets: translate::nets(net, &view.path, place.id, &place.name, token),
+            held_by: view.held(place.id).of(token),
         })
+    }
+
+    /// The firings in flight that hold the inner net `target` names, oldest
+    /// first, each with its transition's name and, when it is not a firing
+    /// of the loaded net, its net's nested id (PROTOCOL.md §12.3); none for
+    /// the outer net.
+    fn held_by(&self, target: &Target) -> Vec<protocol::Holder> {
+        let Target::Inner(found) = target else {
+            return Vec::new();
+        };
+        let loaded = self.loaded_ref();
+        let naming = Naming {
+            loaded: loaded.net.id(),
+            names: &loaded.names,
+            records: &loaded.inner,
+        };
+        naming.wire(loaded.net.net_held_by(found.nested_id))
     }
 }

@@ -1,0 +1,18 @@
+error[E0631]: type mismatch in closure arguments
+  --> tests/ui/fail_reset_arc_at_least_one_without_vec.rs:11:7
+   |
+11 |     b.transition("Not a batch", (ResetArc::new(inbox).at_least(1).named("inbox"),), (out.named("out"),), |n: u32| (n,));
+   |       ^^^^^^^^^^ expected due to this                                                                    -------- found signature defined here
+   |
+   = note: expected closure signature `for<'a> fn(Vec<Lent<'a, u32>>) -> _`
+              found closure signature `fn(u32) -> _`
+   = note: required for `{closure@$DIR/tests/ui/fail_reset_arc_at_least_one_without_vec.rs:11:106: 11:114}` to implement `TransitionBody<(NamedArc<ResetArc<u32>>,), (OutputArc<u32>,), (_, _)>`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, Body, Marker>(
+...
+   |         Body: TransitionBody<Arcs, Outputs, Marker>,
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`

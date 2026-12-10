@@ -29,13 +29,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use petritype::Net;
+use petritype::{Net, SystemTime};
 
 use crate::lines::{DEFAULT_MAX_LINE_BYTES, Line, Lines};
 use crate::owner::{Input, Outgoing, Owner};
-use crate::protocol::{ErrorCode, HEARTBEAT_WRITES, Notification, Request, Response};
+use crate::protocol::{ErrorCode, HEARTBEAT_WRITES, Request, Response};
 
 /// The heartbeat period of a [`Host`] unless it is given another.
 const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(30);
@@ -53,8 +53,8 @@ const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(30);
 /// `get_place_tokens`, `get_token`, `get_log`, `query` and `distinct` are
 /// answered, inner nets included (a `path` or a `nested_id`); every other
 /// method is `unsupported`: `load`, `reset` and `shutdown`, because the net
-/// and the process are the program's; `step`, `start`, `stop`, `inject`,
-/// `enable`, `disable`, `set_param` and `press`, because the program fires
+/// and the process are the program's; `fire`, `step`, `start`, `stop`, `inject`,
+/// `switch_on`, `switch_off`, `set_param` and `press`, because the program fires
 /// and changes it; and `set_filter`, because a projection is one
 /// connection's and a host may have several.
 ///
@@ -69,21 +69,22 @@ const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(30);
 /// before.
 ///
 /// ```
-/// use std::time::SystemTime;
-/// use petritype::{NetBuilder, TakeEdge};
+/// use petritype::{Launch, Lent, NetBuilder, SystemTime, TakeArc};
 /// use petritype_runner::Host;
 ///
 /// let mut b = NetBuilder::new();
 /// let inbox = b.place::<u32>("Inbox");
 /// let out = b.place::<u32>("Out");
 /// b.seed(inbox, [1, 2]);
-/// b.transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,));
+/// b.transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,));
 /// let mut host = Host::new("doubler", b.build().expect("the net builds"));
 ///
-/// // The program fires its own net; the lines tell a viewer what happened.
-/// let (fired, lines) = host.change(SystemTime::now(), |net| net.step());
-/// assert!(fired.expect("the body does not fail").is_some());
-/// assert!(lines[0].contains(r#""method":"fired""#));
+/// // The program fires its own net, a step it waits for; the lines tell a
+/// // viewer what happened.
+/// let (fired, lines) = host.change(SystemTime::now(), |net| net.step_with(Launch::WAIT));
+/// assert_eq!(fired.expect("the net can step").len(), 1);
+/// assert!(lines[0].contains(r#""method":"launched""#));
+/// assert!(lines[1].contains(r#""method":"landed""#));
 ///
 /// // A viewer asks, and is answered.
 /// let answer = host.request(r#"{"id":"1","method":"get_state"}"#, SystemTime::now());
@@ -114,29 +115,28 @@ impl Host {
 
     /// Hands the net to `change` and returns what it returned, with the
     /// protocol lines that tell of what it did, in order, without their
-    /// newlines: one notification per event, the fireable sets that
+    /// newlines: one notification per event, the enabled sets that
     /// changed, the outer net's and each inner net's. They are for every
     /// viewer. While [`set_listening`](Host::set_listening) has listening
     /// off there are none, and making none is cheaper.
     ///
     /// Every firing `change` makes is kept in the log `get_log` reads and
-    /// counted in the progress `get_state` reports, whether it was made in
-    /// one piece ([`Net::step`], [`Net::step_deep`], a driver) or staged
-    /// across calls ([`Net::launch`] in one, [`Net::distribute`] in a later
-    /// one), and whether anyone is listening or not.
+    /// counted in the progress `get_state` reports, whether it ended in the
+    /// call that launched it ([`Net::fire_with`] or [`Net::step_with`] told
+    /// to wait, a driver) or in a later one ([`Net::fire`] or [`Net::step`]
+    /// in one, [`Net::wait`] or [`Net::catch_up`] in a later one), and
+    /// whether anyone is listening or not.
     ///
     /// A call that changes nothing returns no lines and costs the closure
     /// alone, so it is cheap to call on every tick. `now` is the time the
     /// log entries and the progress carry.
     ///
-    /// The lines are made from the net's event log, so `change` should
-    /// leave the log to the host: events it drains itself are told to
-    /// nobody. A staged firing whose landing was drained so is forgotten
-    /// at the end of the next call that tells anything, and the fireable
-    /// sets are compared again from there (since 2026-11-28; until then
-    /// they were never compared again). A `Firing` the program drops
-    /// strands its transition in flight for good, and while it is in flight
-    /// the sets are not compared.
+    /// The lines are made from the net's event log, so `change` should leave
+    /// the log to the host: events it drains itself are told to nobody. A
+    /// firing launched in an earlier call whose landing was drained so is
+    /// forgotten at the end of the next call that tells anything. While a
+    /// firing is in flight, the records of the nets inside the tokens it
+    /// took are kept.
     pub fn change<R>(
         &mut self,
         now: SystemTime,
@@ -168,15 +168,15 @@ impl Host {
     /// [`change`](Host::change) returns go anywhere. On from the start.
     ///
     /// While it is off, `change` returns no lines and does none of the work
-    /// of making them: it builds no notification and compares no fireable
+    /// of making them: it builds no notification and compares no enabled
     /// set, which is most of what a change costs beyond the change itself.
     /// It still keeps the marking version, the log, the progress and the
     /// records of inner nets, so that what a viewer reads later is what it
     /// would have read with listening on throughout.
     ///
-    /// Turned on, it first takes every fireable set it remembers afresh
+    /// Turned on, it first takes every enabled set it remembers afresh
     /// from the marking, telling no one. Turn it on before answering a
-    /// viewer's first request: from then on a `fireable` line goes out
+    /// viewer's first request: from then on a `enabled` line goes out
     /// exactly when a set differs from what that viewer's `get_state`
     /// reported. Setting it to what it already is does nothing. A
     /// [`HostServer`] turns it on and off itself.
@@ -193,16 +193,11 @@ impl Host {
     /// The `heartbeat` line as of now, for the program to send to every
     /// viewer once per [`heartbeat_period`](Host::heartbeat_period).
     pub fn heartbeat(&self) -> String {
-        Notification::Heartbeat {
-            step_started_at: None,
-            executing_transition: None,
-            path: None,
-            nested_id: None,
-            marking_version: self.owner.marking_version(),
-            running: self.owner.running(),
-        }
-        .to_line()
-        .expect(HEARTBEAT_WRITES)
+        self.owner
+            .in_flight_now()
+            .heartbeat(self.owner.marking_version(), self.owner.running())
+            .to_line()
+            .expect(HEARTBEAT_WRITES)
     }
 
     /// How often a viewer expects a [`heartbeat`](Host::heartbeat): 30
@@ -235,14 +230,14 @@ pub(crate) fn refusal(id: impl Into<String>, message: impl Into<String>) -> Opti
     }
 }
 
-/// The lines among `outgoing`. A hosted owner launches nothing and never
-/// exits, so lines are all there is.
+/// The lines among `outgoing`. A hosted owner never exits, so lines are
+/// all there is.
 fn lines(outgoing: Vec<Outgoing>) -> Vec<String> {
     outgoing
         .into_iter()
         .filter_map(|outgoing| match outgoing {
             Outgoing::Line(line) => Some(line),
-            Outgoing::Launch(_) | Outgoing::Exit => None,
+            Outgoing::Exit => None,
         })
         .collect()
 }
@@ -463,22 +458,23 @@ struct Viewer {
 /// machine that can reach the port may read the net.
 ///
 /// ```no_run
-/// use petritype::{NetBuilder, TakeEdge};
+/// use petritype::{Launch, Lent, NetBuilder, TakeArc};
 /// use petritype_runner::HostServer;
 ///
 /// let mut b = NetBuilder::new();
 /// let inbox = b.place::<u32>("Inbox");
 /// let out = b.place::<u32>("Out");
 /// b.seed(inbox, 0..100);
-/// b.transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,));
+/// b.transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,));
 /// let net = b.build().expect("the net builds");
 ///
 /// let mut server = HostServer::bind("127.0.0.1:7878", "doubler", net)?;
 /// loop {
-///     // The program's own tick: fire, then let the viewers catch up.
-///     let fired = server.change(|net| net.step()).expect("the body does not fail");
+///     // The program's own tick: a step it waits for, then let the
+///     // viewers catch up.
+///     let fired = server.change(|net| net.step_with(Launch::WAIT)).expect("the net can step");
 ///     server.serve();
-///     if fired.is_none() {
+///     if fired.is_empty() {
 ///         break;
 ///     }
 /// }
@@ -1013,7 +1009,7 @@ mod tests {
     use std::sync::mpsc::{self, SyncSender};
     use std::time::{Duration, Instant};
 
-    use petritype::{Net, NetBuilder, TakeEdge};
+    use petritype::{ExternalState, Lent, Net, NetBuilder, Priority, TakeArc};
 
     use super::{Arrival, Batch, HostServer, HostServerConfig, Viewer, batch, send, wake_address};
 
@@ -1063,18 +1059,26 @@ mod tests {
     }
 
     /// `In -Move-> Out`, holding 1, whose priority counts in `reads` how
-    /// often it is read: once for each `get_state` answered.
+    /// often it is read: once for each `get_state` answered. It is declared
+    /// to read outside state, so that the net asks it at every reading
+    /// rather than keep its answer.
     fn counted(reads: &Arc<AtomicUsize>) -> Net {
         let mut b = NetBuilder::new();
         let input = b.place::<u32>("In");
         let output = b.place::<u32>("Out");
         b.seed(input, [1]);
         let reads = Arc::clone(reads);
-        b.transition("Move", (TakeEdge(input),), (output,), |n: u32| (n,))
-            .priority(move |_| {
-                reads.fetch_add(1, Ordering::Relaxed);
-                0.0
-            });
+        b.transition(
+            "Move",
+            (TakeArc::new(input).named("input"),),
+            (output.named("output"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        )
+        .priority(Priority::function("counted", ("input",), move |_: &u32| {
+            reads.fetch_add(1, Ordering::Relaxed);
+            0.0
+        }))
+        .reads_external_state(ExternalState::new().what("a count of readings"));
         b.build().expect("the net builds")
     }
 
@@ -1087,11 +1091,14 @@ mod tests {
     }
 
     /// A server of [`counted`] whose arrivals are the test's to send, the
-    /// sender, and the count of `get_state` answers.
+    /// sender, and the count of `get_state` answers. The count starts once
+    /// the server is up: the enabled sets it keeps from then read the
+    /// priority too.
     fn fed(config: HostServerConfig) -> (HostServer, SyncSender<Arrival>, Arc<AtomicUsize>) {
         let reads = Arc::new(AtomicUsize::new(0));
         let mut server =
             HostServer::bind_with("127.0.0.1:0", "counted", counted(&reads), config).unwrap();
+        reads.store(0, Ordering::Relaxed);
         let (feed, arrivals) = mpsc::sync_channel(64);
         *server.arrivals.get_mut().unwrap() = arrivals;
         (server, feed, reads)
@@ -1108,7 +1115,8 @@ mod tests {
         feed.send(Arrival::Joined(1, stream)).unwrap();
         feed.send(get_state(1)).unwrap();
         server.serve();
-        assert_eq!(reads.load(Ordering::Relaxed), 1, "the viewer's request");
+        // One read for the enabled set the join starts the viewer from.
+        assert_eq!(reads.load(Ordering::Relaxed), 2, "the viewer's request");
 
         // Gone before its next line is taken, or never there.
         feed.send(Arrival::Left(1)).unwrap();
@@ -1118,7 +1126,7 @@ mod tests {
         assert_eq!(server.viewers(), 0);
         assert_eq!(
             reads.load(Ordering::Relaxed),
-            1,
+            2,
             "nothing answered for nobody"
         );
     }
@@ -1135,14 +1143,15 @@ mod tests {
         for _ in 0..7 {
             feed.send(get_state(1)).unwrap();
         }
-        // The join counts as one of the three.
+        // The join counts as one of the three, and reads the priority once
+        // for the enabled set it starts the viewer from.
         let answered: Vec<usize> = (0..4)
             .map(|_| {
                 server.serve();
                 reads.load(Ordering::Relaxed)
             })
             .collect();
-        assert_eq!(answered, [2, 5, 7, 7]);
+        assert_eq!(answered, [3, 6, 8, 8]);
     }
 
     #[test]

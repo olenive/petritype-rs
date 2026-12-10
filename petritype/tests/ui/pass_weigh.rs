@@ -1,6 +1,6 @@
 //! The DESIGN §5 example: every relationship in it type-checks.
 
-use petritype::{NetBuilder, SnapshotEdge, TakeAllEdge};
+use petritype::{Lent, NetBuilder, ReadArc, ResetArc};
 
 #[derive(Debug, Clone)]
 struct Parcel {
@@ -27,13 +27,14 @@ fn main() {
     let _weigh = b
         .transition(
             "Weigh",
-            (TakeAllEdge(inbox), SnapshotEdge(config)),
-            (heavy, light, count),
-            |parcels: Vec<Parcel>, cfg: Config| {
+            (ResetArc::new(inbox).at_least(1).named("inbox"), ReadArc::new(config).named("config")),
+            (heavy.named("heavy"), light.named("light"), count.named("count")),
+            |parcels: Vec<Lent<Parcel>>, cfg: &Config| {
                 let (h, l): (Vec<_>, Vec<_>) =
                     parcels.into_iter().partition(|p| p.weight > cfg.max_weight);
                 let n = (h.len() + l.len()) as u32;
-                (h, l, Some(n))
+                let on = |all: Vec<Lent<Parcel>>| all.into_iter().map(Lent::pass_on).collect::<Vec<_>>();
+                (on(h), on(l), Some(n))
             },
         )
         .id();

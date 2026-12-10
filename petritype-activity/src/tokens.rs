@@ -11,19 +11,19 @@
 use std::mem::{size_of, size_of_val};
 
 use petritype::style::Rgb;
-use petritype::{PlaceId, TokenId, TransitionId};
+use petritype::{FiringId, InputToken, PlaceId, PlacedToken, TokenId, TransitionId};
 
-use crate::log::{Entry, Logged};
+use crate::log::{Entry, Logged, placed, taken};
 
 /// How a token looked when the log last saw it put down or changed: the
-/// label its net rendered for it, cut to a cap, and the colour its runtime
+/// label its net rendered for it, cut to a cap, and the fill its runtime
 /// gave it.
 ///
 /// The full value of a token is never kept: a label is display text, and a
 /// host cuts it to a cap of its own ([`new`](Look::new)), so that one
 /// aberrant token cannot use up a log. With the `serde` feature it is
-/// `Serialize` and `Deserialize`, the colour written as `#rrggbb` and left
-/// out when there is none; reading refuses a colour written any other way.
+/// `Serialize` and `Deserialize`, the fill written as `#rrggbb` and left
+/// out when there is none; reading refuses a fill written any other way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Look {
@@ -32,12 +32,12 @@ pub struct Look {
     /// when anything was cut, so at most `cap` characters and the marker's
     /// three.
     pub label: String,
-    /// The colour, or `None` for a token whose runtime gave it none.
+    /// The fill, or `None` for a token whose runtime gave it none.
     #[cfg_attr(
         feature = "serde",
         serde(default, with = "hex", skip_serializing_if = "Option::is_none")
     )]
-    pub colour: Option<Rgb>,
+    pub fill: Option<Rgb>,
 }
 
 impl Look {
@@ -47,7 +47,7 @@ impl Look {
 
     /// A look of `label`, kept to its first `cap` characters, on a
     /// character boundary, with [`CUT`](Look::CUT) after them when anything
-    /// was cut, by the rule the core cuts a label by; and `colour`.
+    /// was cut, by the rule the core cuts a label by; and `fill`.
     ///
     /// ```
     /// use petritype_activity::Look;
@@ -55,12 +55,12 @@ impl Look {
     /// assert_eq!(Look::new("Car 7", None, 200).label, "Car 7");
     /// assert_eq!(Look::new("Hélène", None, 3).label, "Hél...");
     /// ```
-    pub fn new(label: &str, colour: Option<Rgb>, cap: usize) -> Look {
+    pub fn new(label: &str, fill: Option<Rgb>, cap: usize) -> Look {
         let label = match label.char_indices().nth(cap) {
             Some((byte, _)) => format!("{}{}", &label[..byte], Look::CUT),
             None => label.to_owned(),
         };
-        Look { label, colour }
+        Look { label, fill }
     }
 
     /// About how many bytes it holds, its label's text among them: what a
@@ -70,27 +70,27 @@ impl Look {
     }
 }
 
-/// The colour as `#rrggbb`, by the core's own spelling of it.
+/// The fill as `#rrggbb`, by the core's own spelling of it.
 #[cfg(feature = "serde")]
 mod hex {
     use petritype::style::Rgb;
     use serde::de::Error as _;
     use serde::{Deserialize, Deserializer, Serializer};
 
-    pub(super) fn serialize<S: Serializer>(colour: &Option<Rgb>, s: S) -> Result<S::Ok, S::Error> {
-        match colour {
-            Some(colour) => s.serialize_some(&colour.to_string()),
+    pub(super) fn serialize<S: Serializer>(fill: &Option<Rgb>, s: S) -> Result<S::Ok, S::Error> {
+        match fill {
+            Some(fill) => s.serialize_some(&fill.to_string()),
             None => s.serialize_none(),
         }
     }
 
     /// `#rrggbb`, or none; anything else is refused (since 2026-11-28;
-    /// until then it read as no colour).
+    /// until then it read as no fill).
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Rgb>, D::Error> {
         match Option::<String>::deserialize(d)? {
             None => Ok(None),
             Some(text) => Rgb::hex(&text).map(Some).ok_or_else(|| {
-                D::Error::custom(format!("a colour is written #rrggbb, not {text:?}"))
+                D::Error::custom(format!("a fill is written #rrggbb, not {text:?}"))
             }),
         }
     }
@@ -108,37 +108,54 @@ mod hex {
 ///
 /// [`advance`](Roster::advance) moves it on by a logged entry, by the
 /// core's rules of where tokens go: a firing takes from the front of its
-/// places and puts at the back, a failure that restores puts the tokens it
-/// took back at the front in the order they were taken, and a token taken
-/// by a launch keeps its look until its firing lands or fails. A roster
-/// keeps a look only for a token it names, in a place or taken by a launch.
+/// places and puts at the back, a token taken by a launch keeps its slot
+/// among the others of its place, unlisted, until its firing lands or
+/// fails, a failure leaves every token it took where it stood, and a
+/// token keeps its look until its firing lands. A landing or a failure
+/// finds what its launch took by its firing's id. A roster keeps a look
+/// only for a token it names, in a place or taken by a launch.
 ///
-/// With the `serde` feature it is `Serialize` and `Deserialize`. Reading
-/// refuses a list out of the order of its ids or naming an id twice, which
-/// the lookups that search it could not read, and leaves out a place
-/// written with no token and a look for a token named nowhere, which an
-/// earlier version could write.
+/// With the `serde` feature it is `Serialize` and `Deserialize`, written as
+/// `places`, `looks`, `flying` and, when there are any, `firings`: what
+/// each firing in flight took, as `[firing, transition, taken]`. `flying`
+/// is the form written before 2026-12-07, `[transition, taken]`, which
+/// names no firing: a landing or a failure of that transition whose firing
+/// the roster does not know ends it. Reading refuses a list out of the
+/// order of its ids (the firings in the order of their transitions, then
+/// of their ids' numbers) or naming an id twice, which the lookups that
+/// search it could not read, and leaves out a place written with no token
+/// and a look for a token named nowhere, which an earlier version could
+/// write.
 ///
 /// ```
-/// use petritype::{PlaceId, TokenId, TransitionId};
+/// use petritype::{Does, FiringId, InputToken, PlaceId, PlacedToken, TokenId, TransitionId};
 /// use petritype_activity::{Entry, Logged, Look, Roster};
 ///
 /// let (queue, done) = (PlaceId::new(0), PlaceId::new(1));
+/// let (firing, transition) = (FiringId::new(1), TransitionId::new(0));
 /// let mut roster = Roster::default();
 /// roster.set_place(
 ///     queue,
 ///     [(TokenId::new(1), Some(Look::new("ann", None, 200))), (TokenId::new(2), None)],
 /// );
-/// roster.advance(&Logged {
-///     seq: 0,
-///     at_ms: 0,
-///     entry: Entry::Fired {
-///         transition: TransitionId::new(0),
-///         consumed: vec![(queue, TokenId::new(1))],
-///         produced: vec![(done, TokenId::new(3))],
+/// let logged = |entry, looks| Logged { seq: 0, at_ms: 0, entry, looks };
+/// roster.advance(&logged(
+///     Entry::Launched {
+///         firing,
+///         transition,
+///         tokens: vec![InputToken { arc: 0, place: queue, id: TokenId::new(1), does: Does::Take }],
 ///     },
-///     looks: vec![(TokenId::new(3), Look::new("ann, done", None, 200))],
-/// });
+///     vec![],
+/// ));
+/// assert_eq!(roster.tokens(queue), [TokenId::new(2)], "out with its firing");
+/// roster.advance(&logged(
+///     Entry::Landed {
+///         firing,
+///         transition,
+///         produced: vec![PlacedToken { arc: 0, place: done, id: TokenId::new(3) }],
+///     },
+///     vec![(TokenId::new(3), Look::new("ann, done", None, 200))],
+/// ));
 /// assert_eq!(roster.tokens(queue), [TokenId::new(2)]);
 /// assert_eq!(roster.look(TokenId::new(3)).map(|look| &look.label[..]), Some("ann, done"));
 /// assert_eq!(roster.look(TokenId::new(1)), None, "gone");
@@ -151,14 +168,26 @@ mod hex {
 )]
 pub struct Roster {
     /// Each place with tokens named, in the order of their ids, with the
-    /// tokens in the place's order.
+    /// tokens in the place's order, those a launch took among them in the
+    /// slots they keep.
     places: Vec<(PlaceId, Vec<TokenId>)>,
     /// The look of each named token, in a place or taken by a launch, in
     /// the order of their ids.
     looks: Vec<(TokenId, Look)>,
-    /// What each transition in flight took, in the order of their ids.
+    /// What a firing in flight known only by its transition took, a
+    /// transition at most once, in the order of their ids: what a roster
+    /// written before 2026-12-07 kept, which named no firing.
     flying: Vec<(TransitionId, Vec<(PlaceId, TokenId)>)>,
+    /// What each firing in flight took, by its id and with its transition,
+    /// in the order of their transitions and then of their ids' numbers,
+    /// which gives a roster one spelling and means nothing more.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+    firings: Vec<Flying>,
 }
+
+/// What one firing in flight took: its id, its transition, and the tokens,
+/// each with its place.
+type Flying = (FiringId, TransitionId, Vec<(PlaceId, TokenId)>);
 
 /// A roster as written, checked on reading.
 #[cfg(feature = "serde")]
@@ -168,6 +197,7 @@ struct RosterData {
     places: Vec<(PlaceId, Vec<TokenId>)>,
     looks: Vec<(TokenId, Look)>,
     flying: Vec<(TransitionId, Vec<(PlaceId, TokenId)>)>,
+    firings: Vec<Flying>,
 }
 
 #[cfg(feature = "serde")]
@@ -190,10 +220,22 @@ impl TryFrom<RosterData> for Roster {
                         or name a transition twice"
                 .to_owned());
         }
+        let mut ids: Vec<u64> = data.firings.iter().map(|(f, ..)| f.get()).collect();
+        ids.sort_unstable();
+        if !data.firings.is_sorted_by(|a, b| order(a) < order(b))
+            || ids.windows(2).any(|pair| pair[0] == pair[1])
+        {
+            return Err(
+                "a roster's firings are out of the order of their transitions \
+                        and ids, or name a firing twice"
+                    .to_owned(),
+            );
+        }
         let mut roster = Roster {
             places: data.places,
             looks: data.looks,
             flying: data.flying,
+            firings: data.firings,
         };
         roster.places.retain(|(_, tokens)| !tokens.is_empty());
         roster.forget_unnamed_looks();
@@ -202,12 +244,34 @@ impl TryFrom<RosterData> for Roster {
 }
 
 impl Roster {
-    /// The tokens named in `place`, in its order, oldest first: empty for a
-    /// place it names none in.
-    pub fn tokens(&self, place: PlaceId) -> &[TokenId] {
+    /// The tokens named in `place`, in its order, oldest first, less those
+    /// a launch took: empty for a place it names none in.
+    pub fn tokens(&self, place: PlaceId) -> Vec<TokenId> {
         self.places
             .binary_search_by_key(&place, |(p, _)| *p)
-            .map_or(&[], |at| &self.places[at].1)
+            .map_or_else(|_| Vec::new(), |at| self.listed(&self.places[at].1))
+    }
+
+    /// The tokens of a place's names that no launch took.
+    fn listed(&self, named: &[TokenId]) -> Vec<TokenId> {
+        named
+            .iter()
+            .copied()
+            .filter(|token| !self.is_flying(*token))
+            .collect()
+    }
+
+    /// Whether a launch in flight took `token`.
+    fn is_flying(&self, token: TokenId) -> bool {
+        self.taken_in_flight().any(|(_, t)| *t == token)
+    }
+
+    /// Every token a launch in flight took, with its place.
+    fn taken_in_flight(&self) -> impl Iterator<Item = &(PlaceId, TokenId)> {
+        self.flying
+            .iter()
+            .flat_map(|(_, taken)| taken)
+            .chain(self.firings.iter().flat_map(|(.., taken)| taken))
     }
 
     /// How a token looked, if the roster names it and knows its look.
@@ -218,35 +282,54 @@ impl Roster {
             .map(|at| &self.looks[at].1)
     }
 
-    /// Every place with tokens named, in the order of their ids.
-    pub fn places(&self) -> impl Iterator<Item = (PlaceId, &[TokenId])> {
+    /// Every place with tokens named, in the order of their ids, with its
+    /// tokens as [`tokens`](Roster::tokens) gives them; a place whose every
+    /// named token a launch took is left out.
+    pub fn places(&self) -> impl Iterator<Item = (PlaceId, Vec<TokenId>)> {
         self.places
             .iter()
-            .map(|(place, tokens)| (*place, tokens.as_slice()))
+            .map(|(place, named)| (*place, self.listed(named)))
+            .filter(|(_, tokens)| !tokens.is_empty())
     }
 
     /// Whether it names no token.
     pub fn is_empty(&self) -> bool {
-        self.places.is_empty() && self.flying.is_empty()
+        self.places.is_empty() && self.flying.is_empty() && self.firings.is_empty()
     }
 
     /// Names `tokens` in `place`, in its order, with the look of each that
     /// has one: what a host reads off a net at the moment its log begins.
-    /// The place's names before are replaced.
+    /// The place's names before are replaced, but for those a launch took,
+    /// which a read does not list: they keep slots in front of the tokens
+    /// named, since where they stood among those is not known.
     pub fn set_place(
         &mut self,
         place: PlaceId,
         tokens: impl IntoIterator<Item = (TokenId, Option<Look>)>,
     ) {
+        let mut named: Vec<TokenId> = self
+            .named(place)
+            .iter()
+            .copied()
+            .filter(|token| self.is_flying(*token))
+            .collect();
         self.forget_place(place);
-        let mut named = Vec::new();
         for (token, look) in tokens {
-            named.push(token);
+            if !named.contains(&token) {
+                named.push(token);
+            }
             if let Some(look) = look {
                 self.set_look(token, look);
             }
         }
         self.put_place(place, named);
+    }
+
+    /// A place's names, those a launch took among them.
+    fn named(&self, place: PlaceId) -> &[TokenId] {
+        self.places
+            .binary_search_by_key(&place, |(p, _)| *p)
+            .map_or(&[], |at| &self.places[at].1)
     }
 
     /// About how many bytes it holds, the labels' text among them.
@@ -268,85 +351,77 @@ impl Roster {
                 size_of::<(TransitionId, Vec<(PlaceId, TokenId)>)>() + size_of_val(&taken[..])
             })
             .sum();
-        size_of::<Roster>() + names + looks + flying
+        let firings: usize = self
+            .firings
+            .iter()
+            .map(|(.., taken)| size_of::<Flying>() + size_of_val(&taken[..]))
+            .sum();
+        size_of::<Roster>() + names + looks + flying + firings
     }
 
     /// Moves the roster on by one logged entry: the tokens it took and put,
     /// by the core's rules, then the looks it carries for the tokens it put
     /// down or changed.
     ///
-    /// - [`Fired`](Entry::Fired) takes its consumed tokens and puts its
-    ///   produced ones at the back of their places.
-    /// - [`Launched`](Entry::Launched) takes its consumed tokens and keeps
-    ///   them, with their looks, until the firing lands or fails.
-    /// - [`Distributed`](Entry::Distributed) puts its produced tokens at the
-    ///   back of their places, and the ones its launch took are gone.
-    /// - [`Failed`](Entry::Failed) that restored puts its consumed tokens
-    ///   back at the front of their places, in the order they were taken,
-    ///   whether a launch took them or the firing took them in one go; one
-    ///   that lost them leaves them gone.
+    /// - [`Launched`](Entry::Launched) takes the tokens it took out of the
+    ///   list, each keeping its slot among the others of its place and its
+    ///   look until the firing lands or fails. A token it read stays listed.
+    /// - [`Landed`](Entry::Landed) puts its produced tokens at the
+    ///   back of their places, and the ones its launch took are gone, but
+    ///   for one passed on to the place it was taken from, which keeps
+    ///   its slot and its look. Its launch is found by its firing's id, or
+    ///   else, for a roster written before firings had one, by its
+    ///   transition.
+    /// - [`Failed`](Entry::Failed) leaves the tokens it put back where they
+    ///   stood, back in the slots they kept, its launch found as a
+    ///   landing's is. A token whose launch the roster did not see has no
+    ///   slot it knows, and stays unnamed.
     /// - [`Added`](Entry::Added) puts a token at the back, and
     ///   [`Removed`](Entry::Removed) takes one.
     /// - [`Count`](Entry::Count) names no token: the place's names are
-    ///   forgotten. [`InFlight`](Entry::InFlight) off forgets what the
-    ///   transition took.
+    ///   forgotten. [`InFlight`](Entry::InFlight) off forgets what every
+    ///   firing of the transition took.
     ///
     /// A look the entry carries for a token the roster does not name is
     /// not kept.
     pub fn advance(&mut self, logged: &Logged) {
         match &logged.entry {
-            Entry::Fired {
-                consumed, produced, ..
-            } => {
-                for &(place, token) in consumed {
-                    self.take(place, token);
-                    self.forget_look(token);
-                }
-                for &(place, token) in produced {
-                    self.put_back(place, token);
-                }
-            }
             Entry::Launched {
+                firing,
                 transition,
-                consumed,
-            } => {
-                for &(place, token) in consumed {
-                    self.take(place, token);
-                }
-                self.set_flying(*transition, consumed.clone());
-            }
-            Entry::Distributed {
+                tokens,
+            } => self.set_flying(*firing, *transition, taken(tokens).collect()),
+            Entry::Landed {
+                firing,
                 transition,
                 produced,
             } => {
-                for (_, token) in self.take_flying(*transition) {
-                    self.forget_look(token);
-                }
-                for &(place, token) in produced {
-                    self.put_back(place, token);
+                let produced: Vec<(PlaceId, TokenId)> = placed(produced).collect();
+                let gone: Vec<(PlaceId, TokenId)> = self
+                    .take_flying(*firing, *transition)
+                    .into_iter()
+                    .filter(|taken| !produced.contains(taken))
+                    .collect();
+                self.unput(&gone);
+                for &(place, token) in &produced {
+                    self.put_down(place, token);
                 }
             }
             Entry::Failed {
+                firing,
                 transition,
-                consumed,
-                restored,
+                put_back,
                 ..
             } => {
-                let flown = self.take_flying(*transition);
-                if *restored {
-                    for &(place, token) in consumed {
-                        self.take(place, token);
-                    }
-                    self.put_front(consumed);
-                } else {
-                    for &(place, token) in consumed {
-                        self.take(place, token);
-                        self.forget_look(token);
-                    }
-                }
-                // What the launch took and the failure does not put back is
-                // gone, with its look.
-                self.forget_looks_unless_named(flown);
+                let put_back: Vec<(PlaceId, TokenId)> = placed(put_back).collect();
+                // A token the launch took that the failure does not name is
+                // named nowhere now, and keeps no look.
+                let unnamed: Vec<(PlaceId, TokenId)> = self
+                    .take_flying(*firing, *transition)
+                    .into_iter()
+                    .filter(|taken| !put_back.contains(taken))
+                    .collect();
+                self.unput(&unnamed);
             }
             Entry::Added { place, token } => self.put_back(*place, *token),
             Entry::Removed { place, token } => {
@@ -357,9 +432,8 @@ impl Roster {
             Entry::Count { place, .. } => self.forget_place(*place),
             Entry::InFlight { transition, on } => {
                 if !on {
-                    for (_, token) in self.take_flying(*transition) {
-                        self.forget_look(token);
-                    }
+                    let flown = self.take_all_flying(*transition);
+                    self.unput(&flown);
                 }
             }
         }
@@ -377,35 +451,67 @@ impl Roster {
     /// since how it looked is not in an entry, unless a failure among them
     /// put it back, when it keeps the look it has; one they changed loses
     /// its look, which was another before; and a place a correction of a
-    /// count touched names no token. What a transition in flight before the
+    /// count touched names no token. What a firing in flight before the
     /// first entry had taken is not known, and neither are the looks of
-    /// what it took. A failure is undone as
-    /// [`Standing::worked_back`](crate::Standing::worked_back) undoes it.
+    /// what it took: a token it took is unnamed, whether its firing is
+    /// still in flight or landed or failed among the entries. A token a
+    /// launch among the entries took is named where it stood, whether its
+    /// firing failed or is still in flight. A token passed on to the place
+    /// it was taken from stays in its slot with its look, unless its launch
+    /// came before the first entry.
     pub fn worked_back(&self, entries: &[Entry]) -> Roster {
-        let staged = staged_failures(entries);
         let mut roster = self.clone();
-        roster.flying.clear();
-        for (entry, staged) in entries.iter().zip(staged).rev() {
+        // What a launch before the first entry took was out of its place
+        // then: unnamed. What a launch among the entries took stays in its
+        // slot, which is where it stood before the launch.
+        // A firing known only by its transition was launched among the
+        // entries when a launch of that transition is.
+        let flown: Vec<(PlaceId, TokenId)> = std::mem::take(&mut roster.flying)
+            .into_iter()
+            .filter(|(transition, _)| {
+                !entries.iter().any(|entry| {
+                    matches!(entry, Entry::Launched { transition: t, .. } if t == transition)
+                })
+            })
+            .flat_map(|(_, taken)| taken)
+            .chain(
+                std::mem::take(&mut roster.firings)
+                    .into_iter()
+                    .filter(|(firing, ..)| launch_of(entries, *firing).is_none())
+                    .flat_map(|(.., taken)| taken),
+            )
+            .collect();
+        for (place, token) in flown {
+            roster.take(place, token);
+        }
+        for (at, entry) in entries.iter().enumerate().rev() {
             match entry {
-                Entry::Fired {
-                    consumed, produced, ..
-                } => {
-                    roster.unput(produced);
-                    roster.put_front(consumed);
+                Entry::Launched { tokens, .. } => {
+                    roster.put_front(&taken(tokens).collect::<Vec<_>>());
                 }
-                Entry::Launched { consumed, .. } => roster.put_front(consumed),
-                Entry::Distributed { produced, .. } => roster.unput(produced),
+                Entry::Landed {
+                    firing, produced, ..
+                } => {
+                    // What its launch took, when the launch is among the
+                    // entries: a token of those it also produced never left.
+                    let took: Vec<(PlaceId, TokenId)> = launch_of(&entries[..at], *firing)
+                        .map(|tokens| taken(tokens).collect())
+                        .unwrap_or_default();
+                    roster.unput(&put_anew(produced, &took));
+                }
                 Entry::Failed {
-                    consumed, restored, ..
-                } => match (staged, restored) {
-                    (true, true) => {
-                        for &(place, token) in consumed {
+                    firing, put_back, ..
+                } => {
+                    // With its launch among the entries, the tokens kept
+                    // their slots, which the launch, undone in turn, finds
+                    // them in. With its launch before them, they were out
+                    // with their firing.
+                    if launch_of(&entries[..at], *firing).is_none() {
+                        for (place, token) in placed(put_back) {
                             roster.take(place, token);
                         }
                     }
-                    (false, false) => roster.put_front(consumed),
-                    _ => {}
-                },
+                }
                 Entry::Added { place, token } => roster.unput(&[(*place, *token)]),
                 Entry::Removed { place, token } => roster.put_front(&[(*place, *token)]),
                 Entry::Mutated { token, .. } => roster.forget_look(*token),
@@ -424,10 +530,7 @@ impl Roster {
         self.places
             .iter()
             .any(|(_, tokens)| tokens.contains(&token))
-            || self
-                .flying
-                .iter()
-                .any(|(_, taken)| taken.iter().any(|(_, t)| *t == token))
+            || self.is_flying(token)
     }
 
     fn set_look(&mut self, token: TokenId, look: Look) {
@@ -461,18 +564,26 @@ impl Roster {
         }
     }
 
-    /// A place's names forgotten, with their looks.
+    /// A place's names forgotten, with their looks, but for the looks of
+    /// what a launch took, which it keeps until its firing ends.
     fn forget_place(&mut self, place: PlaceId) {
         if let Ok(at) = self.places.binary_search_by_key(&place, |(p, _)| *p) {
             let (_, tokens) = self.places.remove(at);
-            for token in tokens {
-                self.forget_look(token);
-            }
+            self.forget_looks_unless_named(tokens.into_iter().map(|t| (place, t)).collect());
         }
     }
 
     fn put_back(&mut self, place: PlaceId, token: TokenId) {
         self.place_mut(place).push(token);
+    }
+
+    /// A token a firing produced: at the back of its place, unless the
+    /// place names it already, which is a token passed on to the place it
+    /// was taken from, and it stays in its slot.
+    fn put_down(&mut self, place: PlaceId, token: TokenId) {
+        if !self.named(place).contains(&token) {
+            self.put_back(place, token);
+        }
     }
 
     /// The tokens put at the front of their places, in the order given.
@@ -505,17 +616,30 @@ impl Roster {
         }
     }
 
-    /// What a launch of `transition` took, replacing what a launch of it
-    /// before took, whose looks go unless the roster names those tokens
-    /// elsewhere.
-    fn set_flying(&mut self, transition: TransitionId, taken: Vec<(PlaceId, TokenId)>) {
-        let before = match self.flying.binary_search_by_key(&transition, |(t, _)| *t) {
-            Ok(at) => std::mem::replace(&mut self.flying[at].1, taken),
-            Err(at) => {
-                self.flying.insert(at, (transition, taken));
-                Vec::new()
-            }
+    /// What the launch of `firing` took, replacing what a launch of the
+    /// same firing took before, should one have: those leave their slots,
+    /// and their looks go unless the roster names those tokens elsewhere.
+    /// Another firing of the transition in flight keeps what it took.
+    fn set_flying(
+        &mut self,
+        firing: FiringId,
+        transition: TransitionId,
+        taken: Vec<(PlaceId, TokenId)>,
+    ) {
+        let before = match self.firings.iter().position(|(f, ..)| *f == firing) {
+            Some(at) => self.firings.remove(at).2,
+            None => Vec::new(),
         };
+        let flying = (firing, transition, taken);
+        let at = self
+            .firings
+            .partition_point(|known| order(known) < order(&flying));
+        self.firings.insert(at, flying);
+        for &(place, token) in &before {
+            if !self.is_flying(token) {
+                self.take(place, token);
+            }
+        }
         self.forget_looks_unless_named(before);
     }
 
@@ -535,64 +659,76 @@ impl Roster {
             .places
             .iter()
             .flat_map(|(_, tokens)| tokens.iter().copied())
-            .chain(
-                self.flying
-                    .iter()
-                    .flat_map(|(_, taken)| taken.iter().map(|(_, token)| *token)),
-            )
+            .chain(self.taken_in_flight().map(|(_, token)| *token))
             .collect();
         named.sort_unstable();
         self.looks
             .retain(|(token, _)| named.binary_search(token).is_ok());
     }
 
-    fn take_flying(&mut self, transition: TransitionId) -> Vec<(PlaceId, TokenId)> {
+    /// What the launch of a firing that ends took, no longer in flight:
+    /// found by the firing's id, or else, for a firing known only by its
+    /// transition, by the transition; nothing for a launch the roster did
+    /// not see.
+    fn take_flying(
+        &mut self,
+        firing: FiringId,
+        transition: TransitionId,
+    ) -> Vec<(PlaceId, TokenId)> {
+        if let Some(at) = self.firings.iter().position(|(f, ..)| *f == firing) {
+            return self.firings.remove(at).2;
+        }
         match self.flying.binary_search_by_key(&transition, |(t, _)| *t) {
             Ok(at) => self.flying.remove(at).1,
             Err(_) => Vec::new(),
         }
     }
+
+    /// What every firing of `transition` in flight took, no longer in
+    /// flight.
+    fn take_all_flying(&mut self, transition: TransitionId) -> Vec<(PlaceId, TokenId)> {
+        let mut flown = Vec::new();
+        if let Ok(at) = self.flying.binary_search_by_key(&transition, |(t, _)| *t) {
+            flown.extend(self.flying.remove(at).1);
+        }
+        let (gone, kept): (Vec<Flying>, Vec<Flying>) = std::mem::take(&mut self.firings)
+            .into_iter()
+            .partition(|(_, t, _)| *t == transition);
+        self.firings = kept;
+        flown.extend(gone.into_iter().flat_map(|(.., taken)| taken));
+        flown
+    }
 }
 
-/// For each of `entries`, whether it is the failure of a transition a
-/// launch among the entries before it put in flight, with no landing in
-/// between: a staged firing's failure. A failure with no such launch is
-/// read as a firing in one go.
-pub(crate) fn staged_failures(entries: &[Entry]) -> Vec<bool> {
-    let mut flying: Vec<TransitionId> = Vec::new();
-    entries
-        .iter()
-        .map(|entry| match entry {
-            Entry::Launched { transition, .. }
-            | Entry::InFlight {
-                transition,
-                on: true,
-            } => {
-                if !flying.contains(transition) {
-                    flying.push(*transition);
-                }
-                false
-            }
-            Entry::Distributed { transition, .. }
-            | Entry::InFlight {
-                transition,
-                on: false,
-            } => {
-                flying.retain(|t| t != transition);
-                false
-            }
-            Entry::Failed { transition, .. } => {
-                let staged = flying.contains(transition);
-                flying.retain(|t| t != transition);
-                staged
-            }
-            _ => false,
-        })
+/// The order a roster keeps its firings in: by transition, then by the
+/// id's number, which gives a roster one spelling and means nothing more.
+fn order(&(firing, transition, _): &Flying) -> (TransitionId, u64) {
+    (transition, firing.get())
+}
+
+/// Those of `produced` that the firing did not take from the same place:
+/// the rest were passed on to the place they were taken from.
+fn put_anew(produced: &[PlacedToken], taken: &[(PlaceId, TokenId)]) -> Vec<(PlaceId, TokenId)> {
+    placed(produced)
+        .filter(|put| !taken.contains(put))
         .collect()
+}
+
+/// What the launch of `firing` among `entries` took and read, or `None`
+/// when its launch is not among them.
+fn launch_of(entries: &[Entry], firing: FiringId) -> Option<&[InputToken]> {
+    entries.iter().rev().find_map(|entry| match entry {
+        Entry::Launched {
+            firing: f, tokens, ..
+        } if *f == firing => Some(tokens.as_slice()),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use petritype::{Does, FailureKind};
+
     use super::*;
 
     const QUEUE: PlaceId = PlaceId::new(0);
@@ -601,6 +737,54 @@ mod tests {
 
     fn t(n: u64) -> TokenId {
         TokenId::new(n)
+    }
+
+    fn take(place: PlaceId, id: TokenId) -> InputToken {
+        InputToken {
+            arc: 0,
+            place,
+            id,
+            does: Does::Take,
+        }
+    }
+
+    fn read(place: PlaceId, id: TokenId) -> InputToken {
+        InputToken {
+            arc: 1,
+            place,
+            id,
+            does: Does::Read,
+        }
+    }
+
+    fn put(place: PlaceId, id: TokenId) -> PlacedToken {
+        PlacedToken { arc: 0, place, id }
+    }
+
+    fn launched(transition: TransitionId, firing: u64, tokens: Vec<InputToken>) -> Entry {
+        Entry::Launched {
+            firing: FiringId::new(firing),
+            transition,
+            tokens,
+        }
+    }
+
+    fn landed(transition: TransitionId, firing: u64, produced: Vec<PlacedToken>) -> Entry {
+        Entry::Landed {
+            firing: FiringId::new(firing),
+            transition,
+            produced,
+        }
+    }
+
+    fn failed(transition: TransitionId, firing: u64, put_back: Vec<PlacedToken>) -> Entry {
+        Entry::Failed {
+            firing: FiringId::new(firing),
+            transition,
+            kind: FailureKind::Body,
+            error: String::new(),
+            put_back,
+        }
     }
 
     fn look(label: &str) -> Look {
@@ -639,45 +823,41 @@ mod tests {
             QUEUE,
             [(t(1), Some(look("one"))), (t(2), Some(look("two")))],
         );
-        // Launched, then put back by a failure: at the front, looks kept.
-        roster.advance(&logged(
-            Entry::Launched {
-                transition: GO,
-                consumed: vec![(QUEUE, t(1))],
-            },
-            vec![],
-        ));
-        assert_eq!(roster.tokens(QUEUE), [t(2)]);
-        assert_eq!(label(&roster, t(1)), Some("one"), "kept while in flight");
-        roster.advance(&logged(
-            Entry::Failed {
-                transition: GO,
-                consumed: vec![(QUEUE, t(1))],
-                restored: true,
-                error: String::new(),
-            },
-            vec![],
-        ));
-        assert_eq!(roster.tokens(QUEUE), [t(1), t(2)], "back at the front");
+        // Launched, then put back by a failure: where it was, looks kept.
+        for (firing, token) in [(1, t(1)), (2, t(2))] {
+            roster.advance(&logged(
+                launched(GO, firing, vec![take(QUEUE, token)]),
+                vec![],
+            ));
+            assert_eq!(roster.tokens(QUEUE).len(), 1);
+            assert!(roster.look(token).is_some(), "kept while in flight");
+            roster.advance(&logged(failed(GO, firing, vec![put(QUEUE, token)]), vec![]));
+            assert_eq!(roster.tokens(QUEUE), [t(1), t(2)], "back where it was");
+        }
         assert_eq!(label(&roster, t(1)), Some("one"));
+        assert_eq!(label(&roster, t(2)), Some("two"));
+        // A failure whose launch the roster did not see: nothing moves, and
+        // the token put back, in no slot the roster knows, stays unnamed.
+        let unseen = roster.clone();
+        roster.advance(&logged(failed(GO, 3, vec![put(QUEUE, t(5))]), vec![]));
+        assert_eq!(roster, unseen);
+        assert_eq!(roster.tokens(QUEUE), [t(1), t(2)]);
+        assert_eq!(label(&roster, t(2)), Some("two"));
         // Launched and landed: the taken one gone, the new one at the back
-        // with the look the entry carries.
+        // with the look the entry carries, and the one read where it was.
         roster.advance(&logged(
-            Entry::Launched {
-                transition: GO,
-                consumed: vec![(QUEUE, t(1))],
-            },
+            launched(GO, 4, vec![take(QUEUE, t(1)), read(QUEUE, t(2))]),
             vec![],
         ));
+        assert_eq!(roster.tokens(QUEUE), [t(2)], "a token read stays listed");
         roster.advance(&logged(
-            Entry::Distributed {
-                transition: GO,
-                produced: vec![(DONE, t(3))],
-            },
+            landed(GO, 4, vec![put(DONE, t(3))]),
             vec![(t(3), look("one, done")), (t(99), look("unnamed"))],
         ));
+        assert_eq!(roster.tokens(QUEUE), [t(2)]);
         assert_eq!(roster.tokens(DONE), [t(3)]);
         assert_eq!(label(&roster, t(1)), None);
+        assert_eq!(label(&roster, t(2)), Some("two"), "read, its look kept");
         assert_eq!(label(&roster, t(3)), Some("one, done"));
         assert_eq!(label(&roster, t(99)), None, "a look for no named token");
         // A mutation stores the new look once.
@@ -701,14 +881,102 @@ mod tests {
         assert_eq!(label(&roster, t(2)), None);
     }
 
+    /// A token passed on keeps its id, so a place's ids need not rise with
+    /// age: a launch's token keeps its slot, and a failure leaves it there,
+    /// whatever its id, two launches failing out of order included; worked
+    /// back, it is where it stood, or out with its firing when its launch
+    /// came before the entries.
+    #[test]
+    fn a_token_a_launch_took_keeps_its_slot_whatever_its_id() {
+        const OTHER: TransitionId = TransitionId::new(1);
+        let launch =
+            |transition, firing, token| launched(transition, firing, vec![take(QUEUE, token)]);
+        let fail = |transition, firing, token| failed(transition, firing, vec![put(QUEUE, token)]);
+        let mut before = Roster::default();
+        before.set_place(
+            QUEUE,
+            [(t(5), None), (t(2), Some(look("two"))), (t(9), None)],
+        );
+        let entries = [
+            launch(GO, 1, t(2)),
+            launch(OTHER, 2, t(5)),
+            Entry::Added {
+                place: QUEUE,
+                token: t(10),
+            },
+        ];
+        let mut roster = before.clone();
+        for entry in &entries {
+            roster.advance(&logged(entry.clone(), vec![]));
+        }
+        assert_eq!(
+            roster.tokens(QUEUE),
+            [t(9), t(10)],
+            "two out with their firings"
+        );
+        assert_eq!(
+            roster.worked_back(&entries).tokens(QUEUE),
+            [t(5), t(2), t(9)],
+            "worked back past launches still in flight: where they stood"
+        );
+        roster.advance(&logged(fail(GO, 1, t(2)), vec![]));
+        assert_eq!(roster.tokens(QUEUE), [t(2), t(9), t(10)]);
+        assert_eq!(
+            roster.worked_back(&[fail(GO, 1, t(2))]).tokens(QUEUE),
+            [t(9), t(10)],
+            "worked back past the failure alone: each out with its firing"
+        );
+        roster.advance(&logged(fail(OTHER, 2, t(5)), vec![]));
+        assert_eq!(roster.tokens(QUEUE), [t(5), t(2), t(9), t(10)]);
+        assert_eq!(label(&roster, t(2)), Some("two"), "its look kept");
+        let all = [
+            entries.to_vec(),
+            vec![fail(GO, 1, t(2)), fail(OTHER, 2, t(5))],
+        ]
+        .concat();
+        assert_eq!(roster.worked_back(&all).tokens(QUEUE), before.tokens(QUEUE));
+    }
+
+    /// A token passed on to the place it was taken from keeps its slot and
+    /// its look, while one passed on to another place is the newest there;
+    /// worked back, each is where it stood.
+    #[test]
+    fn a_token_passed_on_to_its_own_place_keeps_its_slot() {
+        let mut before = Roster::default();
+        before.set_place(
+            QUEUE,
+            [(t(2), None), (t(1), Some(look("one"))), (t(3), None)],
+        );
+        before.set_place(DONE, [(t(7), None)]);
+        let entries = [
+            launched(GO, 1, vec![take(QUEUE, t(1)), take(QUEUE, t(2))]),
+            landed(
+                GO,
+                1,
+                vec![put(QUEUE, t(1)), put(DONE, t(2)), put(QUEUE, t(4))],
+            ),
+        ];
+        let mut roster = before.clone();
+        for entry in &entries {
+            roster.advance(&logged(entry.clone(), vec![]));
+        }
+        assert_eq!(roster.tokens(QUEUE), [t(1), t(3), t(4)], "in its slot");
+        assert_eq!(roster.tokens(DONE), [t(7), t(2)], "the newest elsewhere");
+        assert_eq!(label(&roster, t(1)), Some("one"), "its look kept");
+        let back = roster.worked_back(&entries);
+        assert_eq!(back.tokens(QUEUE), [t(2), t(1), t(3)]);
+        assert_eq!(back.tokens(DONE), [t(7)]);
+        assert_eq!(label(&back, t(1)), Some("one"));
+        // Worked back past the landing alone, the launch before the first
+        // entry: the token was out with its firing then.
+        assert_eq!(roster.worked_back(&entries[1..]).tokens(QUEUE), [t(3)]);
+    }
+
     #[test]
     fn a_roster_worked_back_undoes_each_entry_and_names_what_was_taken() {
         let entries = vec![
-            Entry::Fired {
-                transition: GO,
-                consumed: vec![(QUEUE, t(1))],
-                produced: vec![(DONE, t(5))],
-            },
+            launched(GO, 1, vec![take(QUEUE, t(1)), read(QUEUE, t(2))]),
+            landed(GO, 1, vec![put(DONE, t(5))]),
             Entry::Mutated {
                 place: QUEUE,
                 token: t(2),
@@ -735,30 +1003,104 @@ mod tests {
         assert_eq!(label(&back, t(2)), None, "changed: its look before unknown");
     }
 
-    #[test]
-    fn a_failure_after_a_launch_among_the_entries_is_staged_and_one_without_is_in_one_go() {
-        let fail = Entry::Failed {
-            transition: GO,
-            consumed: vec![(QUEUE, t(1))],
-            restored: true,
-            error: String::new(),
-        };
-        let launch = Entry::Launched {
-            transition: GO,
-            consumed: vec![(QUEUE, t(1))],
-        };
-        assert_eq!(
-            staged_failures(&[launch.clone(), fail.clone()]),
-            [false, true]
+    /// `Queue` naming tokens 1, 2 and 3, each with a look.
+    fn queue_of_three() -> Roster {
+        let mut roster = Roster::default();
+        roster.set_place(
+            QUEUE,
+            [
+                (t(1), Some(look("one"))),
+                (t(2), Some(look("two"))),
+                (t(3), Some(look("three"))),
+            ],
         );
-        assert_eq!(staged_failures(std::slice::from_ref(&fail)), [false]);
-        let land = Entry::Distributed {
-            transition: GO,
-            produced: vec![],
-        };
+        roster
+    }
+
+    #[test]
+    fn two_firings_of_one_transition_each_keep_what_they_took_until_their_own_end() {
+        // Each landing or failure ends its own firing, whichever was
+        // launched first.
+        for second_ends_first in [false, true] {
+            let mut roster = queue_of_three();
+            roster.advance(&logged(launched(GO, 1, vec![take(QUEUE, t(1))]), vec![]));
+            roster.advance(&logged(launched(GO, 2, vec![take(QUEUE, t(2))]), vec![]));
+            assert_eq!(roster.tokens(QUEUE), [t(3)], "both out with their firings");
+            // The firing that lands, the one that fails, and the tokens
+            // each took.
+            let (lands, gone, fails, kept, kept_look) = if second_ends_first {
+                (2, t(2), 1, t(1), look("one"))
+            } else {
+                (1, t(1), 2, t(2), look("two"))
+            };
+            roster.advance(&logged(
+                landed(GO, lands, vec![put(DONE, t(9))]),
+                vec![(t(9), look("plated"))],
+            ));
+            assert_eq!(roster.look(gone), None, "landed: gone");
+            assert_eq!(roster.look(kept), Some(&kept_look), "still in flight");
+            assert_eq!(roster.tokens(QUEUE), [t(3)]);
+            roster.advance(&logged(failed(GO, fails, vec![put(QUEUE, kept)]), vec![]));
+            assert_eq!(
+                roster.tokens(QUEUE),
+                [kept, t(3)],
+                "back in the slot it kept"
+            );
+            assert_eq!(roster.tokens(DONE), [t(9)]);
+            assert_eq!(roster.look(kept), Some(&kept_look));
+            assert!(roster.firings.is_empty() && roster.flying.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_end_with_no_firing_known_takes_one_known_only_by_its_transition_or_nothing() {
+        let mut roster = queue_of_three();
+        roster.advance(&logged(launched(GO, 1, vec![take(QUEUE, t(1))]), vec![]));
+        // A landing of a firing the roster never saw launched takes nothing
+        // of another firing's.
+        roster.advance(&logged(landed(GO, 7, vec![]), vec![]));
+        assert_eq!(roster.look(t(1)), Some(&look("one")), "still in flight");
+        assert_eq!(roster.tokens(QUEUE), [t(2), t(3)]);
+        // What a roster written before firings had ids kept, known only by
+        // its transition, is what such a landing takes; a firing known by
+        // its id is not.
+        roster.flying = vec![(GO, vec![(QUEUE, t(2))])];
+        assert_eq!(roster.tokens(QUEUE), [t(3)]);
+        roster.advance(&logged(landed(GO, 8, vec![]), vec![]));
+        assert_eq!(roster.look(t(2)), None, "landed: gone");
+        assert_eq!(roster.look(t(1)), Some(&look("one")), "still in flight");
+        // A correction that takes the transition out of flight ends every
+        // firing of it.
+        roster.advance(&logged(launched(GO, 2, vec![take(QUEUE, t(3))]), vec![]));
+        roster.advance(&logged(
+            Entry::InFlight {
+                transition: GO,
+                on: false,
+            },
+            vec![],
+        ));
+        assert!(roster.is_empty(), "{roster:?}");
+    }
+
+    #[test]
+    fn worked_back_a_firing_launched_before_the_entries_is_unnamed_and_one_among_them_kept() {
+        // Two firings of one transition in flight: the first launched
+        // before the entries, the second among them.
+        let mut roster = queue_of_three();
+        let entries = [
+            launched(GO, 1, vec![take(QUEUE, t(1))]),
+            launched(GO, 2, vec![take(QUEUE, t(2))]),
+        ];
+        for entry in &entries {
+            roster.advance(&logged(entry.clone(), vec![]));
+        }
+        let back = roster.worked_back(&entries[1..]);
+        assert_eq!(back.tokens(QUEUE), [t(2), t(3)]);
+        assert_eq!(back.look(t(1)), None, "out with its firing then");
+        assert_eq!(back.look(t(2)), Some(&look("two")), "in its slot");
         assert_eq!(
-            staged_failures(&[launch, land, fail]),
-            [false, false, false]
+            roster.worked_back(&entries).tokens(QUEUE),
+            [t(1), t(2), t(3)]
         );
     }
 }

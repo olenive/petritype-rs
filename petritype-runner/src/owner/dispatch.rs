@@ -1,41 +1,40 @@
 //! Which method a request names, when it is answered, and the handler that
 //! answers it.
 
-use std::time::SystemTime;
-
-use petritype::{Completed, JsonCommand, PlaceId, TransitionId};
+use petritype::{JsonCommand, SystemTime};
 use serde_json::{Value, json};
 
 use crate::projection::Projection;
 use crate::protocol::{DistinctResult, ErrorCode, LogEntry, PlaceName, PlaceTokens, Request};
 use crate::translate;
 
-use super::address::{Level, Target};
+use super::address::Target;
 use super::args::{
     Args, filter_error, not_place_names, optional, page_limit, port_arg, string_arg, u64_arg,
     usize_arg,
 };
 use super::reads::page;
-use super::{LOG_CAPACITY, Loaded, Outgoing, Owner, RpcError, path_text, respond, respond_error};
+use super::{LOG_CAPACITY, Outgoing, Owner, RpcError, path_text, respond, respond_error};
 
-/// A method of protocol version 2, read off a request by its wire name.
+/// A method of protocol version 3, read off a request by its wire name.
 ///
 /// Each question the owner asks of a method is a `match` over every method,
 /// so a new one is placed in each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Method {
+pub(super) enum Method {
     Describe,
     Load,
     GetState,
     GetPlaceTokens,
     GetToken,
+    Fire,
     Step,
     Start,
     Stop,
     Reset,
     Inject,
-    Enable,
-    Disable,
+    SwitchOn,
+    SwitchOff,
     SetParam,
     GetLog,
     Query,
@@ -46,7 +45,7 @@ enum Method {
 }
 
 impl Method {
-    /// The method of protocol version 2 named `name`, or `None` for a name
+    /// The method of protocol version 3 named `name`, or `None` for a name
     /// it does not have.
     fn parse(name: &str) -> Option<Method> {
         Some(match name {
@@ -55,13 +54,14 @@ impl Method {
             "get_state" => Method::GetState,
             "get_place_tokens" => Method::GetPlaceTokens,
             "get_token" => Method::GetToken,
+            "fire" => Method::Fire,
             "step" => Method::Step,
             "start" => Method::Start,
             "stop" => Method::Stop,
             "reset" => Method::Reset,
             "inject" => Method::Inject,
-            "enable" => Method::Enable,
-            "disable" => Method::Disable,
+            "switch_on" => Method::SwitchOn,
+            "switch_off" => Method::SwitchOff,
             "set_param" => Method::SetParam,
             "get_log" => Method::GetLog,
             "query" => Method::Query,
@@ -81,13 +81,14 @@ impl Method {
             Method::GetState => "get_state",
             Method::GetPlaceTokens => "get_place_tokens",
             Method::GetToken => "get_token",
+            Method::Fire => "fire",
             Method::Step => "step",
             Method::Start => "start",
             Method::Stop => "stop",
             Method::Reset => "reset",
             Method::Inject => "inject",
-            Method::Enable => "enable",
-            Method::Disable => "disable",
+            Method::SwitchOn => "switch_on",
+            Method::SwitchOff => "switch_off",
             Method::SetParam => "set_param",
             Method::GetLog => "get_log",
             Method::Query => "query",
@@ -98,42 +99,13 @@ impl Method {
         }
     }
 
-    /// Whether a request for it is answered at once while a body is
-    /// airborne; every other one waits in arrival order until it lands
-    /// (DESIGN §19.3.5). `shutdown` is answered because it abandons the body
-    /// (§19.3.6), and `describe` because it reads nothing of the net.
-    /// `query` and `distinct` are reads (PROTOCOL.md §13.3); `set_filter` is
-    /// not, and waits, so that a firing is projected through one filter from
-    /// its `launched` to its landing.
-    fn answered_while_airborne(self) -> bool {
-        match self {
-            Method::GetState
-            | Method::GetPlaceTokens
-            | Method::GetToken
-            | Method::GetLog
-            | Method::Query
-            | Method::Distinct
-            | Method::Stop
-            | Method::Shutdown
-            | Method::Describe => true,
-            Method::Load
-            | Method::Step
-            | Method::Start
-            | Method::Reset
-            | Method::Inject
-            | Method::Enable
-            | Method::Disable
-            | Method::SetParam
-            | Method::SetFilter
-            | Method::Press => false,
-        }
-    }
-
     /// Whether it is a read that a `path` or a `nested_id` may point at an
-    /// inner net (PROTOCOL.md §12.3). `inject` and `set_filter` take one
+    /// inner net (PROTOCOL.md §12.3), which reaches a net a firing in
+    /// flight holds by its `nested_id`. `inject` and `set_filter` take one
     /// too, but are not reads: one changes the net it names, the other the
-    /// connection's view of it, and both wait for an airborne body to land.
-    fn is_addressed_read(self) -> bool {
+    /// connection's view of it, which reaches a held net as a read does
+    /// ([`reaches_held`](Method::reaches_held)).
+    pub(super) fn is_addressed_read(self) -> bool {
         match self {
             Method::GetState
             | Method::GetPlaceTokens
@@ -143,17 +115,35 @@ impl Method {
             | Method::Distinct => true,
             Method::Describe
             | Method::Load
+            | Method::Fire
             | Method::Step
             | Method::Start
             | Method::Stop
             | Method::Reset
             | Method::Inject
-            | Method::Enable
-            | Method::Disable
+            | Method::SwitchOn
+            | Method::SwitchOff
             | Method::SetParam
             | Method::SetFilter
             | Method::Press
             | Method::Shutdown => false,
+        }
+    }
+
+    /// Whether it is served on a net a firing holds, as
+    /// [`Net::net_held_by`](petritype::Net::net_held_by) says (PROTOCOL.md
+    /// §12.3): a read, and `set_filter`, which changes only the
+    /// connection's view of the net. Any other method addressed into a held
+    /// net, which would change it, is refused with `held_by_firing`.
+    fn reaches_held(self) -> bool {
+        self.is_addressed_read() || self == Method::SetFilter
+    }
+
+    /// How a refusal names a request of this method that would change a net.
+    pub(super) fn act(self) -> &'static str {
+        match self {
+            Method::Inject => "an inject",
+            other => other.name(),
         }
     }
 
@@ -162,12 +152,13 @@ impl Method {
     /// and parameters are its template's, or an outer body's to set.
     fn is_outer_only(self) -> bool {
         match self {
-            Method::Step
+            Method::Fire
+            | Method::Step
             | Method::Start
             | Method::Stop
             | Method::Reset
-            | Method::Enable
-            | Method::Disable
+            | Method::SwitchOn
+            | Method::SwitchOff
             | Method::SetParam
             | Method::Press => true,
             Method::Describe
@@ -199,13 +190,14 @@ impl Method {
             | Method::Query
             | Method::Distinct => true,
             Method::Load
+            | Method::Fire
             | Method::Step
             | Method::Start
             | Method::Stop
             | Method::Reset
             | Method::Inject
-            | Method::Enable
-            | Method::Disable
+            | Method::SwitchOn
+            | Method::SwitchOff
             | Method::SetParam
             | Method::SetFilter
             | Method::Press
@@ -215,67 +207,15 @@ impl Method {
 }
 
 impl Owner {
+    /// Handles one request at once (PROTOCOL.md §12.3): a read addressed
+    /// into a net a firing in flight holds is answered with the net as it
+    /// stands, which is as it was at that launch, and says who holds it.
     pub(super) fn request(&mut self, request: Request, now: SystemTime, out: &mut Vec<Outgoing>) {
-        if let Some(loaded) = &mut self.loaded
-            && loaded.in_flight.is_some()
-            && (!Method::parse(&request.method).is_some_and(Method::answered_while_airborne)
-                || held_by_the_body(loaded, &request))
-        {
-            loaded.deferred.push_back(request);
-            return;
-        }
-        if self.serve(request, now, out) {
-            return;
-        }
-        self.drive(now, out);
+        self.serve(request, now, out);
     }
 
-    pub(super) fn completed(
-        &mut self,
-        completed: Completed,
-        now: SystemTime,
-        out: &mut Vec<Outgoing>,
-    ) {
-        let Some(loaded) = &mut self.loaded else {
-            // Nothing launched it: a load replaces the net only when nothing
-            // is airborne. Dropping it strands nothing that still exists.
-            return;
-        };
-        if loaded.in_flight.is_none() {
-            return;
-        }
-        self.land(completed, now, out);
-        if self.serve_deferred(now, out) {
-            return;
-        }
-        self.drive(now, out);
-    }
-
-    /// Serves the requests that waited for a landing, in arrival order, until
-    /// one of them launches a body again. True if one of them was `shutdown`.
-    fn serve_deferred(&mut self, now: SystemTime, out: &mut Vec<Outgoing>) -> bool {
-        let Some(loaded) = &mut self.loaded else {
-            return false;
-        };
-        let mut queue = std::mem::take(&mut loaded.deferred);
-        while let Some(request) = queue.pop_front() {
-            if self.serve(request, now, out) {
-                return true;
-            }
-            if let Some(loaded) = &mut self.loaded
-                && loaded.in_flight.is_some()
-            {
-                // A deferred `step` launched again: the rest wait for it.
-                queue.append(&mut loaded.deferred);
-                loaded.deferred = queue;
-                return false;
-            }
-        }
-        false
-    }
-
-    /// Answers one request. True if the caller must stop: `shutdown`.
-    fn serve(&mut self, request: Request, now: SystemTime, out: &mut Vec<Outgoing>) -> bool {
+    /// Answers one request.
+    fn serve(&mut self, request: Request, now: SystemTime, out: &mut Vec<Outgoing>) {
         let Request { id, method, params } = request;
         let Some(known) = Method::parse(&method) else {
             respond_error(
@@ -286,7 +226,7 @@ impl Owner {
                     format!("no such method: {method:?}"),
                 ),
             );
-            return false;
+            return;
         };
         // `null` params are `{}`, as an absent `params` is (PROTOCOL.md §2).
         let args = match params {
@@ -298,7 +238,7 @@ impl Owner {
                     &id,
                     RpcError::new(ErrorCode::InvalidParams, "params must be an object"),
                 );
-                return false;
+                return;
             }
         };
         match known {
@@ -316,9 +256,8 @@ impl Owner {
             Method::Shutdown => {
                 respond(out, &id, json!({"status": "ok"}));
                 out.push(Outgoing::Exit);
-                return true;
             }
-            Method::Load => self.load(&id, &args, out),
+            Method::Load => self.load(&id, &args, now, out),
             _ if self.loaded.is_none() => respond_error(
                 out,
                 &id,
@@ -340,14 +279,13 @@ impl Owner {
                     ),
                 );
             }
-            Method::Reset => self.reset(&id, out),
+            Method::Reset => self.reset(&id, now, out),
             _ => {
                 if let Err(error) = self.serve_loaded(&id, known, &args, now, out) {
                     respond_error(out, &id, error);
                 }
             }
         }
-        false
     }
 
     fn serve_loaded(
@@ -361,7 +299,7 @@ impl Owner {
         match method {
             Method::GetState => {
                 let limit = page_limit(args, "token_limit")?;
-                let target = self.target(args)?;
+                let target = self.target(args, method)?;
                 let state = self.state(&target, limit)?;
                 respond(out, id, state);
             }
@@ -370,7 +308,7 @@ impl Owner {
                 let port = port_arg(args)?;
                 let offset = usize_arg(args, "offset")?.unwrap_or(0);
                 let limit = page_limit(args, "limit")?;
-                let target = self.target(args)?;
+                let target = self.target(args, method)?;
                 let view = self.view(&target)?;
                 let place_id = view.place(place, port)?;
                 // Under the connection's filter the page is of the tokens it
@@ -385,8 +323,8 @@ impl Owner {
                         place_id,
                         place,
                         view.projection,
-                        offset,
-                        limit,
+                        (offset, limit),
+                        view.held(place_id),
                     ),
                 };
                 let (path, nested_id) = view.address();
@@ -408,7 +346,7 @@ impl Owner {
             Method::Query => self.query(id, args, out)?,
             Method::Distinct => {
                 let key = string_arg(args, "key")?.to_owned();
-                let target = self.target(args)?;
+                let target = self.target(args, method)?;
                 let view = self.view(&target)?;
                 // A place by its name, a port by {"place", "port"} (§12.7).
                 let places = match optional(args, "places") {
@@ -440,14 +378,16 @@ impl Owner {
                 );
             }
             Method::SetFilter => {
-                let target = self.target(args)?;
-                let projection = match optional(args, "filter") {
-                    None => None,
-                    Some(value) => {
-                        let view = self.view(&target)?;
-                        let filter = translate::filter(value, view.net).map_err(filter_error)?;
-                        Some(Projection::new(filter, view.net))
-                    }
+                let target = self.target(args, method)?;
+                let asked = ["filter", "places", "prefix"].map(|key| optional(args, key));
+                let projection = if asked.iter().all(Option::is_none) {
+                    None
+                } else {
+                    let view = self.view(&target)?;
+                    let [filter, places, prefix] = asked;
+                    translate::query(filter, places, prefix, view.net)
+                        .map_err(filter_error)?
+                        .map(|query| Projection::new(query, view.net))
                 };
                 let version = match &target {
                     Target::Outer => {
@@ -473,7 +413,7 @@ impl Owner {
             }
             Method::GetToken => {
                 let token = string_arg(args, "id")?;
-                let target = self.target(args)?;
+                let target = self.target(args, method)?;
                 let value = self.token(&target, token)?;
                 respond(out, id, value);
             }
@@ -485,7 +425,7 @@ impl Owner {
                 // One ring for the process (PROTOCOL.md §8): an inner net's
                 // entries, and its own inner nets', are those whose chain
                 // holds it.
-                let within = match self.target(args)? {
+                let within = match self.target(args, method)? {
                     Target::Outer => None,
                     Target::Inner(found) => Some(found.nested_id),
                 };
@@ -500,8 +440,15 @@ impl Owner {
                     .collect();
                 respond(out, id, json!({ "entries": entries }));
             }
-            Method::Step => self.step(id, now, out)?,
+            Method::Fire => self.fire(id, args, now, out)?,
+            Method::Step => self.step(id, args, now, out)?,
             Method::Start => {
+                // Nothing launches while a function the engine abandoned
+                // still runs, in the net or in any net inside it (§6.3).
+                if let Some(refused) = self.loaded_ref().net.function_still_running() {
+                    let refused = petritype::NetError::FunctionStillRunning(refused);
+                    return Err(RpcError::core(crate::errors::CoreError::Net(&refused)));
+                }
                 let loaded = self.loaded_mut();
                 loaded.running = true;
                 loaded.idle = false;
@@ -521,28 +468,32 @@ impl Owner {
             }
             Method::Inject => self.inject(id, args, now, out)?,
             Method::Press => self.press(id, args, now, out)?,
-            Method::Enable | Method::Disable => {
+            Method::SwitchOn | Method::SwitchOff => {
                 let transition = string_arg(args, "transition")?.to_owned();
-                self.apply(if method == Method::Enable {
-                    JsonCommand::Enable { transition }
+                self.apply(if method == Method::SwitchOn {
+                    JsonCommand::SwitchOn { transition }
                 } else {
-                    JsonCommand::Disable { transition }
+                    JsonCommand::SwitchOff { transition }
                 })?;
-                self.flush_events(now, None, true, out);
+                self.tell_now(now, None, None, out);
                 respond(out, id, json!({"marking_version": self.marking_version}));
             }
             Method::SetParam => {
+                // A transition's constants are fixed when the net is built
+                // (PROTOCOL.md §6.4); a `null` is an absent field (§2).
+                if args.get("transition").is_some_and(|named| !named.is_null()) {
+                    return Err(RpcError::new(
+                        ErrorCode::InvalidParams,
+                        "set_param takes no \"transition\": a transition's constant is fixed when the \
+                         net is built; a value that changes on a running net is a net parameter",
+                    ));
+                }
                 let param = string_arg(args, "param")?.to_owned();
                 let value = args.get("value").cloned().ok_or_else(|| {
                     RpcError::new(ErrorCode::InvalidParams, "set_param needs a \"value\"")
                 })?;
-                self.loaded_mut().pending_param = Some(param.clone());
-                let applied = self.apply(JsonCommand::SetParam { param, value });
-                if applied.is_ok() {
-                    self.flush_events(now, None, true, out);
-                }
-                self.loaded_mut().pending_param = None;
-                applied?;
+                self.apply(JsonCommand::SetParam { param, value })?;
+                self.tell_now(now, None, None, out);
                 respond(out, id, json!({"marking_version": self.marking_version}));
             }
             // Answered in `serve`, before a handler is looked for.
@@ -556,65 +507,24 @@ impl Owner {
         Ok(())
     }
 
-    /// The net a request names, with a record made for an inner one.
-    pub(super) fn target(&mut self, args: &Args) -> Result<Target, RpcError> {
+    /// The net a request of `method` names, with a record made for an inner
+    /// one: a net in the marking as it stands, or, by its `nested_id`, a net
+    /// a token taken by a firing in flight carries, at any depth (PROTOCOL.md
+    /// §12.3). A net a firing holds is served to a read and a `set_filter`
+    /// alone: any other method is refused with `held_by_firing`, right
+    /// after the address is resolved, and nothing changes.
+    pub(super) fn target(&mut self, args: &Args, method: Method) -> Result<Target, RpcError> {
         let loaded = self.loaded_mut();
         let target = loaded.resolve(args)?;
         if let Target::Inner(found) = &target {
+            if !method.reaches_held()
+                && let Some(refused) = loaded.held_refusal(method.act(), found)
+            {
+                return Err(refused);
+            }
             loaded.know(found);
         }
         Ok(target)
-    }
-}
-
-/// Whether a read must wait for the airborne body to land (PROTOCOL.md
-/// §12.3, §12.7): it names an inner net that does not resolve now, which
-/// may be inside the token the body holds, or a subnet one of whose ports
-/// the airborne firing has an edge on. After the landing it resolves, or is
-/// `unknown_net` then.
-fn held_by_the_body(loaded: &Loaded, request: &Request) -> bool {
-    if !Method::parse(&request.method).is_some_and(Method::is_addressed_read) {
-        return false;
-    }
-    let Value::Object(args) = &request.params else {
-        return false;
-    };
-    match loaded.resolve(args) {
-        Err(RpcError {
-            code: ErrorCode::UnknownNet,
-            ..
-        }) => true,
-        Ok(Target::Inner(found)) => match (found.levels.as_slice(), &loaded.in_flight) {
-            ([Level::Subnet { place }], Some(flight)) => loaded.reaches(flight.transition, *place),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-impl Loaded {
-    /// Whether the loaded net's `transition` has an edge, of any kind, on a
-    /// port of its subnet place `subnet` (PROTOCOL.md §12.7).
-    fn reaches(&self, transition: TransitionId, subnet: PlaceId) -> bool {
-        let windows: Vec<PlaceId> = self
-            .seats
-            .iter()
-            .filter(|seat| seat.place == subnet)
-            .flat_map(|seat| seat.windows.iter().map(|&(window, _)| window))
-            .collect();
-        self.topology.edges.iter().any(|edge| match *edge {
-            petritype::EdgeInfo::Input {
-                place,
-                transition: t,
-                ..
-            }
-            | petritype::EdgeInfo::Output {
-                place,
-                transition: t,
-                ..
-            } => t == transition && windows.contains(&place),
-            _ => false,
-        })
     }
 }
 
@@ -622,20 +532,21 @@ impl Loaded {
 mod tests {
     use super::*;
 
-    /// Every method of protocol version 2.
-    const NAMES: [&str; 19] = [
+    /// Every method of protocol version 3.
+    const NAMES: [&str; 20] = [
         "describe",
         "load",
         "get_state",
         "get_place_tokens",
         "get_token",
+        "fire",
         "step",
         "start",
         "stop",
         "reset",
         "inject",
-        "enable",
-        "disable",
+        "switch_on",
+        "switch_off",
         "set_param",
         "get_log",
         "query",
@@ -666,20 +577,6 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            picked(Method::answered_while_airborne),
-            [
-                "describe",
-                "get_state",
-                "get_place_tokens",
-                "get_token",
-                "stop",
-                "get_log",
-                "query",
-                "distinct",
-                "shutdown",
-            ]
-        );
-        assert_eq!(
             picked(Method::is_addressed_read),
             [
                 "get_state",
@@ -691,14 +588,27 @@ mod tests {
             ]
         );
         assert_eq!(
+            picked(Method::reaches_held),
+            [
+                "get_state",
+                "get_place_tokens",
+                "get_token",
+                "get_log",
+                "query",
+                "distinct",
+                "set_filter",
+            ]
+        );
+        assert_eq!(
             picked(Method::is_outer_only),
             [
+                "fire",
                 "step",
                 "start",
                 "stop",
                 "reset",
-                "enable",
-                "disable",
+                "switch_on",
+                "switch_off",
                 "set_param",
                 "press",
             ]

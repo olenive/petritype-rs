@@ -2,28 +2,27 @@
 //! and the switches and parameters.
 
 use std::collections::{HashMap, VecDeque};
+use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::time::{Instant, SystemTime};
 
 use petritype::control::Pressed;
-use petritype::{Command, CommandError, Event, JsonCommand, Net};
+use petritype::{Command, CommandError, Event, JsonCommand, Net, PressError, SystemTime};
 use serde_json::{Value, json};
 
 use crate::errors::CoreError;
-use crate::protocol::{ErrorCode, LogEntry, Notification};
+use crate::protocol::{self, ErrorCode, Notification};
 use crate::registry::Params;
-use crate::time::iso8601;
 use crate::translate::{self, Names};
 
 use super::address::{Level, Target, descend_mut};
-use super::args::{Args, optional, port_arg, string_arg};
-use super::events::fireable_names;
-use super::firing::Timed;
+use super::args::{Args, optional, port_arg, string_arg, threads_arg};
+use super::events::enablings;
 use super::lifted::Lifted;
 use super::reads::resolve_place;
+use super::room::Room;
 use super::{
-    Loaded, Outgoing, Owner, ProgressKept, RpcError, holding, lock, millis, panic_message,
-    path_text, push, respond, respond_error, seats_of,
+    Carried, Loaded, Outgoing, Owner, ProgressKept, RpcError, holding, panic_message, path_text,
+    push, respond, respond_error, seats_of,
 };
 
 impl Owner {
@@ -34,9 +33,9 @@ impl Owner {
     /// through `nested_scope` or `subnet_scope` at every level, so its
     /// `added` comes out `nested`, and the answer carries that net's version
     /// and its address, `path` and `nested_id`. The scopes shield a net
-    /// inside a closed net, so such an inject answers `closed_net` (since
+    /// inside an encapsulated net, so such an inject answers `encapsulated_net` (since
     /// 2026-11-28), after `unknown_place` and `invalid_token`. A
-    /// `closed_net` names each net as the wire does ([`Owner::not_put`]).
+    /// `encapsulated_net` names each net as the wire does ([`Owner::not_put`]).
     pub(super) fn inject(
         &mut self,
         id: &str,
@@ -52,7 +51,7 @@ impl Owner {
             .ok_or_else(|| RpcError::new(ErrorCode::InvalidParams, "inject needs a \"token\""))?;
         let no_event =
             || RpcError::new(ErrorCode::Internal, "the token was added without an event");
-        match self.target(args)? {
+        match self.target(args, super::dispatch::Method::Inject)? {
             Target::Outer => {
                 let net = &mut self.loaded_mut().net;
                 let put = catch_unwind(AssertUnwindSafe(|| {
@@ -60,7 +59,7 @@ impl Owner {
                 }));
                 self.injected(put, now, out)?
                     .map_err(|not_put| self.not_put(not_put, &[]))?;
-                let flushed = self.flush_injected(now, out);
+                let flushed = self.tell_now(now, None, None, out);
                 let added = flushed
                     .events
                     .iter()
@@ -90,7 +89,7 @@ impl Owner {
                         )
                     })?
                     .map_err(|not_put| self.not_put(not_put, &found.levels))?;
-                let flushed = self.flush_injected(now, out);
+                let flushed = self.tell_now(now, None, None, out);
                 let added = flushed
                     .events
                     .iter()
@@ -123,8 +122,8 @@ impl Owner {
     }
 
     /// The answer to an inject that put nothing into the net `levels` lead
-    /// to, a refusal of the rule of closed nets naming that net and the
-    /// nearest closed net around it as the wire does
+    /// to, a refusal of the rule of encapsulated nets naming that net and the
+    /// nearest encapsulated net around it as the wire does
     /// ([`WireNet`](crate::errors::WireNet), since 2026-11-30). The refused
     /// put changed nothing, so the nets are where they were.
     fn not_put(&self, not_put: NotPut, levels: &[Level]) -> RpcError {
@@ -149,7 +148,7 @@ impl Owner {
         out: &mut Vec<Outgoing>,
     ) -> Result<R, RpcError> {
         put.map_err(|payload| {
-            self.tell_unwound(now, out);
+            self.tell_now(now, None, None, out);
             RpcError::new(
                 ErrorCode::Internal,
                 format!(
@@ -160,17 +159,17 @@ impl Owner {
         })
     }
 
-    /// `press {control, value?}` (PROTOCOL.md §6): the value read as the
+    /// `press {control, value?}` (PROTOCOL.md §6.6): the value read as the
     /// core's ([`translate::press_value`]), the control run by
-    /// [`Net::press`], which checks the value against its kind, and its
-    /// events flushed as `inject`'s are. Each firing it made is logged and
-    /// counted as a step's is. A handler runs on the owner's thread, so a
-    /// press that fired one transition of the loaded net gives that firing
-    /// the time the press took ([`Timed::only`]). The answer is `pressed`,
-    /// or `nothing` with the control's reason, and the version after the
-    /// events; an unknown control is `unknown_control`, a value its kind
-    /// cannot take `invalid_params`, and a handler that refuses or panics
-    /// `internal`. Outer-level only, as `Method::is_outer_only` has it.
+    /// `Net::press_with`, which checks the value against its kind, and its
+    /// events told as `inject`'s are. A control that fires is a `fire` of
+    /// its transition, judged against the capacity in threads: answered at
+    /// launch, `pressed` with its firing, or refused as a named `fire` is,
+    /// the press named as what was refused. Any other control answers
+    /// `pressed`, or `nothing` with its reason. An unknown control is
+    /// `unknown_control`, a value its kind cannot take `invalid_params`, and
+    /// a handler that refuses or panics `internal`. Outer-level only, as
+    /// `Method::is_outer_only` has it.
     pub(super) fn press(
         &mut self,
         id: &str,
@@ -181,92 +180,56 @@ impl Owner {
         let control = string_arg(args, "control")?.to_owned();
         let value = translate::press_value(optional(args, "value"))
             .map_err(|message| RpcError::new(ErrorCode::InvalidParams, message))?;
-        let loaded = self.loaded_mut();
-        let started = Instant::now();
-        let pressed = catch_unwind(AssertUnwindSafe(|| loaded.net.press(&control, value)));
-        let took = started.elapsed();
-        // A token the control put into a nested place may carry nets nobody
-        // has seen: their fireable sets are taken now, silently (§7.2).
-        let live = loaded.know_new();
-        let events = loaded.drain_named();
-        let timed = Timed::only(&events, took);
-        let flushed = self.tell_events(events, now, None, timed.as_ref(), true, out);
-        self.log_pressed(&flushed.events, timed.as_ref(), now);
-        // A token a firing consumed took its inner nets with it (§12.6).
-        self.loaded_mut().prune(&live);
-        let pressed = pressed
-            .map_err(|panic| {
-                RpcError::new(
+        let launch = self.launch();
+        let net = &mut self.loaded_mut().net;
+        let pressed = catch_unwind(AssertUnwindSafe(|| net.press_with(&control, value, launch)));
+        // A handler goes through the net's own calls, and may put a net in
+        // place of another inside a token and log nothing of it: every
+        // inner net is looked for.
+        self.loaded_mut().know_new();
+        self.tell_now(now, None, None, out);
+        let act = format!("a press of {control:?}");
+        let pressed = match pressed {
+            Ok(Ok(pressed)) => pressed,
+            Ok(Err(PressError::Fire(error))) => return Err(self.refusal(&act, &error).answer),
+            Ok(Err(error)) => return Err(RpcError::core(CoreError::Press(&error))),
+            Err(panic) => {
+                return Err(RpcError::new(
                     ErrorCode::Internal,
                     format!(
                         "control {control:?} panicked: {}",
                         panic_message(panic.as_ref())
                     ),
-                )
-            })?
-            .map_err(|error| RpcError::core(CoreError::Press(&error)))?;
-        let answer = match pressed {
-            Pressed::Applied => {
-                json!({"status": "pressed", "marking_version": self.marking_version})
+                ));
             }
-            Pressed::Nothing(reason) => json!({
-                "status": "nothing",
-                "reason": reason,
-                "marking_version": self.marking_version,
-            }),
+        };
+        let answer = match pressed {
+            Pressed::Nothing(reason) => protocol::Pressed {
+                status: "nothing".into(),
+                reason: Some(reason),
+                firings: None,
+                marking_version: self.marking_version,
+            },
+            Pressed::Fired(firing) => {
+                let loaded = self.loaded_ref();
+                let name = loaded.names.transition(firing.transition());
+                let fired = loaded.fired((firing.net(), firing.id()), &name);
+                protocol::Pressed {
+                    status: "pressed".into(),
+                    reason: None,
+                    firings: Some(vec![fired]),
+                    marking_version: self.marking_version,
+                }
+            }
+            _ => protocol::Pressed {
+                status: "pressed".into(),
+                reason: None,
+                firings: None,
+                marking_version: self.marking_version,
+            },
         };
         respond(out, id, answer);
         Ok(())
-    }
-
-    /// Logs and counts the firings a press made, as a step's landing does:
-    /// each `fired` and `failed` of the outer net, at `now`, lasting the
-    /// time `timed` gives the one it names, and 0 for any other.
-    fn log_pressed(&mut self, events: &[Event], timed: Option<&Timed>, now: SystemTime) {
-        let loaded = self.loaded_mut();
-        for event in events {
-            let took = timed.and_then(|timed| timed.of(event));
-            let (transition, consumed, produced, error, restored) = match event {
-                Event::Fired {
-                    transition,
-                    consumed,
-                    produced,
-                } => (transition, consumed, &produced[..], None, None),
-                Event::Failed {
-                    transition,
-                    consumed,
-                    restored,
-                    error,
-                } => (
-                    transition,
-                    consumed,
-                    &[][..],
-                    Some(error.clone()),
-                    Some(*restored),
-                ),
-                _ => continue,
-            };
-            let name = loaded.names.transition(*transition);
-            let failed = error.is_some();
-            loaded.log_seq += 1;
-            let entry = LogEntry {
-                seq: loaded.log_seq,
-                transition: name.clone(),
-                started_at: iso8601(now),
-                duration_ms: took.map_or(0.0, millis),
-                outcome: if failed { "failed" } else { "fired" }.to_owned(),
-                consumed: loaded.names.pairs(consumed),
-                produced: loaded.names.pairs(produced),
-                error,
-                restored,
-                path: None,
-                nested_id: None,
-            };
-            loaded.push_log(entry, Vec::new());
-            if !failed {
-                loaded.progress.fired(&name, now);
-            }
-        }
     }
 
     pub(super) fn apply(&mut self, command: JsonCommand) -> Result<(), RpcError> {
@@ -276,7 +239,7 @@ impl Owner {
             .map_err(|error| RpcError::core(CoreError::Command(&error)))
     }
 
-    pub(super) fn load(&mut self, id: &str, args: &Args, out: &mut Vec<Outgoing>) {
+    pub(super) fn load(&mut self, id: &str, args: &Args, now: SystemTime, out: &mut Vec<Outgoing>) {
         if optional(args, "net").is_none()
             && ["module", "function", "factory_params"]
                 .iter()
@@ -287,7 +250,7 @@ impl Owner {
                 id,
                 RpcError::new(
                     ErrorCode::InvalidParams,
-                    "the {module, function} form of load is Python's; a Rust runner loads {net, params}",
+                    "the {module, function} form of load is Python's; a Rust runner loads {net, params, threads}",
                 ),
             );
             return;
@@ -323,6 +286,13 @@ impl Owner {
                 return;
             }
         };
+        let threads = match threads_arg(args) {
+            Ok(threads) => threads.unwrap_or_else(default_threads),
+            Err(error) => {
+                respond_error(out, id, error);
+                return;
+            }
+        };
         let params = match self.nets[entry].complete(given) {
             Ok(params) => params,
             Err(message) => {
@@ -340,7 +310,7 @@ impl Owner {
                 running,
             },
         );
-        if self.build(id, entry, params, "load", out) {
+        if self.build(id, entry, params, threads, "load", now, out) {
             respond(
                 out,
                 id,
@@ -349,10 +319,12 @@ impl Owner {
         }
     }
 
-    pub(super) fn reset(&mut self, id: &str, out: &mut Vec<Outgoing>) {
+    pub(super) fn reset(&mut self, id: &str, now: SystemTime, out: &mut Vec<Outgoing>) {
         let loaded = self.loaded_ref();
         let (entry, params) = (loaded.entry, loaded.params.clone());
-        if self.build(id, entry, params, "reset", out) {
+        let threads =
+            NonZeroUsize::new(loaded.room.threads() as usize).unwrap_or(NonZeroUsize::MIN);
+        if self.build(id, entry, params, threads, "reset", now, out) {
             respond(
                 out,
                 id,
@@ -365,20 +337,37 @@ impl Owner {
     /// generation and writes `reloaded`. On failure writes the error
     /// response, leaves the previous net as it was, and returns false.
     ///
+    /// The net it replaces is done with at once, whatever is in flight
+    /// (PROTOCOL.md §6.3): what has returned lands, and every firing still
+    /// in flight is cancelled and told `failed`, kind `cancelled`, with its
+    /// `put_back`, then the `enabled` that changed, the answers of the
+    /// requests that waited for those firings, and the reads that waited
+    /// for a landing. A function of such a firing that still runs is
+    /// abandoned, and the new net launches nothing until it returns, which
+    /// is told by `function_returned` with the old generation.
+    ///
     /// Every inner net goes with the old marking (PROTOCOL.md §12.6): the
     /// new generation's are walked and recorded afresh, at version 0, its
     /// subnets among them (§12.7).
+    ///
+    /// At a `reset` the new net goes on with the old one's firing ids, so
+    /// that no id is used twice in the net a reader knows by its name; a
+    /// `load` builds a new net, which counts from 1. The nets inside it are
+    /// new either way, and count from 1.
+    #[allow(clippy::too_many_arguments)]
     fn build(
         &mut self,
         id: &str,
         entry: usize,
         params: Params,
+        threads: NonZeroUsize,
         reason: &str,
+        now: SystemTime,
         out: &mut Vec<Outgoing>,
     ) -> bool {
         let factory = &self.nets[entry].factory;
         let built = catch_unwind(AssertUnwindSafe(|| factory(&params)));
-        let net = match built {
+        let mut net = match built {
             Ok(Ok(net)) => net,
             Ok(Err(error)) => {
                 respond_error(out, id, RpcError::core(CoreError::Load(&error)));
@@ -396,7 +385,41 @@ impl Owner {
                 return false;
             }
         };
-        self.install(entry, params, net);
+        let mut carried = Vec::new();
+        if self.loaded.is_some() {
+            self.done_with(now, out);
+            let before = self.loaded_ref();
+            if reason == "reset" {
+                net.continue_firing_ids(&before.net);
+            }
+            // Neither a reset nor a load lifts the refusal to launch while
+            // a function the engine abandoned still runs (§6.3). Each is
+            // listed, under its old transition's name and its generation,
+            // whether or not the new net has a transition of that name.
+            net.continue_abandoned(&before.net);
+            carried = before
+                .net
+                .abandoned()
+                .into_iter()
+                .filter_map(|each| {
+                    if each.net == before.net.id() {
+                        return Some(Carried {
+                            net: each.net,
+                            firing: each.firing,
+                            name: before.names.transition(each.transition),
+                            generation: self.generation,
+                        });
+                    }
+                    before
+                        .carried
+                        .iter()
+                        .find(|carried| carried.net == each.net && carried.firing == each.firing)
+                        .cloned()
+                })
+                .collect();
+        }
+        self.install(entry, params, threads, net);
+        self.loaded_mut().carried = carried;
         push(
             out,
             Notification::Reloaded {
@@ -409,15 +432,52 @@ impl Owner {
         true
     }
 
+    /// Done with the loaded net, about to be replaced: what has returned
+    /// lands, and every firing still in flight is cancelled
+    /// (`Net::cancel_in_flight`), each told as it ends, the requests that
+    /// waited for them answered and the reads that waited served.
+    fn done_with(&mut self, now: SystemTime, out: &mut Vec<Outgoing>) {
+        self.catch_up(now, out);
+        let net = &mut self.loaded_mut().net;
+        let cancelled = catch_unwind(AssertUnwindSafe(|| net.cancel_in_flight()));
+        self.tell_now(now, None, None, out);
+        if let Err(panic) = cancelled {
+            eprintln!(
+                "petritype-runner: the net's own code panicked cancelling its firings: {}",
+                panic_message(panic.as_ref())
+            );
+        }
+        let loaded = self.loaded_mut();
+        loaded.running = false;
+        loaded.turn = None;
+    }
+
     /// Installs `net` as the next generation of the entry at `entry`, with
-    /// nothing running and every inner net recorded afresh.
-    pub(super) fn install(&mut self, entry: usize, params: Params, mut net: Net) {
+    /// nothing running, every inner net recorded afresh, and a capacity of
+    /// `threads` threads.
+    pub(super) fn install(
+        &mut self,
+        entry: usize,
+        params: Params,
+        threads: NonZeroUsize,
+        mut net: Net,
+    ) {
         // A new generation starts from its built marking; whatever the
-        // factory did to it on the way is part of that.
+        // factory did to it on the way is part of that. Every connection
+        // hears every event of it from here on, so the net keeps its record
+        // of them, and of the nets inside it, for this runner to send.
         net.drain_events().for_each(drop);
+        net.record_events(true);
+        if !self.hosted
+            && let Some(wake) = &self.wake
+        {
+            let wake = std::sync::Arc::clone(wake);
+            net.wake_on_return(move || wake());
+        }
         let topology = net.topology();
         let names = Names::new(&topology);
-        let last_fireable = fireable_names(&net, &names);
+        let room = Room::new(threads.get() as u64);
+        let last_enabled = enablings(&net, &names, &room);
         let seats = seats_of(&net);
         self.generation += 1;
         let mut loaded = Loaded {
@@ -430,22 +490,34 @@ impl Owner {
             topology,
             names,
             running: false,
-            in_flight: None,
-            deferred: VecDeque::new(),
-            last_fireable,
+            room,
+            last_in_use: Vec::new(),
+            flights: Vec::new(),
+            inner_flights: HashMap::new(),
+            ends: HashMap::new(),
+            waits: Vec::new(),
+            turn: None,
+            carried: Vec::new(),
+            last_enabled,
             log: VecDeque::new(),
             log_seq: 0,
             progress: ProgressKept::default(),
             idle: false,
-            pending_param: None,
             inner: HashMap::new(),
             touched: Vec::new(),
             projection: None,
         };
         loaded.know_all();
         self.loaded = Some(loaded);
-        *lock(&self.status) = None;
+        self.read_in_flight();
     }
+}
+
+/// The capacity in threads a `load` that states none gives (PROTOCOL.md
+/// §6.2): the threads the system says can run in parallel, one where that
+/// is unknown.
+fn default_threads() -> NonZeroUsize {
+    std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN)
 }
 
 /// Why [`put_json`] put nothing: an answer of the runner's own, or the

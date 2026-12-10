@@ -16,9 +16,6 @@ use crate::{
 const TITLE_ROOM: f32 = 26.0;
 /// The same for a transition's name, drawn in 14-point text.
 const TRANSITION_CHAR_WIDTH: f32 = 8.4;
-/// The distance between a transition's box and its ghosts: long enough for
-/// an arrow.
-const GHOST_GAP: f32 = 24.0;
 /// The height of a ghost's name, beyond the ghost.
 const GHOST_LABEL: f32 = 16.0;
 
@@ -156,7 +153,7 @@ impl Layout {
             }
         }
         let mut bounds = frame.unwrap_or_default();
-        // A back-edge bows out to one side: room for its apex.
+        // A back-arc bows out to one side: room for its apex.
         let side = self.bow_side();
         let position_of = |local: usize| {
             placed
@@ -186,18 +183,18 @@ impl Layout {
     }
 
     /// How far the middle of a ghost is from the edge of its transition's
-    /// box, along the main axis: a gap long enough for an arrow, and the
-    /// ghost's own radius.
+    /// box, along the main axis: the [`ghost_gap`](Layout::ghost_gap), and
+    /// the ghost's own radius.
     fn ghost_depth(&self) -> f32 {
-        GHOST_GAP + self.ghost_radius * 2.0 + GHOST_LABEL
+        self.ghost_gap + self.ghost_radius * 2.0 + GHOST_LABEL
     }
 
     /// Where the `k`th of `count` ghosts on a side of a transition, or of a
-    /// closed group's box, sits relative to its centre: spread across it, at
-    /// a distance along the main axis that leaves room for an arrow beyond
+    /// closed group's box, sits relative to its centre: spread across it,
+    /// the [`ghost_gap`](Layout::ghost_gap) along the main axis beyond
     /// `half`, how far it reaches from its centre along that axis.
     pub(crate) fn ghost_offset(&self, half: f32, side: GhostSide, k: usize, count: usize) -> Point {
-        let distance = half + GHOST_GAP + self.ghost_radius;
+        let distance = half + self.ghost_gap + self.ghost_radius;
         let main = match side {
             GhostSide::Input => -distance,
             GhostSide::Output => distance,
@@ -265,7 +262,7 @@ impl Layout {
     }
 }
 
-/// The ghosts of one transition: the places, in edge order.
+/// The ghosts of one transition: the places, in arc order.
 #[derive(Default)]
 pub(crate) struct Slots {
     pub(crate) inputs: Vec<PlaceId>,
@@ -283,7 +280,7 @@ pub(crate) struct Block<'a> {
     /// The nodes given, without the boxes.
     pub(crate) nodes: &'a [LayoutNode],
     pub(crate) slots: &'a HashMap<usize, Slots>,
-    /// The edges inside it, by index among `members`.
+    /// The arcs inside it, by index among `members`.
     pub(crate) inside: &'a [(usize, usize)],
     /// The box of each subnet place and closed group, by index among all
     /// nodes.

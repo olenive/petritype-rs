@@ -6,21 +6,20 @@
 //! the event a text in the caller's words.
 //!
 //! A net is known by id where the firing knew it: a net it held, from the
-//! refusal its hold recorded; the net a failure passed on or a choice was
-//! made in, from the error's nested ids; and, for a failure a body passed
-//! on from a net it held, from what that net's own failure left on the
-//! hold. The record is the library's, kept beside the event and never in
-//! it, so nothing that saves, serialises or sends events carries it; the
-//! errors' own messages are as they always were.
+//! refusal its hold recorded; and the net a failure passed on or a choice
+//! was made in, from the error's nested ids. The record is the library's,
+//! kept beside the event and never in it, so nothing that saves, serialises
+//! or sends events carries it; the errors' own messages are as they always
+//! were.
 
 use std::error::Error;
 
-use crate::closed::{DISABLE_ON_FAILURE, Hold, RefusedNets};
 use crate::distribution::DistributionError;
 use crate::drivers::DriverError;
+use crate::encapsulated::RefusedNets;
 use crate::error::{
-    CommandError, DistributeError, FiringFailed, NetError, Piece, SelectionFailed, StepError,
-    closed_pieces, held_pieces, inside_net, selection_pieces,
+    CommandError, FiringFailed, LandError, NetError, Piece, SelectionFailed, StepError,
+    encapsulated_pieces, inside_net, selection_pieces,
 };
 use crate::ids::NetId;
 
@@ -44,32 +43,10 @@ pub struct NetMention<'a> {
     pub again: bool,
 }
 
-/// What a failure's error says, as [`Said::render`] writes it, and which
-/// error said it.
+/// What a failure's error says, as [`Said::render`] writes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Said {
     parts: Vec<Part>,
-    /// The error it was made from, for a firing whose body passes that
-    /// failure on ([`Hold::passed`]): see [`Origin`].
-    origin: Option<Origin>,
-}
-
-/// An error a firing failed with, by its address, which the
-/// [`FiringFailed`] that carries it keeps wherever it goes, and its text,
-/// which tells a later error at the same address from it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Origin {
-    at: usize,
-    text: String,
-}
-
-impl Origin {
-    pub(crate) fn of(error: &(dyn Error + 'static)) -> Origin {
-        Origin {
-            at: std::ptr::from_ref(error).cast::<()>() as usize,
-            text: error.to_string(),
-        }
-    }
 }
 
 /// One part of what an error says: words, or a net.
@@ -89,26 +66,11 @@ impl Said {
     }
 
     fn parts(parts: Vec<Part>) -> Said {
-        Said {
-            parts,
-            origin: None,
-        }
+        Said { parts }
     }
 
     fn extend(&mut self, more: Said) {
         self.parts.extend(more.parts);
-    }
-
-    /// The same, made from the error a firing failed with, `error`.
-    pub(crate) fn made_from(mut self, error: &(dyn Error + 'static)) -> Said {
-        self.origin = Some(Origin::of(error));
-        self
-    }
-
-    /// The error it was made from, if it was made from one a firing failed
-    /// with.
-    pub(crate) fn origin(&self) -> Option<&Origin> {
-        self.origin.as_ref()
     }
 
     /// `pieces` with the net in place `which` known as `nets[which]`: its
@@ -150,46 +112,42 @@ impl Said {
 
     /// What `error`, the error a firing failed with, says; `None` for an
     /// error that is not the library's, which keeps its words. `nets` are
-    /// the nets the firing's own refusal names, as its hold recorded them,
-    /// and `hold` is that hold, which keeps what the failures of the nets
-    /// the firing held said ([`Hold::passed`]).
-    pub(crate) fn of(
-        error: &(dyn Error + 'static),
-        nets: Option<RefusedNets>,
-        hold: Option<&Hold>,
-    ) -> Option<Said> {
+    /// the nets the firing's own refusal names, as its hold recorded them.
+    pub(crate) fn of(error: &(dyn Error + 'static), nets: Option<RefusedNets>) -> Option<Said> {
         if let Some(error) = error.downcast_ref::<NetError>() {
-            return Some(net_error(error, nets, hold));
+            return Some(net_error(error, nets));
         }
         if let Some(error) = error.downcast_ref::<CommandError>() {
             return Some(match error {
-                CommandError::Net(error) => net_error(error, nets, hold),
+                CommandError::Net(error) => net_error(error, nets),
                 #[cfg(feature = "serde")]
                 CommandError::NotSerializable { place, name }
                 | CommandError::InvalidToken { place, name, .. }
                 | CommandError::CannotLoadSubnet { place, name, .. }
                 | CommandError::CannotEncodeToken { place, name, .. } => {
-                    plain(error, &[pair(name, place)], hold)
+                    plain(error, &[pair(name, place)])
                 }
                 #[allow(unreachable_patterns)]
-                _ => plain(error, &[], hold),
+                _ => plain(error, &[]),
             });
         }
         if let Some(failed) = error.downcast_ref::<FiringFailed>() {
-            return Some(firing(failed, hold));
+            return Some(firing(failed));
         }
         if let Some(failed) = error.downcast_ref::<SelectionFailed>() {
             return Some(selection(failed));
         }
         if let Some(error) = error.downcast_ref::<StepError>() {
             return Some(match error {
-                StepError::FiringFailed(failed) => firing(failed, hold),
+                StepError::FiringFailed(failed) => firing(failed),
                 StepError::SelectionFailed(failed) => selection(failed),
-                StepError::HeldByBody { net, act } => held(net, act, nets),
+                StepError::FunctionStillRunning(_)
+                | StepError::ThreadUnavailable(_)
+                | StepError::NetHeld(_) => plain(error, &[]),
             });
         }
-        if let Some(error) = error.downcast_ref::<DistributeError>() {
-            return Some(net_error(error.error(), nets, hold));
+        if let Some(error) = error.downcast_ref::<LandError>() {
+            return Some(net_error(error.error(), nets));
         }
         if let Some(error) = error.downcast_ref::<DistributionError>() {
             return Some(match error {
@@ -208,17 +166,15 @@ impl Said {
                 } => plain(
                     error,
                     &[pair(transition_name, transition), pair(name, place)],
-                    hold,
                 ),
             });
         }
         if let Some(error) = error.downcast_ref::<DriverError>() {
             return Some(match error {
-                DriverError::HeldByBody { net } => held(net, DISABLE_ON_FAILURE, None),
                 DriverError::TooManyFirings {
                     transition, name, ..
-                } => plain(error, &[pair(name, transition)], hold),
-                _ => plain(error, &[], hold),
+                } => plain(error, &[pair(name, transition)]),
+                _ => plain(error, &[]),
             });
         }
         None
@@ -231,28 +187,27 @@ fn pair(name: &str, id: &impl std::fmt::Debug) -> (String, String) {
 }
 
 /// What a [`NetError`] says.
-fn net_error(error: &NetError, nets: Option<RefusedNets>, hold: Option<&Hold>) -> Said {
+fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
     match error {
-        NetError::ClosedNet {
+        NetError::EncapsulatedNet {
             net,
             place,
             act,
             why,
         } => {
             let around = match why {
-                crate::ClosedRefusal::Around { net } => Some(net.as_str()),
+                crate::EncapsulatedRefusal::Around { net } => Some(net.as_str()),
                 _ => None,
             };
             Said::of_pieces(
-                closed_pieces(place.as_deref(), act, why),
+                encapsulated_pieces(place.as_deref(), act, why),
                 &[
                     (nets.map(|nets| nets.net), Some(net)),
                     (nets.and_then(|nets| nets.around), around),
                 ],
             )
         }
-        NetError::HeldByBody { net, act } => held(net, act, nets),
-        NetError::FiringFailed(failed) => firing(failed, hold),
+        NetError::FiringFailed(failed) => firing(failed),
         NetError::SelectionFailed(failed) => selection(failed),
         NetError::ForeignFiring { transition, from } => Said::parts(vec![
             Part::Text(format!("transition {transition:?} was launched by ")),
@@ -275,26 +230,20 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>, hold: Option<&Hold>) -
                 .collect(),
             &[(None, None)],
         ),
-        NetError::NotFireable { transition, name } | NetError::NotInFlight { transition, name } => {
-            plain(error, &[pair(name, transition)], hold)
-        }
+        NetError::NotInFlight { transition, name } => plain(error, &[pair(name, transition)]),
         NetError::NoSuchToken { place, name, .. }
+        | NetError::RemovedAlready { place, name, .. }
         | NetError::TypeMismatch { place, name, .. }
         | NetError::NoClonePlace { place, name }
         | NetError::NotNested { place, name }
-        | NetError::NotSubnet { place, name } => plain(error, &[pair(name, place)], hold),
+        | NetError::NotSubnet { place, name } => plain(error, &[pair(name, place)]),
         #[cfg(feature = "serde")]
         NetError::CannotSaveSubnet { place, name, .. }
         | NetError::NotSerializable { place, name }
         | NetError::CannotSerialize { place, name, .. }
-        | NetError::CannotFork { place, name, .. } => plain(error, &[pair(name, place)], hold),
-        _ => plain(error, &[], hold),
+        | NetError::CannotDuplicate { place, name, .. } => plain(error, &[pair(name, place)]),
+        _ => plain(error, &[]),
     }
-}
-
-/// What a [`NetError::HeldByBody`] of the net `net` says.
-fn held(net: &str, act: &str, nets: Option<RefusedNets>) -> Said {
-    Said::of_pieces(held_pieces(act), &[(nets.map(|nets| nets.net), Some(net))])
 }
 
 /// What a [`SelectionFailed`] says, the net that chose known by its id.
@@ -306,9 +255,8 @@ fn selection(failed: &SelectionFailed) -> Said {
 }
 
 /// What a [`FiringFailed`] a body passed on says: its transition, the net
-/// it failed in by its id, and what its own error said, as the failure of
-/// that net left it on `hold` when the firing held the net.
-fn firing(failed: &FiringFailed, hold: Option<&Hold>) -> Said {
+/// it failed in by its id, and what its own error said.
+fn firing(failed: &FiringFailed) -> Said {
     let mut said = Said::of_pieces(
         [Piece::Text(format!("transition {:?}", failed.name))]
             .into_iter()
@@ -318,11 +266,7 @@ fn firing(failed: &FiringFailed, hold: Option<&Hold>) -> Said {
     );
     said.extend(Said::text(" failed: "));
     let error: &(dyn Error + 'static) = &*failed.error;
-    said.extend(
-        hold.and_then(|hold| hold.passed(error))
-            .or_else(|| Said::of(error, None, hold))
-            .unwrap_or_else(|| Said::text(error.to_string())),
-    );
+    said.extend(Said::of(error, None).unwrap_or_else(|| Said::text(error.to_string())));
     said
 }
 
@@ -330,7 +274,7 @@ fn firing(failed: &FiringFailed, hold: Option<&Hold>) -> Said {
 /// and id, `pairs` in the order it names them: its message with each id
 /// beside a name left out, and a library error it ends by quoting, its
 /// [`source`](Error::source), said in turn.
-fn plain(error: &(dyn Error + 'static), pairs: &[(String, String)], hold: Option<&Hold>) -> Said {
+fn plain(error: &(dyn Error + 'static), pairs: &[(String, String)]) -> Said {
     let text = error.to_string();
     if let Some(source) = error.source() {
         let quoted = source.to_string();
@@ -338,7 +282,7 @@ fn plain(error: &(dyn Error + 'static), pairs: &[(String, String)], hold: Option
             && let Some(head) = text.strip_suffix(&quoted)
         {
             let mut said = Said::text(alone(head, pairs));
-            said.extend(Said::of(source, None, hold).unwrap_or_else(|| Said::text(quoted)));
+            said.extend(Said::of(source, None).unwrap_or_else(|| Said::text(quoted)));
             return said;
         }
     }

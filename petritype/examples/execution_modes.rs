@@ -1,22 +1,21 @@
 //! One definition, two ways to run it: sequential and concurrent.
 //!
-//! A port of the Python `examples/execution_modes/net.py`,
-//! `01_sequential.py` and `02_concurrent.py`, which are the same notebook
-//! twice over with one word changed.
+//! A port of the Python library's execution modes example, which runs one
+//! net twice over with one word changed.
 //!
 //! The net is two **independent** three-stage chains,
 //! `Start -> s1 -> 1 -> s2 -> 2 -> s3 -> Done`, where every stage sleeps for
 //! [`STEP`]. Nothing connects the branches, so the mode is visible in the
 //! wall clock:
 //!
-//! - [`Mode::Sequential`]: the selector picks one fireable transition, it
+//! - [`Mode::Sequential`]: the selector picks one enabled transition, it
 //!   runs to completion, and the loop asks again (branch A all the way down,
 //!   then branch B). Six stages, so about the **sum**, `6 × STEP`.
-//! - [`Mode::Concurrent`]: everything fireable is launched at once, each
-//!   detachable body on a worker thread. A run spawns a worker only when no
-//!   other is free, up to the machine's parallelism, so two here, one per
-//!   branch. The branches advance in lockstep, so about the **max**,
-//!   `3 × STEP`.
+//! - [`Mode::Concurrent`]: everything enabled is launched at once, as far
+//!   as the run's threads allow, the machine's parallelism, each body on a
+//!   worker thread. A run spawns a worker only when no other is free, so
+//!   two here, one per branch. The branches advance in lockstep, so about
+//!   the **max**, `3 × STEP`.
 //!
 //! The final marking is the same either way, which is the other half of the
 //! point: the mode is a scheduling choice, not a semantic one.
@@ -25,14 +24,12 @@
 //! a token in one place, `Yard`, as a game's characters or a room's
 //! machines do (a part the Python notebooks do not have). The concurrent
 //! driver launches the bodies of the nets inside a net beside one another
-//! too, so the run inside takes about the max as well (since 0.4.0; until
-//! then the inner nets fired one transition at a time, and the run inside
-//! took the sum in both modes).
+//! too, so the run inside takes about the max as well.
 
 use std::time::{Duration, Instant};
 
-use petritype::drivers::{self, Limits, Mode, OnFailure};
-use petritype::{BuildError, Net, NetBuilder, PlaceId, PlaceRef, TakeEdge};
+use petritype::drivers::{self, Limits, Mode};
+use petritype::{BuildError, Lent, Net, NetBuilder, PlaceId, PlaceRef, TakeArc};
 
 /// How long one stage takes. Small enough to keep the test quick, large
 /// enough that thread overhead is noise beside it.
@@ -60,10 +57,15 @@ fn build() -> Result<Branches, BuildError> {
             (format!("Slow{letter}2"), first, second),
             (format!("Slow{letter}3"), second, end),
         ] {
-            b.transition(name, (TakeEdge(from),), (to,), |token: String| {
-                std::thread::sleep(STEP);
-                (token,)
-            });
+            b.transition(
+                name,
+                (TakeArc::new(from).named("from"),),
+                (to.named("to"),),
+                |token: Lent<String>| {
+                    std::thread::sleep(STEP);
+                    (token.pass_on(),)
+                },
+            );
         }
         done.push(end);
     }
@@ -87,10 +89,15 @@ fn branch() -> Result<Net, BuildError> {
         ("Slow2", first, second),
         ("Slow3", second, end),
     ] {
-        b.transition(name, (TakeEdge(from),), (to,), |token: String| {
-            std::thread::sleep(STEP);
-            (token,)
-        });
+        b.transition(
+            name,
+            (TakeArc::new(from).named("from"),),
+            (to.named("to"),),
+            |token: Lent<String>| {
+                std::thread::sleep(STEP);
+                (token.pass_on(),)
+            },
+        );
     }
     b.build()
 }
@@ -108,11 +115,10 @@ fn build_inside() -> Result<(Net, PlaceId), BuildError> {
 fn run_inside(mode: Mode) -> (Duration, Vec<Vec<String>>) {
     let (mut net, yard) = build_inside().expect("the net builds");
     let started = Instant::now();
-    let summary =
-        drivers::run(&mut net, mode, Limits::default(), OnFailure::Stop).expect("nothing fails");
+    let summary = drivers::run(&mut net, mode, Limits::default()).expect("nothing fails");
     let elapsed = started.elapsed();
     assert!(summary.quiesced);
-    assert_eq!(summary.fired_count, 6);
+    assert_eq!(summary.counts.landed, 6);
 
     let marking = net
         .tokens(yard)
@@ -134,11 +140,10 @@ fn run_inside(mode: Mode) -> (Duration, Vec<Vec<String>>) {
 fn run_in(mode: Mode) -> (Duration, Vec<Vec<String>>) {
     let mut branches = build().expect("the net builds");
     let started = Instant::now();
-    let summary = drivers::run(&mut branches.net, mode, Limits::default(), OnFailure::Stop)
-        .expect("nothing fails");
+    let summary = drivers::run(&mut branches.net, mode, Limits::default()).expect("nothing fails");
     let elapsed = started.elapsed();
     assert!(summary.quiesced);
-    assert_eq!(summary.fired_count, 6);
+    assert_eq!(summary.counts.landed, 6);
 
     let marking = branches
         .done
@@ -209,10 +214,17 @@ mod tests {
         );
     }
 
+    /// Two threads, whatever the machine, one for each branch.
+    fn two_threads() -> Mode {
+        Mode::ConcurrentWith {
+            threads: std::num::NonZeroUsize::new(2).expect("not zero"),
+        }
+    }
+
     #[test]
     fn the_concurrent_run_overlaps_the_branches() {
         let (sequential, _) = run_in(Mode::Sequential);
-        let (concurrent, _) = run_in(Mode::Concurrent);
+        let (concurrent, _) = run_in(two_threads());
 
         // Six stages one after another against three pairs at a time: the gap
         // should be about `3 × STEP`. Asserting a third of that leaves room
@@ -230,7 +242,7 @@ mod tests {
     #[test]
     fn the_concurrent_run_overlaps_the_branches_inside_the_net_too() {
         let (sequential, sequential_marking) = run_inside(Mode::Sequential);
-        let (concurrent, concurrent_marking) = run_inside(Mode::Concurrent);
+        let (concurrent, concurrent_marking) = run_inside(two_threads());
 
         assert_eq!(sequential_marking, concurrent_marking);
         assert_eq!(

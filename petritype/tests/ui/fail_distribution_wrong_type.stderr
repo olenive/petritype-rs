@@ -1,13 +1,26 @@
-error[E0308]: mismatched types
+error[E0277]: the trait bound `Out<u32>: From<&str>` is not satisfied
   --> tests/ui/fail_distribution_wrong_type.rs:15:43
    |
 15 |     let _ = Distribution::new().to(count, "text");
-   |                                 --        ^^^^^^ expected `u32`, found `&str`
+   |                                 --        ^^^^^^ the trait `From<&str>` is not implemented for `Out<u32>`
    |                                 |
-   |                                 arguments to this method are incorrect
+   |                                 required by a bound introduced by this call
    |
-note: method defined here
+help: `Out<T>` implements trait `From<T>`
+  --> src/lent.rs
+   |
+   | impl<T> From<T> for Out<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<T>`
+...
+   | impl<T> From<PassOn<T>> for Out<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<PassOn<T>>`
+   = note: required for `&str` to implement `Into<Out<u32>>`
+note: required by a bound in `petritype::Distribution::to`
   --> src/distribution.rs
    |
-   |     pub fn to<T: Send + Sync + 'static>(mut self, place: PlaceRef<T>, token: T) -> Self {
-   |            ^^
+   | impl Distribution {
+...
+   |     pub fn to<T: Send + Sync + 'static>(
+...
+   |         token: impl Into<Out<T>>,
+   |                     ^^^^^^^^^^^^ required by this bound in `Distribution::to`

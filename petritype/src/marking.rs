@@ -4,13 +4,14 @@
 
 use std::collections::BTreeMap;
 
-use crate::error::{CommandError, NetError};
+use crate::error::{CommandError, NetError, PathStep};
 use crate::event::Event;
-use crate::ids::{PlaceId, TransitionId};
+use crate::ids::{PlaceId, TokenId, TransitionId};
 use crate::nested::forget_inner_events;
-use crate::net::{Logged, Net};
-use crate::place::ErasedToken;
+use crate::net::Net;
+use crate::place::{ErasedToken, PlaceSlot, Taken};
 use crate::template::Loaded;
+use crate::transition::Counts;
 
 /// Every place's tokens as JSON, by place name, oldest first: what
 /// [`Net::export_marking`] writes and [`Net::import_marking`] reads.
@@ -27,7 +28,7 @@ use crate::template::Loaded;
 ///
 /// A [subnet place](crate::NetBuilder::subnet_place)'s entry is a list of
 /// one: its subnet in the subnet's saved form (`Net`'s `Serialize`,
-/// `{"template", "marking", "params", "enabled"}`), whose `marking` is this
+/// `{"template", "marking", "params", "switched_on"}`), whose `marking` is this
 /// form again. A port's tokens are written once, in its subnet's marking,
 /// so the net around the subnet has no entry of its own for a port:
 ///
@@ -35,7 +36,7 @@ use crate::template::Loaded;
 /// {"Door": ["Ada"],
 ///  "Level 3": [{"template": "Level",
 ///               "marking": {"Arena": [], "Exit Hall": [], "Lobby": ["Bram"]},
-///               "params": {}, "enabled": {"Walk": true}}]}
+///               "params": {}, "switched_on": {"Walk": true}}]}
 /// ```
 ///
 /// It is plain data (`Clone`, `PartialEq`, `Serialize`, `Deserialize`,
@@ -120,9 +121,12 @@ impl Net {
     /// ```
     ///
     /// Reading is not a change: nothing is emitted and no counter moves.
-    /// Tokens airborne with a firing [in flight](Net::in_flight) are in no
-    /// place and so in no marking; a driver returns with nothing in flight,
-    /// which is when to save.
+    /// A marking holds only landed work (since 2026-12-04): a token a firing
+    /// [in flight](Net::in_flight) took is written in its place, where it
+    /// was, as if the firing had not been launched, which is what a failure
+    /// of that firing would leave. A token that carries nets is written so
+    /// too, its nets as they were: what its body writes into them lands
+    /// with the firing.
     ///
     /// A [subnet place](crate::NetBuilder::subnet_place) is written as a
     /// list of one, its subnet in its saved form (see [`Marking`]), so the
@@ -132,13 +136,14 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// [`NetError::NotSerializable`] naming the first place, in id order,
-    /// that was not marked, and [`NetError::CannotSaveSubnet`] for the first
-    /// subnet place whose subnet no template built (every place is checked
-    /// for both before any token is encoded); [`NetError::CannotSerialize`]
-    /// for a token whose own `Serialize` refused, such as one holding a net
-    /// that no template built; and `CannotSaveSubnet` again for a subnet
-    /// whose own save refused, carrying why.
+    /// [`NetError::NotSerializable`] naming the first place, in
+    /// id order, that was not marked, and [`NetError::CannotSaveSubnet`] for
+    /// the first subnet place whose subnet no template built (every place is
+    /// checked for these before any token is encoded);
+    /// [`NetError::CannotSerialize`] for a token whose own `Serialize`
+    /// refused, such as one holding a net that no template built; and
+    /// `CannotSaveSubnet` again for a subnet whose own save refused,
+    /// carrying why.
     pub fn export_marking(&self) -> Result<Marking, NetError> {
         let mut encoders = Vec::with_capacity(self.places.len());
         for (index, slot) in self.places.iter().enumerate() {
@@ -183,14 +188,12 @@ impl Net {
             let Some(to_json) = to_json else {
                 continue;
             };
-            let tokens = slot
-                .tokens
-                .iter()
+            let tokens = landed(slot)
                 .map(|(token, value)| {
                     to_json(&**value).map_err(|source| NetError::CannotSerialize {
                         place: PlaceId(index as u32),
                         name: slot.meta.name.clone(),
-                        token: *token,
+                        token,
                         source,
                     })
                 })
@@ -220,10 +223,13 @@ impl Net {
     /// one subnet in its saved form, goes into the subnet this net already
     /// holds, which keeps its id: the saved subnet must have been saved from
     /// the template that built this one, and its marking is imported into
-    /// it by these same rules, its saved parameters set and its saved
-    /// switches thrown. A subnet place the marking does not mention has its
-    /// subnet's marking loaded empty, its parameters and switches as they
-    /// were. A port's tokens come in with its subnet's marking.
+    /// it by these same rules, its saved parameters set, its saved switches
+    /// thrown and its saved counts given back, each transition's launched
+    /// the sum of its landed and failed and every count it does not save at
+    /// zero (since 2026-12-06). A subnet place the marking does not mention
+    /// has its subnet's marking loaded empty, its parameters, switches and
+    /// counts as they were. A port's tokens come in with its subnet's
+    /// marking.
     ///
     /// # Events
     ///
@@ -243,6 +249,7 @@ impl Net {
     /// b.serializable(seats);
     /// b.seed(seats, ["Ada".to_owned()]);
     /// let mut net = b.build()?;
+    /// net.record_events(true);
     ///
     /// let marking: Marking = serde_json::from_value(json!({"Seats": ["Bram", "Cato"]}))?;
     /// net.import_marking(&marking)?;
@@ -256,7 +263,8 @@ impl Net {
     ///
     /// Checked in this order, and all before anything changes, so a
     /// rejected import leaves the net untouched and silent, subnets
-    /// included: [`CommandError::NoSuchPlaceName`] for a place the marking
+    /// included, but for the firings whose time is up, which it fails first:
+    /// [`CommandError::NoSuchPlaceName`] for a place the marking
     /// names and this net does not have; [`CommandError::NotSerializable`]
     /// for the first place of this net, in id order, that was not marked
     /// serializable, and [`CommandError::CannotLoadSubnet`] for the first
@@ -266,24 +274,21 @@ impl Net {
     /// [`CommandError::InvalidToken`] for the first token that does not
     /// decode as its place's type and `CannotLoadSubnet` for a subnet
     /// place's entry that does not load into its subnet, saying why.
-    /// Before all of them, [`NetError::HeldByBody`] when a body of the net
-    /// around this one holds it, open or closed: an import is a whole-state
-    /// act, the program's, and goes round the rule of
-    /// [closed nets](Net::is_closed), which it is not for a body. Then
-    /// [`NetError::InFlight`] while a firing is [in flight](Net::in_flight)
-    /// in this net, or in one of its subnets at any depth, its `path`
-    /// naming the subnet places down to it (since 2026-11-28): the firing
-    /// would land into the marking imported, as a fork and a save refuse
-    /// for the same reason. Distribute it first. A net a token carries is
-    /// replaced by an import, not filled, so its firings are not asked
-    /// about. A firing of the net around a subnet, on one of the subnet's
-    /// ports, keeps the subnet out of reach until it lands
-    /// ([`subnet_scope`](Net::subnet_scope) refuses it), so no import into
-    /// a subnet meets one. Then [`NetError::ClosedNet`] with no place while
-    /// a scope lends this net from inside a closed net.
+    /// Before all of them, [`NetError::InFlight`] while a firing is
+    /// [in flight](Net::in_flight) in this net, or in one of its subnets at
+    /// any depth, its `path` naming the subnet places down to it (since
+    /// 2026-11-28): the firing would land into the marking imported, as a
+    /// duplicate and a save refuse for the same reason. Land it first
+    /// ([`wait`](Net::wait)). A net a token carries is replaced by an
+    /// import, not filled, so its firings are not asked about. A firing of
+    /// the net around a subnet, on one of the subnet's ports, keeps the
+    /// subnet out of reach until it lands ([`subnet_scope`](Net::subnet_scope)
+    /// refuses it), so no import into a subnet meets one. Then
+    /// [`NetError::EncapsulatedNet`] with no place while a scope lends this
+    /// net from inside an encapsulated net.
     ///
     /// ```
-    /// use petritype::{CommandError, Marking, NetBuilder, NetError, TakeEdge};
+    /// use petritype::{CommandError, Lent, Marking, NetBuilder, NetError, TakeArc};
     ///
     /// let mut b = NetBuilder::new();
     /// let inbox = b.place::<u32>("Inbox");
@@ -291,20 +296,21 @@ impl Net {
     /// b.serializable(inbox);
     /// b.serializable(done);
     /// b.seed(inbox, [1]);
-    /// let work = b.transition("Work", (TakeEdge(inbox),), (done,), |n: u32| (n,)).id();
+    /// let work = b.transition("Work", (TakeArc::new(inbox).named("inbox"),), (done.named("done"),), |n: Lent<u32>| (n.pass_on(),)).id();
     /// let mut net = b.build()?;
     ///
-    /// let firing = net.launch(work)?;
+    /// let firing = net.fire(work)?.expect("named");
     /// let refused = net.import_marking(&Marking::new());
     /// assert!(matches!(
     ///     refused,
     ///     Err(CommandError::Net(NetError::InFlight { transition, .. })) if transition == work
     /// ));
-    /// net.distribute(firing.run())?;
+    /// assert!(net.wait(&[firing])?[0].landed());
     /// net.import_marking(&Marking::new())?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn import_marking(&mut self, marking: &Marking) -> Result<(), CommandError> {
+        self.sweep_firings();
         self.admit_import()?;
         let decoded = self.decode_marking(marking)?;
         self.load_marking(decoded);
@@ -380,15 +386,23 @@ impl Net {
                         .unwrap_or_default()
                         .iter()
                         .map(|value| {
-                            from_json(value.clone()).map_err(|source| CommandError::InvalidToken {
-                                place,
-                                name: slot.meta.name.clone(),
-                                expected: slot.meta.type_name,
-                                source,
-                            })
+                            from_json(value.clone())
+                                .map(ErasedToken::from)
+                                .map_err(|source| CommandError::InvalidToken {
+                                    place,
+                                    name: slot.meta.name.clone(),
+                                    expected: slot.meta.type_name,
+                                    source,
+                                })
                         })
                         .collect::<Result<_, _>>()?,
                 );
+                // Every token's keys before anything changes, as an inject
+                // asks them (since 2026-12-02).
+                for token in tokens.last().into_iter().flatten() {
+                    self.read_keys(place, token)
+                        .map_err(|refused| CommandError::Net(NetError::KeyRefused(refused)))?;
+                }
             }
             Ok(Decoded { tokens, subnets })
         })
@@ -400,11 +414,13 @@ impl Net {
     pub(crate) fn load_marking(&mut self, decoded: Decoded) {
         // Everything decoded: only now does anything change. The tokens
         // going out are dropped without a word, nested ones included: the
-        // six lifting rules leave nothing in an inner log between calls, so
+        // lifting rules leave nothing in an inner log between calls, so
         // there is nothing of theirs to lose. Every place is refilled, so
         // the key index is rebuilt from nothing as the tokens go in (DESIGN
         // §8.3); a port's tokens are its subnet's to index.
         self.index.clear();
+        // Every place refilled: every answer is worked out again.
+        self.mark_all();
         for (index, tokens) in decoded.tokens.into_iter().enumerate() {
             let meta = &self.places[index].meta;
             if meta.window.is_some() || meta.subnet {
@@ -425,35 +441,32 @@ impl Net {
         }
         for (index, decoded) in decoded.subnets {
             let place = PlaceId(index as u32);
+            let lent = self.observation.lend(|| PathStep::Subnet { place });
             let subnet = &mut self.places[index]
                 .subnet
                 .as_deref_mut()
                 .expect("a subnet place holds its subnet")
                 .net;
+            subnet.set_lent(lent);
             subnet.load_marking(decoded.marking);
             // Set where they are, as the marking is: the subnet's
             // `Resynced` tells them with it.
             for (param, value) in decoded.params {
                 subnet.params[param].set(value);
             }
-            for (transition, enabled) in decoded.enabled {
-                subnet.transitions[transition.0 as usize].enabled = enabled;
+            for (transition, switched_on) in decoded.switched_on {
+                subnet.transitions[transition.0 as usize].switched_on = switched_on;
             }
+            subnet.mark_all();
+            if let Some(counts) = &decoded.counts {
+                subnet.set_counts(counts);
+            }
+            subnet.set_lent(None);
             let nested_id = subnet.id();
-            let lifted: Vec<Logged> = subnet
-                .take_events()
-                .map(|(event, refusal)| {
-                    let event = Event::Subnet {
-                        place,
-                        nested_id,
-                        event: Box::new(event),
-                    };
-                    (event, refusal)
-                })
-                .collect();
-            self.emit_all(lifted);
+            let lifted = subnet.take_lifted();
+            self.lift_subnet(place, nested_id, lifted);
         }
-        self.emit(Event::Resynced);
+        self.emit(|| Event::Resynced);
     }
 }
 
@@ -474,7 +487,11 @@ pub(crate) struct DecodedSubnet {
     /// Its saved parameters, by the index of each one's slot, decoded.
     params: Vec<(usize, ErasedToken)>,
     /// Its saved switches.
-    enabled: Vec<(TransitionId, bool)>,
+    switched_on: Vec<(TransitionId, bool)>,
+    /// Its saved counts, every transition's in declaration order, or `None`
+    /// to leave them as they are, for a subnet place the marking does not
+    /// mention.
+    counts: Option<Vec<Counts>>,
 }
 
 /// A subnet place's entry in a marking (`None` if the marking does not
@@ -490,7 +507,8 @@ fn decode_subnet(
         return Ok(DecodedSubnet {
             marking: subnet.decode_marking(&Marking::new())?,
             params: Vec::new(),
-            enabled: Vec::new(),
+            switched_on: Vec::new(),
+            counts: None,
         });
     };
     let [saved] = entry else {
@@ -514,36 +532,57 @@ fn decode_subnet(
     let marking = subnet.decode_marking(&loaded.marking)?;
     let mut params = Vec::with_capacity(loaded.params.len());
     for (param, value) in loaded.params {
-        // As a JSON `set_param` decodes one: by wire name, with that
+        // As a JSON `set_param` decodes one: by name, with that
         // parameter's own decoder.
-        let index = subnet
-            .params
-            .iter()
-            .position(|slot| slot.name.as_deref() == Some(param.as_str()))
-            .ok_or_else(|| CommandError::NoSuchParamName {
+        let index = crate::param::param_slot_index(&subnet.params, &param).ok_or_else(|| {
+            CommandError::NoSuchParamName {
                 name: param.clone(),
-            })?;
+            }
+        })?;
         let slot = &subnet.params[index];
-        let from_json = slot
-            .from_json
-            .expect("a named parameter records both codecs");
+        let Some(from_json) = slot.from_json else {
+            return Err(CommandError::ParamNotSerializable { name: param }.into());
+        };
         let value = from_json(value).map_err(|source| CommandError::InvalidParam {
             param,
             expected: slot.type_name,
             source,
         })?;
-        params.push((index, value));
+        params.push((index, ErasedToken::from(value)));
     }
-    let mut enabled = Vec::with_capacity(loaded.enabled.len());
-    for (name, on) in loaded.enabled {
+    let mut switched_on = Vec::with_capacity(loaded.switched_on.len());
+    for (name, on) in loaded.switched_on {
         let transition = subnet
             .transition_named(&name)
             .ok_or(CommandError::NoSuchTransitionName { name })?;
-        enabled.push((transition, on));
+        switched_on.push((transition, on));
     }
+    let counts = subnet.decode_counts(&loaded.counts)?;
     Ok(DecodedSubnet {
         marking,
         params,
-        enabled,
+        switched_on,
+        counts: Some(counts),
+    })
+}
+
+/// A place's tokens as a save writes them, in order of arrival: those in
+/// its queue, and those firings in flight took, where they were.
+fn landed(slot: &PlaceSlot) -> impl Iterator<Item = (TokenId, &ErasedToken)> {
+    // A place keeps what was taken in id order, to find it by id.
+    let mut out: Vec<&Taken> = slot.taken.iter().collect();
+    out.sort_unstable_by_key(|taken| taken.arrival);
+    let mut queue = slot.tokens.iter().enumerate().peekable();
+    let mut taken = out.into_iter().peekable();
+    fn kept(out: &Taken) -> (TokenId, &ErasedToken) {
+        (out.token, &out.value)
+    }
+    std::iter::from_fn(move || match (queue.peek(), taken.peek()) {
+        (Some(&(at, _)), Some(out)) if out.arrival < slot.tokens.arrival_at(at) => {
+            taken.next().map(kept)
+        }
+        (Some(_), _) => queue.next().map(|(_, (token, value))| (*token, value)),
+        (None, Some(_)) => taken.next().map(kept),
+        (None, None) => None,
     })
 }

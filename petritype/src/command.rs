@@ -6,11 +6,13 @@
 use std::any::Any;
 use std::fmt;
 
-use crate::closed::{ADD, REPLACE, SET};
+use crate::encapsulated::{ADD, REPLACE, SET};
 use crate::error::CommandError;
+#[cfg(feature = "serde")]
+use crate::error::NetError;
 use crate::ids::{PlaceId, PlaceRef, TokenId, TransitionId};
 use crate::net::Net;
-use crate::place::erase_all;
+use crate::place::{ErasedToken, box_all, store_all};
 
 /// The type name to blame in a [`NetError::TypeMismatch`](crate::NetError::TypeMismatch)
 /// raised on this route.
@@ -81,9 +83,10 @@ pub(crate) const ERASED: &str = "<erased>";
 /// # Channels are the caller's concern
 ///
 /// The crate has no inbox type and no channel of its own. A driver drains
-/// whatever the caller uses from the `each_tick` hook of
+/// whatever the caller uses from the `each_round` hook of
 /// [`run_indefinitely`](crate::drivers::run_indefinitely), which is called
-/// once a tick with the same `&mut Net` the loop holds:
+/// once a round with the same `&mut Net` the loop holds, and the sender
+/// wakes the run with its [`RunSignal`](crate::drivers::RunSignal):
 ///
 /// ```
 /// # use std::sync::mpsc;
@@ -100,16 +103,17 @@ pub(crate) const ERASED: &str = "<erased>";
 /// # Example
 ///
 /// ```
-/// use petritype::{Command, Event, NetBuilder, TakeEdge};
+/// use petritype::{Command, Event, Lent, NetBuilder, TakeArc};
 ///
 /// let mut b = NetBuilder::new();
 /// let inbox = b.place::<u32>("Inbox");
 /// let out = b.place::<u32>("Out");
 /// b.port(inbox);
 /// let double = b
-///     .transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,))
+///     .transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,))
 ///     .id();
 /// let mut net = b.build()?;
+/// net.record_events(true);
 ///
 /// // What the UI thread sent; what the driver's thread does with it.
 /// net.apply(Command::put(inbox, 7))?;
@@ -118,13 +122,13 @@ pub(crate) const ERASED: &str = "<erased>";
 /// let token = net.tokens(inbox.id()).next().expect("one token").0;
 /// assert_eq!(
 ///     net.drain_events().collect::<Vec<_>>(),
-///     [Event::Added { place: inbox.id(), token }],
+///     [Event::Added { place: inbox.id(), token, firing: None }],
 /// );
 ///
 /// // The switch travels the same way.
-/// net.apply(Command::disable(double))?;
-/// assert!(!net.is_enabled(double));
-/// assert_eq!(net.step()?, None, "switched off");
+/// net.apply(Command::switch_off(double))?;
+/// assert!(!net.is_switched_on(double));
+/// assert_eq!(net.fire(None)?, None, "switched off");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
@@ -139,7 +143,7 @@ pub(crate) const ERASED: &str = "<erased>";
 /// {"command": "set_tokens", "place": "Inbox", "tokens": []}
 /// {"command": "remove", "place": "Inbox", "token": 4}
 /// {"command": "replace", "place": "Inbox", "token": 4, "value": 9}
-/// {"command": "disable", "transition": "Double"}
+/// {"command": "switch_off", "transition": "Double"}
 /// {"command": "set_param", "param": "api_token", "value": "s3cret"}
 /// ```
 ///
@@ -150,8 +154,7 @@ pub(crate) const ERASED: &str = "<erased>";
 /// resolves the names and decodes the tokens against a net without changing
 /// it, `Command::to_json` goes the other way, and `Net::apply_json` is the
 /// two steps in one call. Both directions need the place to be marked
-/// `NetBuilder::serializable` or, for a parameter, which travels under a
-/// name of its own rather than by type,
+/// `NetBuilder::serializable` or, for a parameter,
 /// `NetBuilder::serializable_param`.
 #[non_exhaustive]
 pub enum Command {
@@ -189,27 +192,29 @@ pub enum Command {
         /// Its new value, which must be of the place's type.
         value: Box<dyn Any + Send + Sync>,
     },
-    /// Switch a transition on: [`Net::enable`].
-    Enable {
+    /// Switch a transition on: [`Net::switch_on`].
+    SwitchOn {
         /// The transition to switch on.
         transition: TransitionId,
     },
-    /// Switch a transition off: [`Net::disable`].
-    Disable {
+    /// Switch a transition off: [`Net::switch_off`].
+    SwitchOff {
         /// The transition to switch off.
         transition: TransitionId,
     },
     /// Replace a parameter value: [`Net::set_param`] erased.
     ///
-    /// The value carries its own type, and that type *is* the address: a
-    /// parameter is stored per [`TypeId`](std::any::TypeId), so there is no
-    /// id or name to send alongside it. A value whose type this net has no
-    /// parameter of is a
-    /// [`NetError::NoSuchParam`](crate::NetError::NoSuchParam) naming
-    /// `"<erased>"`, since an erased value cannot be asked for its type's
-    /// name.
+    /// The parameter is named, and the value must be of its type: a name
+    /// this net has no parameter by is a
+    /// [`NetError::NoSuchParam`](crate::NetError::NoSuchParam), and a value
+    /// of another type a
+    /// [`NetError::ParamTypeMismatch`](crate::NetError::ParamTypeMismatch)
+    /// naming `"<erased>"` for the value's type, since an erased value
+    /// cannot be asked for its type's name.
     SetParam {
-        /// The new value, of the parameter type it belongs to.
+        /// The parameter's name.
+        name: String,
+        /// The new value, of the parameter's type.
         value: Box<dyn Any + Send + Sync>,
     },
 }
@@ -233,7 +238,7 @@ impl Command {
     ) -> Command {
         Command::Extend {
             place: place.id(),
-            tokens: erase_all(tokens),
+            tokens: box_all(tokens),
         }
     }
 
@@ -250,7 +255,7 @@ impl Command {
     ) -> Command {
         Command::SetTokens {
             place: place.id(),
-            tokens: erase_all(tokens),
+            tokens: box_all(tokens),
         }
     }
 
@@ -277,17 +282,17 @@ impl Command {
     }
 
     /// Switches a transition on.
-    pub fn enable(transition: TransitionId) -> Command {
-        Command::Enable { transition }
+    pub fn switch_on(transition: TransitionId) -> Command {
+        Command::SwitchOn { transition }
     }
 
     /// Switches a transition off.
-    pub fn disable(transition: TransitionId) -> Command {
-        Command::Disable { transition }
+    pub fn switch_off(transition: TransitionId) -> Command {
+        Command::SwitchOff { transition }
     }
 
-    /// Replaces the value of the parameter of type `T`: [`Net::set_param`]
-    /// sent down a channel.
+    /// Replaces the value of the parameter named `name`:
+    /// [`Net::set_param`] sent down a channel.
     ///
     /// ```
     /// # use petritype::{Command, NetBuilder};
@@ -295,19 +300,23 @@ impl Command {
     /// struct Scale(u32);
     ///
     /// # let mut b = NetBuilder::new();
-    /// b.param(Scale(2));
+    /// b.param("scale", Scale(2));
     /// let mut net = b.build()?;
     ///
-    /// net.apply(Command::set_param(Scale(10)))?;
-    /// assert_eq!(net.param::<Scale>(), Some(&Scale(10)));
+    /// net.apply(Command::set_param("scale", Scale(10)))?;
+    /// assert_eq!(net.param::<Scale>("scale"), Some(&Scale(10)));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
     /// The `Clone` bound is the parameter bound, not something the command
     /// needs: it is here so that a value that could never *be* a parameter is
     /// refused where it is written rather than where it lands.
-    pub fn set_param<T: Clone + Send + Sync + 'static>(value: T) -> Command {
+    pub fn set_param<T: Clone + Send + Sync + 'static>(
+        name: impl Into<String>,
+        value: T,
+    ) -> Command {
         Command::SetParam {
+            name: name.into(),
             value: Box::new(value),
         }
     }
@@ -342,17 +351,20 @@ impl fmt::Debug for Command {
                 .field("place", place)
                 .field("token", token)
                 .finish_non_exhaustive(),
-            Command::Enable { transition } => f
-                .debug_struct("Enable")
+            Command::SwitchOn { transition } => f
+                .debug_struct("SwitchOn")
                 .field("transition", transition)
                 .finish(),
-            Command::Disable { transition } => f
-                .debug_struct("Disable")
+            Command::SwitchOff { transition } => f
+                .debug_struct("SwitchOff")
                 .field("transition", transition)
                 .finish(),
-            // Not even a type name: a parameter may be a secret, and an
-            // erased value cannot name its type anyway (DESIGN §10).
-            Command::SetParam { .. } => f.debug_struct("SetParam").finish_non_exhaustive(),
+            // The name alone: a parameter may be a secret, and an erased
+            // value cannot name its type anyway (DESIGN §10).
+            Command::SetParam { name, .. } => f
+                .debug_struct("SetParam")
+                .field("name", name)
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -369,8 +381,8 @@ impl Net {
     /// [`SetTokens`](Command::SetTokens), a `Removed` for
     /// [`Remove`](Command::Remove), a [`Mutated`](crate::Event::Mutated) for
     /// [`Replace`](Command::Replace), and a
-    /// [`Toggled`](crate::Event::Toggled) for an
-    /// [`Enable`](Command::Enable) or [`Disable`](Command::Disable) that
+    /// [`Switched`](crate::Event::Switched) for an
+    /// [`SwitchOn`](Command::SwitchOn) or [`SwitchOff`](Command::SwitchOff) that
     /// actually moves the switch, and a
     /// [`ParamChanged`](crate::Event::ParamChanged) for a
     /// [`SetParam`](Command::SetParam).
@@ -385,15 +397,16 @@ impl Net {
     ///
     /// [`CommandError::Net`], wrapping
     /// [`NoSuchPlace`](crate::NetError::NoSuchPlace),
-    /// [`NoSuchTransition`](crate::NetError::NoSuchTransition),
+    /// [`UnknownTransition`](crate::NetError::UnknownTransition),
     /// [`NoSuchToken`](crate::NetError::NoSuchToken),
     /// [`TypeMismatch`](crate::NetError::TypeMismatch) or, for a
-    /// [`SetParam`](Command::SetParam) of a type this net has no parameter
-    /// of, [`NoSuchParam`](crate::NetError::NoSuchParam); a token command
-    /// the rule of [closed nets](Net::is_closed) refuses is
-    /// [`ClosedNet`](crate::NetError::ClosedNet), asked after the place and
-    /// the tokens' type, and a switch or a parameter asked by a body that
-    /// holds the net is [`HeldByBody`](crate::NetError::HeldByBody).
+    /// [`SetParam`](Command::SetParam) of a name this net has no parameter
+    /// by, [`NoSuchParam`](crate::NetError::NoSuchParam), and of a value of
+    /// another type, [`ParamTypeMismatch`](crate::NetError::ParamTypeMismatch);
+    /// a token command
+    /// the rule of [encapsulated nets](Net::is_encapsulated) refuses is
+    /// [`EncapsulatedNet`](crate::NetError::EncapsulatedNet), asked after the place and
+    /// the tokens' type.
     /// **The net is untouched and silent in every case**: a batch is checked
     /// token by token before any of it is written, so a rejected command is
     /// one an observer never hears about.
@@ -416,16 +429,19 @@ impl Net {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn apply(&mut self, command: Command) -> Result<(), CommandError> {
+        self.sweep_firings();
         match command {
             // The place and the tokens' type first, then the rule of
-            // closed nets, as the runner answers them (`unknown_place`,
-            // `invalid_token`, then `closed_net`).
+            // encapsulated nets, as the runner answers them (`unknown_place`,
+            // `invalid_token`, then `encapsulated_net`).
             Command::Extend { place, tokens } => {
+                let tokens = store_all(tokens);
                 self.check_tokens(place, &tokens, ERASED)?;
                 self.admit(place, ADD)?;
                 self.extend_erased(place, tokens, ERASED)?;
             }
             Command::SetTokens { place, tokens } => {
+                let tokens = store_all(tokens);
                 self.check_tokens(place, &tokens, ERASED)?;
                 self.admit(place, SET)?;
                 self.set_erased(place, tokens, ERASED)?;
@@ -436,13 +452,16 @@ impl Net {
                 token,
                 value,
             } => {
+                let value = ErasedToken::from(value);
                 self.check_tokens(place, std::slice::from_ref(&value), ERASED)?;
                 self.admit(place, REPLACE)?;
                 self.replace_erased(place, token, value, ERASED)?;
             }
-            Command::Enable { transition } => self.set_enabled(transition, true)?,
-            Command::Disable { transition } => self.set_enabled(transition, false)?,
-            Command::SetParam { value } => self.set_param_erased(value)?,
+            Command::SwitchOn { transition } => self.set_switched_on(transition, true)?,
+            Command::SwitchOff { transition } => self.set_switched_on(transition, false)?,
+            Command::SetParam { name, value } => {
+                self.set_param_erased(&name, ErasedToken::from(value), ERASED)?
+            }
         }
         Ok(())
     }
@@ -495,25 +514,20 @@ pub enum JsonCommand {
         /// Its new value, parsed as the place's type.
         value: serde_json::Value,
     },
-    /// Switch a transition on: [`Command::Enable`].
-    Enable {
+    /// Switch a transition on: [`Command::SwitchOn`].
+    SwitchOn {
         /// The transition's name, as [`Net::transition_named`] resolves it.
         transition: String,
     },
-    /// Switch a transition off: [`Command::Disable`].
-    Disable {
+    /// Switch a transition off: [`Command::SwitchOff`].
+    SwitchOff {
         /// The transition's name.
         transition: String,
     },
     /// Replace a parameter value: [`Command::SetParam`].
     SetParam {
-        /// The parameter's wire name, as given to
+        /// The parameter's name, given with
         /// [`serializable_param`](crate::NetBuilder::serializable_param).
-        ///
-        /// A name and not a type name: `std::any::type_name::<T>()` is a
-        /// compiler detail that changes when a type moves module, which is
-        /// no basis for a saved file or a UI, exactly the reasoning that
-        /// sends places by name.
         param: String,
         /// The new value, parsed as the parameter's type.
         value: serde_json::Value,
@@ -573,32 +587,27 @@ impl Command {
                     value: decoded.pop().expect("one value in, one value out"),
                 })
             }
-            JsonCommand::Enable { transition } => Ok(Command::Enable {
+            JsonCommand::SwitchOn { transition } => Ok(Command::SwitchOn {
                 transition: transition_id(net, &transition)?,
             }),
-            JsonCommand::Disable { transition } => Ok(Command::Disable {
+            JsonCommand::SwitchOff { transition } => Ok(Command::SwitchOff {
                 transition: transition_id(net, &transition)?,
             }),
             JsonCommand::SetParam { param, value } => {
-                // A parameter is addressed by its wire name, so the lookup
-                // and the decoder are the same step: only a marked parameter
-                // has either.
-                let slot = net
-                    .params
-                    .iter()
-                    .find(|slot| slot.name.as_deref() == Some(param.as_str()))
-                    .ok_or_else(|| CommandError::NoSuchParamName {
+                let slot = crate::param::param_slot(&net.params, &param).ok_or_else(|| {
+                    CommandError::NoSuchParamName {
                         name: param.clone(),
-                    })?;
-                let from_json = slot
-                    .from_json
-                    .expect("a named parameter records both codecs");
+                    }
+                })?;
+                let Some(from_json) = slot.from_json else {
+                    return Err(CommandError::ParamNotSerializable { name: param });
+                };
                 let value = from_json(value).map_err(|source| CommandError::InvalidParam {
-                    param,
+                    param: param.clone(),
                     expected: slot.type_name,
                     source,
                 })?;
-                Ok(Command::SetParam { value })
+                Ok(Command::SetParam { name: param, value })
             }
         }
     }
@@ -615,12 +624,13 @@ impl Command {
     ///
     /// [`CommandError::NotSerializable`] for a place with no encoder
     /// recorded, [`CommandError::ParamNotSerializable`] for a
-    /// [`SetParam`](Command::SetParam) whose type has no wire name (or is
-    /// not a parameter of this net at all, which from here is
-    /// indistinguishable, the value having forgotten its type's name);
-    /// [`CommandError::Net`] wrapping
+    /// [`SetParam`](Command::SetParam) of a parameter not given with
+    /// `serializable_param`; [`CommandError::Net`] wrapping
+    /// [`NoSuchParam`](crate::NetError::NoSuchParam) or
+    /// [`ParamTypeMismatch`](crate::NetError::ParamTypeMismatch) for a
+    /// parameter this net does not have by that name or that type, and
     /// [`NoSuchPlace`](crate::NetError::NoSuchPlace) or
-    /// [`NoSuchTransition`](crate::NetError::NoSuchTransition) for an id this
+    /// [`UnknownTransition`](crate::NetError::UnknownTransition) for an id this
     /// net does not have, which is what a command built for another net
     /// usually looks like from here. A token whose type is not the place's is
     /// [`TypeMismatch`](crate::NetError::TypeMismatch) rather than a `null`
@@ -657,14 +667,14 @@ impl Command {
                     .pop()
                     .expect("one value in, one value out"),
             }),
-            Command::Enable { transition } => Ok(JsonCommand::Enable {
+            Command::SwitchOn { transition } => Ok(JsonCommand::SwitchOn {
                 transition: transition_name(net, *transition)?,
             }),
-            Command::Disable { transition } => Ok(JsonCommand::Disable {
+            Command::SwitchOff { transition } => Ok(JsonCommand::SwitchOff {
                 transition: transition_name(net, *transition)?,
             }),
-            Command::SetParam { value } => {
-                let (param, to_json) = param_wire(net, &**value)?;
+            Command::SetParam { name, value } => {
+                let (param, to_json) = param_wire(net, name, &**value)?;
                 match to_json(&**value) {
                     Ok(value) => Ok(JsonCommand::SetParam { param, value }),
                     Err(source) => Err(CommandError::CannotEncodeParam { param, source }),
@@ -710,24 +720,37 @@ fn transition_id(net: &Net, name: &str) -> Result<TransitionId, CommandError> {
         })
 }
 
-/// The wire name and encoder of the parameter this value belongs to.
-///
-/// Two ways to fail, one error: a value of a type this net has no parameter
-/// of, which cannot be named because it arrived erased, and a parameter that
-/// exists but was never marked
-/// [`serializable_param`](crate::NetBuilder::serializable_param), which can.
+/// The name and encoder of the parameter `name`, which this value is for:
+/// [`CommandError::Net`] wrapping a
+/// [`NoSuchParam`](crate::NetError::NoSuchParam) for a name the net has no
+/// parameter by, or a [`ParamTypeMismatch`](crate::NetError::ParamTypeMismatch)
+/// for a value of another type, and [`CommandError::ParamNotSerializable`]
+/// for a parameter not given with
+/// [`serializable_param`](crate::NetBuilder::serializable_param).
 #[cfg(feature = "serde")]
 fn param_wire(
     net: &Net,
+    name: &str,
     value: &(dyn Any + Send + Sync),
 ) -> Result<(String, crate::place::ToJsonFn), CommandError> {
-    let Some(slot) = crate::param::param_slot(&net.params, value.type_id()) else {
-        return Err(CommandError::ParamNotSerializable { type_name: ERASED });
+    let Some(slot) = crate::param::param_slot(&net.params, name) else {
+        return Err(NetError::NoSuchParam {
+            name: name.to_owned(),
+        }
+        .into());
     };
-    match (slot.name.clone(), slot.to_json) {
-        (Some(name), Some(to_json)) => Ok((name, to_json)),
-        _ => Err(CommandError::ParamNotSerializable {
-            type_name: slot.type_name,
+    if value.type_id() != slot.type_id {
+        return Err(NetError::ParamTypeMismatch {
+            name: name.to_owned(),
+            expected: slot.type_name,
+            found: ERASED,
+        }
+        .into());
+    }
+    match slot.to_json {
+        Some(to_json) => Ok((name.to_owned(), to_json)),
+        None => Err(CommandError::ParamNotSerializable {
+            name: name.to_owned(),
         }),
     }
 }
@@ -752,13 +775,13 @@ fn place_name(net: &Net, place: PlaceId) -> Result<String, CommandError> {
 }
 
 /// The name of a transition, or
-/// [`NetError::NoSuchTransition`](crate::NetError::NoSuchTransition).
+/// [`NetError::UnknownTransition`](crate::NetError::UnknownTransition).
 #[cfg(feature = "serde")]
 fn transition_name(net: &Net, transition: TransitionId) -> Result<String, CommandError> {
     net.transitions
         .get(transition.0 as usize)
         .map(|slot| slot.name.clone())
-        .ok_or_else(|| CommandError::Net(crate::NetError::NoSuchTransition { transition }))
+        .ok_or_else(|| CommandError::Net(crate::NetError::UnknownTransition { transition }))
 }
 
 /// Parses a batch of wire values as the place's type, with the place's

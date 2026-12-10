@@ -1,6 +1,6 @@
-//! A body parameter whose type is not what its edge produces.
+//! A body parameter whose type is not what its arc produces.
 
-use petritype::{NetBuilder, TakeEdge};
+use petritype::{NetBuilder, TakeArc};
 
 /// A token type of this crate's own, so that the expected message does not
 /// depend on how rustc chooses to spell a standard-library path.
@@ -12,6 +12,6 @@ fn main() {
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
 
-    // `TakeEdge(inbox)` hands over a `u32`, not a `Note`.
-    b.transition("Wrong type", (TakeEdge(inbox),), (out,), |n: Note| (n.0,));
+    // `TakeArc(inbox)` hands over a `u32`, not a `Note`.
+    b.transition("Wrong type", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Note| (n.0,));
 }

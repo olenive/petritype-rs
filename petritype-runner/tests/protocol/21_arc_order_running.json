@@ -1,0 +1,636 @@
+{
+ "net": "ballroom",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "ballroom",
+     "threads": 4
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "1",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "2",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "ballroom",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Floor",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "role",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Couples",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Sets",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Form a Set",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Dance",
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        }
+       ],
+       "arcs": [
+        {
+         "name": "first",
+         "place": "Couples",
+         "transition": "Form a Set",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "second",
+         "place": "Couples",
+         "transition": "Form a Set",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "set",
+         "place": "Sets",
+         "transition": "Form a Set",
+         "direction": "out"
+        },
+        {
+         "name": "lady",
+         "place": "Floor",
+         "transition": "Dance",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "equal",
+          "key": "role",
+          "value": "lady"
+         }
+        },
+        {
+         "name": "gentleman",
+         "place": "Floor",
+         "transition": "Dance",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "equal",
+          "key": "role",
+          "value": "gentleman"
+         }
+        },
+        {
+         "name": "couple",
+         "place": "Couples",
+         "transition": "Dance",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Form a Set": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Dance": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       }
+      },
+      "marking": {
+       "places": {
+        "Floor": {
+         "count": 6,
+         "tokens": [
+          {
+           "id": "<id:ben>",
+           "label": "<label>",
+           "keys": {
+            "role": "gentleman"
+           }
+          },
+          {
+           "id": "<id:ada>",
+           "label": "<label>",
+           "keys": {
+            "role": "lady"
+           }
+          },
+          {
+           "id": "<id:dan>",
+           "label": "<label>",
+           "keys": {
+            "role": "gentleman"
+           }
+          },
+          {
+           "id": "<id:cleo>",
+           "label": "<label>",
+           "keys": {
+            "role": "lady"
+           }
+          },
+          {
+           "id": "<id:eve>",
+           "label": "<label>",
+           "keys": {
+            "role": "lady"
+           }
+          },
+          {
+           "id": "<id:fred>",
+           "label": "<label>",
+           "keys": {
+            "role": "gentleman"
+           }
+          }
+         ]
+        },
+        "Couples": {
+         "count": 0,
+         "tokens": []
+        },
+        "Sets": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start"
+   },
+   "expect": [
+    {
+     "id": "3",
+     "result": {
+      "status": "started",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "Dance",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "lady",
+        "place": "Floor",
+        "id": "<id:ada>",
+        "does": "take"
+       },
+       {
+        "arc": "gentleman",
+        "place": "Floor",
+        "id": "<id:ben>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dance": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Dance",
+      "produced": [
+       {
+        "arc": "couple",
+        "place": "Couples",
+        "id": "<id:ada_and_ben>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dance": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "Dance",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "lady",
+        "place": "Floor",
+        "id": "<id:cleo>",
+        "does": "take"
+       },
+       {
+        "arc": "gentleman",
+        "place": "Floor",
+        "id": "<id:dan>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dance": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "Dance",
+      "produced": [
+       {
+        "arc": "couple",
+        "place": "Couples",
+        "id": "<id:cleo_and_dan>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Form a Set": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Dance": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 3,
+      "transition": "Form a Set",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "first",
+        "place": "Couples",
+        "id": "<id:ada_and_ben>",
+        "does": "take"
+       },
+       {
+        "arc": "second",
+        "place": "Couples",
+        "id": "<id:cleo_and_dan>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Form a Set": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 3,
+      "transition": "Form a Set",
+      "produced": [
+       {
+        "arc": "set",
+        "place": "Sets",
+        "id": "<id:ada_and_ben_with_cleo_and_dan>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 4,
+      "transition": "Dance",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "lady",
+        "place": "Floor",
+        "id": "<id:eve>",
+        "does": "take"
+       },
+       {
+        "arc": "gentleman",
+        "place": "Floor",
+        "id": "<id:fred>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dance": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "failed",
+     "params": {
+      "firing": 4,
+      "transition": "Dance",
+      "kind": "body",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "lady",
+        "place": "Floor",
+        "id": "<id:eve>"
+       },
+       {
+        "arc": "gentleman",
+        "place": "Floor",
+        "id": "<id:fred>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dance": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "execution_stopped",
+     "params": {
+      "reason": "transition_failed",
+      "error_type": "<label>",
+      "message": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  }
+ ]
+}

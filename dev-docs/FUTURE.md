@@ -61,3 +61,19 @@ freely; an entry moves out when it is designed.
 - **In-place editing of a net's structure**, as a shorthand for
   replacement.
 - **A visualizer option that makes ports stand out.**
+- **A body run elsewhere is outside the capacity in threads.** Once a
+  body, a transition or a whole net can run on another machine (above),
+  it uses none of the threads its net or its runner is capped at, and
+  the designer must be able to say so for a transition or a net (Oleg,
+  2026-12-07). Today an inline or async body already uses none, and
+  `per_thread` lets many bodies share one thread; work sent elsewhere
+  will want a limit of its own in their place.
+- **Killing an abandoned function.** A body that runs past its real-time
+  limit runs on, and its net launches nothing until it returns; one that
+  never returns blocks its net until the program ends. Neither language
+  can safely stop a function on a thread, so killing one means running
+  bodies in a process of their own: tokens and results copied across, no
+  memory shared with the program, a dearer firing. To design after
+  stage 3 (Oleg, 2026-12-07); until then a body can end itself by asking
+  its firing whether it was abandoned, and the viewer says plainly that
+  the net is blocked.

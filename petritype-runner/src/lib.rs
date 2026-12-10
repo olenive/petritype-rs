@@ -3,17 +3,18 @@
 //! The protocol is newline-delimited JSON, specified once for every runtime
 //! and viewer in
 //! [PROTOCOL.md](https://github.com/olenive/petritype/blob/main/PROTOCOL.md)
-//! (version 2). A host (a server's worker, the Bevy viewer)
+//! (version 3). A host (a server's worker, the Bevy viewer)
 //! spawns a net process, asks it to `describe` and `load` a net, and then
-//! drives and watches it with `get_state`, `step`, `start`, `inject` and the
-//! rest, reading the notifications the process writes as the net changes.
+//! drives and watches it with `get_state`, `fire`, `step`, `start`, `inject`
+//! and the rest, reading the notifications the process writes as the net
+//! changes.
 //!
 //! A net's transition bodies are the author's code, so the net process is
 //! always the author's own binary. It lists the nets it carries and hands
 //! over to [`main`]:
 //!
 //! ```no_run
-//! use petritype::{Net, NetBuilder, TakeEdge};
+//! use petritype::{Lent, Net, NetBuilder, TakeArc};
 //! use petritype_runner::{Hosting, LoadError, NetEntry, ParamSpec, Params};
 //!
 //! /// A factory takes the load parameters as JSON and returns a built net.
@@ -25,7 +26,7 @@
 //!     let inbox = b.place::<u64>("Inbox");
 //!     let out = b.place::<u64>("Out");
 //!     b.seed(inbox, 0..trucks);
-//!     b.transition("Double", (TakeEdge(inbox),), (out,), |n: u64| (n * 2,));
+//!     b.transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u64>| (*n * 2,));
 //!     Ok(b.build()?)
 //! }
 //!
@@ -61,55 +62,45 @@
 //! - [`protocol`]: the wire shapes as serde types, keyed by names, with
 //!   string token ids. Nothing there knows about a [`Net`](petritype::Net).
 //! - [`Owner`]: the state machine. It turns an [`Input`] into the
-//!   [`Outgoing`] lines and firings it causes, creates no threads, takes
-//!   the time of day only from the `now` it is handed, times a body it runs
-//!   inline with a stopwatch of its own, and writes nothing, so a host or a
-//!   test can embed it without a process.
-//! - [`main`]: the stdout guard, a reader, a writer, a heartbeat, a thread
-//!   per detachable body, and the loop around the owner.
+//!   [`Outgoing`] lines it causes, launches through the library's public
+//!   calls alone, takes the time of day only from the `now` it is handed,
+//!   and writes nothing, so a host or a test can embed it without a
+//!   process: the net starts a thread for each body that is not inline, and
+//!   [`Owner::wake_on_return`] says when one returns.
+//! - [`main`]: the stdout guard, a reader, a writer, a heartbeat, and the
+//!   loop around the owner, which waits for a request, a body's return or
+//!   the earliest real-time limit, and for nothing else.
 //! - [`Host`]: the state machine around a net the program owns, and
 //!   [`HostServer`], the TCP listener in front of it, whose limits a
 //!   [`HostServerConfig`] sets.
 //!
 //! # How a Rust net looks on the wire
 //!
-//! - A firing is reported as `launched` then `distributed`, because every
-//!   detachable body runs off the owner's thread. Two kinds of body run
-//!   inline, on the owner's thread, inside the request or tick that fires
-//!   them, and each such firing is reported in one piece: a transition with
-//!   a mutate edge runs inside `launch`, and is reported as its `mutated`
-//!   lines then one `fired`; a firing inside an inner net runs inside the
-//!   deep step, and is reported as one `nested` around its `fired`. Their
-//!   `duration_ms`, in the notification and in the log entry, is the time
-//!   the body took, measured round the call that ran it, and a body that
-//!   failed has that time in its log entry. A `press` runs its control
-//!   inline too, and a press that fires one transition of the loaded net
-//!   gives that firing the time the press took. A firing a body makes
-//!   inside the nets of the tokens it holds is part of that body's time,
-//!   and carries 0. The process answers no request until an inline body
-//!   ends; the heartbeat still goes out, and names the body. Every
-//!   `heartbeat` names the body that runs, if one does, by its transition's
-//!   name in its own net (`executing_transition`) and when it started
-//!   (`step_started_at`), and a body inside an inner net by that net's
-//!   `path` and `nested_id` too, as the firing's `step` result names it; the
-//!   two are absent for a body of the loaded net and when no body runs
-//!   ([`StatusCell`]). A firing that a body makes inside the nets of its own
-//!   tokens is named by no heartbeat, which names the body that made it,
-//!   and a press's firings by none at all.
-//! - `get_state`, `get_place_tokens`, `get_token`, `get_log` and `stop` are
-//!   answered while a detachable body runs; other requests wait for it to
-//!   land, in arrival order. A request that arrives while a body runs
-//!   inline is read when that body lands, before a running net fires
-//!   again, so a `stop` sent then is answered after that one body and the
-//!   net fires nothing more first. `start` is answered when the first body
-//!   of the run has landed, if that body runs inline, and a process whose
-//!   input closes during an inline body ends when the body lands.
+//! - Every firing is reported as `launched` then `landed` or `failed`, each
+//!   with the firing's id in its net, and `enabled` after each batch that
+//!   changed a transition's entry or what is in use of the capacity in
+//!   threads `load` stated. `fire`, `step` and a press that fires answer at
+//!   launch, or, with `wait`, once what they launched has ended; a body runs
+//!   on a thread of its own unless its transition is inline, and its landing
+//!   is told when it returns. Any number of firings are in flight, and every
+//!   request is handled when it arrives, `reset` and `load`, which cancel
+//!   what is in flight, among them, and a read addressed into a net a
+//!   firing holds, which reads it as it was at that launch. A running net
+//!   fires one transition at a time.
+//! - A firing inside an inner net, which an unnamed `fire` or a run's turn
+//!   makes, is launched, run and landed within that request, until stage 6
+//!   makes it a firing in flight like any other: the owner answers nothing
+//!   else while its body runs. The heartbeat counts the firings in flight
+//!   and the abandoned functions in the whole tree and names the firing
+//!   launched earliest, with its net's `path` and `nested_id` for one
+//!   inside ([`StatusCell`]).
 //! - Token labels are the token's `Debug`, cut to 1000 characters, the
 //!   `"..."` that ends a cut one among them; a token on a place marked
 //!   `serializable` also has a JSON form, which is what `inject` and
 //!   `get_token`'s `kind: "json"` need.
 //! - `set_param` sets a net-wide parameter registered with
-//!   `NetBuilder::serializable_param`; its `transition` is ignored.
+//!   `NetBuilder::serializable_param`; one that names a `transition` is
+//!   `invalid_params`.
 //! - A token that carries nets of its own (`petritype::Nested`, a place
 //!   declared with `place_nested`) lists them in `nets` wherever a token is
 //!   given in full, and the reads and `inject` take a `path`, a list of
@@ -120,11 +111,10 @@
 //!   notification around the inner net's own, with that net's own
 //!   `marking_version`, and the wrapper carries the outer net's, which
 //!   moves when the inner event changes a port place of one of the outer
-//!   net's subnets (below). `step` and a running net fire one transition
-//!   in the order the nested places' stepping rules give
+//!   net's subnets (below). An unnamed `fire` and a running net fire one
+//!   transition in the order the nested places' stepping rules give
 //!   (`petritype::Stepping`, which the topology writes as each such place's
-//!   `stepping`): the outer net's choice, launched, or one inner firing,
-//!   inline. Progress is per net: an inner firing is counted in the
+//!   `stepping`). Progress is per net: an inner firing is counted in the
 //!   progress of the net it was in, and no other.
 //! - A subnet place (`NetBuilder::subnet_place`) holds a net of its own,
 //!   its subnet, addressed by the step `{"place": "Level 1"}` and served as
@@ -142,8 +132,13 @@
 //!   carries its own groups, and a port listed in a subnet place's `ports`
 //!   carries none, its group being the subnet's. No notification, marking
 //!   entry or log entry names a group.
-//! - A place that declares keys (`NetBuilder::keys`) lists them as
-//!   `key_names`, and its tokens carry theirs as `keys` wherever a token is
+//! - A topology's arcs are as their definitions declare them (PROTOCOL.md
+//!   §5.1): each with its name, an input with what it `does` (`take`,
+//!   `read` or `inhibit`; a reader keeps any other word), its `count` (a
+//!   number, or `"all"` with its `at_least`), its filter and the ports it
+//!   reaches, and an output with its name and its ends alone.
+//! - A place that declares keys (`NetBuilder::key`) lists them with their
+//!   kinds as `keys`, and its tokens carry theirs as `keys` wherever a token is
 //!   given, `produced` entries included (PROTOCOL.md §13). `query` asks for
 //!   the tokens a filter keeps and `distinct` for a key's values, from the
 //!   net's key index; `set_filter` projects one net, the outer one or an
@@ -167,5 +162,5 @@ mod translate;
 
 pub use host::{Host, HostServer, HostServerConfig};
 pub use io::main;
-pub use owner::{InnerAddress, Input, Outgoing, Owner, StatusCell};
+pub use owner::{InFlightNow, InnerAddress, Input, LongestNow, Outgoing, Owner, StatusCell};
 pub use registry::{Factory, Hosting, LoadError, NetEntry, ParamSpec, Params};

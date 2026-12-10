@@ -1,9 +1,9 @@
 //! Bodies and outputs: the traits that let one `transition()` call accept a
-//! closure of any shape, and check it against the declared edges and places.
+//! closure of any shape, and check it against the declared arcs and places.
 //!
 //! Three questions have to be answered at compile time:
 //!
-//! 1. Do the body's parameters match the input edges? Answered by
+//! 1. Do the body's parameters match the input arcs? Answered by
 //!    [`TransitionBody`], implemented for every arity from 0 to 16.
 //! 2. Does what the body returns match the output places? Answered by
 //!    [`PositionalOutputs`], return position by return position, with
@@ -28,21 +28,23 @@
 
 use std::any::{TypeId, type_name};
 use std::error::Error;
+use std::sync::Arc;
 
+use crate::arc::{InputArc, OutputArc, OutputSpec};
 use crate::arity::for_each_arity;
-use crate::binding::{Emit, NamedOutputs};
 use crate::distribution::WithOutputDistribution;
-use crate::edge::InputEdge;
 use crate::erased::{
-    ErasedBody, ErasedInputs, ErasedOutcome, OutputTarget, RouteTable, RoutingProblem,
+    ErasedBody, ErasedInputs, ErasedOutcome, ErasedOutput, OutputTarget, Produced, RouteTable,
+    RoutingProblem,
 };
 use crate::ids::{NetId, PlaceId, PlaceRef};
-use crate::place::ErasedToken;
+use crate::lent::{Out, PassOn};
 use crate::routing::{RouteSink, RouteSpec, RoutedOutput};
 use crate::sealed::{
-    AcceptsSealed, BodySealed, EdgeSealed, OutcomeSealed, PlaceTupleSealed, PositionalSealed,
+    AcceptsSealed, ArcSealed, BodySealed, OutcomeSealed, PlaceTupleSealed, PositionalSealed,
     TupleOfPlaces,
 };
+use crate::wiring::{Emit, NamedOutputs};
 
 pub mod marker {
     //! Type-level tags that tell the output forms apart.
@@ -59,7 +61,7 @@ pub mod marker {
 
     use std::marker::PhantomData;
 
-    /// The body returned a tuple: slot *i* goes to output place *i*.
+    /// The body returned a tuple: element *i* goes to output arc *i*.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Positional;
 
@@ -69,7 +71,7 @@ pub mod marker {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Routed;
 
-    /// The body returned a struct bound by name: each field goes to the
+    /// The body returned a struct wired by name: each field goes to the
     /// output the struct of outputs `#[derive(Outputs)]` generated for it
     /// wires to the same name. See [`Accepts`](crate::Accepts).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -101,79 +103,133 @@ pub mod marker {
     pub struct Fallible;
 }
 
-/// How many tokens one positional output slot is worth.
+/// How many tokens a body's value for one positional output arc is worth.
 ///
-/// For an output place of type `T`, a slot may be:
+/// For an output arc to a place of type `T`, the value may be:
 ///
-/// - `T`: exactly one token;
-/// - `Option<T>`: zero or one;
-/// - `Vec<T>`: as many as it holds, in order.
+/// - `T`, a [`PassOn<T>`] or an [`Out<T>`]: exactly one token;
+/// - an `Option` of one of those: zero or one;
+/// - a `Vec` of one of those: as many as it holds, in order. A `Vec<Out<T>>`
+///   mixes tokens passed on with new ones.
 ///
 /// The place's type decides which reading applies, so there is no ambiguity
-/// when `T` is itself an `Option` or a `Vec`: a slot of type `Option<u32>`
+/// when `T` is itself an `Option` or a `Vec`: a value of type `Option<u32>`
 /// feeding a `PlaceRef<Option<u32>>` is **one** token holding an `Option`,
 /// while the same value feeding a `PlaceRef<u32>` is zero or one `u32`.
 /// Several tokens into a `Vec<u32>` place therefore need a
-/// `Vec<Vec<u32>>` slot.
+/// `Vec<Vec<u32>>`.
 #[diagnostic::on_unimplemented(
     message = "an output slot of type `{Self}` does not fit an output place of type `{T}`",
-    label = "not `{T}`, `Option<{T}>` or `Vec<{T}>`",
-    note = "a positional output slot holds one token (`{T}`), zero or one (`Option<{T}>`) \
-            or many (`Vec<{T}>`)"
+    label = "not `{T}`, `PassOn<{T}>` or `Out<{T}>`, or an `Option` or a `Vec` of one",
+    note = "a positional output slot holds one token (`{T}`, `PassOn<{T}>` from a loan's \
+            `pass_on()`, or `Out<{T}>`), zero or one (an `Option` of one) or many (a `Vec` of one)"
 )]
 pub trait IntoTokens<T> {
-    /// Hands over each token this slot produced, in order.
+    /// Hands over each token this value produced, in order.
     ///
     /// `&mut dyn FnMut` rather than a generic sink: this is called once per
-    /// slot per firing, the work is a push into a `Vec`, and one indirection
-    /// costs less than an impl per slot type per arity.
-    fn for_each_token(self, push: &mut dyn FnMut(T));
+    /// output arc per firing, the work is a push into a `Vec`, and one
+    /// indirection costs less than an impl per value type per arity.
+    fn for_each_token(self, push: &mut dyn FnMut(Out<T>));
 }
 
 /// One value, one token.
 impl<T> IntoTokens<T> for T {
-    fn for_each_token(self, push: &mut dyn FnMut(T)) {
-        push(self);
+    fn for_each_token(self, push: &mut dyn FnMut(Out<T>)) {
+        push(Out::New(self));
     }
 }
 
-/// Zero or one token: the slot that says "maybe nothing came of it".
+/// Zero or one token: the value that says "maybe nothing came of it".
 impl<T> IntoTokens<T> for Option<T> {
-    fn for_each_token(self, push: &mut dyn FnMut(T)) {
+    fn for_each_token(self, push: &mut dyn FnMut(Out<T>)) {
         if let Some(value) = self {
-            push(value);
+            push(Out::New(value));
         }
     }
 }
 
 /// As many tokens as the vector holds, in order.
 impl<T> IntoTokens<T> for Vec<T> {
-    fn for_each_token(self, push: &mut dyn FnMut(T)) {
+    fn for_each_token(self, push: &mut dyn FnMut(Out<T>)) {
         for value in self {
-            push(value);
+            push(Out::New(value));
         }
     }
 }
 
-/// A tuple of place handles, `()` to sixteen of them, or a struct of them
-/// bound by name: a transition's outputs.
+/// A token passed on: one token, the one the body was lent.
+impl<T> IntoTokens<T> for PassOn<T> {
+    fn for_each_token(self, push: &mut dyn FnMut(Out<T>)) {
+        push(Out::PassedOn(self));
+    }
+}
+
+/// Zero or one token passed on.
+impl<T> IntoTokens<T> for Option<PassOn<T>> {
+    fn for_each_token(self, push: &mut dyn FnMut(Out<T>)) {
+        if let Some(token) = self {
+            push(Out::PassedOn(token));
+        }
+    }
+}
+
+/// Tokens passed on, in order: part of a list the body was lent, or all of
+/// it.
+impl<T> IntoTokens<T> for Vec<PassOn<T>> {
+    fn for_each_token(self, push: &mut dyn FnMut(Out<T>)) {
+        for token in self {
+            push(Out::PassedOn(token));
+        }
+    }
+}
+
+/// One token, new or passed on.
+impl<T> IntoTokens<T> for Out<T> {
+    fn for_each_token(self, push: &mut dyn FnMut(Out<T>)) {
+        push(self);
+    }
+}
+
+/// Zero or one token, new or passed on.
+impl<T> IntoTokens<T> for Option<Out<T>> {
+    fn for_each_token(self, push: &mut dyn FnMut(Out<T>)) {
+        if let Some(token) = self {
+            push(token);
+        }
+    }
+}
+
+/// Tokens new and passed on, mixed, in order.
+impl<T> IntoTokens<T> for Vec<Out<T>> {
+    fn for_each_token(self, push: &mut dyn FnMut(Out<T>)) {
+        for token in self {
+            push(token);
+        }
+    }
+}
+
+/// A tuple of output arcs, `()` to sixteen of them, each a place with its
+/// name ([`PlaceRef::named`]), or a struct of place handles wired by name: a
+/// transition's outputs.
 ///
 /// The tuple is positional, so its order is the order of the return
 /// positions in what the body returns. A single output still needs the
-/// trailing comma: `(count,)`.
+/// trailing comma: `(count.named("count"),)`.
 ///
 /// The struct is the one `#[derive(Outputs)]` generates for a struct the
-/// body returns: the same field names, each wired to an output that
-/// [`Accepts`] that field's type. It is the whole of the
-/// outputs, never a position inside a tuple, and its fields are the
-/// transition's output edges in field order.
+/// body returns: the same field names, each wired to a place that
+/// [`Accepts`] that field's type, the field naming the arc. It is the whole
+/// of the outputs, never a position inside a tuple, and its fields are the
+/// transition's output arcs in field order.
 #[diagnostic::on_unimplemented(
-    message = "a transition's outputs must be a tuple of place handles",
-    label = "not a tuple of place handles",
-    note = "write `(heavy, light, count)`, or `()` for a transition that produces nothing; \
-            a single output needs the trailing comma: `(count,)`",
-    note = "or bind them by name: derive `Outputs` on the struct the body returns and pass the \
-            `...Edges` struct it generates, whole, as the outputs"
+    message = "a transition's outputs must be a tuple of output arcs",
+    label = "not a tuple of output arcs",
+    note = "write `(heavy.named(\"heavy\"), light.named(\"light\"))`, or `()` for a transition \
+            that produces nothing; a single output needs the trailing comma: \
+            `(count.named(\"count\"),)`",
+    note = "or wire them by name: derive `Outputs` on the struct the body returns and pass the \
+            `...Arcs` struct it generates, whole, as the outputs"
 )]
 pub trait OutputPlaces: PlaceTupleSealed {}
 
@@ -181,38 +237,39 @@ pub trait OutputPlaces: PlaceTupleSealed {}
 /// the bound on every field of the struct of outputs `#[derive(Outputs)]`
 /// generates.
 ///
-/// Outputs are edges too, of one kind today: a place handle, which puts the
-/// tokens a field is worth at the back of its place. A place of type `T`
-/// takes a field of type `T` (one token), `Option<T>` (zero or one) or
-/// `Vec<T>` (as many as it holds), as a return position does
+/// In a struct of outputs a field is a place handle, and the field's name
+/// is the output arc's: the arc puts the tokens the field is worth at the
+/// back of its place. A place of type `T` takes a field of type `T`, a
+/// [`PassOn<T>`] or an [`Out<T>`] (one token), an `Option` of one (zero or
+/// one) or a `Vec` of one (as many as it holds), as a return position does
 /// ([`IntoTokens`]), and the place's type decides which reading applies.
 /// This trait is where another kind of output would be added (one that
 /// replaces a place's token, or puts at the front) with an impl of its
 /// own beside this one.
 ///
 /// ```
-/// use petritype::{Inputs, NetBuilder, Outputs, TakeEdge};
+/// use petritype::{Inputs, Launch, Lent, NetBuilder, Outputs, PassOn, TakeArc};
 ///
 /// #[derive(Inputs)]
-/// struct Parcel {
-///     weight: u32,
+/// struct Parcel<'a> {
+///     weight: Lent<'a, u32>,
 /// }
 ///
-/// // The library side: one field per output, no place in sight.
+/// // The library side: one field per output, no place in sight. A weight
+/// // is passed on to one place or the other, as it was taken.
 /// #[derive(Outputs)]
 /// struct Weighed {
-///     heavy: Option<u32>,
-///     light: Option<u32>,
+///     heavy: Option<PassOn<u32>>,
+///     light: Option<PassOn<u32>>,
 ///     log: Vec<String>,
 /// }
 ///
-/// fn weigh(p: Parcel) -> Weighed {
-///     let heavy = p.weight > 10;
-///     Weighed {
-///         heavy: heavy.then_some(p.weight),
-///         light: (!heavy).then_some(p.weight),
-///         log: vec![format!("weighed {}", p.weight)],
-///     }
+/// fn weigh(p: Parcel<'_>) -> Weighed {
+///     let heavy = *p.weight > 10;
+///     let log = vec![format!("weighed {}", *p.weight)];
+///     let weight = p.weight.pass_on();
+///     let (heavy, light) = if heavy { (Some(weight), None) } else { (None, Some(weight)) };
+///     Weighed { heavy, light, log }
 /// }
 ///
 /// // The net side: each field wired to a place that accepts its type.
@@ -224,20 +281,20 @@ pub trait OutputPlaces: PlaceTupleSealed {}
 /// b.seed(inbox, [30]);
 /// b.transition(
 ///     "Weigh",
-///     (ParcelEdges { weight: TakeEdge(inbox) },),
-///     WeighedEdges { heavy, light, log },
+///     (ParcelArcs { weight: TakeArc::new(inbox) },),
+///     WeighedArcs { heavy, light, log },
 ///     weigh,
 /// );
 /// let mut net = b.build()?;
-/// net.step()?;
+/// net.fire_with(None, Launch::WAIT)?;
 /// assert_eq!((net.count(heavy.id()), net.count(light.id()), net.count(log.id())), (1, 0, 1));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot take a field of type `{V}`",
     label = "this output does not accept `{V}`",
-    note = "an output place of type `T` takes a field of type `T` (one token), `Option<T>` \
-            (zero or one) or `Vec<T>` (any number)"
+    note = "an output place of type `T` takes a field of type `T`, `PassOn<T>` or `Out<T>` (one \
+            token), an `Option` of one (zero or one) or a `Vec` of one (any number)"
 )]
 pub trait Accepts<V>: AcceptsSealed<V> {}
 
@@ -252,9 +309,9 @@ impl<T: Send + Sync + 'static, V: IntoTokens<T>> AcceptsSealed<V> for PlaceRef<T
         (TypeId::of::<T>(), type_name::<T>())
     }
 
-    fn push(value: V, index: usize, out: &mut Vec<(OutputTarget, ErasedToken)>) {
+    fn push(value: V, index: usize, out: &mut Produced) {
         value.for_each_token(&mut |token| {
-            out.push((OutputTarget::Index(index), Box::new(token) as ErasedToken));
+            out.push((OutputTarget::Index(index), ErasedOutput::from(token)));
         });
     }
 }
@@ -265,10 +322,10 @@ impl<T: Send + Sync + 'static, V: IntoTokens<T>> AcceptsSealed<V> for PlaceRef<T
 #[diagnostic::do_not_recommend]
 impl<T: Send + Sync + 'static, V: IntoTokens<T>> Accepts<V> for PlaceRef<T> {}
 
-/// What a body returns when its outputs are positional: a tuple with one slot
-/// per output place.
+/// What a body returns when its outputs are positional: a tuple with one
+/// element per output arc.
 ///
-/// Slot *i* must be [`IntoTokens`] for output place *i*'s type, which is what
+/// Element *i* must be [`IntoTokens`] for output place *i*'s type, which is what
 /// makes a wrong order between differently-typed places a compile error. Two
 /// places of the *same* type are distinguished only by order, and the author
 /// has to care anyway.
@@ -279,7 +336,7 @@ impl<T: Send + Sync + 'static, V: IntoTokens<T>> Accepts<V> for PlaceRef<T> {}
             `Option<T>` or `Vec<T>` for the type of output place i",
     note = "a value that is not a tuple is routed by type instead: derive `Routed` on the enum \
             or struct you return, so that each payload goes to the output place that holds it; \
-            or bound by name: derive `Outputs` on the struct you return"
+            or wired by name: derive `Outputs` on the struct you return"
 )]
 pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
 
@@ -329,7 +386,7 @@ pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
     note = "positional: outputs `{Outputs}` want a tuple of that many slots, where slot i is \
             `T`, `Option<T>` or `Vec<T>` for the type of output place i, and `()` for no \
             outputs at all",
-    note = "named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Edges` \
+    note = "named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` \
             struct, each field going to the output of the same name",
     note = "routed: a value that is not a tuple, whose every payload goes to the output place \
             that holds its type. Derive `Routed` on the enum or struct you return",
@@ -343,13 +400,9 @@ pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
 pub trait IntoOutcome<Outputs, Marker>: OutcomeSealed<Outputs, Marker> {}
 
 impl<Outputs, O: PositionalOutputs<Outputs>> OutcomeSealed<Outputs, marker::Positional> for O {
-    /// Nothing to resolve: a slot's index *is* its output place's index.
+    /// Nothing to resolve: an element's index *is* its output arc's index.
     fn routing() -> Result<RouteTable, RoutingProblem> {
         Ok(RouteTable::empty())
-    }
-
-    fn positional() -> bool {
-        true
     }
 
     fn into_outcome(self, _routes: &RouteTable) -> ErasedOutcome {
@@ -382,10 +435,6 @@ where
         RouteTable::resolve(spec.payloads(), &outputs)
     }
 
-    fn positional() -> bool {
-        false
-    }
-
     fn into_outcome(self, routes: &RouteTable) -> ErasedOutcome {
         let mut tokens = Vec::new();
         self.emit(&mut RouteSink::new(routes, &mut tokens));
@@ -400,22 +449,18 @@ where
 {
 }
 
-/// The named form: a struct whose fields are bound by name to the struct of
+/// The named form: a struct whose fields are wired by name to the struct of
 /// outputs `#[derive(Outputs)]` generated for it, which is what implements
 /// [`NamedOutputs`] for the pair.
 ///
 /// No overlap with the positional and routed impls: the marker differs.
-/// Positional because the fields have an order, the struct of outputs'
-/// field order, and the read API and the wire report it (DESIGN §4.5): the
-/// tokens of field *i* go to output *i*, as a return position's do.
+/// The struct of outputs lists its fields as the transition's output arcs,
+/// in field order, so the tokens of field *i* go to output *i*, the arc
+/// named for that field.
 impl<Outputs, O: NamedOutputs<Outputs>> OutcomeSealed<Outputs, marker::Named> for O {
     /// Nothing to resolve: a field's position among the outputs is known.
     fn routing() -> Result<RouteTable, RoutingProblem> {
         Ok(RouteTable::empty())
-    }
-
-    fn positional() -> bool {
-        true
     }
 
     fn into_outcome(self, _routes: &RouteTable) -> ErasedOutcome {
@@ -438,15 +483,10 @@ where
         <O as OutcomeSealed<Outputs, M>>::routing()
     }
 
-    /// The inner form's, likewise.
-    fn positional() -> bool {
-        <O as OutcomeSealed<Outputs, M>>::positional()
-    }
-
     fn into_outcome(self, routes: &RouteTable) -> ErasedOutcome {
         match self {
             Ok(outputs) => OutcomeSealed::into_outcome(outputs, routes),
-            // Erased here, at the edge of the typed API, so that the engine
+            // Erased here, at the arc of the typed API, so that the engine
             // and the event log speak one error type whatever bodies return.
             Err(error) => ErasedOutcome::Err(Box::new(error)),
         }
@@ -460,14 +500,16 @@ where
 {
 }
 
-/// A closure that can be a transition's body, given those input edges and
+/// A closure that can be a transition's body, given those input arcs and
 /// those output places.
 ///
-/// Implemented for every `FnMut` of arity 0 to 16 whose parameters are what
-/// the edges produce and whose return value is an [`IntoOutcome`]. The body
-/// is `FnMut`, so it may keep private state between firings, and
-/// `Send + Sync + 'static`, because it may run on another thread and the net
-/// itself must stay `Send + Sync`.
+/// Implemented for every `Fn` of arity 0 to 16 whose parameters are what
+/// the arcs produce and whose return value is an [`IntoOutcome`]. The body
+/// is `Fn`, so it keeps no state between firings: what must be remembered
+/// is a token, which a save holds and a drawing shows. It may still hold
+/// what is not the net's state, such as a connection or a cache, behind a
+/// lock or an atomic. It is `Send + Sync + 'static`, because it may run on
+/// another thread and the net itself must stay `Send + Sync`.
 ///
 /// It is also implemented for such a closure with an
 /// [output distribution function](crate::OutputDistribution) composed after
@@ -478,31 +520,29 @@ where
 ///
 /// `Marker` is inferred; see [`marker`].
 #[diagnostic::on_unimplemented(
-    message = "transition body parameters do not match its input edges",
-    label = "this body cannot be called with what `{Edges}` produces",
-    note = "one parameter per input, in order: `TakeEdge(p)`, `TakeWhereEdge(p, f)` and \
-            `SnapshotEdge(p)` give `T`; `TakeAllEdge(p)`, `DrainEdge(p)` and `SurveyEdge(p)` \
-            give `Vec<T>`; `MutateEdge(p)` and `MutateWhereEdge(p, f)` give `&mut T`; \
-            `ReadEdge(p)` and `ReadWhereEdge(p, f)` give `&T`, and `ReadAllEdge(p)` gives \
-            `Vec<&T>`; `Param::<T>::new()` gives `T`; an edge's `.reaching(..)` gives what the \
-            edge gives; a struct of edges from `#[derive(Inputs)]` gives the struct it was \
-            derived from",
+    message = "transition body parameters do not match its input arcs",
+    label = "this body cannot be called with what `{Arcs}` produces",
+    note = "one parameter per input, in order: `TakeArc` gives `Lent<T>`, `ResetArc` gives \
+            `Vec<Lent<T>>`, `ReadArc` gives `&T` and `SurveyArc` gives `Vec<&T>`, whatever their \
+            filter, least or reach; `Param::<T>::named(..)` gives `T`; a struct of arcs from `#[derive(Inputs)]` gives the \
+            struct it was derived from",
     note = "with `.output_distribution(f)`, the output distribution function `f` takes exactly \
             what the body returns (the value inside the `Ok` if that is a `Result`) and \
             returns the outputs in any form, usually a `Distribution`",
-    note = "a body must be `Send + Sync + 'static`: capture an `Arc`, a `Mutex` or an atomic \
-            rather than an `Rc` or a `RefCell`"
+    note = "a body must be `Fn` and `Send + Sync + 'static`: it keeps no state between \
+            firings, so what it must remember is a token, and it captures an `Arc`, a `Mutex` \
+            or an atomic rather than an `Rc` or a `RefCell`"
 )]
-pub trait TransitionBody<Edges, Outputs, Marker>: BodySealed<Edges, Outputs, Marker> {}
+pub trait TransitionBody<Arcs, Outputs, Marker>: BodySealed<Arcs, Outputs, Marker> {}
 
-/// The heart of the slice: one impl per input arity, and now three of them.
+/// The heart of declaring a transition: three impls per input arity.
 /// They cover a bare closure, and a closure with an
 /// [output distribution function](crate::OutputDistribution) composed after
 /// it, whose body returns its result either directly or in a `Result`.
 ///
 /// The marker is `(M, R)` for a bare body (the outcome form and the body's
 /// return type), because an impl may not leave a type parameter to be pinned
-/// by a where clause alone, and `R` appears only in the `FnMut` bound. Putting
+/// by a where clause alone, and `R` appears only in the `Fn` bound. Putting
 /// it in the marker constrains it and costs nothing: the compiler infers the
 /// whole marker at the call site.
 ///
@@ -523,12 +563,12 @@ macro_rules! impl_body {
     ($(($t:ident, $r:ident, $i:tt)),*) => {
         impl<F, R, M, Outputs, $($t,)*> BodySealed<($($t,)*), Outputs, (M, R)> for F
         where
-            $($t: InputEdge,)*
-            F: for<'a> FnMut($(<$t as EdgeSealed>::Arg<'a>,)*) -> R + Send + Sync + 'static,
+            $($t: InputArc,)*
+            F: for<'a> Fn($(<$t as ArcSealed>::Arg<'a>,)*) -> R + Send + Sync + 'static,
             R: IntoOutcome<Outputs, M>,
         {
             #[allow(unused_mut, unused_variables)]
-            fn into_erased(mut self) -> (ErasedBody, Option<RoutingProblem>) {
+            fn into_erased(self) -> (ErasedBody, Option<RoutingProblem>) {
                 // Resolved here, the one place where the return type and the
                 // output places are both known, and then captured: firing
                 // looks an index up and no more. An unresolvable table is
@@ -538,29 +578,25 @@ macro_rules! impl_body {
                     Ok(routes) => (routes, None),
                     Err(problem) => (RouteTable::empty(), Some(problem)),
                 };
-                let body: ErasedBody = Box::new(move |mut inputs: ErasedInputs<'_>| {
+                let body: ErasedBody = Arc::new(move |mut inputs: ErasedInputs<'_>| {
                     // One argument per position, each taking from the one
-                    // cursor as many inputs as it described edges, in
+                    // cursor as many inputs as it described arcs, in
                     // declaration order. The items borrow the inputs rather
                     // than the cursor, so a `&mut` argument may still be
                     // alive when the next one is taken.
                     let mut cursor = inputs.cursor();
-                    let returned = (self)($(<$t as EdgeSealed>::extract(&mut cursor),)*);
+                    let returned = (self)($(<$t as ArcSealed>::extract(&mut cursor),)*);
                     cursor.finish();
                     OutcomeSealed::into_outcome(returned, &routes)
                 });
                 (body, problem)
             }
-
-            fn positional() -> bool {
-                <R as OutcomeSealed<Outputs, M>>::positional()
-            }
         }
 
         impl<F, R, M, Outputs, $($t,)*> TransitionBody<($($t,)*), Outputs, (M, R)> for F
         where
-            $($t: InputEdge,)*
-            F: for<'a> FnMut($(<$t as EdgeSealed>::Arg<'a>,)*) -> R + Send + Sync + 'static,
+            $($t: InputArc,)*
+            F: for<'a> Fn($(<$t as ArcSealed>::Arg<'a>,)*) -> R + Send + Sync + 'static,
             R: IntoOutcome<Outputs, M>,
         {
         }
@@ -571,13 +607,13 @@ macro_rules! impl_body {
             BodySealed<($($t,)*), Outputs, (M, R, R2, marker::Plain)>
             for WithOutputDistribution<F, G>
         where
-            $($t: InputEdge,)*
-            F: for<'a> FnMut($(<$t as EdgeSealed>::Arg<'a>,)*) -> R + Send + Sync + 'static,
-            G: FnMut(R) -> R2 + Send + Sync + 'static,
+            $($t: InputArc,)*
+            F: for<'a> Fn($(<$t as ArcSealed>::Arg<'a>,)*) -> R + Send + Sync + 'static,
+            G: Fn(R) -> R2 + Send + Sync + 'static,
             R2: IntoOutcome<Outputs, M>,
         {
             #[allow(unused_mut, unused_variables)]
-            fn into_erased(mut self) -> (ErasedBody, Option<RoutingProblem>) {
+            fn into_erased(self) -> (ErasedBody, Option<RoutingProblem>) {
                 // `R2` and not `R`: the distribution function's return type is
                 // what decides the output form, so the body's is merely its
                 // input (DESIGN §4.5).
@@ -585,19 +621,15 @@ macro_rules! impl_body {
                     Ok(routes) => (routes, None),
                     Err(problem) => (RouteTable::empty(), Some(problem)),
                 };
-                let body: ErasedBody = Box::new(move |mut inputs: ErasedInputs<'_>| {
+                let body: ErasedBody = Arc::new(move |mut inputs: ErasedInputs<'_>| {
                     let mut cursor = inputs.cursor();
-                    let returned = (self.body)($(<$t as EdgeSealed>::extract(&mut cursor),)*);
+                    let returned = (self.body)($(<$t as ArcSealed>::extract(&mut cursor),)*);
                     cursor.finish();
-                    // Both halves are stage two, so the routing decision runs
+                    // Both halves run in flight, so the routing decision runs
                     // wherever the body ran (off-thread in concurrent mode).
                     OutcomeSealed::into_outcome((self.distribute)(returned), &routes)
                 });
                 (body, problem)
-            }
-
-            fn positional() -> bool {
-                <R2 as OutcomeSealed<Outputs, M>>::positional()
             }
         }
 
@@ -606,9 +638,9 @@ macro_rules! impl_body {
             TransitionBody<($($t,)*), Outputs, (M, R, R2, marker::Plain)>
             for WithOutputDistribution<F, G>
         where
-            $($t: InputEdge,)*
-            F: for<'a> FnMut($(<$t as EdgeSealed>::Arg<'a>,)*) -> R + Send + Sync + 'static,
-            G: FnMut(R) -> R2 + Send + Sync + 'static,
+            $($t: InputArc,)*
+            F: for<'a> Fn($(<$t as ArcSealed>::Arg<'a>,)*) -> R + Send + Sync + 'static,
+            G: Fn(R) -> R2 + Send + Sync + 'static,
             R2: IntoOutcome<Outputs, M>,
         {
         }
@@ -617,22 +649,22 @@ macro_rules! impl_body {
             BodySealed<($($t,)*), Outputs, (M, Result<R, E>, R2, marker::Fallible)>
             for WithOutputDistribution<F, G>
         where
-            $($t: InputEdge,)*
-            F: for<'a> FnMut($(<$t as EdgeSealed>::Arg<'a>,)*) -> Result<R, E>
+            $($t: InputArc,)*
+            F: for<'a> Fn($(<$t as ArcSealed>::Arg<'a>,)*) -> Result<R, E>
                 + Send + Sync + 'static,
-            G: FnMut(R) -> R2 + Send + Sync + 'static,
+            G: Fn(R) -> R2 + Send + Sync + 'static,
             E: Error + Send + Sync + 'static,
             R2: IntoOutcome<Outputs, M>,
         {
             #[allow(unused_mut, unused_variables)]
-            fn into_erased(mut self) -> (ErasedBody, Option<RoutingProblem>) {
+            fn into_erased(self) -> (ErasedBody, Option<RoutingProblem>) {
                 let (routes, problem) = match <R2 as OutcomeSealed<Outputs, M>>::routing() {
                     Ok(routes) => (routes, None),
                     Err(problem) => (RouteTable::empty(), Some(problem)),
                 };
-                let body: ErasedBody = Box::new(move |mut inputs: ErasedInputs<'_>| {
+                let body: ErasedBody = Arc::new(move |mut inputs: ErasedInputs<'_>| {
                     let mut cursor = inputs.cursor();
-                    let returned = (self.body)($(<$t as EdgeSealed>::extract(&mut cursor),)*);
+                    let returned = (self.body)($(<$t as ArcSealed>::extract(&mut cursor),)*);
                     cursor.finish();
                     match returned {
                         Ok(value) => {
@@ -646,10 +678,6 @@ macro_rules! impl_body {
                 });
                 (body, problem)
             }
-
-            fn positional() -> bool {
-                <R2 as OutcomeSealed<Outputs, M>>::positional()
-            }
         }
 
         #[diagnostic::do_not_recommend]
@@ -657,10 +685,10 @@ macro_rules! impl_body {
             TransitionBody<($($t,)*), Outputs, (M, Result<R, E>, R2, marker::Fallible)>
             for WithOutputDistribution<F, G>
         where
-            $($t: InputEdge,)*
-            F: for<'a> FnMut($(<$t as EdgeSealed>::Arg<'a>,)*) -> Result<R, E>
+            $($t: InputArc,)*
+            F: for<'a> Fn($(<$t as ArcSealed>::Arg<'a>,)*) -> Result<R, E>
                 + Send + Sync + 'static,
-            G: FnMut(R) -> R2 + Send + Sync + 'static,
+            G: Fn(R) -> R2 + Send + Sync + 'static,
             E: Error + Send + Sync + 'static,
             R2: IntoOutcome<Outputs, M>,
         {
@@ -674,11 +702,11 @@ for_each_arity!(impl_body);
 /// that fills it.
 macro_rules! impl_outputs {
     ($(($t:ident, $r:ident, $i:tt)),*) => {
-        impl<$($t: Send + Sync + 'static,)*> PlaceTupleSealed for ($(PlaceRef<$t>,)*) {
+        impl<$($t: Send + Sync + 'static,)*> PlaceTupleSealed for ($(OutputArc<$t>,)*) {
             #[allow(unused_variables, non_snake_case)]
-            fn describe(&self, out: &mut Vec<(PlaceId, NetId)>) {
+            fn describe(&self, out: &mut Vec<OutputSpec>) {
                 let ($($t,)*) = self;
-                $(out.push(($t.id(), $t.net()));)*
+                $(out.push(OutputSpec::new($t.place(), $t.name().to_owned()));)*
             }
 
             #[allow(unused_variables)]
@@ -687,27 +715,27 @@ macro_rules! impl_outputs {
             }
         }
 
-        impl<$($t: Send + Sync + 'static,)*> OutputPlaces for ($(PlaceRef<$t>,)*) {}
+        impl<$($t: Send + Sync + 'static,)*> OutputPlaces for ($(OutputArc<$t>,)*) {}
 
-        impl<$($t: Send + Sync + 'static,)*> TupleOfPlaces for ($(PlaceRef<$t>,)*) {}
+        impl<$($t: Send + Sync + 'static,)*> TupleOfPlaces for ($(OutputArc<$t>,)*) {}
 
-        impl<$($t,)* $($r,)*> PositionalSealed<($(PlaceRef<$t>,)*)> for ($($r,)*)
+        impl<$($t,)* $($r,)*> PositionalSealed<($(OutputArc<$t>,)*)> for ($($r,)*)
         where
             $($t: Send + Sync + 'static,)*
             $($r: IntoTokens<$t>,)*
         {
             #[allow(unused_variables, non_snake_case)]
-            fn push_erased(self, out: &mut Vec<(OutputTarget, ErasedToken)>) {
+            fn push_erased(self, out: &mut Produced) {
                 let ($($r,)*) = self;
                 $(
                     $r.for_each_token(&mut |token| {
-                        out.push((OutputTarget::Index($i), Box::new(token) as ErasedToken))
+                        out.push((OutputTarget::Index($i), ErasedOutput::from(token)))
                     });
                 )*
             }
         }
 
-        impl<$($t,)* $($r,)*> PositionalOutputs<($(PlaceRef<$t>,)*)> for ($($r,)*)
+        impl<$($t,)* $($r,)*> PositionalOutputs<($(OutputArc<$t>,)*)> for ($($r,)*)
         where
             $($t: Send + Sync + 'static,)*
             $($r: IntoTokens<$t>,)*
@@ -718,22 +746,66 @@ macro_rules! impl_outputs {
 
 for_each_arity!(impl_outputs);
 
+/// What the tests below hand a body, and read off what it returns, without
+/// a net: tokens taken by a firing, and the new tokens of an outcome.
+#[cfg(test)]
+pub(crate) mod handed {
+    use crate::erased::{ErasedInput, ErasedOutput, TakenToken};
+    use crate::ids::NetId;
+    use crate::lent::Ticket;
+    use crate::place::ErasedToken;
+
+    /// One token a firing took, lent as a take arc's argument: the `n`th
+    /// of a firing of no net.
+    pub(crate) fn taken(value: &mut ErasedToken, n: usize) -> TakenToken<'_> {
+        TakenToken {
+            value,
+            carried: false,
+            ticket: Ticket {
+                net: NetId(u64::MAX),
+                firing: crate::ids::FiringId::FIRST,
+                token: n,
+            },
+        }
+    }
+
+    /// [`taken`] as one argument.
+    pub(crate) fn take(value: &mut ErasedToken, n: usize) -> ErasedInput<'_> {
+        ErasedInput::Taken(taken(value, n))
+    }
+
+    /// A new token an outcome holds.
+    ///
+    /// # Panics
+    ///
+    /// For a token passed on.
+    pub(crate) fn new(output: &ErasedOutput) -> &ErasedToken {
+        match output {
+            ErasedOutput::New(value) => value,
+            ErasedOutput::PassedOn(ticket, _) => panic!("a token passed on, {ticket:?}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edge::InputEdges;
+    use crate::arc::InputArcs;
     use crate::erased::ErasedInput;
-    use crate::{MutateEdge, TakeAllEdge, TakeEdge};
+    use crate::place::ErasedToken;
+    use crate::{Lent, ReadArc, ResetArc, TakeArc};
+
+    use super::handed::{new, take, taken};
 
     /// Wraps a body exactly as `NetBuilder::transition` does, without needing
     /// a net: the tuples are only there to pin the type parameters. Panics
     /// on a routing problem, which the tests that expect one ask for with
     /// [`routing_of`] instead.
-    fn erase<Edges, Outputs, M, F>(_inputs: Edges, _outputs: Outputs, body: F) -> ErasedBody
+    fn erase<Arcs, Outputs, M, F>(_inputs: Arcs, _outputs: Outputs, body: F) -> ErasedBody
     where
-        Edges: InputEdges,
+        Arcs: InputArcs,
         Outputs: OutputPlaces,
-        F: TransitionBody<Edges, Outputs, M>,
+        F: TransitionBody<Arcs, Outputs, M>,
     {
         let (body, problem) = BodySealed::into_erased(body);
         assert_eq!(problem, None, "this body's outputs resolve");
@@ -742,15 +814,15 @@ mod tests {
 
     /// What resolving this body's return type against those output places
     /// found, without a net and without firing.
-    fn routing_of<Edges, Outputs, M, F>(
-        _inputs: Edges,
+    fn routing_of<Arcs, Outputs, M, F>(
+        _inputs: Arcs,
         _outputs: Outputs,
         body: F,
     ) -> Option<RoutingProblem>
     where
-        Edges: InputEdges,
+        Arcs: InputArcs,
         Outputs: OutputPlaces,
-        F: TransitionBody<Edges, Outputs, M>,
+        F: TransitionBody<Arcs, Outputs, M>,
     {
         BodySealed::into_erased(body).1
     }
@@ -760,45 +832,57 @@ mod tests {
     }
 
     #[test]
-    fn a_body_is_called_with_one_argument_per_edge() {
+    fn a_body_is_called_with_one_argument_per_arc() {
         let counter = place::<u32>(0);
         let notes = place::<String>(1);
-        let mut body = erase(
-            (MutateEdge(counter), TakeAllEdge(counter), TakeEdge(notes)),
-            (counter, notes),
-            |live: &mut u32, batch: Vec<u32>, note: String| {
-                *live += batch.iter().sum::<u32>();
-                (*live, format!("{note}!"))
+        let body = erase(
+            (
+                ReadArc::new(counter).named("counter"),
+                ResetArc::new(counter).at_least(1).named("counter_2"),
+                TakeArc::new(notes).named("notes"),
+            ),
+            (counter.named("counter"), notes.named("notes")),
+            |live: &u32, batch: Vec<Lent<u32>>, note: Lent<String>| {
+                (
+                    *live + batch.iter().map(|n| **n).sum::<u32>(),
+                    format!("{note}!"),
+                )
             },
         );
 
-        let mut token: ErasedToken = Box::new(10_u32);
+        let token: ErasedToken = Arc::new(10_u32);
+        let (mut one, mut two): (ErasedToken, ErasedToken) = (Arc::new(1_u32), Arc::new(2_u32));
+        let mut hi: ErasedToken = Arc::new(String::from("hi"));
         let outcome = body(ErasedInputs::new(vec![
-            ErasedInput::Borrowed(&mut token),
-            ErasedInput::Tokens(vec![Box::new(1_u32), Box::new(2_u32)]),
-            ErasedInput::Token(Box::new(String::from("hi"))),
+            ErasedInput::Lent(&token),
+            ErasedInput::TakenMany(vec![taken(&mut one, 0), taken(&mut two, 1)]),
+            take(&mut hi, 2),
         ]));
 
         match outcome {
             ErasedOutcome::Ok(tokens) => {
                 assert_eq!(tokens.len(), 2);
                 assert_eq!(tokens[0].0, OutputTarget::Index(0));
-                assert_eq!(*tokens[0].1.downcast_ref::<u32>().unwrap(), 13);
+                assert_eq!(*new(&tokens[0].1).downcast_ref::<u32>().unwrap(), 13);
                 assert_eq!(tokens[1].0, OutputTarget::Index(1));
-                assert_eq!(tokens[1].1.downcast_ref::<String>().unwrap(), "hi!");
+                assert_eq!(new(&tokens[1].1).downcast_ref::<String>().unwrap(), "hi!");
             }
             ErasedOutcome::Err(error) => panic!("unexpected failure: {error}"),
         }
-        // The mutating edge wrote through to the token in its place.
-        assert_eq!(*token.downcast_ref::<u32>().unwrap(), 13);
     }
 
     #[test]
-    fn slots_may_be_one_maybe_one_or_many() {
+    fn an_output_arc_may_be_given_one_maybe_one_or_many() {
         let numbers = place::<u32>(0);
-        let mut body = erase((), (numbers, numbers, numbers), || {
-            (1_u32, None::<u32>, vec![2_u32, 3])
-        });
+        let body = erase(
+            (),
+            (
+                numbers.named("numbers"),
+                numbers.named("numbers_2"),
+                numbers.named("numbers_3"),
+            ),
+            || (1_u32, None::<u32>, vec![2_u32, 3]),
+        );
         match body(ErasedInputs::new(Vec::new())) {
             ErasedOutcome::Ok(tokens) => {
                 let targets: Vec<OutputTarget> = tokens.iter().map(|(target, _)| *target).collect();
@@ -828,7 +912,11 @@ mod tests {
         impl Error for Sad {}
 
         let numbers = place::<u32>(0);
-        let mut body = erase((), (numbers,), || -> Result<(u32,), Sad> { Err(Sad) });
+        let body = erase(
+            (),
+            (numbers.named("numbers"),),
+            || -> Result<(u32,), Sad> { Err(Sad) },
+        );
         match body(ErasedInputs::new(Vec::new())) {
             ErasedOutcome::Ok(tokens) => panic!("expected a failure, got {tokens:?} tokens"),
             ErasedOutcome::Err(error) => assert_eq!(error.to_string(), "sad"),
@@ -864,42 +952,46 @@ mod tests {
         let numbers = place::<u32>(0);
         let notes = place::<String>(1);
         // Declared notes first: a routed body does not care about the order.
-        let mut body = erase((TakeEdge(numbers),), (notes, numbers), |n: u32| {
-            if n == 0 {
-                Outcome::Number(7)
-            } else {
-                Outcome::Note(String::from("hi"))
-            }
-        });
+        let body = erase(
+            (TakeArc::new(numbers).named("numbers"),),
+            (notes.named("notes"), numbers.named("numbers")),
+            |n: Lent<u32>| {
+                if *n == 0 {
+                    Outcome::Number(7)
+                } else {
+                    Outcome::Note(String::from("hi"))
+                }
+            },
+        );
 
         let landed = |outcome: ErasedOutcome| match outcome {
             ErasedOutcome::Ok(tokens) => tokens,
             ErasedOutcome::Err(error) => panic!("unexpected failure: {error}"),
         };
 
-        let tokens = landed(body(ErasedInputs::new(vec![ErasedInput::Token(Box::new(
-            0_u32,
-        ))])));
+        let mut zero: ErasedToken = Arc::new(0_u32);
+        let tokens = landed(body(ErasedInputs::new(vec![take(&mut zero, 0)])));
         assert_eq!(tokens.len(), 1);
         assert_eq!(
             tokens[0].0,
             OutputTarget::Index(1),
             "the u32 place, whatever its position"
         );
-        assert_eq!(*tokens[0].1.downcast_ref::<u32>().unwrap(), 7);
+        assert_eq!(*new(&tokens[0].1).downcast_ref::<u32>().unwrap(), 7);
 
-        let tokens = landed(body(ErasedInputs::new(vec![ErasedInput::Token(Box::new(
-            1_u32,
-        ))])));
+        let mut one: ErasedToken = Arc::new(1_u32);
+        let tokens = landed(body(ErasedInputs::new(vec![take(&mut one, 0)])));
         assert_eq!(tokens[0].0, OutputTarget::Index(0), "the String place");
-        assert_eq!(tokens[0].1.downcast_ref::<String>().unwrap(), "hi");
+        assert_eq!(new(&tokens[0].1).downcast_ref::<String>().unwrap(), "hi");
     }
 
     #[test]
     fn a_unit_variant_produces_nothing() {
         let numbers = place::<u32>(0);
         let notes = place::<String>(1);
-        let mut body = erase((), (numbers, notes), || Outcome::Nothing);
+        let body = erase((), (numbers.named("numbers"), notes.named("notes")), || {
+            Outcome::Nothing
+        });
         match body(ErasedInputs::new(Vec::new())) {
             ErasedOutcome::Ok(tokens) => assert!(tokens.is_empty()),
             ErasedOutcome::Err(error) => panic!("unexpected failure: {error}"),
@@ -912,23 +1004,31 @@ mod tests {
         // No place for the `String` payload, and the problem is found
         // without firing anything.
         assert!(matches!(
-            routing_of((), (numbers,), || Outcome::Number(1)),
+            routing_of((), (numbers.named("numbers"),), || Outcome::Number(1)),
             Some(RoutingProblem::Unroutable { .. })
         ));
     }
 
+    /// A body keeps no state between firings: what it must remember is a
+    /// token, which it takes and hands on, so each call starts from what
+    /// the last one left in the place.
     #[test]
-    fn a_body_may_keep_state_between_firings() {
+    fn a_body_remembers_through_a_token() {
         let numbers = place::<u32>(0);
-        let mut count = 0_u32;
-        let mut body = erase((), (numbers,), move || {
-            count += 1;
-            (count,)
-        });
+        let body = erase(
+            (TakeArc::new(numbers).named("numbers"),),
+            (numbers.named("numbers"),),
+            |count: Lent<u32>| (*count + 1,),
+        );
+        let mut count: ErasedToken = Arc::new(0_u32);
         for expected in 1..=3_u32 {
-            match body(ErasedInputs::new(Vec::new())) {
-                ErasedOutcome::Ok(tokens) => {
-                    assert_eq!(*tokens[0].1.downcast_ref::<u32>().unwrap(), expected);
+            match body(ErasedInputs::new(vec![take(&mut count, 0)])) {
+                ErasedOutcome::Ok(mut tokens) => {
+                    assert_eq!(tokens.len(), 1);
+                    let (target, token) = tokens.pop().unwrap();
+                    assert_eq!(target, OutputTarget::Index(0));
+                    assert_eq!(*new(&token).downcast_ref::<u32>().unwrap(), expected);
+                    count = Arc::clone(new(&token));
                 }
                 ErasedOutcome::Err(error) => panic!("unexpected failure: {error}"),
             }
@@ -936,26 +1036,39 @@ mod tests {
     }
 }
 
-/// One input position that binds several edges, below the derive that makes
+/// One input position that wires several arcs, below the derive that makes
 /// such positions public (DESIGN §4.4): the engine's half of the change,
 /// tested on a position written by hand.
 #[cfg(test)]
-mod several_edges_per_position {
+mod several_arcs_per_position {
     use super::*;
-    use crate::edge::{InputEdges, InputSpec};
+    use crate::arc::{InputArcs, InputSpec};
     use crate::erased::{ErasedCursor, ErasedInput};
-    use crate::sealed::EdgeTupleSealed;
+    use crate::place::ErasedToken;
+    use crate::sealed::ArcTupleSealed;
+    use crate::test_support::Waiting;
     use crate::{
-        BuildError, DrainEdge, EdgeKind, MutateEdge, NetBuilder, NetError, Param, SnapshotEdge,
-        TakeAllEdge, TakeEdge,
+        ArcKind, BuildError, Count, Does, Lent, NetBuilder, NetError, Param, ReadArc, ResetArc,
+        TakeArc,
+    };
+
+    use super::handed::{new, take, taken};
+
+    const TAKE: ArcKind = ArcKind {
+        does: Does::Take,
+        count: Count::Number(1),
+    };
+    const READ: ArcKind = ArcKind {
+        does: Does::Read,
+        count: Count::Number(1),
     };
 
     /// Two inputs in one position, the body handed both as a pair: what a
-    /// struct of edges is to the engine, without the names. Test-only, and
+    /// struct of arcs is to the engine, without the names. Test-only, and
     /// not public API in any form.
     struct Pair<A, B>(A, B);
 
-    impl<A: InputEdge, B: InputEdge> EdgeSealed for Pair<A, B> {
+    impl<A: InputArc, B: InputArc> ArcSealed for Pair<A, B> {
         type Arg<'a> = (A::Arg<'a>, B::Arg<'a>);
 
         fn extract<'a>(inputs: &mut ErasedCursor<'a, '_>) -> Self::Arg<'a> {
@@ -969,17 +1082,17 @@ mod several_edges_per_position {
         }
     }
 
-    impl<A: InputEdge, B: InputEdge> InputEdge for Pair<A, B> {}
+    impl<A: InputArc, B: InputArc> InputArc for Pair<A, B> {}
 
     #[derive(Clone)]
     struct Scale(u32);
 
     /// As `tests::erase`: wraps a body as `NetBuilder::transition` does.
-    fn erase<Edges, Outputs, M, F>(_inputs: Edges, _outputs: Outputs, body: F) -> ErasedBody
+    fn erase<Arcs, Outputs, M, F>(_inputs: Arcs, _outputs: Outputs, body: F) -> ErasedBody
     where
-        Edges: InputEdges,
+        Arcs: InputArcs,
         Outputs: OutputPlaces,
-        F: TransitionBody<Edges, Outputs, M>,
+        F: TransitionBody<Arcs, Outputs, M>,
     {
         BodySealed::into_erased(body).0
     }
@@ -988,38 +1101,30 @@ mod several_edges_per_position {
         PlaceRef::new(NetId(0), PlaceId(index))
     }
 
-    /// The position describes its two edges where it stands, so the tuple's
+    /// The position describes its two arcs where it stands, so the tuple's
     /// list is flat and in declaration order.
     #[test]
-    fn a_position_describes_every_edge_it_binds_in_order() {
+    fn a_position_describes_every_arc_it_binds_in_order() {
         let a = place::<u32>(0);
         let b = place::<String>(1);
         let c = place::<u32>(2);
         let mut out = Vec::new();
-        EdgeTupleSealed::describe(
+        ArcTupleSealed::describe(
             &(
-                TakeEdge(c),
-                Pair(TakeEdge(a), Param::<Scale>::new()),
-                SnapshotEdge(b),
+                TakeArc::new(c).named("c"),
+                Pair(TakeArc::new(a).named("a"), Param::<Scale>::named("scale")),
+                ReadArc::new(b).named("b"),
             ),
             &mut out,
         );
-        let kinds: Vec<Option<EdgeKind>> = out
+        let kinds: Vec<Option<ArcKind>> = out
             .iter()
             .map(|spec| match spec {
-                InputSpec::Edge { kind, .. } => Some(*kind),
-                InputSpec::Param { .. } => None,
+                InputSpec::Arc { kind, .. } => Some(*kind),
+                InputSpec::Param { .. } | InputSpec::Firing => None,
             })
             .collect();
-        assert_eq!(
-            kinds,
-            [
-                Some(EdgeKind::Take),
-                Some(EdgeKind::Take),
-                None,
-                Some(EdgeKind::Snapshot)
-            ]
-        );
+        assert_eq!(kinds, [Some(TAKE), Some(TAKE), None, Some(READ)]);
     }
 
     /// Each position takes as many arguments from the one cursor as it
@@ -1029,45 +1134,51 @@ mod several_edges_per_position {
     fn a_body_is_handed_one_argument_per_position() {
         let counter = place::<u32>(0);
         let notes = place::<String>(1);
-        let mut body = erase(
+        let body = erase(
             (
-                Pair(MutateEdge(counter), TakeAllEdge(counter)),
-                TakeEdge(notes),
+                Pair(
+                    ReadArc::new(counter).named("counter"),
+                    ResetArc::new(counter).at_least(1).named("counter_2"),
+                ),
+                TakeArc::new(notes).named("notes"),
             ),
-            (counter, notes),
-            |(live, batch): (&mut u32, Vec<u32>), note: String| {
-                *live += batch.iter().sum::<u32>();
-                (*live, format!("{note}!"))
+            (counter.named("counter"), notes.named("notes")),
+            |(live, batch): (&u32, Vec<Lent<u32>>), note: Lent<String>| {
+                (
+                    *live + batch.iter().map(|n| **n).sum::<u32>(),
+                    format!("{note}!"),
+                )
             },
         );
 
-        let mut token: ErasedToken = Box::new(10_u32);
+        let token: ErasedToken = Arc::new(10_u32);
+        let (mut one, mut two): (ErasedToken, ErasedToken) = (Arc::new(1_u32), Arc::new(2_u32));
+        let mut hi: ErasedToken = Arc::new(String::from("hi"));
         let outcome = body(ErasedInputs::new(vec![
-            ErasedInput::Borrowed(&mut token),
-            ErasedInput::Tokens(vec![Box::new(1_u32), Box::new(2_u32)]),
-            ErasedInput::Token(Box::new(String::from("hi"))),
+            ErasedInput::Lent(&token),
+            ErasedInput::TakenMany(vec![taken(&mut one, 0), taken(&mut two, 1)]),
+            take(&mut hi, 2),
         ]));
         match outcome {
             ErasedOutcome::Ok(tokens) => {
-                assert_eq!(*tokens[0].1.downcast_ref::<u32>().unwrap(), 13);
-                assert_eq!(tokens[1].1.downcast_ref::<String>().unwrap(), "hi!");
+                assert_eq!(*new(&tokens[0].1).downcast_ref::<u32>().unwrap(), 13);
+                assert_eq!(new(&tokens[1].1).downcast_ref::<String>().unwrap(), "hi!");
             }
             ErasedOutcome::Err(error) => panic!("unexpected failure: {error}"),
         }
-        assert_eq!(*token.downcast_ref::<u32>().unwrap(), 13);
     }
 
     /// The builder, the read API, launch and the parameter lookup see the
-    /// flat list only: three edges and a parameter, wherever the positions
+    /// flat list only: three arcs and a parameter, wherever the positions
     /// put them.
     #[test]
-    fn a_net_sees_the_edges_of_a_position_flat() {
+    fn a_net_sees_the_arcs_of_a_position_flat() {
         let mut b = NetBuilder::new();
         let orders = b.place::<u32>("Orders");
         let config = b.place::<String>("Config");
         let counter = b.place::<u32>("Counter");
         let out = b.place::<String>("Out");
-        b.param(Scale(10));
+        b.param("scale", Scale(10));
         b.seed(orders, [1, 2]);
         b.seed(config, [String::from("cfg")]);
         b.seed(counter, [0]);
@@ -1075,14 +1186,16 @@ mod several_edges_per_position {
             .transition(
                 "Bound",
                 (
-                    Pair(TakeEdge(orders), SnapshotEdge(config)),
-                    Param::<Scale>::new(),
-                    MutateEdge(counter),
+                    Pair(
+                        TakeArc::new(orders).named("orders"),
+                        ReadArc::new(config).named("config"),
+                    ),
+                    Param::<Scale>::named("scale"),
+                    TakeArc::new(counter).named("counter"),
                 ),
-                (out,),
-                |(order, cfg): (u32, String), scale: Scale, count: &mut u32| {
-                    *count += 1;
-                    (format!("{cfg}: {}", order * scale.0),)
+                (out.named("out"), counter.named("counter")),
+                |(order, cfg): (Lent<u32>, &String), scale: Scale, count: Lent<u32>| {
+                    (format!("{cfg}: {}", *order * scale.0), *count + 1)
                 },
             )
             .id();
@@ -1092,16 +1205,17 @@ mod several_edges_per_position {
         assert_eq!(
             info.inputs,
             [
-                (orders.id(), EdgeKind::Take),
-                (config.id(), EdgeKind::Snapshot),
-                (counter.id(), EdgeKind::Mutate),
+                (orders.id(), TAKE),
+                (config.id(), READ),
+                (counter.id(), TAKE),
             ]
         );
         assert_eq!(info.params.len(), 1);
-        assert_eq!(net.edges().count(), 4, "three input edges and one output");
+        assert_eq!(info.param_names, ["scale"]);
+        assert_eq!(net.arcs().count(), 5, "three input arcs and two outputs");
 
-        assert_eq!(net.step().unwrap(), Some(bound));
-        assert_eq!(net.step().unwrap(), Some(bound));
+        assert_eq!(net.step_one().unwrap(), Some(bound));
+        assert_eq!(net.step_one().unwrap(), Some(bound));
         let written: Vec<&String> = net
             .tokens(out.id())
             .map(|(token, _)| net.token::<String>(out.id(), token).unwrap())
@@ -1109,14 +1223,14 @@ mod several_edges_per_position {
         assert_eq!(written, ["cfg: 10", "cfg: 20"]);
         let (count, _) = net.tokens(counter.id()).next().unwrap();
         assert_eq!(net.token::<u32>(counter.id(), count), Some(&2));
-        assert_eq!(net.count(config.id()), 1, "a snapshot inside a position");
-        assert_eq!(net.step().unwrap(), None, "no order left");
+        assert_eq!(net.count(config.id()), 1, "a read inside a position");
+        assert_eq!(net.step_one().unwrap(), None, "no order left");
     }
 
-    /// A failing body that restores its inputs puts back what the edges
-    /// inside a position took, with their ids, as it does for any edge.
+    /// A failing body has back what the arcs inside a position took, with
+    /// their ids, as it does for any arc.
     #[test]
-    fn a_failing_body_restores_the_tokens_a_position_took() {
+    fn a_failing_body_has_back_the_tokens_a_position_took() {
         let mut b = NetBuilder::new();
         let left = b.place::<u32>("Left");
         let right = b.place::<u32>("Right");
@@ -1126,11 +1240,15 @@ mod several_edges_per_position {
         let jam = b
             .transition(
                 "Jam",
-                (Pair(TakeEdge(left), TakeAllEdge(right)),),
-                (out,),
-                |_: (u32, Vec<u32>)| -> Result<(u32,), std::fmt::Error> { Err(std::fmt::Error) },
+                (Pair(
+                    TakeArc::new(left).named("left"),
+                    ResetArc::new(right).at_least(1).named("right"),
+                ),),
+                (out.named("out"),),
+                |_: (Lent<u32>, Vec<Lent<u32>>)| -> Result<(u32,), std::fmt::Error> {
+                    Err(std::fmt::Error)
+                },
             )
-            .restore_tokens_on_failure()
             .id();
         let mut net = b.build().expect("the net builds");
         let before: Vec<_> = [left, right]
@@ -1142,8 +1260,8 @@ mod several_edges_per_position {
             })
             .collect();
 
-        let failure = net.fire(jam).expect_err("the body fails");
-        assert!(matches!(failure, NetError::FiringFailed(ref f) if f.restored));
+        let failure = net.fire_and_wait(jam).expect_err("the body fails");
+        assert!(matches!(failure, NetError::FiringFailed(_)));
         let after: Vec<_> = [left, right]
             .iter()
             .flat_map(|place| {
@@ -1155,11 +1273,11 @@ mod several_edges_per_position {
         assert_eq!(after, before, "every token back, ids kept");
     }
 
-    /// The shared-place check counts the edges inside a position like any
+    /// The shared-place check counts the arcs inside a position like any
     /// other, within it and across positions; the source rule counts the
-    /// edge inside it that always takes a token, and only that.
+    /// arc inside it that always takes a token, and only that.
     #[test]
-    fn the_build_checks_count_the_edges_inside_a_position() {
+    fn the_build_checks_count_the_arcs_inside_a_position() {
         /// Declares one transition over places `A` and `C`.
         type Declare = fn(&mut NetBuilder, PlaceRef<u32>, PlaceRef<u32>);
         let duplicate = |declare: Declare| {
@@ -1169,44 +1287,53 @@ mod several_edges_per_position {
             declare(&mut b, a, c);
             matches!(
                 b.build(),
-                Err(BuildError::EdgeCannotSharePlace { ref place, kind: EdgeKind::Snapshot, .. })
+                Err(BuildError::ArcCannotSharePlace { ref place, kind: READ, .. })
                     if place == "A"
             )
         };
         assert!(duplicate(|b, a, _| {
             b.transition(
                 "Within",
-                (Pair(TakeEdge(a), SnapshotEdge(a)),),
+                (Pair(
+                    TakeArc::new(a).named("a"),
+                    ReadArc::new(a).named("a_2"),
+                ),),
                 (),
-                |_: (u32, u32)| (),
+                |_: (Lent<u32>, &u32)| (),
             );
         }));
         assert!(duplicate(|b, a, c| {
             b.transition(
                 "Across",
-                (Pair(SnapshotEdge(c), TakeEdge(a)), SnapshotEdge(a)),
+                (
+                    Pair(ReadArc::new(c).named("c"), TakeArc::new(a).named("a")),
+                    ReadArc::new(a).named("a_2"),
+                ),
                 (),
-                |_: (u32, u32), _: u32| (),
+                |_: (&u32, Lent<u32>), _: &u32| (),
             );
         }));
 
-        let source = |drain: bool| {
+        let source = |reset: bool| {
             let mut b = NetBuilder::new();
             let a = b.place::<u32>("A");
             let c = b.place::<u32>("C");
-            if drain {
+            if reset {
                 b.transition(
                     "Look",
-                    (Pair(SnapshotEdge(a), DrainEdge(c)),),
+                    (Pair(
+                        ReadArc::new(a).named("a"),
+                        ResetArc::new(c).named("c"),
+                    ),),
                     (),
-                    |_: (u32, Vec<u32>)| (),
+                    |_: (&u32, Vec<Lent<u32>>)| (),
                 );
             } else {
                 b.transition(
                     "Look",
-                    (Pair(SnapshotEdge(a), TakeEdge(c)),),
+                    (Pair(ReadArc::new(a).named("a"), TakeArc::new(c).named("c")),),
                     (),
-                    |_: (u32, u32)| (),
+                    |_: (&u32, Lent<u32>)| (),
                 );
             }
             b.assert_no_source_transitions();

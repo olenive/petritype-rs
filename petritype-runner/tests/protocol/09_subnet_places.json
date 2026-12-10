@@ -10,13 +10,13 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
        {
         "name": "levels",
-        "description": "Heroes enter two levels through one port and leave through another",
+        "description": "Heroes clear two levels built from one template, entering by the lobby and leaving by the exit hall",
         "mode": "manual",
         "params": []
        }
@@ -29,7 +29,8 @@
    "send": {
     "method": "load",
     "params": {
-     "net": "levels"
+     "net": "levels",
+     "threads": 4
     }
    },
    "expect": [
@@ -69,7 +70,7 @@
     {
      "id": "3",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "levels",
       "generation": 1,
@@ -127,86 +128,142 @@
        "transitions": [
         {
          "name": "Enter",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         },
         {
          "name": "Climb",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         },
         {
          "name": "Leave",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Door",
-          "transition": "Enter",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Level 1",
-          "port": "Exit Hall",
-          "transition": "Climb",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Level 2",
-          "port": "Exit Hall",
-          "transition": "Leave",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Level 1",
-          "port": "Lobby",
-          "transition": "Enter",
-          "direction": "out"
-         },
-         {
-          "place": "Level 2",
-          "port": "Lobby",
-          "transition": "Climb",
-          "direction": "out"
-         },
-         {
-          "place": "Outside",
-          "transition": "Leave",
-          "direction": "out"
-         }
-        ]
-       }
+       "arcs": [
+        {
+         "name": "hero",
+         "place": "Door",
+         "transition": "Enter",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "hero",
+         "place": "Level 1",
+         "port": "Lobby",
+         "transition": "Enter",
+         "direction": "out"
+        },
+        {
+         "name": "hero",
+         "place": "Level 1",
+         "port": "Exit Hall",
+         "transition": "Climb",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "hero",
+         "place": "Level 2",
+         "port": "Lobby",
+         "transition": "Climb",
+         "direction": "out"
+        },
+        {
+         "name": "hero",
+         "place": "Level 2",
+         "port": "Exit Hall",
+         "transition": "Leave",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "hero",
+         "place": "Outside",
+         "transition": "Leave",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Enter": {
+        "switched_on": true,
         "enabled": true,
-        "fireable": true,
-        "in_flight": false,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
         "priority": 0.0
        },
        "Climb": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        },
        "Leave": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
        "places": {
         "Door": {
-         "count": 1,
+         "count": 3,
          "tokens": [
           {
            "id": "<id:ada>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:bram>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:cato>",
            "label": "<label>"
           }
          ]
@@ -262,10 +319,18 @@
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       }
      }
     }
@@ -286,7 +351,7 @@
     {
      "id": "4",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "Level 1",
       "generation": 1,
@@ -315,73 +380,126 @@
        "transitions": [
         {
          "name": "Walk In",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         },
         {
          "name": "Fight",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         },
         {
          "name": "Win",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Lobby",
-          "transition": "Walk In",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Arena",
-          "transition": "Fight",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Arena",
-          "transition": "Win",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Arena",
-          "transition": "Walk In",
-          "direction": "out"
-         },
-         {
-          "place": "Arena",
-          "transition": "Fight",
-          "direction": "out"
-         },
-         {
-          "place": "Exit Hall",
-          "transition": "Win",
-          "direction": "out"
+       "arcs": [
+        {
+         "name": "hero",
+         "place": "Lobby",
+         "transition": "Walk In",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "hero",
+         "place": "Arena",
+         "transition": "Walk In",
+         "direction": "out"
+        },
+        {
+         "name": "hero",
+         "place": "Arena",
+         "transition": "Fight",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "has_not_fought"
          }
-        ]
-       }
+        },
+        {
+         "name": "hero",
+         "place": "Arena",
+         "transition": "Fight",
+         "direction": "out"
+        },
+        {
+         "name": "hero",
+         "place": "Arena",
+         "transition": "Win",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "has_fought"
+         }
+        },
+        {
+         "name": "hero",
+         "place": "Exit Hall",
+         "transition": "Win",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Walk In": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        },
        "Fight": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        },
        "Win": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -401,10 +519,18 @@
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "path": [
        {
@@ -428,7 +554,7 @@
     {
      "id": "5",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "Level 2",
       "generation": 1,
@@ -457,73 +583,126 @@
        "transitions": [
         {
          "name": "Walk In",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         },
         {
          "name": "Fight",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         },
         {
          "name": "Win",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Lobby",
-          "transition": "Walk In",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Arena",
-          "transition": "Fight",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Arena",
-          "transition": "Win",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Arena",
-          "transition": "Walk In",
-          "direction": "out"
-         },
-         {
-          "place": "Arena",
-          "transition": "Fight",
-          "direction": "out"
-         },
-         {
-          "place": "Exit Hall",
-          "transition": "Win",
-          "direction": "out"
+       "arcs": [
+        {
+         "name": "hero",
+         "place": "Lobby",
+         "transition": "Walk In",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "hero",
+         "place": "Arena",
+         "transition": "Walk In",
+         "direction": "out"
+        },
+        {
+         "name": "hero",
+         "place": "Arena",
+         "transition": "Fight",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "has_not_fought"
          }
-        ]
-       }
+        },
+        {
+         "name": "hero",
+         "place": "Arena",
+         "transition": "Fight",
+         "direction": "out"
+        },
+        {
+         "name": "hero",
+         "place": "Arena",
+         "transition": "Win",
+         "direction": "in",
+         "does": "take",
+         "count": 1,
+         "filter": {
+          "function": "has_fought"
+         }
+        },
+        {
+         "name": "hero",
+         "place": "Exit Hall",
+         "transition": "Win",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Walk In": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        },
        "Fight": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        },
        "Win": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -543,10 +722,18 @@
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "path": [
        {
@@ -561,28 +748,67 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "fired",
+     "method": "launched",
      "params": {
+      "firing": 1,
       "transition": "Enter",
-      "consumed": [
-       [
-        "Door",
-        "<id:ada>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "hero",
+        "place": "Door",
+        "id": "<id:ada>",
+        "does": "take"
+       }
       ],
-      "produced": [
-       [
-        {
-         "place": "Level 1",
-         "port": "Lobby"
-        },
-        "<id:level_1_ada>",
-        "<label>"
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Enter": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
        ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Enter",
+      "produced": [
+       {
+        "arc": "hero",
+        "place": "Level 1",
+        "port": "Lobby",
+        "id": "<id:level_1_ada>",
+        "label": "<label>"
+       }
       ],
       "duration_ms": "<ms>",
       "subnet_marking_versions": {
@@ -593,9 +819,20 @@
      }
     },
     {
-     "method": "fireable",
+     "method": "enabled",
      "params": {
-      "transitions": [],
+      "transitions": {
+       "Enter": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -610,11 +847,16 @@
       ],
       "nested_id": "<id:level_1>",
       "event": {
-       "method": "fireable",
+       "method": "enabled",
        "params": {
-        "transitions": [
-         "Walk In"
-        ],
+        "transitions": {
+         "Walk In": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": false
        }
@@ -626,8 +868,22 @@
     {
      "id": "6",
      "result": {
-      "fired": true,
-      "transition": "Enter",
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Enter",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Level 1",
+          "port": "Lobby",
+          "id": "<id:level_1_ada>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -636,7 +892,10 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
@@ -649,24 +908,65 @@
       ],
       "nested_id": "<id:level_1>",
       "event": {
-       "method": "fired",
+       "method": "launched",
        "params": {
+        "firing": 1,
         "transition": "Walk In",
-        "consumed": [
-         [
-          "Lobby",
-          "<id:level_1_ada>"
-         ]
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Lobby",
+          "id": "<id:level_1_ada>",
+          "does": "take"
+         }
         ],
-        "produced": [
-         [
-          "Arena",
-          "<id:level_1_ada_arena>",
-          "<label>"
-         ]
-        ],
-        "duration_ms": "<ms>",
         "outer_marking_version": "<version>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Walk In": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": false
        }
@@ -685,11 +985,59 @@
       ],
       "nested_id": "<id:level_1>",
       "event": {
-       "method": "fireable",
+       "method": "landed",
        "params": {
-        "transitions": [
-         "Fight"
+        "firing": 1,
+        "transition": "Walk In",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_ada>",
+          "label": "<label>"
+         }
         ],
+        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fight": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": false
        }
@@ -701,14 +1049,27 @@
     {
      "id": "7",
      "result": {
-      "fired": true,
-      "transition": "Walk In",
-      "path": [
+      "firings": [
        {
-        "place": "Level 1"
+        "firing": 1,
+        "transition": "Walk In",
+        "path": [
+         {
+          "place": "Level 1"
+         }
+        ],
+        "nested_id": "<id:level_1>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_ada>",
+          "label": "<label>"
+         }
+        ]
        }
       ],
-      "nested_id": "<id:level_1>",
       "marking_version": "<version>",
       "running": false
      }
@@ -717,7 +1078,10 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
@@ -730,21 +1094,93 @@
       ],
       "nested_id": "<id:level_1>",
       "event": {
-       "method": "fired",
+       "method": "launched",
        "params": {
+        "firing": 2,
         "transition": "Fight",
-        "consumed": [
-         [
-          "Arena",
-          "<id:level_1_ada_arena>"
-         ]
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_ada>",
+          "does": "take"
+         }
         ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fight": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 2,
+        "transition": "Fight",
         "produced": [
-         [
-          "Arena",
-          "<id:level_1_ada_arena_2>",
-          "<label>"
-         ]
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_ada_fought>",
+          "label": "<label>"
+         }
         ],
         "duration_ms": "<ms>",
         "marking_version": "<version>",
@@ -756,6 +1192,18 @@
      }
     },
     {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
      "method": "nested",
      "params": {
       "path": [
@@ -765,11 +1213,16 @@
       ],
       "nested_id": "<id:level_1>",
       "event": {
-       "method": "fireable",
+       "method": "enabled",
        "params": {
-        "transitions": [
-         "Win"
-        ],
+        "transitions": {
+         "Win": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": false
        }
@@ -781,14 +1234,27 @@
     {
      "id": "8",
      "result": {
-      "fired": true,
-      "transition": "Fight",
-      "path": [
+      "firings": [
        {
-        "place": "Level 1"
+        "firing": 2,
+        "transition": "Fight",
+        "path": [
+         {
+          "place": "Level 1"
+         }
+        ],
+        "nested_id": "<id:level_1>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_ada_fought>",
+          "label": "<label>"
+         }
+        ]
        }
       ],
-      "nested_id": "<id:level_1>",
       "marking_version": "<version>",
       "running": false
      }
@@ -797,7 +1263,10 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
@@ -810,21 +1279,93 @@
       ],
       "nested_id": "<id:level_1>",
       "event": {
-       "method": "fired",
+       "method": "launched",
        "params": {
+        "firing": 3,
         "transition": "Win",
-        "consumed": [
-         [
-          "Arena",
-          "<id:level_1_ada_arena_2>"
-         ]
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_ada_fought>",
+          "does": "take"
+         }
         ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Win": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 3,
+        "transition": "Win",
         "produced": [
-         [
-          "Exit Hall",
-          "<id:level_1_ada_exit_hall>",
-          "<label>"
-         ]
+         {
+          "arc": "hero",
+          "place": "Exit Hall",
+          "id": "<id:level_1_ada_fought>",
+          "label": "<label>"
+         }
         ],
         "duration_ms": "<ms>",
         "outer_marking_version": "<version>",
@@ -837,31 +1378,19 @@
      }
     },
     {
-     "method": "fireable",
+     "method": "enabled",
      "params": {
-      "transitions": [
-       "Climb"
-      ],
-      "marking_version": "<version>",
-      "running": false
-     }
-    },
-    {
-     "method": "nested",
-     "params": {
-      "path": [
-       {
-        "place": "Level 1"
+      "transitions": {
+       "Climb": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
        }
-      ],
-      "nested_id": "<id:level_1>",
-      "event": {
-       "method": "fireable",
-       "params": {
-        "transitions": [],
-        "marking_version": "<version>",
-        "running": false
-       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "marking_version": "<version>",
       "running": false
@@ -870,14 +1399,27 @@
     {
      "id": "9",
      "result": {
-      "fired": true,
-      "transition": "Win",
-      "path": [
+      "firings": [
        {
-        "place": "Level 1"
+        "firing": 3,
+        "transition": "Win",
+        "path": [
+         {
+          "place": "Level 1"
+         }
+        ],
+        "nested_id": "<id:level_1>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Exit Hall",
+          "id": "<id:level_1_ada_fought>",
+          "label": "<label>"
+         }
+        ]
        }
       ],
-      "nested_id": "<id:level_1>",
       "marking_version": "<version>",
       "running": false
      }
@@ -904,7 +1446,7 @@
       "limit": 200,
       "tokens": [
        {
-        "id": "<id:level_1_ada_exit_hall>",
+        "id": "<id:level_1_ada_fought>",
         "label": "<label>"
        }
       ],
@@ -936,7 +1478,7 @@
       "limit": 200,
       "tokens": [
        {
-        "id": "<id:level_1_ada_exit_hall>",
+        "id": "<id:level_1_ada_fought>",
         "label": "<label>"
        }
       ],
@@ -955,7 +1497,7 @@
    "send": {
     "method": "get_token",
     "params": {
-     "id": "<id:level_1_ada_exit_hall>",
+     "id": "<id:level_1_ada_fought>",
      "path": [
       {
        "place": "Level 1"
@@ -967,12 +1509,13 @@
     {
      "id": "12",
      "result": {
-      "id": "<id:level_1_ada_exit_hall>",
+      "id": "<id:level_1_ada_fought>",
       "place": "Exit Hall",
       "type_name": "<label>",
       "kind": "json",
       "value": {
        "name": "Ada",
+       "xp": 1,
        "fought": true
       },
       "path": [
@@ -987,35 +1530,1413 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "fired",
+     "method": "launched",
      "params": {
-      "transition": "Climb",
-      "consumed": [
-       [
-        {
-         "place": "Level 1",
-         "port": "Exit Hall"
-        },
-        "<id:level_1_ada_exit_hall>"
-       ]
+      "firing": 2,
+      "transition": "Enter",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "hero",
+        "place": "Door",
+        "id": "<id:bram>",
+        "does": "take"
+       }
       ],
-      "produced": [
-       [
-        {
-         "place": "Level 2",
-         "port": "Lobby"
-        },
-        "<id:level_2_ada>",
-        "<label>"
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Enter": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
        ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "Enter",
+      "produced": [
+       {
+        "arc": "hero",
+        "place": "Level 1",
+        "port": "Lobby",
+        "id": "<id:level_1_bram>",
+        "label": "<label>"
+       }
       ],
       "duration_ms": "<ms>",
       "subnet_marking_versions": {
-       "Level 1": "<version>",
+       "Level 1": "<version>"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Enter": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Walk In": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "13",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Enter",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Level 1",
+          "port": "Lobby",
+          "id": "<id:level_1_bram>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 4,
+        "transition": "Walk In",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Lobby",
+          "id": "<id:level_1_bram>",
+          "does": "take"
+         }
+        ],
+        "outer_marking_version": "<version>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Walk In": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 4,
+        "transition": "Walk In",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_bram>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fight": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "14",
+     "result": {
+      "firings": [
+       {
+        "firing": 4,
+        "transition": "Walk In",
+        "path": [
+         {
+          "place": "Level 1"
+         }
+        ],
+        "nested_id": "<id:level_1>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_bram>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 5,
+        "transition": "Fight",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_bram>",
+          "does": "take"
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fight": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 5,
+        "transition": "Fight",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_bram_fought>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Win": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "15",
+     "result": {
+      "firings": [
+       {
+        "firing": 5,
+        "transition": "Fight",
+        "path": [
+         {
+          "place": "Level 1"
+         }
+        ],
+        "nested_id": "<id:level_1>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_bram_fought>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 6,
+        "transition": "Win",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_bram_fought>",
+          "does": "take"
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Win": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 6,
+        "transition": "Win",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Exit Hall",
+          "id": "<id:level_1_bram_fought>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "outer_marking_version": "<version>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "16",
+     "result": {
+      "firings": [
+       {
+        "firing": 6,
+        "transition": "Win",
+        "path": [
+         {
+          "place": "Level 1"
+         }
+        ],
+        "nested_id": "<id:level_1>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Exit Hall",
+          "id": "<id:level_1_bram_fought>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 3,
+      "transition": "Enter",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "hero",
+        "place": "Door",
+        "id": "<id:cato>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Enter": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 3,
+      "transition": "Enter",
+      "produced": [
+       {
+        "arc": "hero",
+        "place": "Level 1",
+        "port": "Lobby",
+        "id": "<id:level_1_cato>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "subnet_marking_versions": {
+       "Level 1": "<version>"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Walk In": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "17",
+     "result": {
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Enter",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Level 1",
+          "port": "Lobby",
+          "id": "<id:level_1_cato>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 7,
+        "transition": "Walk In",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Lobby",
+          "id": "<id:level_1_cato>",
+          "does": "take"
+         }
+        ],
+        "outer_marking_version": "<version>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Walk In": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 7,
+        "transition": "Walk In",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_cato>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fight": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "18",
+     "result": {
+      "firings": [
+       {
+        "firing": 7,
+        "transition": "Walk In",
+        "path": [
+         {
+          "place": "Level 1"
+         }
+        ],
+        "nested_id": "<id:level_1>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_cato>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 8,
+        "transition": "Fight",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_cato>",
+          "does": "take"
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fight": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 8,
+        "transition": "Fight",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_cato_fought>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Win": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "19",
+     "result": {
+      "firings": [
+       {
+        "firing": 8,
+        "transition": "Fight",
+        "path": [
+         {
+          "place": "Level 1"
+         }
+        ],
+        "nested_id": "<id:level_1>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_cato_fought>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 9,
+        "transition": "Win",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_1_cato_fought>",
+          "does": "take"
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Win": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 1"
+       }
+      ],
+      "nested_id": "<id:level_1>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 9,
+        "transition": "Win",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Exit Hall",
+          "id": "<id:level_1_cato_fought>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "outer_marking_version": "<version>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "20",
+     "result": {
+      "firings": [
+       {
+        "firing": 9,
+        "transition": "Win",
+        "path": [
+         {
+          "place": "Level 1"
+         }
+        ],
+        "nested_id": "<id:level_1>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Exit Hall",
+          "id": "<id:level_1_cato_fought>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 4,
+      "transition": "Climb",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "hero",
+        "place": "Level 1",
+        "port": "Exit Hall",
+        "id": "<id:level_1_ada_fought>",
+        "does": "take"
+       }
+      ],
+      "subnet_marking_versions": {
+       "Level 1": "<version>"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Climb": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 4,
+      "transition": "Climb",
+      "produced": [
+       {
+        "arc": "hero",
+        "place": "Level 2",
+        "port": "Lobby",
+        "id": "<id:level_2_ada>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "subnet_marking_versions": {
        "Level 2": "<version>"
       },
       "marking_version": "<version>",
@@ -1023,9 +2944,20 @@
      }
     },
     {
-     "method": "fireable",
+     "method": "enabled",
      "params": {
-      "transitions": [],
+      "transitions": {
+       "Climb": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -1040,11 +2972,16 @@
       ],
       "nested_id": "<id:level_2>",
       "event": {
-       "method": "fireable",
+       "method": "enabled",
        "params": {
-        "transitions": [
-         "Walk In"
-        ],
+        "transitions": {
+         "Walk In": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": false
        }
@@ -1054,10 +2991,24 @@
      }
     },
     {
-     "id": "13",
+     "id": "21",
      "result": {
-      "fired": true,
-      "transition": "Climb",
+      "firings": [
+       {
+        "firing": 4,
+        "transition": "Climb",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Level 2",
+          "port": "Lobby",
+          "id": "<id:level_2_ada>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -1071,17 +3022,18 @@
      "place": "Level 1",
      "port": "Lobby",
      "token": {
-      "name": "Bram",
+      "name": "Dara",
+      "xp": 0,
       "fought": false
      }
     }
    },
    "expect": [
     {
-     "id": "14",
+     "id": "22",
      "error": {
       "message": "<label>",
-      "code": "closed_net"
+      "code": "encapsulated_net"
      }
     }
    ]
@@ -1097,17 +3049,18 @@
       }
      ],
      "token": {
-      "name": "Cato",
+      "name": "Eve",
+      "xp": 3,
       "fought": true
      }
     }
    },
    "expect": [
     {
-     "id": "15",
+     "id": "23",
      "error": {
       "message": "<label>",
-      "code": "closed_net"
+      "code": "encapsulated_net"
      }
     }
    ]
@@ -1118,11 +3071,37 @@
    },
    "expect": [
     {
-     "id": "16",
+     "id": "24",
      "result": {
       "marking_version": "<version>",
-      "count": 1,
+      "count": 3,
       "matches": [
+       {
+        "place": "Level 1",
+        "port": "Exit Hall",
+        "token": {
+         "id": "<id:level_1_bram_fought>",
+         "label": "<label>"
+        },
+        "json": {
+         "name": "Bram",
+         "xp": 1,
+         "fought": true
+        }
+       },
+       {
+        "place": "Level 1",
+        "port": "Exit Hall",
+        "token": {
+         "id": "<id:level_1_cato_fought>",
+         "label": "<label>"
+        },
+        "json": {
+         "name": "Cato",
+         "xp": 1,
+         "fought": true
+        }
+       },
        {
         "place": "Level 2",
         "port": "Lobby",
@@ -1132,7 +3111,8 @@
         },
         "json": {
          "name": "Ada",
-         "fought": true
+         "xp": 1,
+         "fought": false
         }
        }
       ]
@@ -1149,7 +3129,7 @@
    },
    "expect": [
     {
-     "id": "17",
+     "id": "25",
      "error": {
       "message": "<label>",
       "code": "invalid_params"
@@ -1164,14 +3144,15 @@
      "place": "Level 1",
      "port": "Arena",
      "token": {
-      "name": "Dara",
+      "name": "Finn",
+      "xp": 0,
       "fought": false
      }
     }
    },
    "expect": [
     {
-     "id": "18",
+     "id": "26",
      "error": {
       "message": "<label>",
       "code": "unknown_place"
@@ -1189,7 +3170,7 @@
    },
    "expect": [
     {
-     "id": "19",
+     "id": "27",
      "error": {
       "message": "<label>",
       "code": "unknown_place"
@@ -1203,11 +3184,12 @@
    },
    "expect": [
     {
-     "id": "20",
+     "id": "28",
      "result": {
       "entries": [
        {
         "seq": 1,
+        "firing": 1,
         "transition": "Enter",
         "started_at": "<time>",
         "duration_ms": "<ms>",
@@ -1230,6 +3212,7 @@
        },
        {
         "seq": 2,
+        "firing": 1,
         "transition": "Walk In",
         "started_at": "<time>",
         "duration_ms": "<ms>",
@@ -1243,7 +3226,7 @@
         "produced": [
          [
           "Arena",
-          "<id:level_1_ada_arena>"
+          "<id:level_1_ada>"
          ]
         ],
         "path": [
@@ -1255,6 +3238,7 @@
        },
        {
         "seq": 3,
+        "firing": 2,
         "transition": "Fight",
         "started_at": "<time>",
         "duration_ms": "<ms>",
@@ -1262,13 +3246,13 @@
         "consumed": [
          [
           "Arena",
-          "<id:level_1_ada_arena>"
+          "<id:level_1_ada>"
          ]
         ],
         "produced": [
          [
           "Arena",
-          "<id:level_1_ada_arena_2>"
+          "<id:level_1_ada_fought>"
          ]
         ],
         "path": [
@@ -1280,6 +3264,7 @@
        },
        {
         "seq": 4,
+        "firing": 3,
         "transition": "Win",
         "started_at": "<time>",
         "duration_ms": "<ms>",
@@ -1287,13 +3272,13 @@
         "consumed": [
          [
           "Arena",
-          "<id:level_1_ada_arena_2>"
+          "<id:level_1_ada_fought>"
          ]
         ],
         "produced": [
          [
           "Exit Hall",
-          "<id:level_1_ada_exit_hall>"
+          "<id:level_1_ada_fought>"
          ]
         ],
         "path": [
@@ -1305,6 +3290,209 @@
        },
        {
         "seq": 5,
+        "firing": 2,
+        "transition": "Enter",
+        "started_at": "<time>",
+        "duration_ms": "<ms>",
+        "outcome": "fired",
+        "consumed": [
+         [
+          "Door",
+          "<id:bram>"
+         ]
+        ],
+        "produced": [
+         [
+          {
+           "place": "Level 1",
+           "port": "Lobby"
+          },
+          "<id:level_1_bram>"
+         ]
+        ]
+       },
+       {
+        "seq": 6,
+        "firing": 4,
+        "transition": "Walk In",
+        "started_at": "<time>",
+        "duration_ms": "<ms>",
+        "outcome": "fired",
+        "consumed": [
+         [
+          "Lobby",
+          "<id:level_1_bram>"
+         ]
+        ],
+        "produced": [
+         [
+          "Arena",
+          "<id:level_1_bram>"
+         ]
+        ],
+        "path": [
+         {
+          "place": "Level 1"
+         }
+        ],
+        "nested_id": "<id:level_1>"
+       },
+       {
+        "seq": 7,
+        "firing": 5,
+        "transition": "Fight",
+        "started_at": "<time>",
+        "duration_ms": "<ms>",
+        "outcome": "fired",
+        "consumed": [
+         [
+          "Arena",
+          "<id:level_1_bram>"
+         ]
+        ],
+        "produced": [
+         [
+          "Arena",
+          "<id:level_1_bram_fought>"
+         ]
+        ],
+        "path": [
+         {
+          "place": "Level 1"
+         }
+        ],
+        "nested_id": "<id:level_1>"
+       },
+       {
+        "seq": 8,
+        "firing": 6,
+        "transition": "Win",
+        "started_at": "<time>",
+        "duration_ms": "<ms>",
+        "outcome": "fired",
+        "consumed": [
+         [
+          "Arena",
+          "<id:level_1_bram_fought>"
+         ]
+        ],
+        "produced": [
+         [
+          "Exit Hall",
+          "<id:level_1_bram_fought>"
+         ]
+        ],
+        "path": [
+         {
+          "place": "Level 1"
+         }
+        ],
+        "nested_id": "<id:level_1>"
+       },
+       {
+        "seq": 9,
+        "firing": 3,
+        "transition": "Enter",
+        "started_at": "<time>",
+        "duration_ms": "<ms>",
+        "outcome": "fired",
+        "consumed": [
+         [
+          "Door",
+          "<id:cato>"
+         ]
+        ],
+        "produced": [
+         [
+          {
+           "place": "Level 1",
+           "port": "Lobby"
+          },
+          "<id:level_1_cato>"
+         ]
+        ]
+       },
+       {
+        "seq": 10,
+        "firing": 7,
+        "transition": "Walk In",
+        "started_at": "<time>",
+        "duration_ms": "<ms>",
+        "outcome": "fired",
+        "consumed": [
+         [
+          "Lobby",
+          "<id:level_1_cato>"
+         ]
+        ],
+        "produced": [
+         [
+          "Arena",
+          "<id:level_1_cato>"
+         ]
+        ],
+        "path": [
+         {
+          "place": "Level 1"
+         }
+        ],
+        "nested_id": "<id:level_1>"
+       },
+       {
+        "seq": 11,
+        "firing": 8,
+        "transition": "Fight",
+        "started_at": "<time>",
+        "duration_ms": "<ms>",
+        "outcome": "fired",
+        "consumed": [
+         [
+          "Arena",
+          "<id:level_1_cato>"
+         ]
+        ],
+        "produced": [
+         [
+          "Arena",
+          "<id:level_1_cato_fought>"
+         ]
+        ],
+        "path": [
+         {
+          "place": "Level 1"
+         }
+        ],
+        "nested_id": "<id:level_1>"
+       },
+       {
+        "seq": 12,
+        "firing": 9,
+        "transition": "Win",
+        "started_at": "<time>",
+        "duration_ms": "<ms>",
+        "outcome": "fired",
+        "consumed": [
+         [
+          "Arena",
+          "<id:level_1_cato_fought>"
+         ]
+        ],
+        "produced": [
+         [
+          "Exit Hall",
+          "<id:level_1_cato_fought>"
+         ]
+        ],
+        "path": [
+         {
+          "place": "Level 1"
+         }
+        ],
+        "nested_id": "<id:level_1>"
+       },
+       {
+        "seq": 13,
+        "firing": 4,
         "transition": "Climb",
         "started_at": "<time>",
         "duration_ms": "<ms>",
@@ -1315,7 +3503,7 @@
            "place": "Level 1",
            "port": "Exit Hall"
           },
-          "<id:level_1_ada_exit_hall>"
+          "<id:level_1_ada_fought>"
          ]
         ],
         "produced": [
@@ -1327,6 +3515,1947 @@
           "<id:level_2_ada>"
          ]
         ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 1,
+        "transition": "Walk In",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Lobby",
+          "id": "<id:level_2_ada>",
+          "does": "take"
+         }
+        ],
+        "outer_marking_version": "<version>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Walk In": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 1,
+        "transition": "Walk In",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_2_ada>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fight": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "29",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Walk In",
+        "path": [
+         {
+          "place": "Level 2"
+         }
+        ],
+        "nested_id": "<id:level_2>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_2_ada>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 2,
+        "transition": "Fight",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_2_ada>",
+          "does": "take"
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fight": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 2,
+        "transition": "Fight",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_2_ada_fought>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Win": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "30",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Fight",
+        "path": [
+         {
+          "place": "Level 2"
+         }
+        ],
+        "nested_id": "<id:level_2>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_2_ada_fought>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 3,
+        "transition": "Win",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_2_ada_fought>",
+          "does": "take"
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Win": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 3,
+        "transition": "Win",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Exit Hall",
+          "id": "<id:level_2_ada_fought>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "outer_marking_version": "<version>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Leave": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "31",
+     "result": {
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Win",
+        "path": [
+         {
+          "place": "Level 2"
+         }
+        ],
+        "nested_id": "<id:level_2>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Exit Hall",
+          "id": "<id:level_2_ada_fought>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:level_2_ada_fought>",
+     "path": [
+      {
+       "place": "Level 2"
+      }
+     ]
+    }
+   },
+   "expect": [
+    {
+     "id": "32",
+     "result": {
+      "id": "<id:level_2_ada_fought>",
+      "place": "Exit Hall",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": {
+       "name": "Ada",
+       "xp": 3,
+       "fought": true
+      },
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start"
+   },
+   "expect": [
+    {
+     "id": "33",
+     "result": {
+      "status": "started",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 5,
+      "transition": "Climb",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "hero",
+        "place": "Level 1",
+        "port": "Exit Hall",
+        "id": "<id:level_1_bram_fought>",
+        "does": "take"
+       }
+      ],
+      "subnet_marking_versions": {
+       "Level 1": "<version>"
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Climb": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 5,
+      "transition": "Climb",
+      "produced": [
+       {
+        "arc": "hero",
+        "place": "Level 2",
+        "port": "Lobby",
+        "id": "<id:level_2_bram>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "subnet_marking_versions": {
+       "Level 2": "<version>"
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Climb": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Walk In": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 4,
+        "transition": "Walk In",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Lobby",
+          "id": "<id:level_2_bram>",
+          "does": "take"
+         }
+        ],
+        "outer_marking_version": "<version>",
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Walk In": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 4,
+        "transition": "Walk In",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_2_bram>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fight": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 5,
+        "transition": "Fight",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_2_bram>",
+          "does": "take"
+         }
+        ],
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fight": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 5,
+        "transition": "Fight",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_2_bram_fought>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Win": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 6,
+        "transition": "Win",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_2_bram_fought>",
+          "does": "take"
+         }
+        ],
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Win": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 6,
+        "transition": "Win",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Exit Hall",
+          "id": "<id:level_2_bram_fought>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "outer_marking_version": "<version>",
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 6,
+      "transition": "Climb",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "hero",
+        "place": "Level 1",
+        "port": "Exit Hall",
+        "id": "<id:level_1_cato_fought>",
+        "does": "take"
+       }
+      ],
+      "subnet_marking_versions": {
+       "Level 1": "<version>"
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Climb": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 6,
+      "transition": "Climb",
+      "produced": [
+       {
+        "arc": "hero",
+        "place": "Level 2",
+        "port": "Lobby",
+        "id": "<id:level_2_cato>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "subnet_marking_versions": {
+       "Level 2": "<version>"
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Walk In": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 7,
+        "transition": "Walk In",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Lobby",
+          "id": "<id:level_2_cato>",
+          "does": "take"
+         }
+        ],
+        "outer_marking_version": "<version>",
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Walk In": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 7,
+        "transition": "Walk In",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_2_cato>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fight": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 8,
+        "transition": "Fight",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_2_cato>",
+          "does": "take"
+         }
+        ],
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fight": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 8,
+        "transition": "Fight",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_2_cato_fought>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Win": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 9,
+        "transition": "Win",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "hero",
+          "place": "Arena",
+          "id": "<id:level_2_cato_fought>",
+          "does": "take"
+         }
+        ],
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Win": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Level 2"
+       }
+      ],
+      "nested_id": "<id:level_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 9,
+        "transition": "Win",
+        "produced": [
+         {
+          "arc": "hero",
+          "place": "Exit Hall",
+          "id": "<id:level_2_cato_fought>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "outer_marking_version": "<version>",
+        "marking_version": "<version>",
+        "running": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 7,
+      "transition": "Leave",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "hero",
+        "place": "Level 2",
+        "port": "Exit Hall",
+        "id": "<id:level_2_ada_fought>",
+        "does": "take"
+       }
+      ],
+      "subnet_marking_versions": {
+       "Level 2": "<version>"
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Leave": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 7,
+      "transition": "Leave",
+      "produced": [
+       {
+        "arc": "hero",
+        "place": "Outside",
+        "id": "<id:ada_outside>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Leave": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 8,
+      "transition": "Leave",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "hero",
+        "place": "Level 2",
+        "port": "Exit Hall",
+        "id": "<id:level_2_bram_fought>",
+        "does": "take"
+       }
+      ],
+      "subnet_marking_versions": {
+       "Level 2": "<version>"
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Leave": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 8,
+      "transition": "Leave",
+      "produced": [
+       {
+        "arc": "hero",
+        "place": "Outside",
+        "id": "<id:bram_outside>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Leave": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 9,
+      "transition": "Leave",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "hero",
+        "place": "Level 2",
+        "port": "Exit Hall",
+        "id": "<id:level_2_cato_fought>",
+        "does": "take"
+       }
+      ],
+      "subnet_marking_versions": {
+       "Level 2": "<version>"
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Leave": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 9,
+      "transition": "Leave",
+      "produced": [
+       {
+        "arc": "hero",
+        "place": "Outside",
+        "id": "<id:cato_outside>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "execution_stopped",
+     "params": {
+      "reason": "no_enabled_transitions",
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "query"
+   },
+   "expect": [
+    {
+     "id": "34",
+     "result": {
+      "marking_version": "<version>",
+      "count": 3,
+      "matches": [
+       {
+        "place": "Outside",
+        "token": {
+         "id": "<id:ada_outside>",
+         "label": "<label>"
+        },
+        "json": {
+         "name": "Ada",
+         "xp": 3,
+         "fought": true
+        }
+       },
+       {
+        "place": "Outside",
+        "token": {
+         "id": "<id:bram_outside>",
+         "label": "<label>"
+        },
+        "json": {
+         "name": "Bram",
+         "xp": 3,
+         "fought": true
+        }
+       },
+       {
+        "place": "Outside",
+        "token": {
+         "id": "<id:cato_outside>",
+         "label": "<label>"
+        },
+        "json": {
+         "name": "Cato",
+         "xp": 3,
+         "fought": true
+        }
        }
       ]
      }
@@ -1348,7 +5477,7 @@
      }
     },
     {
-     "id": "21",
+     "id": "35",
      "result": {
       "status": "reset",
       "generation": 2,

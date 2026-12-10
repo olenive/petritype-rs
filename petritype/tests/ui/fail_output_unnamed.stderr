@@ -1,0 +1,56 @@
+error[E0277]: a transition's outputs must be a tuple of output arcs
+  --> tests/ui/fail_output_unnamed.rs:10:63
+   |
+10 |     b.transition("Double", (TakeArc::new(inbox).named("n"),), (out,), |n: Lent<u32>| (*n * 2,));
+   |       ---------- required by a bound introduced by this call  ^^^^^^ not a tuple of output arcs
+   |
+   = help: the trait `OutputPlaces` is not implemented for `(PlaceRef<u32>,)`
+   = note: write `(heavy.named("heavy"), light.named("light"))`, or `()` for a transition that produces nothing; a single output needs the trailing comma: `(count.named("count"),)`
+   = note: or wire them by name: derive `Outputs` on the struct the body returns and pass the `...Arcs` struct it generates, whole, as the outputs
+   = help: the following other types implement trait `OutputPlaces`:
+             (T₁, T₂, …, Tₙ) up to tuples of arity 16
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, Body, Marker>(
+...
+   |         Outputs: OutputPlaces,
+   |                  ^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`
+
+error[E0277]: a transition body must return its outputs, or a `Result` of them
+  --> tests/ui/fail_output_unnamed.rs:10:71
+   |
+10 |     b.transition("Double", (TakeArc::new(inbox).named("n"),), (out,), |n: Lent<u32>| (*n * 2,));
+   |       ---------- required by a bound introduced by this call          ^^^^^^^^^^^^^^^^^^^^^^^^ `(u32,)` is not a transition outcome
+   |
+   = help: the trait `IntoOutcome<(PlaceRef<u32>,), _>` is not implemented for `(u32,)`
+   = note: positional: outputs `(PlaceRef<u32>,)` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the type of output place i, and `()` for no outputs at all
+   = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` struct, each field going to the output of the same name
+   = note: routed: a value that is not a tuple, whose every payload goes to the output place that holds its type. Derive `Routed` on the enum or struct you return
+   = note: distribution: a `Distribution` of (place, token) pairs, built with `Distribution::new().to(place, token)`, for choosing between output places of the same type
+   = note: any of these may be wrapped in `Result<_, E>` where `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, never routing
+help: the following other types implement trait `IntoOutcome<Outputs, Marker>`
+  --> src/body.rs
+   |
+   | / impl<Outputs, O, E, M> IntoOutcome<Outputs, marker::Failing<M>> for Result<O, E>
+   | | where
+   | |     O: IntoOutcome<Outputs, M>,
+   | |     E: Error + Send + Sync + 'static,
+   | |_____________________________________^ `Result<O, E>` implements `IntoOutcome<Outputs, Failing<M>>`
+   |
+  ::: src/distribution.rs
+   |
+   |   impl<Outputs: OutputPlaces> IntoOutcome<Outputs, marker::Distributed> for Distribution {}
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `petritype::Distribution` implements `IntoOutcome<Outputs, Distributed>`
+   = note: required for `{closure@$DIR/tests/ui/fail_output_unnamed.rs:10:71: 10:85}` to implement `TransitionBody<(NamedArc<TakeArc<u32>>,), (PlaceRef<u32>,), (_, (u32,))>`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, Body, Marker>(
+...
+   |         Body: TransitionBody<Arcs, Outputs, Marker>,
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`

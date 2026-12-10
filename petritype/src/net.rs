@@ -6,22 +6,24 @@
 use std::any::{Any, TypeId, type_name};
 use std::borrow::Borrow;
 use std::fmt;
+use std::sync::Arc;
 
-use crate::closed::{ADD, DRAIN_EVENTS, PUT, REMOVE, REPLACE, SET, SET_PARAM};
-use crate::command::ERASED;
-use crate::edge::EdgeInfo;
+use crate::arc::ArcInfo;
+use crate::encapsulated::{ADD, PUT, REMOVE, REPLACE, SET};
 use crate::error::NetError;
 use crate::event::Event;
-use crate::firing::{Selector, TieBreak};
-use crate::ids::{NetId, PlaceId, PlaceRef, TokenId, TransitionId, foreign_place};
+use crate::firing::{ThreadStarter, TieBreak};
+use crate::ids::{FiringId, NetId, PlaceId, PlaceRef, TokenId, TransitionId, foreign_place};
 use crate::index::KeyIndex;
-use crate::nested::{Stepping, lift_from};
+use crate::keys::KeyInfo;
+use crate::nested::Stepping;
 use crate::param::{ParamSlot, param_of, param_slot_index};
-use crate::place::{ErasedToken, PlaceSlot, Window, erase_all};
+use crate::place::{ErasedToken, PlaceSlot, Window, erase_all, is_read};
+use crate::priority::Selector;
 use crate::said::{NetMention, Said};
 use crate::style::{PlaceStyle, Style};
 use crate::topology::Topology;
-use crate::transition::{TransitionInfo, TransitionSlot};
+use crate::transition::{Counts, TransitionInfo, TransitionSlot};
 
 /// One entry of a net's log: an event, and beside a
 /// [`Failed`](Event::Failed) what its error said, when it is the library's.
@@ -37,14 +39,15 @@ fn failed_error(event: &mut Event) -> Option<&mut String> {
     }
 }
 
-/// A built net: places, their tokens, and the log of what has changed.
+/// A built net: places, their tokens, and what observes it.
 ///
 /// A net is created by [`NetBuilder::build`](crate::NetBuilder::build) and
 /// changed only through `&mut self` methods, so there is exactly one writer at
-/// a time. An observer holds the same `&mut Net` between steps: it reads the
-/// marking with [`places`](Net::places) / [`tokens`](Net::tokens) /
-/// [`label`](Net::label) and follows changes with
-/// [`drain_events`](Net::drain_events).
+/// a time. A view reads the marking with [`places`](Net::places) /
+/// [`tokens`](Net::tokens) / [`label`](Net::label) and follows changes with
+/// an observer ([`observe`](Net::observe)), called at each, or with the
+/// record it asked the net to keep ([`record_events`](Net::record_events)),
+/// which [`drain_events`](Net::drain_events) reads.
 pub struct Net {
     /// Stamped into every [`PlaceRef`] this net's builder handed out, and
     /// compared before any of them is used as an index.
@@ -53,70 +56,107 @@ pub struct Net {
     pub(crate) places: Vec<PlaceSlot>,
     /// Indexed by [`TransitionId`], in declaration order.
     pub(crate) transitions: Vec<TransitionSlot>,
-    /// The parameter values, one per type, in the order the builder first
-    /// heard of each type (DESIGN §10).
+    /// The parameters, one per name, in the order they were given (DESIGN
+    /// §10).
     ///
-    /// A short linear list keyed by [`TypeId`] rather than a map: a net has a
-    /// handful of parameters at most, and a scan over that many `TypeId`s
-    /// beats hashing one. It never grows or shrinks after
+    /// A short linear list rather than a map: a net has a handful of
+    /// parameters at most. It never grows or shrinks after
     /// [`build`](crate::NetBuilder::build): only the values are replaced,
     /// by [`set_param`](Net::set_param).
     pub(crate) params: Vec<ParamSlot>,
     /// The id the next token will get. Monotonic for the life of the net.
     pub(crate) next_token_id: u64,
+    /// The id the next firing launched here gets: what its events carry and
+    /// a loan's [`PassOn`](crate::PassOn) names it by. Never reused; carried
+    /// over to a net rebuilt in this one's place by
+    /// [`continue_firing_ids`](Net::continue_firing_ids).
+    pub(crate) next_firing: FiringId,
     /// Bumped by connectivity changes only. Nothing in this version bumps it.
     pub(crate) topology_counter: u64,
     /// Bumped once per state-changing event.
     pub(crate) state_counter: u64,
-    /// Completed firings. A statistic, not a change counter.
-    pub(crate) fired_count: u64,
-    /// How [`step`](Net::step) chooses among the fireable transitions, or
-    /// `None` for the default (highest priority, ties by `tie_break`). Set by
-    /// [`set_selector`](Net::set_selector).
+    /// How the net chooses among the firable transitions that can launch,
+    /// or `None` for the tie-break. Set when the net is built,
+    /// [`NetBuilder::selector`](crate::NetBuilder::selector).
     pub(crate) selector: Option<Selector>,
-    /// How the default selector breaks ties. Set by the builder or by
-    /// [`set_tie_break`](Net::set_tie_break).
+    /// How the net breaks ties among what it would offer a selector, when
+    /// it has none. Set when the net is built,
+    /// [`NetBuilder::tie_break`](crate::NetBuilder::tie_break).
     pub(crate) tie_break: TieBreak,
-    /// The default selector's last choice taken to be fired: the cursor of
-    /// [`TieBreak::RoundRobin`], moved by [`step`](Net::step) and
-    /// [`choose`](Net::choose). In memory only: never saved or forked.
+    /// What starts the thread a launch of this net hands a body to that is
+    /// not inline: the library's own, but in the library's own tests, which
+    /// set another with `Net::set_thread_starter`.
+    pub(crate) thread_starter: ThreadStarter,
+    /// What the net calls on a body's thread when the body of a firing it
+    /// launched returns ([`wake_on_return`](Net::wake_on_return)). In
+    /// memory only: never saved, duplicated or copied.
+    pub(crate) wake: Option<crate::firing::Wake>,
+    /// The tie-break's last choice taken to be fired: the cursor of
+    /// [`TieBreak::RoundRobin`], moved by each choice of the net's own. In
+    /// memory only: never saved or duplicated.
     pub(crate) last_pick: Option<TransitionId>,
     /// The member of this net's ring that took the last turn in it: this
     /// net's own id, or the nested id of a net in a take-turns place
-    /// ([`Stepping`]). In memory only: never saved or forked.
+    /// ([`Stepping`]). In memory only: never saved or duplicated.
     pub(crate) ring_cursor: Option<NetId>,
+    /// The capacity in threads of the last call that launched here, a
+    /// `fire`, a `step`, a press or a run: what a transition is judged
+    /// waiting for a thread against between calls (since 2026-12-07). In
+    /// memory only.
+    pub(crate) threads: std::num::NonZeroUsize,
+    /// The nets this net's transitions hold still, each with the transition
+    /// that waits for the token that carries it (since 2026-12-07; a run's
+    /// own until then): set at each choice of this net, an unnamed `fire`,
+    /// a `step` or a step of a run, and kept until the next. In memory only.
+    pub(crate) holds: Vec<(TransitionId, NetId)>,
+    /// What holds this net, or a net inside it, still, while a scope of a
+    /// net around lends it: a [`Weak`](std::sync::Weak) to what the scope
+    /// keeps, which lapses when it ends, as [`around`](Net::around) does.
+    /// Never saved, duplicated or copied.
+    pub(crate) held_still: Option<std::sync::Weak<crate::encapsulated::HeldStill>>,
     /// Whether the author declared the net safe to rebuild as a reset. See
     /// [`is_resettable`](Net::is_resettable).
     pub(crate) resettable: bool,
-    /// Whether the definition declared the net open
-    /// ([`NetBuilder::open`](crate::NetBuilder::open)): part of the
-    /// definition, never saved. See [`is_open`](Net::is_open).
-    pub(crate) open: bool,
+    /// Whether the definition declared the net exposed
+    /// ([`NetBuilder::exposed`](crate::NetBuilder::exposed)): part of the
+    /// definition, never saved. See [`is_exposed`](Net::is_exposed).
+    pub(crate) exposed: bool,
     /// The mark of the firing whose body holds this net, if one does: a
     /// [`Weak`](std::sync::Weak) to that firing's hold, which lapses when
-    /// the firing ends, and what the body may write here (DESIGN §6.9).
-    /// Never saved, forked or copied.
-    pub(crate) held: Option<crate::closed::Mark>,
-    /// The nearest closed net around this one, while a
+    /// the body has returned and the firing lands or is dropped, and what
+    /// the body may write here (DESIGN §6.9).
+    /// Never saved, duplicated or copied.
+    pub(crate) held: Option<crate::encapsulated::Mark>,
+    /// The nearest encapsulated net around this one, while a
     /// [`nested_scope`](Net::nested_scope) or
     /// [`subnet_scope`](Net::subnet_scope) has lent it from inside one: a
     /// [`Weak`](std::sync::Weak) to what that scope keeps of it, which
     /// lapses when the scope ends, however it ends (DESIGN §6.9). Never
-    /// saved, forked or copied.
-    pub(crate) shield: Option<std::sync::Weak<crate::closed::Shield>>,
+    /// saved, duplicated or copied.
+    pub(crate) shield: Option<std::sync::Weak<crate::encapsulated::Shield>>,
     /// True while [`press`](Net::press) runs one of this net's own
     /// controls' handlers, which are inside the net and write where they
     /// like.
     pub(crate) inside: bool,
+    /// The functions the engine abandoned in this net's own firings, not
+    /// yet found returned, in the order they were abandoned
+    /// ([`abandoned`](Net::abandoned)). Never saved, duplicated or copied.
+    pub(crate) abandoned: Vec<crate::transition::AbandonedFunction>,
+    /// The functions abandoned in a net this one replaced, which still keep
+    /// it from launching ([`continue_abandoned`](Net::continue_abandoned)).
+    /// Never saved, duplicated or copied.
+    pub(crate) elsewhere: Vec<crate::firing::Elsewhere>,
+    /// The functions abandoned in the nets around this one, while a scope
+    /// has lent it: a [`Weak`](std::sync::Weak) to what the scope keeps,
+    /// which lapses when it ends, as [`shield`](Net::shield) does. Never
+    /// saved, duplicated or copied.
+    pub(crate) around: Option<std::sync::Weak<Vec<crate::firing::Elsewhere>>>,
     /// Maximum number of characters in a [`label`](Net::label).
     pub(crate) label_limit: usize,
-    /// Appended to by the net, drained by the driver.
-    pub(crate) events: Vec<Event>,
-    /// Beside `events`, one entry each: what the error a firing failed with
-    /// said, beside its [`Failed`](Event::Failed), lifted or not, when it is
-    /// the library's, and `None` beside every other event. Never saved,
-    /// forked or copied.
-    pub(crate) said: Vec<Option<Box<Said>>>,
+    /// Its observers, its record of events, and what the nets around lend
+    /// it while they reach into it (see [`observe`](crate::observe)). Never
+    /// saved, duplicated or copied.
+    pub(crate) observation: crate::observe::Observation,
     /// The controls the builder declared, in declaration order (see the
     /// [`control`](crate::control) module). Never saved: a net rebuilt from
     /// its template declares them again.
@@ -129,13 +169,20 @@ pub struct Net {
     /// [`query`](Net::query) starts from (DESIGN §8.3). Kept in step by every
     /// method that moves or changes a token, never saved.
     pub(crate) index: KeyIndex,
+    /// Per transition, what the net last worked out of it, and what tells
+    /// it which of that a change reaches (see [`kept`](crate::kept)). Never
+    /// saved, duplicated or copied.
+    pub(crate) kept: crate::kept::Kept,
     /// Whether one of this net's own places holds nets, a nested place or a
     /// subnet place, whatever its stepping rule: what a deep step walks.
     /// Fixed at build, as the places are, so a flat net's deep step is its
     /// own step and nothing more.
     pub(crate) holds_nets: bool,
+    /// Whether this is a stand-in ([`Net::stand_in`]), which a firing
+    /// swaps for the real net of a token carried on.
+    pub(crate) stand_in: bool,
     /// The template that built this net, if one did: what lets it be saved
-    /// and [forked](Net::fork) (DESIGN §6.6). Set by
+    /// and [duplicated](Net::duplicate) (DESIGN §6.6). Set by
     /// [`Templates::build`](crate::Templates::build), never by the builder.
     #[cfg(feature = "serde")]
     pub(crate) stamp: Option<crate::template::Stamp>,
@@ -201,7 +248,7 @@ pub struct PlaceInfo<'a> {
     /// Whether the place was declared with
     /// [`NetBuilder::place_nested`](crate::NetBuilder::place_nested): its
     /// tokens carry nets of their own, which [`Net::nested`] reads and
-    /// [`Net::step_deep`] runs. A renderer may badge such a place, or offer
+    /// an unnamed [`Net::fire`] runs. A renderer may badge such a place, or offer
     /// to open a token.
     pub nested: bool,
     /// How the nets the place holds take their turns beside this net
@@ -212,12 +259,13 @@ pub struct PlaceInfo<'a> {
     /// place that holds no nets has no rule, and nor does a port of a
     /// subnet place, whose rule is its subnet's.
     pub stepping: Option<Stepping>,
-    /// The keys the place derives from each of its tokens, in the order
-    /// [`NetBuilder::keys`](crate::NetBuilder::keys) declared them; empty for
+    /// The keys the place derives from each of its tokens, each with its
+    /// kind ([`KeyInfo`]), in the order
+    /// [`NetBuilder::key`](crate::NetBuilder::key) declared them; empty for
     /// a place without keys. What a viewer lists in a filter bar, before any
     /// token is there to ask. Borrowed from the net, so that `PlaceInfo`
     /// stays `Copy`.
-    pub key_names: &'a [&'static str],
+    pub keys: &'a [KeyInfo],
     /// How the place itself is drawn, as declared with
     /// [`NetBuilder::place_style`](crate::NetBuilder::place_style); `None`
     /// for a place drawn as any other. A rule the viewer evaluates (see the
@@ -247,6 +295,24 @@ pub struct PlaceInfo<'a> {
 }
 
 impl Net {
+    /// A stand-in: an empty net that holds the place of a real one in a
+    /// token a body carries on ([`Lent::carry_on`](crate::Lent::carry_on)),
+    /// which the engine swaps for the real net as the firing lands. Anywhere
+    /// else, in a new token a firing makes or puts into a port, it fails the
+    /// firing ([`PassOnFault::StandIn`](crate::PassOnFault::StandIn)).
+    pub fn stand_in() -> Net {
+        let mut net = crate::NetBuilder::new()
+            .build()
+            .expect("an empty net builds");
+        net.stand_in = true;
+        net
+    }
+
+    /// Whether this is a [stand-in](Net::stand_in).
+    pub(crate) fn is_stand_in(&self) -> bool {
+        self.stand_in
+    }
+
     // ----- read API -------------------------------------------------------
 
     /// This net's id, the one every [`PlaceRef`] it handed out carries.
@@ -299,23 +365,24 @@ impl Net {
     }
 
     /// Every transition, in declaration order, with its name, its input
-    /// edges and its output places.
+    /// arcs and its output places.
     ///
     /// ```
-    /// # use petritype::{EdgeKind, NetBuilder, TakeEdge};
+    /// # use petritype::{ArcKind, Count, Does, Lent, NetBuilder, TakeArc};
     /// # let mut b = NetBuilder::new();
     /// # let inbox = b.place::<u32>("Inbox");
     /// # let out = b.place::<u32>("Out");
-    /// # b.transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,));
+    /// # b.transition("Double", (TakeArc::new(inbox).named("n"),), (out.named("doubled"),), |n: Lent<u32>| (*n * 2,));
     /// # let net = b.build().unwrap();
     /// let (id, info) = net.transitions().next().unwrap();
     /// assert_eq!(info.name, "Double");
-    /// assert_eq!(info.inputs, [(inbox.id(), EdgeKind::Take)]);
+    /// let take = ArcKind { does: Does::Take, count: Count::Number(1) };
+    /// assert_eq!(info.inputs, [(inbox.id(), take)]);
+    /// assert_eq!((info.input_names, info.output_names), (&["n".to_owned()][..], &["doubled".to_owned()][..]));
     /// assert!(info.params.is_empty(), "no parameters declared");
     /// assert_eq!(info.outputs, [out.id()]);
-    /// assert!(info.enabled, "the switch is on");
+    /// assert!(info.switched_on, "the switch is on");
     /// assert!(!info.in_flight, "nothing has been launched");
-    /// assert!(info.detachable, "no mutating edge, so it may run off the net");
     /// assert_eq!(net.transition_named("Double"), Some(id));
     /// ```
     pub fn transitions(&self) -> impl Iterator<Item = (TransitionId, TransitionInfo<'_>)> {
@@ -325,36 +392,43 @@ impl Net {
             let info = TransitionInfo {
                 name: &slot.name,
                 inputs: &slot.inputs,
+                input_names: &slot.input_names,
                 filters: &slot.filters,
                 reaches: &slot.reaches,
                 params: &slot.params,
+                param_names: &slot.param_names,
                 outputs: &slot.outputs,
-                positional: slot.positional,
-                enabled: slot.enabled,
-                // An empty body slot is the in-flight mark: there is no
-                // register of airborne firings to consult.
-                in_flight: slot.body.is_none(),
-                detachable: slot.detachable,
+                output_names: &slot.output_names,
+                switched_on: slot.switched_on,
+                in_flight: slot.in_flight(),
+                auto_concurrency: slot.auto_concurrency,
+                per_thread: slot.per_thread,
+                counts: slot.counts,
                 group: group_name(&self.groups, slot.group),
+                guard: slot.guard.as_ref(),
+                priority: &slot.priority,
+                inline: slot.inline,
+                real_time_limit: slot.limit(),
+                reads_external_state: slot.external.as_ref(),
             };
             (id, info)
         })
     }
 
-    /// Every edge of the net, as a diagram draws it: transition by
-    /// transition in declaration order, each one's input edges in
-    /// declaration order and then its output edges. A transition's
-    /// consuming edges are thus in the order its events' `consumed` names
-    /// the tokens they take, edge by edge.
+    /// Every arc of the net, as a diagram draws it: transition by
+    /// transition in declaration order, each one's input arcs in
+    /// declaration order and then its output arcs. A transition's
+    /// consuming arcs are thus in the order its events' `consumed` names
+    /// the tokens they take, arc by arc.
     ///
-    /// The same wiring [`transitions`](Net::transitions) reports, one edge at
+    /// The same wiring [`transitions`](Net::transitions) reports, one arc at
     /// a time and with both endpoints named, which is the form a layout or a
     /// DOT file is built from. It is topology, so it only changes when
     /// [`topology_counter`](Net::topology_counter) does: never in this
     /// version, where a net is wired once and then run.
     ///
     /// ```
-    /// # use petritype::{EdgeInfo, EdgeKind, NetBuilder, SnapshotEdge, TakeEdge};
+    /// # use petritype::{ArcInfo, ArcKind, Count, Does, Lent, NetBuilder, ReadArc, TakeArc};
     /// # #[derive(Debug, Clone)] struct Parcel { id: u32, weight: f32 }
     /// # #[derive(Debug, Clone)] struct Config { max_weight: f32 }
     /// # let mut b = NetBuilder::new();
@@ -364,43 +438,48 @@ impl Net {
     /// let weigh = b
     ///     .transition(
     ///         "Weigh",
-    ///         (TakeEdge(inbox), SnapshotEdge(config)),
-    ///         (heavy,),
-    ///         |parcel: Parcel, cfg: Config| (Some(parcel).filter(|p| p.weight > cfg.max_weight),),
+    ///         (TakeArc::new(inbox).named("parcel"), ReadArc::new(config).named("config")),
+    ///         (heavy.named("heavy"),),
+    ///         |parcel: Lent<Parcel>, config: &Config| {
+    ///             (if parcel.weight > config.max_weight { Some(parcel.pass_on()) } else { None },)
+    ///         },
     ///     )
     ///     .id();
     /// let net = b.build()?;
     ///
+    /// let one = |does| ArcKind { does, count: Count::Number(1) };
+    /// let input = |name: &str, place, kind| ArcInfo::Input {
+    ///     name: name.to_owned(), place, transition: weigh, kind, filter: None, reaches: vec![],
+    /// };
     /// assert_eq!(
-    ///     net.edges().collect::<Vec<_>>(),
+    ///     net.arcs().collect::<Vec<_>>(),
     ///     [
-    ///         EdgeInfo::Input { place: inbox.id(), transition: weigh, kind: EdgeKind::Take, filter: None, reaches: vec![] },
-    ///         EdgeInfo::Input { place: config.id(), transition: weigh, kind: EdgeKind::Snapshot, filter: None, reaches: vec![] },
-    ///         EdgeInfo::Output { transition: weigh, place: heavy.id(), slot: 0 },
+    ///         input("parcel", inbox.id(), one(Does::Take)),
+    ///         input("config", config.id(), one(Does::Read)),
+    ///         ArcInfo::Output { name: "heavy".to_owned(), transition: weigh, place: heavy.id() },
     ///     ],
     /// );
     /// # Ok::<(), petritype::BuildError>(())
     /// ```
     ///
-    /// A place nothing reads or writes appears in no edge; it is still a
+    /// A place nothing reads or writes appears in no arc; it is still a
     /// node, and [`places`](Net::places) is where a diagram gets its nodes.
-    /// A keyed edge ([`TakeWhereEdge`](crate::TakeWhereEdge),
-    /// [`MutateWhereEdge`](crate::MutateWhereEdge)) carries its filter in
-    /// `filter`, which is `None` on every other input edge.
-    pub fn edges(&self) -> impl Iterator<Item = EdgeInfo> {
-        edges_of(self.transitions())
+    /// An arc with a filter carries it in `filter`, which is `None` on
+    /// every other input arc.
+    pub fn arcs(&self) -> impl Iterator<Item = ArcInfo> {
+        arcs_of(self.transitions())
     }
 
-    /// The shape of the net, owned: its places, transitions and edges, with
+    /// The shape of the net, owned: its places, transitions and arcs, with
     /// no tokens and no switches. See [`Topology`].
     ///
     /// ```
-    /// # use petritype::{NetBuilder, TakeEdge};
+    /// # use petritype::{Lent, NetBuilder, TakeArc};
     /// # let mut b = NetBuilder::new();
     /// # let inbox = b.place::<u32>("Inbox");
     /// # b.port(inbox);
     /// # let out = b.place::<u32>("Out");
-    /// # b.transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,));
+    /// # b.transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,));
     /// # let mut net = b.build()?;
     /// let shape = net.topology();
     /// net.put(inbox, 7);
@@ -412,8 +491,14 @@ impl Net {
         Topology::from_read_api(
             self.places(),
             self.transitions(),
-            self.edges(),
+            self.arcs(),
             self.groups(),
+            (
+                self.tie_break,
+                self.selector
+                    .as_ref()
+                    .map(|selector| selector.name().to_owned()),
+            ),
             self.topology_counter,
         )
     }
@@ -506,8 +591,7 @@ impl Net {
             .then(|| PlaceRef::new(self.id, PlaceId(index as u32)))
     }
 
-    /// How many tokens a place holds. An unknown place counts zero, so this is
-    /// usable straight inside a guard.
+    /// How many tokens a place holds. An unknown place counts zero.
     pub fn count(&self, place: PlaceId) -> usize {
         count_in(&self.places, place)
     }
@@ -604,106 +688,140 @@ impl Net {
         json_in(&self.places, place, token)
     }
 
-    /// The current value of the parameter of type `T`, or `None` if this net
-    /// has no parameter of that type.
+    /// The current value of the parameter named `name`, or `None` if this
+    /// net has no parameter of that name, or has one of another type than
+    /// `T`.
     ///
     /// The borrow is the net's own value, not a clone: a body is handed a
     /// copy because it may run elsewhere, but a reader holding `&Net` can
-    /// simply look. That is what makes a parameter usable from a
-    /// [guard](crate::TransitionBuilder::guard), which is asked with the
-    /// whole net in hand:
+    /// simply look, as a [guard](crate::Guard) that asks for it is handed
+    /// it by reference:
     ///
     /// ```
-    /// # use petritype::{NetBuilder, TakeEdge};
-    /// #[derive(Clone)]
-    /// struct Paused(bool);
-    ///
+    /// # use petritype::{Guard, Lent, NetBuilder, TakeArc};
     /// let mut b = NetBuilder::new();
     /// let inbox = b.place::<u32>("Inbox");
     /// let out = b.place::<u32>("Out");
     /// b.seed(inbox, [1]);
-    /// b.param(Paused(true));
+    /// b.param("paused", true);
     /// let double = b
-    ///     .transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,))
-    ///     .guard(|net| !net.param::<Paused>().is_some_and(|p| p.0))
+    ///     .transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| {
+    ///         (*n * 2,)
+    ///     })
+    ///     .guard(Guard::function("running", ("paused",), |paused: &bool| !*paused))
     ///     .id();
     /// let mut net = b.build()?;
     ///
-    /// assert!(!net.is_fireable(double), "paused");
-    /// net.set_param(Paused(false))?;
-    /// assert!(net.is_fireable(double));
+    /// assert!(!net.is_enabled(double), "paused");
+    /// assert_eq!(net.param::<bool>("paused"), Some(&true));
+    /// net.set_param("paused", false)?;
+    /// assert!(net.is_enabled(double));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn param<T: 'static>(&self) -> Option<&T> {
-        param_of::<T>(&self.params)
+    pub fn param<T: 'static>(&self, name: &str) -> Option<&T> {
+        param_of::<T>(&self.params, name)
     }
 
-    /// The wire name of this net's parameter whose type is `type_name`, as
-    /// given to
-    /// [`serializable_param`](crate::NetBuilder::serializable_param); `None`
-    /// for a parameter registered without one, or for a type this net has
-    /// no parameter of.
-    ///
-    /// [`Event::ParamChanged`] names a parameter by its type name alone, the
-    /// one thing about a parameter the log ever tells. A reader that speaks
-    /// a wire protocol says the name the parameter travels under instead,
-    /// and this is where it finds it, for a change it did not ask for
-    /// itself, such as an outer body setting an inner net's parameter.
-    ///
-    /// ```
-    /// # use petritype::{Event, NetBuilder};
-    /// #[derive(Clone, serde::Serialize, serde::Deserialize)]
-    /// struct Paused(bool);
-    ///
-    /// let mut b = NetBuilder::new();
-    /// b.param(Paused(false));
-    /// b.serializable_param::<Paused>("paused");
-    /// let mut net = b.build()?;
-    ///
-    /// net.set_param(Paused(true))?;
-    /// let Some(Event::ParamChanged { type_name }) = net.drain_events().next() else {
-    ///     unreachable!("one change, one event")
-    /// };
-    /// assert_eq!(net.param_name(type_name), Some("paused"));
-    /// assert_eq!(net.param_name("u32"), None, "no parameter of that type");
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    #[cfg(feature = "serde")]
-    pub fn param_name(&self, type_name: &str) -> Option<&str> {
+    /// The names of this net's parameters, in the order they were given,
+    /// each with its type name: what a reader may be told of them, never
+    /// their values.
+    pub fn params(&self) -> impl Iterator<Item = (&str, &'static str)> {
         self.params
             .iter()
-            .find(|slot| slot.type_name == type_name)?
-            .name
-            .as_deref()
+            .map(|slot| (slot.name.as_str(), slot.type_name))
     }
 
     /// Increments when the net's connectivity changes. Nothing in this
     /// version changes connectivity after `build`, so it stays at zero; a
-    /// view that lays out nodes and edges can already watch it.
+    /// view that lays out nodes and arcs can already watch it.
     pub fn topology_counter(&self) -> u64 {
         self.topology_counter
     }
 
-    /// A change tick for observers: it increments once per state-changing
-    /// event emitted after the net was built. A view that has seen counter
-    /// *n* and sees *n* again needs no refresh.
+    /// The net's version: it increments once per change after the net was
+    /// built, a change inside a net inside it included, whether or not
+    /// anything observes the net, so it moves by the events it would
+    /// record. A view that has seen *n* and sees *n* again needs no refresh.
     ///
     /// A freshly built net is at zero however it was seeded: the initial
     /// marking is setup, not a change. It is also not a firing count; that is
-    /// [`fired_count`](Net::fired_count).
+    /// [`counts`](Net::counts).
     pub fn state_counter(&self) -> u64 {
         self.state_counter
     }
 
-    /// How many firings of this net's own transitions have succeeded since
-    /// it was built, restored or forked: one for each
-    /// [`Event::Fired`](crate::Event::Fired) and each
-    /// [`Event::Distributed`](crate::Event::Distributed) it logs, drained or
-    /// not. A failed firing is not counted, and neither is a firing of a net
-    /// inside this one, which that net counts. The statistic
-    /// [`state_counter`](Net::state_counter) is deliberately not.
-    pub fn fired_count(&self) -> u64 {
-        self.fired_count
+    /// This net's firings: the [`Counts`] of each of its own transitions
+    /// ([`transition_counts`](Net::transition_counts)) added up. A firing of
+    /// a net inside this one is counted by that net alone. A built net
+    /// starts from zero, and so does a net a runner rebuilds at a reset; a
+    /// restored or duplicated one from the landed and failed its save or
+    /// its original had, its launched their sum.
+    pub fn counts(&self) -> Counts {
+        self.transitions
+            .iter()
+            .fold(Counts::default(), |sum, slot| sum.plus(slot.counts))
+    }
+
+    /// The [`Counts`] of one transition, its firings launched, landed and
+    /// failed, as [`TransitionInfo::counts`] has them. An unknown id counts
+    /// zero.
+    pub fn transition_counts(&self, transition: TransitionId) -> Counts {
+        self.transitions
+            .get(transition.0 as usize)
+            .map_or_else(Counts::default, |slot| slot.counts)
+    }
+
+    /// The id the next firing launched in this net will get. A net built,
+    /// restored or duplicated gives its first firing `FiringId::new(1)`.
+    ///
+    /// ```
+    /// # use petritype::{FiringId, Lent, NetBuilder, TakeArc};
+    /// # let mut b = NetBuilder::new();
+    /// # let inbox = b.place::<u32>("Inbox");
+    /// # let out = b.place::<u32>("Out");
+    /// # b.seed(inbox, [1, 2]);
+    /// # let copy = b.transition("Copy", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (n.pass_on(),)).id();
+    /// let mut net = b.build()?;
+    /// assert_eq!(net.next_firing_id(), FiringId::new(1));
+    /// let firing = net.fire(copy)?.expect("named");
+    /// assert_eq!(firing.id(), FiringId::new(1));
+    /// assert_eq!(net.next_firing_id(), FiringId::new(2), "given at launch");
+    /// # net.wait(&[firing])?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn next_firing_id(&self) -> FiringId {
+        self.next_firing
+    }
+
+    /// Goes on with the firing ids of the net this one replaces, `before`,
+    /// so that no id is used twice in what a reader takes for one net: every
+    /// firing launched here from now on gets an id `before` never gave. For
+    /// a program that replaces its net by one rebuilt from the same recipe,
+    /// as a runner does at a reset. Ids this net has given already are not
+    /// changed, and only the net itself is: each net inside it keeps its own
+    /// count.
+    ///
+    /// ```
+    /// # use petritype::{FiringId, Launch, Lent, NetBuilder, TakeArc};
+    /// # fn recipe() -> Result<(petritype::Net, petritype::TransitionId), petritype::BuildError> {
+    /// #     let mut b = NetBuilder::new();
+    /// #     let inbox = b.place::<u32>("Inbox");
+    /// #     let out = b.place::<u32>("Out");
+    /// #     b.seed(inbox, [1]);
+    /// #     let copy = b.transition("Copy", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (n.pass_on(),)).id();
+    /// #     Ok((b.build()?, copy))
+    /// # }
+    /// let (mut net, copy) = recipe()?;
+    /// net.fire_with(copy, Launch::WAIT)?;
+    /// let (mut rebuilt, _) = recipe()?;
+    /// rebuilt.continue_firing_ids(&net);
+    /// assert_eq!(rebuilt.next_firing_id(), FiringId::new(2));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn continue_firing_ids(&mut self, before: &Net) {
+        if before.next_firing.0 > self.next_firing.0 {
+            self.next_firing = before.next_firing;
+        }
     }
 
     /// The maximum number of characters [`label`](Net::label) returns before
@@ -731,10 +849,12 @@ impl Net {
 
     // ----- events ---------------------------------------------------------
 
-    /// Takes the events logged since the last drain, in order.
+    /// Takes the events this net recorded since the last drain, in order:
+    /// nothing unless it was asked to keep its record
+    /// ([`record_events`](Net::record_events)) when they happened.
     ///
-    /// The log is unbounded until drained, so a long-running driver should
-    /// drain every step even if it ignores what it gets.
+    /// The record grows until it is read, so a program that keeps one
+    /// drains it as it goes, even if it ignores what it gets.
     ///
     /// ```
     /// # use petritype::{Event, NetBuilder};
@@ -742,22 +862,15 @@ impl Net {
     /// # let inbox = b.place::<u32>("Inbox");
     /// # b.port(inbox);
     /// # let mut net = b.build().unwrap();
+    /// net.record_events(true);
     /// let token = net.put(inbox, 7);
     /// let events: Vec<Event> = net.drain_events().collect();
-    /// assert_eq!(events, [Event::Added { place: inbox.id(), token }]);
+    /// assert_eq!(events, [Event::Added { place: inbox.id(), token, firing: None }]);
     /// assert_eq!(net.drain_events().count(), 0);
     /// ```
-    ///
-    /// # Panics
-    ///
-    /// When a body of the net around this one holds it (since 2026-11-28):
-    /// its events go to the log of the net around it, which lifts them as
-    /// the firing ends, so the body's firing fails with
-    /// [`NetError::HeldByBody`]. A body reads the net's marking instead.
     pub fn drain_events(&mut self) -> std::vec::Drain<'_, Event> {
-        self.admit_knob_or_panic(DRAIN_EVENTS);
-        self.said.clear();
-        self.events.drain(..)
+        self.observation.said.clear();
+        self.observation.events.drain(..)
     }
 
     /// [`drain_events`](Net::drain_events), the text of each
@@ -766,9 +879,7 @@ impl Net {
     /// this library, every place and transition it names is named by its
     /// name alone, without the id its message writes beside it, and every
     /// net it names is written by `name`, given what the failure knew of the
-    /// net ([`NetMention`]). A failure the body of a firing passed on, from
-    /// a net the firing held, says so with the nets that net's firing knew.
-    /// Every other event, and a failure with an error of its body's own, is
+    /// net ([`NetMention`]). Every other event, and a failure with an error of its body's own, is
     /// as `drain_events` gives it.
     ///
     /// A runner writes nets by the names on its wire this way, where a
@@ -777,7 +888,7 @@ impl Net {
     /// saves, serialises or sends events carries it.
     ///
     /// ```
-    /// use petritype::{Event, MutateEdge, Net, NetBuilder, NetError, TakeEdge};
+    /// use petritype::{Event, Launch, Lent, Net, NetBuilder, NetError, Outcome, TakeArc};
     ///
     /// let mut post = NetBuilder::new();
     /// let inbox = post.place::<String>("Inbox");
@@ -793,16 +904,19 @@ impl Net {
     /// b.seed(posts, [post]);
     /// b.transition(
     ///     "Forge",
-    ///     (TakeEdge(orders), MutateEdge(posts)),
-    ///     (),
-    ///     |order: String, post: &mut Net| -> Result<(), NetError> {
+    ///     (TakeArc::new(orders).named("orders"), TakeArc::new(posts).named("post")),
+    ///     (posts.named("posts"),),
+    ///     |order: Lent<String>, post: Lent<Net>| -> Result<_, NetError> {
     ///         let ledger = post.place_ref::<String>("Ledger").expect("a post");
-    ///         post.try_put(ledger, order).map(drop)
+    ///         post.net().put(ledger, (*order).clone())?;
+    ///         Ok((post.pass_on(),))
     ///     },
     /// );
     /// let mut office = b.build()?;
+    /// office.record_events(true);
     /// let forge = office.transition_named("Forge").expect("Forge");
-    /// assert!(office.fire(forge).is_err());
+    /// let firing = office.fire_with(forge, Launch::WAIT)?.expect("named");
+    /// assert!(firing.outcome().and_then(Outcome::failure).is_some());
     ///
     /// let events = office.drain_events_naming(|net| {
     ///     assert_eq!(net.id, Some(post_id));
@@ -815,25 +929,19 @@ impl Net {
     /// assert_eq!(
     ///     failed,
     ///     Some(
-    ///         "cannot put a token into \"Ledger\" from outside the post, which is closed: from \
+    ///         "cannot put a token into \"Ledger\" from outside the post, which is encapsulated: from \
     ///          outside it, tokens are written only at its ports, and \"Ledger\" is not one. \
     ///          Mark the place as a port, start the net with the token in its definition, or \
-    ///          declare the net open"
+    ///          declare the net exposed"
     ///     )
     /// );
-    /// # Ok::<(), petritype::BuildError>(())
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    ///
-    /// # Panics
-    ///
-    /// As [`drain_events`](Net::drain_events) does, when a body of the net
-    /// around this one holds it.
     pub fn drain_events_naming(
         &mut self,
         mut name: impl FnMut(NetMention<'_>) -> String,
     ) -> Vec<Event> {
-        self.admit_knob_or_panic(DRAIN_EVENTS);
-        self.take_events()
+        self.take_record()
             .map(|(mut event, said)| {
                 if let Some(said) = said
                     && let Some(error) = failed_error(&mut event)
@@ -843,20 +951,6 @@ impl Net {
                 event
             })
             .collect()
-    }
-
-    /// The engine's own draining of an inner net's events, each beside
-    /// what its failure said, to lift into the log of the net around it,
-    /// which a body that holds the inner net does not stop.
-    pub(crate) fn take_events(&mut self) -> impl Iterator<Item = Logged> + '_ {
-        debug_assert_eq!(self.events.len(), self.said.len());
-        self.events.drain(..).zip(self.said.drain(..))
-    }
-
-    /// Empties the log, events and what their failures said alike.
-    pub(crate) fn forget_events(&mut self) {
-        self.events.clear();
-        self.said.clear();
     }
 
     // ----- external input -------------------------------------------------
@@ -876,25 +970,26 @@ impl Net {
     /// If `place` does not belong to this net. A `PlaceRef` is only valid
     /// for the net built from the builder that handed it out.
     ///
-    /// If the rule of [closed nets](Net::is_closed) refuses the write (a
-    /// place of a closed net that is not one of its ports since 2026-11-23,
-    /// each [`ClosedRefusal`](crate::ClosedRefusal) since 2026-11-28), with
-    /// the message of the [`NetError::ClosedNet`] that
+    /// If the rule of [encapsulated nets](Net::is_encapsulated) refuses the write (a
+    /// place of an encapsulated net that is not one of its ports since 2026-11-23,
+    /// each [`EncapsulatedRefusal`](crate::EncapsulatedRefusal) since 2026-11-28), with
+    /// the message of the [`NetError::EncapsulatedNet`] that
     /// [`try_extend`](Net::try_extend) returns instead.
     /// A program in the right writes nothing new, and a body that meets it
     /// fails its firing with the error. A write that should land is put
     /// right by marking the place as a port, starting the net with the
     /// tokens in its definition, or declaring the net
-    /// [open](crate::NetBuilder::open).
+    /// [exposed](crate::NetBuilder::exposed).
     pub fn extend<T, I>(&mut self, place: PlaceRef<T>, tokens: I) -> Vec<TokenId>
     where
         T: Send + Sync + 'static,
         I: IntoIterator<Item = T>,
     {
         self.checked_index(place, "extend");
+        self.sweep_firings();
         self.admit_or_panic(place.id(), ADD);
         self.extend_erased(place.id(), erase_all(tokens), type_name::<T>())
-            .expect("a stamped handle indexes a place of its own type")
+            .unwrap_or_else(|refused| panic!("{refused}"))
     }
 
     /// [`extend`](Net::extend) for a caller that handles a refusal: the new
@@ -911,16 +1006,17 @@ impl Net {
     ///
     /// assert_eq!(net.try_extend(inbox, [1, 2])?.len(), 2);
     /// let refused = net.try_extend(ledger, [3]).unwrap_err();
-    /// assert!(matches!(refused, NetError::ClosedNet { act: "add tokens to", .. }));
+    /// assert!(matches!(refused, NetError::EncapsulatedNet { act: "add tokens to", .. }));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
     /// # Errors
     ///
-    /// [`NetError::NoSuchPlace`] if `place` belongs to another net, and
-    /// [`NetError::ClosedNet`] when the rule of [closed nets](Net::is_closed)
-    /// refuses the write, at a place of a closed net that is not one of its
-    /// ports for one.
+    /// [`NetError::NoSuchPlace`] if `place` belongs to another net,
+    /// [`NetError::EncapsulatedNet`] when the rule of [encapsulated nets](Net::is_encapsulated)
+    /// refuses the write, at a place of an encapsulated net that is not one of its
+    /// ports for one, and [`NetError::BeingRead`] while a firing in flight
+    /// reads one of the place's tokens, naming the first.
     pub fn try_extend<T, I>(
         &mut self,
         place: PlaceRef<T>,
@@ -931,6 +1027,7 @@ impl Net {
         I: IntoIterator<Item = T>,
     {
         self.own(place)?;
+        self.sweep_firings();
         self.admit(place.id(), ADD)?;
         self.extend_erased(place.id(), erase_all(tokens), type_name::<T>())
     }
@@ -941,8 +1038,8 @@ impl Net {
     /// # Panics
     ///
     /// If `place` does not belong to this net, and, with the message of
-    /// the [`NetError::ClosedNet`] that [`try_put`](Net::try_put) returns
-    /// instead, if the rule of [closed nets](Net::is_closed) refuses the
+    /// the [`NetError::EncapsulatedNet`] that [`try_put`](Net::try_put) returns
+    /// instead, if the rule of [encapsulated nets](Net::is_encapsulated) refuses the
     /// write (since 2026-11-23). A program in the right changes
     /// nothing, and a body that meets it fails its firing with the error.
     pub fn put<T: Send + Sync + 'static>(&mut self, place: PlaceRef<T>, token: T) -> TokenId {
@@ -954,18 +1051,20 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// [`NetError::NoSuchPlace`] if `place` belongs to another net, and
-    /// [`NetError::ClosedNet`] when the rule of [closed nets](Net::is_closed)
-    /// refuses the write, at a place of a closed net that is not one of its
-    /// ports for one.
+    /// [`NetError::NoSuchPlace`] if `place` belongs to another net,
+    /// [`NetError::EncapsulatedNet`] when the rule of [encapsulated nets](Net::is_encapsulated)
+    /// refuses the write, at a place of an encapsulated net that is not one of its
+    /// ports for one, and [`NetError::BeingRead`] while a firing in flight
+    /// reads one of the place's tokens, naming the first.
     pub fn try_put<T: Send + Sync + 'static>(
         &mut self,
         place: PlaceRef<T>,
         token: T,
     ) -> Result<TokenId, NetError> {
         self.own(place)?;
+        self.sweep_firings();
         self.admit(place.id(), PUT)?;
-        self.push_erased(place.id(), Box::new(token), type_name::<T>())
+        self.push_erased(place.id(), Arc::new(token), type_name::<T>())
     }
 
     /// Replaces everything in a place. An empty iterator clears it.
@@ -982,10 +1081,11 @@ impl Net {
     /// # Panics
     ///
     /// If `place` does not belong to this net, and, with the message of
-    /// the [`NetError::ClosedNet`] that [`try_set_tokens`](Net::try_set_tokens)
-    /// returns instead, if the rule of [closed nets](Net::is_closed)
-    /// refuses the write (since 2026-11-23). Either is checked before the
-    /// place is emptied.
+    /// the [`NetError::EncapsulatedNet`] or [`NetError::BeingRead`] that
+    /// [`try_set_tokens`](Net::try_set_tokens) returns instead, if the rule
+    /// of [encapsulated nets](Net::is_encapsulated) refuses the write (since
+    /// 2026-11-23) or a firing in flight reads one of the place's tokens.
+    /// Each is checked before the place is emptied.
     pub fn set_tokens<T, I>(&mut self, place: PlaceRef<T>, tokens: I)
     where
         T: Send + Sync + 'static,
@@ -995,9 +1095,10 @@ impl Net {
         // foreign handle must not empty a place of this net on its way to
         // the panic.
         self.checked_index(place, "set_tokens");
+        self.sweep_firings();
         self.admit_or_panic(place.id(), SET);
         self.set_erased(place.id(), erase_all(tokens), type_name::<T>())
-            .expect("a stamped handle indexes a place of its own type");
+            .unwrap_or_else(|refused| panic!("{refused}"));
     }
 
     /// [`set_tokens`](Net::set_tokens) for a caller that handles a refusal,
@@ -1005,16 +1106,18 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// [`NetError::NoSuchPlace`] if `place` belongs to another net, and
-    /// [`NetError::ClosedNet`] when the rule of [closed nets](Net::is_closed)
-    /// refuses the write, at a place of a closed net that is not one of its
-    /// ports for one.
+    /// [`NetError::NoSuchPlace`] if `place` belongs to another net,
+    /// [`NetError::EncapsulatedNet`] when the rule of [encapsulated nets](Net::is_encapsulated)
+    /// refuses the write, at a place of an encapsulated net that is not one of its
+    /// ports for one, and [`NetError::BeingRead`] while a firing in flight
+    /// reads one of the place's tokens, naming the first.
     pub fn try_set_tokens<T, I>(&mut self, place: PlaceRef<T>, tokens: I) -> Result<(), NetError>
     where
         T: Send + Sync + 'static,
         I: IntoIterator<Item = T>,
     {
         self.own(place)?;
+        self.sweep_firings();
         self.admit(place.id(), SET)?;
         self.set_erased(place.id(), erase_all(tokens), type_name::<T>())
             .map(drop)
@@ -1029,15 +1132,35 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// [`NetError::NoSuchPlace`], [`NetError::ClosedNet`] when the rule of
-    /// [closed nets](Net::is_closed) refuses the write (since 2026-11-23),
-    /// or [`NetError::NoSuchToken`]; the net is unchanged in each case.
+    /// [`NetError::NoSuchPlace`], [`NetError::EncapsulatedNet`] when the rule of
+    /// [encapsulated nets](Net::is_encapsulated) refuses the write (since 2026-11-23),
+    /// [`NetError::NoSuchToken`], a token a firing in flight took included,
+    /// or [`NetError::BeingRead`] for a token a firing in flight reads,
+    /// which stays until every reader has landed; the net is unchanged in
+    /// each case.
     pub fn remove(&mut self, place: PlaceId, token: TokenId) -> Result<(), NetError> {
         if place.0 as usize >= self.places.len() {
             return Err(NetError::NoSuchPlace { place });
         }
+        self.sweep_firings();
         self.admit(place, REMOVE)?;
-        let lifted = {
+        self.remove_admitted(place, token, None)
+    }
+
+    /// [`remove`](Net::remove) once the place is known to be this net's
+    /// and the write admitted: a caller's, and a body's removal from a net
+    /// it reaches, as its firing lands.
+    pub(crate) fn remove_admitted(
+        &mut self,
+        place: PlaceId,
+        token: TokenId,
+        firing: Option<FiringId>,
+    ) -> Result<(), NetError> {
+        // A token a firing reads stays until it lands.
+        if self.token_is_read(place, token) {
+            return Err(self.being_read(place, token, REMOVE));
+        }
+        {
             let (holder, at) = self.holder_mut(place);
             let slot = &mut holder.places[at.0 as usize];
             let index = slot.position(token).ok_or_else(|| NetError::NoSuchToken {
@@ -1045,26 +1168,21 @@ impl Net {
                 name: slot.meta.name.clone(),
                 token,
             })?;
-            // Its keys before it moves, so that a key extractor that panics
+            // Its keys before it moves, so that a key function that panics
             // leaves it in its place, and the index as it was.
             let keys = KeyIndex::before(&slot.meta, &*slot.tokens[index].1);
-            let (_, mut value) = slot
+            let (_, _, arrival) = slot
                 .tokens
                 .remove(index)
                 .expect("the position was just found");
-            holder.index.left(&slot.meta, at, token, keys);
-            if slot.tokens.is_empty() {
-                holder.index.emptied(at);
-            }
-            // A nested token's last words, before it is reported gone
-            // (DESIGN §6.6, rule 5).
-            match slot.meta.nested {
-                Some(nested) => lift_from(nested, &mut value, place, token),
-                None => Vec::new(),
-            }
-        };
-        self.emit_all(lifted);
-        self.emit(Event::Removed { place, token });
+            holder.index.left(&slot.meta, at, arrival, keys);
+        }
+        self.touch(place);
+        self.emit(|| Event::Removed {
+            place,
+            token,
+            firing,
+        });
         Ok(())
     }
 
@@ -1078,9 +1196,10 @@ impl Net {
     /// # Errors
     ///
     /// [`NetError::NoSuchPlace`] if the handle is from another net,
-    /// [`NetError::ClosedNet`] when the rule of [closed nets](Net::is_closed)
-    /// refuses the write (since 2026-11-23), or [`NetError::NoSuchToken`];
-    /// the net is unchanged in each case. Unlike
+    /// [`NetError::EncapsulatedNet`] when the rule of [encapsulated nets](Net::is_encapsulated)
+    /// refuses the write (since 2026-11-23), [`NetError::NoSuchToken`], or
+    /// [`NetError::BeingRead`] for a token a firing in flight reads, which
+    /// is not changed under it; the net is unchanged in each case. Unlike
     /// the infallible half of this API, `replace` has somewhere to report a
     /// foreign handle, so it does. ([`NetError::TypeMismatch`] is kept as a
     /// defensive check: a stamped handle always indexes a place of its own
@@ -1093,38 +1212,37 @@ impl Net {
         value: T,
     ) -> Result<(), NetError> {
         self.own(place)?;
+        self.sweep_firings();
         self.admit(place.id(), REPLACE)?;
-        self.replace_erased(place.id(), token, Box::new(value), type_name::<T>())
+        self.replace_erased(place.id(), token, Arc::new(value), type_name::<T>())
     }
 
-    /// Replaces the value of the parameter of type `T`.
+    /// Replaces the value of the parameter named `name`.
     ///
     /// Emits [`ParamChanged`](Event::ParamChanged) and so bumps
-    /// [`state_counter`](Net::state_counter) once. The type name is all the
+    /// [`state_counter`](Net::state_counter) once. The name is all the
     /// event carries: a parameter has no `Debug` bound, deliberately, so that
     /// a secret cannot leak into a log or a label.
     ///
     /// **Atomic between steps.** A firing that has already been
-    /// [launched](Net::launch) keeps the clone it was given at launch, so a
+    /// launched keeps the clone it was given at launch, so a
     /// body in flight is never handed a value that changes under it; the next
-    /// launch sees the new one. Parameters do not affect
-    /// [fireability](Net::fireable) (every parameter has a value from the
-    /// moment the net is built), so replacing one enables nothing and
-    /// disables nothing by itself, unless a guard reads it.
+    /// launch sees the new one. A parameter changes which transitions are
+    /// enabled only through a guard or a filter that reads it.
     ///
     /// ```
-    /// # use petritype::{Event, NetBuilder, Param, TakeEdge};
+    /// # use petritype::{Event, Launch, Lent, NetBuilder, Param, TakeArc};
     /// # #[derive(Clone)] struct Scale(u32);
     /// # let mut b = NetBuilder::new();
     /// # let inbox = b.place::<u32>("Inbox");
     /// # let out = b.place::<u32>("Out");
     /// # b.seed(inbox, [1, 1]);
-    /// # b.param(Scale(2));
-    /// # b.transition("Scale", (TakeEdge(inbox), Param::<Scale>::new()), (out,), |n: u32, s: Scale| (n * s.0,));
+    /// # b.param("scale", Scale(2));
+    /// # b.transition("Scale", (TakeArc::new(inbox).named("inbox"), Param::<Scale>::named("scale")), (out.named("out"),), |n: Lent<u32>, s: Scale| (*n * s.0,));
     /// # let mut net = b.build()?;
-    /// net.step()?;
-    /// net.set_param(Scale(10))?;
-    /// net.step()?;
+    /// net.fire_with(None, Launch::WAIT)?;
+    /// net.set_param("scale", Scale(10))?;
+    /// net.fire_with(None, Launch::WAIT)?;
     ///
     /// let values: Vec<u32> = net
     ///     .tokens(out.id())
@@ -1136,22 +1254,16 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// [`NetError::NoSuchParam`] if this net has no parameter of type `T`.
+    /// [`NetError::NoSuchParam`] if this net has no parameter named `name`,
+    /// and [`NetError::ParamTypeMismatch`] if it has one of another type.
     /// Parameters are fixed at [`build`](crate::NetBuilder::build): this adds
     /// none, and the net is unchanged and silent when it refuses.
-    /// [`NetError::HeldByBody`] when a body of the net around this one holds
-    /// it: its parameters are the program's.
     pub fn set_param<T: Clone + Send + Sync + 'static>(
         &mut self,
+        name: &str,
         value: T,
     ) -> Result<(), NetError> {
-        self.admit_knob(SET_PARAM)?;
-        if param_slot_index(&self.params, TypeId::of::<T>()).is_none() {
-            return Err(NetError::NoSuchParam {
-                type_name: type_name::<T>(),
-            });
-        }
-        self.set_param_erased(Box::new(value))
+        self.set_param_erased(name, Arc::new(value), type_name::<T>())
     }
 
     // ----- internals ------------------------------------------------------
@@ -1161,33 +1273,6 @@ impl Net {
         let id = TokenId(self.next_token_id);
         self.next_token_id += 1;
         id
-    }
-
-    /// Appends an event and counts it as a state change. Every event the net
-    /// emits is one, which is what makes
-    /// [`state_counter`](Net::state_counter) a count of events: one firing
-    /// bumps it once for its [`Fired`](Event::Fired) or
-    /// [`Failed`](Event::Failed), plus once per
-    /// [`Mutated`](Event::Mutated) a mutating edge produced.
-    pub(crate) fn emit(&mut self, event: Event) {
-        self.emit_logged((event, None));
-    }
-
-    /// [`emit`](Net::emit) with the refusal beside the event, for a
-    /// [`Failed`](Event::Failed), its own or lifted.
-    ///
-    /// While a body holds this net, what a failure lifted from inside it
-    /// said goes to the body's firing too, for a body that passes that
-    /// failure on ([`Hold::passed`](crate::closed::Hold::passed)).
-    pub(crate) fn emit_logged(&mut self, (event, said): Logged) {
-        if let Some(said) = &said
-            && let Some(holder) = self.holder()
-        {
-            holder.pass(said);
-        }
-        self.events.push(event);
-        self.said.push(said);
-        self.state_counter += 1;
     }
 
     /// The name of one of this net's places, for the message of an error
@@ -1238,7 +1323,7 @@ impl Net {
             .get(index)
             .ok_or(NetError::NoSuchPlace { place })?;
         // `(*value).type_id()` and not `value.type_id()`: the latter would ask
-        // the `Box` for *its* type, since `Box<dyn Any + ..>` is itself `Any`.
+        // the `Arc` for *its* type, since `Arc<dyn Any + ..>` is itself `Any`.
         if (*value).type_id() != slot.meta.type_id {
             return Err(NetError::TypeMismatch {
                 place,
@@ -1247,17 +1332,79 @@ impl Net {
                 found,
             });
         }
+        // Its keys before anything moves: a value its place refuses, or a
+        // key function that panics, is not written, and the token id is not
+        // spent. A window's keys are its port's, so the refusal names the
+        // place the caller named.
+        let values = checked_keys(place, &slot.meta, &*value).map_err(NetError::KeyRefused)?;
+        Ok(self.insert_read(place, value, values))
+    }
+
+    /// The insertion proper, the token's type and keys checked and its key
+    /// values read already ([`KeyIndex::before`]): mint an id, index the
+    /// token, push it. Written once for [`insert_erased`](Net::insert_erased)
+    /// and a firing's outputs, which read each token's keys once.
+    pub(crate) fn insert_read(
+        &mut self,
+        place: PlaceId,
+        value: ErasedToken,
+        values: Option<crate::index::KeyValues>,
+    ) -> TokenId {
         // A window's token goes into its port, under an id its subnet
         // mints: one queue and one set of ids, whichever net put it there.
-        if slot.meta.window.is_some() {
-            let (holder, at) = self.holder_mut(place);
-            return holder.insert_erased(at, value, found);
-        }
-        let token = self.mint_token_id();
-        let slot = &mut self.places[index];
-        self.index.enter(&slot.meta, place, token, &*value);
-        slot.tokens.push_back((token, value));
-        Ok(token)
+        let token = if self.places[place.0 as usize].meta.window.is_some() {
+            self.holder_mut(place).0.mint_token_id()
+        } else {
+            self.mint_token_id()
+        };
+        self.arrive(place, token, value, values);
+        token
+    }
+
+    /// A token in at the back of `place`, under `token`, as the newest
+    /// there, and into the index, its key values read already: for a token
+    /// new to the net that holds the place, once that net minted its id,
+    /// and for one passed on within that net, which keeps its id.
+    pub(crate) fn arrive(
+        &mut self,
+        place: PlaceId,
+        token: TokenId,
+        value: ErasedToken,
+        values: Option<crate::index::KeyValues>,
+    ) {
+        let (holder, at) = self.holder_mut(place);
+        let slot = &mut holder.places[at.0 as usize];
+        let arrival = slot.tokens.push_back(token, value);
+        holder.index.enter_values(&slot.meta, at, arrival, values);
+        self.touch(place);
+    }
+
+    /// Whether two places of this net hold their tokens in the same net:
+    /// both this net's own, or both windows onto one subnet. A token passed
+    /// on between them stays in its net, and keeps its id.
+    pub(crate) fn same_holder(&self, one: PlaceId, other: PlaceId) -> bool {
+        let holder = |place: PlaceId| {
+            self.places
+                .get(place.0 as usize)
+                .and_then(|slot| slot.meta.window)
+                .map(|window| window.subnet)
+        };
+        holder(one) == holder(other)
+    }
+
+    /// The first key of a token for this place that the place refuses, as
+    /// a [`KeyRefused`](crate::KeyRefused); the token's key values when
+    /// there is none, for [`insert_read`](Net::insert_read). What a firing
+    /// that would land the token fails with, before anything lands.
+    pub(crate) fn read_keys(
+        &self,
+        place: PlaceId,
+        value: &ErasedToken,
+    ) -> Result<Option<crate::index::KeyValues>, crate::KeyRefused> {
+        let Some(slot) = self.places.get(place.0 as usize) else {
+            return Ok(None);
+        };
+        checked_keys(place, &slot.meta, &**value)
     }
 
     /// The net that holds a place's tokens, and the place there: this net
@@ -1300,11 +1447,36 @@ impl Net {
         found: &'static str,
     ) -> Result<TokenId, NetError> {
         let token = self.insert_erased(place, value, found)?;
-        self.emit(Event::Added { place, token });
+        self.emit(|| Event::Added {
+            place,
+            token,
+            firing: None,
+        });
         // A nested token says what its inner nets did before it arrived only
         // once its arrival has been announced (DESIGN §6.6, rule 5).
         self.lift(place, token);
         Ok(token)
+    }
+
+    /// A token into `place`, its type checked and its key values read
+    /// already, with the [`Added`](Event::Added) and what a nested token's
+    /// nets have to tell after it: a body's write into a net it reaches,
+    /// as its firing lands.
+    pub(crate) fn push_read(
+        &mut self,
+        place: PlaceId,
+        value: ErasedToken,
+        values: Option<crate::index::KeyValues>,
+        firing: FiringId,
+    ) -> TokenId {
+        let token = self.insert_read(place, value, values);
+        self.emit(|| Event::Added {
+            place,
+            token,
+            firing: Some(firing),
+        });
+        self.lift(place, token);
+        token
     }
 
     /// The output side of a firing: mint an id and push a token whose type
@@ -1314,17 +1486,22 @@ impl Net {
     /// three does not need. There is nothing to blame in a type mismatch,
     /// because the body's return type was matched against the output place's
     /// type at compile time; and there is no [`Added`](Event::Added), because
-    /// a firing reports every token it produced together in one
-    /// [`Fired`](Event::Fired). Insertion from outside the net
+    /// a firing reports every token it produced together in its
+    /// [`Landed`](Event::Landed). Insertion from outside the net
     /// ([`push_erased`](Net::push_erased)) and the builder's seeds are
     /// unaffected.
-    pub(crate) fn push_produced(&mut self, place: PlaceId, value: ErasedToken) -> TokenId {
-        self.insert_erased(place, value, "<produced>")
-            .expect("a body's return type is matched against its output places when declared")
+    pub(crate) fn push_produced(
+        &mut self,
+        place: PlaceId,
+        value: ErasedToken,
+        values: Option<crate::index::KeyValues>,
+    ) -> TokenId {
+        self.insert_read(place, value, values)
     }
 
     /// Checks a whole batch before any of it is written: the place exists,
-    /// and every token in it has the place's type.
+    /// every token in it has the place's type, and the place takes every
+    /// token's keys.
     ///
     /// This is what makes an [`Extend`](crate::Command::Extend) or a
     /// [`SetTokens`](crate::Command::SetTokens) all-or-nothing. Without it a
@@ -1343,7 +1520,7 @@ impl Net {
             .ok_or(NetError::NoSuchPlace { place })?;
         for token in tokens {
             // `(**token).type_id()`: the inner `dyn Any`'s type, not the
-            // `Box`'s. See [`insert_erased`](Net::insert_erased).
+            // `Arc`'s. See [`insert_erased`](Net::insert_erased).
             if (**token).type_id() != slot.meta.type_id {
                 return Err(NetError::TypeMismatch {
                     place,
@@ -1352,6 +1529,9 @@ impl Net {
                     found,
                 });
             }
+        }
+        for token in tokens {
+            self.read_keys(place, token)?;
         }
         Ok(())
     }
@@ -1388,6 +1568,13 @@ impl Net {
         found: &'static str,
     ) -> Result<Vec<TokenId>, NetError> {
         self.check_tokens(place, &tokens, found)?;
+        // A token a firing reads stays until it lands: the place is not
+        // emptied under it.
+        if let Some(slot) = slot_of(&self.places, place)
+            && let Some((token, _)) = slot.tokens.iter().find(|(_, value)| is_read(value))
+        {
+            return Err(self.being_read(place, *token, SET));
+        }
         self.clear(place);
         self.extend_erased(place, tokens, found)
     }
@@ -1405,7 +1592,7 @@ impl Net {
         if place.0 as usize >= self.places.len() {
             return Err(NetError::NoSuchPlace { place });
         }
-        let outgoing = {
+        let read = {
             let (holder, at) = self.holder_mut(place);
             let slot = &mut holder.places[at.0 as usize];
             if (*value).type_id() != slot.meta.type_id {
@@ -1421,48 +1608,75 @@ impl Net {
                 name: slot.meta.name.clone(),
                 token,
             })?;
-            // The value going out speaks before the `Mutated`, the one coming
-            // in after it, both under the id they share (DESIGN §6.6, rule 5).
-            let outgoing = match slot.meta.nested {
-                Some(nested) => lift_from(nested, &mut slot.tokens[index].1, place, token),
-                None => Vec::new(),
-            };
+            // What a firing reads is what it still reads when it lands.
+            if is_read(&slot.tokens[index].1) {
+                None
+            } else {
+                Some(index)
+            }
+        };
+        let Some(index) = read else {
+            return Err(self.being_read(place, token, REPLACE));
+        };
+        {
+            let (holder, at) = self.holder_mut(place);
+            let slot = &mut holder.places[at.0 as usize];
+            checked_keys(place, &slot.meta, &*value).map_err(NetError::KeyRefused)?;
             // Same token, same id, same place in the queue: only its keys
             // may have changed. Both values' keys are read before either
-            // changes, so a key extractor that panics on the new value
+            // changes, so a key function that panics on the new value
             // leaves the old one in place and indexed.
-            holder
-                .index
-                .replacing(&slot.meta, at, token, &*slot.tokens[index].1, &*value);
-            slot.tokens[index].1 = value;
-            outgoing
-        };
-        self.emit_all(outgoing);
-        self.emit(Event::Mutated { place, token });
+            holder.index.replacing(
+                &slot.meta,
+                at,
+                slot.tokens.arrival_at(index),
+                &*slot.tokens[index].1,
+                &*value,
+            );
+            *slot.tokens.value_mut(index) = value;
+        }
+        self.touch(place);
+        self.emit(|| Event::Mutated {
+            place,
+            token,
+            firing: None,
+        });
+        // What the incoming value's nets logged comes after the `Mutated`,
+        // under the id it takes (DESIGN §6.6, rule 5).
         self.lift(place, token);
         Ok(())
     }
 
     /// The shared body of [`set_param`](Net::set_param) and
     /// [`Command::SetParam`](crate::Command::SetParam): find the parameter by
-    /// the value's own type, replace it, say so.
-    ///
-    /// The lookup is by [`TypeId`], which an erased value knows, so the two
-    /// routes are the same code; only the blame differs when there is no such
-    /// parameter, because the typed caller can name the type and this one
-    /// cannot. The [`ParamChanged`](Event::ParamChanged) event carries the
-    /// *net's* name for the type, which is the real one either way.
-    pub(crate) fn set_param_erased(&mut self, value: ErasedToken) -> Result<(), NetError> {
-        self.admit_knob(SET_PARAM)?;
-        // `(*value).type_id()` and not `value.type_id()`: the latter would
-        // ask the `Box` for *its* type, as on the token path.
-        let type_id = (*value).type_id();
-        let Some(index) = param_slot_index(&self.params, type_id) else {
-            return Err(NetError::NoSuchParam { type_name: ERASED });
+    /// its name, check the value's type against it, replace it, say so.
+    /// `found` is the value's type name, for the refusal.
+    pub(crate) fn set_param_erased(
+        &mut self,
+        name: &str,
+        value: ErasedToken,
+        found: &'static str,
+    ) -> Result<(), NetError> {
+        let Some(index) = param_slot_index(&self.params, name) else {
+            return Err(NetError::NoSuchParam {
+                name: name.to_owned(),
+            });
         };
+        // `(*value).type_id()` and not `value.type_id()`: the latter would
+        // ask the `Arc` for *its* type, as on the token path.
+        let slot = &self.params[index];
+        if (*value).type_id() != slot.type_id {
+            return Err(NetError::ParamTypeMismatch {
+                name: name.to_owned(),
+                expected: slot.type_name,
+                found,
+            });
+        }
         self.params[index].set(value);
-        let type_name = self.params[index].type_name;
-        self.emit(Event::ParamChanged { type_name });
+        self.kept.mark_param(index);
+        self.emit(|| Event::ParamChanged {
+            name: name.to_owned(),
+        });
         Ok(())
     }
 
@@ -1475,9 +1689,10 @@ impl Net {
         method: &str,
     ) -> TokenId {
         self.checked_index(place, method);
+        self.sweep_firings();
         self.admit_or_panic(place.id(), PUT);
-        self.push_erased(place.id(), Box::new(value), type_name::<T>())
-            .expect("a stamped handle indexes a place of its own type")
+        self.push_erased(place.id(), Arc::new(value), type_name::<T>())
+            .unwrap_or_else(|refused| panic!("{refused}"))
     }
 
     /// [`NetError::NoSuchPlace`] for a handle from another net: the
@@ -1509,41 +1724,33 @@ impl Net {
     }
 
     /// Removes every token of a place, emitting one
-    /// [`Removed`](Event::Removed) each, preceded by whatever a nested
-    /// token's inner nets had logged (DESIGN §6.6, rule 5). An unknown place
-    /// is a no-op.
+    /// [`Removed`](Event::Removed) each. An unknown place is a no-op.
     fn clear(&mut self, place: PlaceId) {
         if place.0 as usize >= self.places.len() {
             return;
         }
         let (holder, at) = self.holder_mut(place);
-        let slot = &mut holder.places[at.0 as usize];
-        let nested = slot.meta.nested;
-        let (meta, index) = (&slot.meta, &mut holder.index);
-        // Every token's keys before any moves, so that a key extractor that
+        let meta = &holder.places[at.0 as usize].meta;
+        let slot = &holder.places[at.0 as usize];
+        // Every token's keys before any moves, so that a key function that
         // panics leaves the place and the index as they were.
         let keys: Vec<_> = slot
             .tokens
             .iter()
             .map(|(_, value)| KeyIndex::before(meta, &**value))
             .collect();
-        let removed: Vec<(TokenId, Vec<Logged>)> = slot
-            .tokens
-            .drain(..)
-            .zip(keys)
-            .map(|((token, mut value), keys)| {
-                index.left(meta, at, token, keys);
-                let lifted = match nested {
-                    Some(nested) => lift_from(nested, &mut value, place, token),
-                    None => Vec::new(),
-                };
-                (token, lifted)
-            })
-            .collect();
-        holder.index.emptied(at);
-        for (token, lifted) in removed {
-            self.emit_all(lifted);
-            self.emit(Event::Removed { place, token });
+        // One at a time, oldest first, each told as it leaves.
+        for keys in keys {
+            let (holder, at) = self.holder_mut(place);
+            let slot = &mut holder.places[at.0 as usize];
+            let (token, _, arrival) = slot.tokens.remove(0).expect("a token for each key read");
+            holder.index.left(&slot.meta, at, arrival, keys);
+            self.touch(place);
+            self.emit(|| Event::Removed {
+                place,
+                token,
+                firing: None,
+            });
         }
     }
 }
@@ -1559,21 +1766,18 @@ impl fmt::Debug for Net {
             .field("params", &self.params)
             .field("state_counter", &self.state_counter)
             .field("topology_counter", &self.topology_counter)
-            .field("fired_count", &self.fired_count)
-            // A selector is a closure: all a reader can be told is whether
-            // the net has one of its own.
-            .field("custom_selector", &self.selector.is_some())
+            .field("selector", &self.selector)
             .field("tie_break", &self.tie_break)
             .field("last_pick", &self.last_pick)
             .field("ring_cursor", &self.ring_cursor)
             .field("resettable", &self.resettable)
-            .field("open", &self.open)
+            .field("exposed", &self.exposed)
             .field("held", &self.is_held())
             .field(
                 "shielded_by",
                 &self.live_shield().map(|around| around.name.clone()),
             )
-            .field("pending_events", &self.events.len())
+            .field("observation", &self.observation)
             .field(
                 "controls",
                 &self
@@ -1652,7 +1856,11 @@ pub(crate) fn places_of<'a>(
             serializable: false,
             nested: slot.meta.nested.is_some(),
             stepping: slot.meta.holds_nets().then_some(slot.meta.stepping),
-            key_names: slot.meta.keys.as_ref().map_or(&[], |keys| &keys.names[..]),
+            keys: slot
+                .meta
+                .keys
+                .as_ref()
+                .map_or(&[], |keys| &keys.declared[..]),
             style: slot.meta.place_style,
             subnet: slot.meta.subnet,
             port: slot.meta.port,
@@ -1669,33 +1877,96 @@ pub(crate) fn group_name(groups: &[String], group: Option<u32>) -> Option<&str> 
     group.map(|index| groups[index as usize].as_str())
 }
 
-/// Every edge of a net, given its transitions in id order: inputs then
+/// The first of a token's key values, read already, that the place's
+/// declaration refuses, as a [`KeyRefused`](crate::KeyRefused); `None` for
+/// a place without keys or values it takes.
+pub(crate) fn refused_key(
+    place: PlaceId,
+    meta: &crate::place::PlaceMeta,
+    values: Option<&[Option<crate::KeyValue>]>,
+) -> Option<crate::KeyRefused> {
+    let (keys, values) = (meta.keys.as_ref()?, values?);
+    let (key, value) = keys.refused(values)?;
+    Some(crate::KeyRefused {
+        place,
+        name: meta.name.clone(),
+        key,
+        why: crate::KeyFault::NotFinite(value),
+    })
+}
+
+/// A token's key values for a place, `None` for a place without keys, or
+/// the first key the place refuses: a value it refuses, or a key function
+/// that panics (since 2026-12-04), whose panic is caught here so that it
+/// refuses the token rather than reaching the caller. What every token that
+/// enters a place is read with first: an inject, a seed, an import, and a
+/// firing's outputs before any lands.
+pub(crate) fn checked_keys(
+    place: PlaceId,
+    meta: &crate::place::PlaceMeta,
+    value: &dyn std::any::Any,
+) -> Result<Option<crate::index::KeyValues>, crate::KeyRefused> {
+    let Some(keys) = &meta.keys else {
+        return Ok(None);
+    };
+    let mut values = Vec::with_capacity(keys.names.len());
+    for (position, name) in keys.names.iter().enumerate() {
+        let read =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| keys.value(position, value)));
+        match read {
+            Ok(read) => values.push(read),
+            Err(payload) => {
+                return Err(crate::KeyRefused {
+                    place,
+                    name: meta.name.clone(),
+                    key: name,
+                    why: crate::KeyFault::Panicked(
+                        crate::BodyPanicked::from_payload(payload).message,
+                    ),
+                });
+            }
+        }
+    }
+    match refused_key(place, meta, Some(&values)) {
+        Some(refused) => Err(refused),
+        None => Ok(Some(values)),
+    }
+}
+
+/// Every arc of a net, given its transitions in id order: inputs then
 /// outputs, transition by transition.
 ///
-/// Written once so that [`Net::edges`] and
-/// [`Snapshot::edges`](crate::Snapshot::edges) cannot disagree: both hand it
+/// Written once so that [`Net::arcs`] and
+/// [`Snapshot::arcs`](crate::Snapshot::arcs) cannot disagree: both hand it
 /// their own read API.
-pub(crate) fn edges_of<'a>(
+pub(crate) fn arcs_of<'a>(
     transitions: impl Iterator<Item = (TransitionId, TransitionInfo<'a>)>,
-) -> impl Iterator<Item = EdgeInfo> {
+) -> impl Iterator<Item = ArcInfo> {
     transitions.flat_map(|(transition, info)| {
-        let inputs = info.inputs.iter().zip(info.filters).zip(info.reaches).map(
-            move |((&(place, kind), filter), reaches)| EdgeInfo::Input {
-                place,
-                transition,
-                kind,
-                filter: filter.clone(),
-                reaches: reaches.clone(),
-            },
-        );
+        let inputs = info
+            .inputs
+            .iter()
+            .zip(info.input_names)
+            .zip(info.filters)
+            .zip(info.reaches)
+            .map(
+                move |(((&(place, kind), name), filter), reaches)| ArcInfo::Input {
+                    name: name.clone(),
+                    place,
+                    transition,
+                    kind,
+                    filter: filter.clone(),
+                    reaches: reaches.clone(),
+                },
+            );
         let outputs = info
             .outputs
             .iter()
-            .enumerate()
-            .map(move |(slot, &place)| EdgeInfo::Output {
+            .zip(info.output_names)
+            .map(move |(&place, name)| ArcInfo::Output {
+                name: name.clone(),
                 transition,
                 place,
-                slot,
             });
         inputs.chain(outputs)
     })

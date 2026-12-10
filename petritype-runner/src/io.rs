@@ -1,7 +1,6 @@
 //! The outer layer, and the only one that does I/O: the stdout guard, the
 //! threads, and the loop around [`Owner`] (DESIGN §19.3.2 item 3).
 
-use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -9,26 +8,25 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use petritype::Firing;
+use petritype::SystemTime;
 
 use crate::host::refusal;
 use crate::lines::{self, Line, Lines, MAX_LINE_ENV};
-use crate::owner::{Gauges, InnerAddress, Input, Outgoing, Owner, StatusCell};
-use crate::protocol::{self, HEARTBEAT_WRITES, Notification, Request};
+use crate::owner::{Gauges, InFlightNow, Input, Outgoing, Owner, StatusCell};
+use crate::protocol::{self, HEARTBEAT_WRITES, Request};
 use crate::registry::NetEntry;
-use crate::time::iso8601;
 
-/// The heartbeat and tick period when the environment does not set one.
+/// The heartbeat period when the environment does not set one.
 const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(30);
 
 /// The environment variable that overrides the heartbeat period, in
 /// milliseconds. Meant for tests, which cannot wait 30 seconds.
 pub(crate) const HEARTBEAT_ENV: &str = "PETRITYPE_RUNNER_HEARTBEAT_MS";
 
-/// How many messages may wait for the owner loop: requests, landings and
-/// ticks. While that many wait, the reader reads no more of stdin, so a
+/// How many messages may wait for the owner loop: requests and the returns
+/// of bodies. While that many wait, the reader reads no more of stdin, so a
 /// host that writes faster than the net is served is slowed down, never
 /// held in memory.
 const OWNER_QUEUE: usize = 1024;
@@ -72,30 +70,35 @@ const USAGE: &str = "usage: <binary> [--net <name>]              serve the net p
 /// `main` is meant to be the whole of the binary's `main`, called once:
 /// called again, it would take stderr for the protocol.
 ///
-/// The heartbeat (and the ticker that drives a running net) fires every 30
-/// seconds, or every `PETRITYPE_RUNNER_HEARTBEAT_MS` milliseconds when that
-/// variable is set. A heartbeat's `marking_version` is that of the lines
-/// written before it, so it never runs ahead of a notification or falls
-/// behind one (since 2026-11-28). A request line is at most 4 MiB long
-/// without its newline, or `PETRITYPE_RUNNER_MAX_LINE_BYTES` bytes when that
-/// variable holds a positive integer (since 2026-11-28; until then a line
-/// of any length was read whole): a longer one is skipped up to its newline
-/// without being held and answered with `invalid_params` and the `id`
-/// `""`, and the process serves the lines after it, as the Python runner
-/// does (PROTOCOL.md §2). A tick waits behind every request that has come
-/// in, so a request that arrives while a body runs inline is handled when
-/// that body lands, before the net fires again: a `stop` sent then is
-/// answered after that one body.
+/// The heartbeat goes out every 30 seconds, or every
+/// `PETRITYPE_RUNNER_HEARTBEAT_MS` milliseconds when that variable is set.
+/// A heartbeat's `marking_version` is that of the lines written before it,
+/// so it never runs ahead of a notification or falls behind one (since
+/// 2026-11-28). A request line is at most 4 MiB long without its newline,
+/// or `PETRITYPE_RUNNER_MAX_LINE_BYTES` bytes when that variable holds a
+/// positive integer (since 2026-11-28; until then a line of any length was
+/// read whole): a longer one is skipped up to its newline without being
+/// held and answered with `invalid_params` and the `id` `""`, and the
+/// process serves the lines after it, as the Python runner does
+/// (PROTOCOL.md §2).
+///
+/// The loop around the owner waits for a request, a body's return, which
+/// the net tells it ([`Owner::wake_on_return`]), or the earliest real-time
+/// limit of a firing in flight ([`Owner::wake_in`]), and for nothing else:
+/// no poll and no periodic look (since 2026-12-07). The tick a running net
+/// asks for once a turn ended within a request waits behind every request
+/// that has come in, so a `stop` sent then is answered before the net fires
+/// again.
 ///
 /// What waits between the threads is bounded (since 2026-11-28): while
-/// 1024 requests and landings wait for the owner, stdin is not read
-/// further, and while 1024 batches of lines wait to be written, the owner
-/// serves nothing more, so neither a host that writes faster than it is
-/// served nor one that stops reading is buffered for without end.
-/// At exit the process waits 5 seconds at most for its last lines to be
-/// written, then ends with whatever the host has not read. It exits 1 when
-/// it cannot start one of its threads, and a body whose own thread cannot
-/// be started runs on the owner's thread instead.
+/// 1024 requests and returns wait for the owner, stdin is not read further,
+/// and while 1024 batches of lines wait to be written, the owner serves
+/// nothing more, so neither a host that writes faster than it is served nor
+/// one that stops reading is buffered for without end. At exit the process
+/// waits 5 seconds at most for its last lines to be written, then ends with
+/// whatever the host has not read, abandoning the bodies still running. It
+/// exits 1 when it cannot start one of its threads. A body runs on the
+/// thread its launch started for it, unless its transition is inline.
 ///
 /// `nets` is any list of entries, for example an array:
 ///
@@ -221,11 +224,11 @@ impl Stamp {
     }
 }
 
-/// What the heartbeat thread read when it woke: the body that runs, if one
-/// does, and whether the net runs.
+/// What the heartbeat thread read when it woke: what is in flight, and
+/// whether the net runs.
 #[derive(Debug, Clone, Default)]
 struct Beat {
-    executing: Option<(String, SystemTime, Option<InnerAddress>)>,
+    in_flight: InFlightNow,
     running: bool,
 }
 
@@ -236,23 +239,11 @@ impl Beat {
         if !stamp.loaded {
             return None;
         }
-        let (step_started_at, executing_transition, address) = match self.executing {
-            Some((name, at, address)) => (Some(iso8601(at)), Some(name), address),
-            None => (None, None, None),
-        };
-        let (path, nested_id) = address.map_or((None, None), |address| {
-            (Some(address.path), Some(address.nested_id))
-        });
-        let line = Notification::Heartbeat {
-            step_started_at,
-            executing_transition,
-            path,
-            nested_id,
-            marking_version: stamp.marking_version,
-            running: self.running,
-        }
-        .to_line()
-        .expect(HEARTBEAT_WRITES);
+        let line = self
+            .in_flight
+            .heartbeat(stamp.marking_version, self.running)
+            .to_line()
+            .expect(HEARTBEAT_WRITES);
         Some(line)
     }
 }
@@ -301,6 +292,13 @@ fn serve(nets: Vec<NetEntry>) -> ExitCode {
     let period = owner.heartbeat();
 
     let (to_owner, inbox) = mpsc::sync_channel::<Message>(OWNER_QUEUE);
+    // A body's return is told on the loop's own channel. It must not wait:
+    // with the channel full, the loop has inputs enough, and the next of
+    // them lands what has returned.
+    let returns = to_owner.clone();
+    owner.wake_on_return(move || {
+        let _ = returns.try_send(Message::Input(Input::Returned));
+    });
     let (to_writer, writer_inbox) = mpsc::sync_channel::<WriterMessage>(WRITER_QUEUE);
     // Never sent on: the writer drops its end when it stops, which is what
     // the loop waits for at exit.
@@ -318,25 +316,19 @@ fn serve(nets: Vec<NetEntry>) -> ExitCode {
         move || read_lines(&to_owner, max_line)
     });
     let heartbeat = spawn("petritype-runner heartbeat", {
-        let to_owner = to_owner.clone();
         let to_writer = to_writer.clone();
-        move || beat(period, &status, &gauges, &to_owner, &to_writer)
+        move || beat(period, &status, &gauges, &to_writer)
     });
+    drop(to_owner);
     if reader.is_none() || heartbeat.is_none() {
         finish(writer, &to_writer, &writer_stopped);
         return ExitCode::FAILURE;
     }
 
-    // What the loop gave itself to handle next, before the inbox: a body
-    // that ran on the loop's own thread because no thread could be started.
-    let mut own: VecDeque<Message> = VecDeque::new();
     let mut tick_waiting = false;
     // The stamp the writer has last been given.
     let mut written = Stamp::default();
-    while let Some(message) = own
-        .pop_front()
-        .or_else(|| next_message(&inbox, &mut tick_waiting))
-    {
+    while let Some(message) = next_message(&inbox, &mut tick_waiting, owner.wake_in()) {
         let input = match message {
             Message::Input(input) => input,
             Message::Line(line) => {
@@ -351,12 +343,10 @@ fn serve(nets: Vec<NetEntry>) -> ExitCode {
             Message::Eof => break,
         };
         let mut batch = Vec::new();
-        let mut launches = Vec::new();
         let mut exit = false;
         for outgoing in owner.handle(input, SystemTime::now()) {
             match outgoing {
                 Outgoing::Line(line) => batch.push(line),
-                Outgoing::Launch(firing) => launches.push(firing),
                 Outgoing::Exit => exit = true,
             }
         }
@@ -371,13 +361,6 @@ fn serve(nets: Vec<NetEntry>) -> ExitCode {
             break;
         }
         written = stamp;
-        for firing in launches {
-            if let Some(firing) = launch(firing, &to_owner) {
-                // No thread for it: it runs here, and lands before anything
-                // else is read.
-                own.push_back(Message::Input(Input::Completed(firing.run())));
-            }
-        }
         if exit {
             break;
         }
@@ -390,65 +373,26 @@ fn serve(nets: Vec<NetEntry>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Runs `firing` on a thread of its own, whose result comes back to the
-/// loop as [`Input::Completed`]; or hands the firing back when no thread
-/// can be started, for the loop to run itself.
-fn launch(firing: Firing, to_owner: &SyncSender<Message>) -> Option<Firing> {
-    // The firing goes to the thread through the cell, so that it is still
-    // here when the thread cannot be started.
-    let cell = Arc::new(Mutex::new(Some(firing)));
-    let started = thread::Builder::new()
-        .name("petritype-runner body".into())
-        .spawn({
-            let cell = Arc::clone(&cell);
-            let to_owner = to_owner.clone();
-            move || {
-                let Some(firing) = lock(&cell).take() else {
-                    return;
-                };
-                let completed = firing.run();
-                // The loop may have exited; the body is abandoned with the
-                // process, as `shutdown` asked.
-                let _ = to_owner.send(Message::Input(Input::Completed(completed)));
-            }
-        });
-    match started {
-        Ok(_) => None,
-        Err(error) => {
-            eprintln!(
-                "petritype-runner: cannot start a thread for a body ({error}); it runs on the owner's thread"
-            );
-            lock(&cell).take()
-        }
-    }
-}
-
 /// The heartbeat thread: every `period`, a heartbeat to the writer, which
-/// writes it with the version of the lines before it, and a tick to the
-/// owner loop, until either has gone. Neither is waited for: while the
-/// writer is a full queue behind, the host is reading nothing and the
-/// heartbeat is let go, and while the loop is a full queue behind, it has
-/// work enough without a tick, each request and each landing running the
-/// net on.
+/// writes it with the version of the lines before it, until the writer has
+/// gone. It is not waited for: while the writer is a full queue behind, the
+/// host is reading nothing and the heartbeat is let go. It reads the status
+/// cell, and tells the owner nothing.
 fn beat(
     period: Duration,
     status: &StatusCell,
     gauges: &Gauges,
-    to_owner: &SyncSender<Message>,
     to_writer: &SyncSender<WriterMessage>,
 ) {
     loop {
         thread::sleep(period);
         let beat = Beat {
-            executing: lock(status).clone(),
+            in_flight: lock(status).clone(),
             running: gauges.running.load(Ordering::Relaxed),
         };
         if let Err(TrySendError::Disconnected(_)) =
             to_writer.try_send(WriterMessage::Heartbeat(beat))
         {
-            return;
-        }
-        if let Err(TrySendError::Disconnected(_)) = to_owner.try_send(Message::Input(Input::Tick)) {
             return;
         }
     }
@@ -506,8 +450,14 @@ fn finish(
 /// ticks that came in while the owner was busy count as one, and a request
 /// that arrived during an inline body is handled when that body lands,
 /// before any tick fires the net again. The loop sets `tick_waiting` itself
-/// when the owner [wants a tick](Owner::wants_tick).
-fn next_message(inbox: &Receiver<Message>, tick_waiting: &mut bool) -> Option<Message> {
+/// when the owner [wants a tick](Owner::wants_tick), and waits no longer
+/// than `wake_in` for a message before it hands out a tick of its own
+/// ([`Owner::wake_in`]).
+fn next_message(
+    inbox: &Receiver<Message>,
+    tick_waiting: &mut bool,
+    wake_in: Option<Duration>,
+) -> Option<Message> {
     loop {
         let message = match inbox.try_recv() {
             Ok(message) => message,
@@ -515,7 +465,16 @@ fn next_message(inbox: &Receiver<Message>, tick_waiting: &mut bool) -> Option<Me
                 *tick_waiting = false;
                 return Some(Message::Input(Input::Tick));
             }
-            Err(TryRecvError::Empty) => inbox.recv().ok()?,
+            Err(TryRecvError::Empty) => match wake_in {
+                None => inbox.recv().ok()?,
+                // The owner wants a tick by then, to fail a firing whose
+                // time is up.
+                Some(wait) => match inbox.recv_timeout(wait) {
+                    Ok(message) => message,
+                    Err(RecvTimeoutError::Timeout) => return Some(Message::Input(Input::Tick)),
+                    Err(RecvTimeoutError::Disconnected) => return None,
+                },
+            },
             Err(TryRecvError::Disconnected) => return None,
         };
         if let Message::Input(Input::Tick) = message {
@@ -671,7 +630,7 @@ mod tests {
         let (to_writer, inbox) = mpsc::sync_channel(16);
         let beat = || {
             WriterMessage::Heartbeat(Beat {
-                executing: None,
+                in_flight: InFlightNow::default(),
                 running: true,
             })
         };
@@ -684,7 +643,7 @@ mod tests {
         let messages = [
             // Nothing loaded yet: no heartbeat.
             beat(),
-            WriterMessage::Batch(vec![r#"{"method":"fired"}"#.into()], after(3)),
+            WriterMessage::Batch(vec![r#"{"method":"landed"}"#.into()], after(3)),
             beat(),
             // A refusal the reader made moves nothing.
             WriterMessage::Batch(vec![r#"{"id":""}"#.into()], None),
@@ -715,7 +674,7 @@ mod tests {
         assert_eq!(
             told,
             [
-                "fired",
+                "landed",
                 "heartbeat 3",
                 "refusal",
                 "heartbeat 3",

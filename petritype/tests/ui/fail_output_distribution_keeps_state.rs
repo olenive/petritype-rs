@@ -1,0 +1,25 @@
+//! An output distribution function that changes what it captured, which
+//! makes it `FnMut`.
+//!
+//! It runs with the body, wherever the body runs, and keeps no state between
+//! firings for the same reasons: it is `Fn` too.
+
+use petritype::{Distribution, Lent, NetBuilder, OutputDistribution, TakeArc};
+
+fn main() {
+    let mut b = NetBuilder::new();
+    let inbox = b.place::<u32>("Inbox");
+    let even = b.place::<u32>("Even");
+    let odd = b.place::<u32>("Odd");
+
+    let mut turn = 0_u32;
+    b.transition(
+        "Take turns",
+        (TakeArc::new(inbox).named("inbox"),),
+        (even.named("even"), odd.named("odd")),
+        (|n: Lent<u32>| *n).output_distribution(move |n: u32| {
+            turn += 1;
+            Distribution::new().to(if turn % 2 == 0 { even } else { odd }, n)
+        }),
+    );
+}

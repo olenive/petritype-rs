@@ -3,40 +3,43 @@
 //! raise.
 
 use std::collections::{BTreeMap, HashMap};
+use std::num::NonZeroU32;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use petritype::{Event, Net, NetId, PlaceId, TokenId, TransitionId};
+use petritype::{
+    Does, Event, FailureKind, FiringId, InputToken, Net, NetId, PlaceId, PlacedToken, Standing,
+    SystemTime, TokenId, TransitionId,
+};
 
 use crate::projection::{Lens, Seen, SubnetLens};
-use crate::protocol::{self, HiddenKind, Notification};
+use crate::protocol::{self, EnabledTransitions, Enabling, HiddenKind, Notification};
+use crate::time::iso8601;
 use crate::translate::{self, Names};
 
 use super::address::{Found, Pairs, find, locate};
-use super::firing::Timed;
+use super::firing::InnerStart;
 use super::hosted::reconcile;
-use super::lifted::{InnerFiring, Lifted};
-use super::{Around, InFlight, Inner, Loaded, Outgoing, Owner, millis, push};
+use super::lifted::Lifted;
+use super::room::{Room, share};
+use super::{Around, End, Inner, Loaded, Outgoing, Owner, Seat, millis, push};
 
 /// The places a state notification made of `event` changed, as its own net
 /// names them (PROTOCOL.md §12.7): what a firing took or put, what a failed
-/// one put back when it restored, and the place of a token that was added,
+/// one put back, and the place of a token that was added,
 /// removed or mutated. What happened counts, not what a connection's filter
-/// lets the notification list, and a non-consuming edge, or a drain of an
-/// empty place, takes nothing.
+/// lets the notification list, and a token read, or a reset arc on an empty
+/// place, changes nothing.
 pub(super) fn changed_places(event: &Event) -> Vec<PlaceId> {
-    let places = |pairs: &[(PlaceId, TokenId)]| pairs.iter().map(|&(place, _)| place).collect();
+    let placed = |tokens: &[PlacedToken]| tokens.iter().map(|token| token.place).collect();
     match event {
-        Event::Fired {
-            consumed, produced, ..
-        } => [places(consumed), places(produced)].concat(),
-        Event::Launched { consumed, .. } => places(consumed),
-        Event::Distributed { produced, .. } => places(produced),
-        Event::Failed {
-            consumed,
-            restored: true,
-            ..
-        } => places(consumed),
+        Event::Launched { tokens, .. } => tokens
+            .iter()
+            .filter(|token| token.does != Does::Read)
+            .map(|token| token.place)
+            .collect(),
+        Event::Landed { produced, .. } => placed(produced),
+        Event::Failed { put_back, .. } => placed(put_back),
         Event::Added { place, .. }
         | Event::Removed { place, .. }
         | Event::Mutated { place, .. } => {
@@ -46,140 +49,190 @@ pub(super) fn changed_places(event: &Event) -> Vec<PlaceId> {
     }
 }
 
-/// What one flush wrote: the events, for the caller to read ids off, and
-/// the inner firings among them.
-pub(super) struct Flushed {
-    pub(super) events: Vec<Event>,
-    pub(super) inner_firings: Vec<InnerFiring>,
+/// The tokens a firing took, of those its `Launched` lists, and where
+/// each was: what a log entry's `consumed` names.
+pub(super) fn taken(tokens: &[InputToken]) -> Vec<(PlaceId, TokenId)> {
+    tokens
+        .iter()
+        .filter(|token| token.does != Does::Read)
+        .map(|token| (token.place, token.id))
+        .collect()
 }
 
-/// The order the wire tells a batch of events in (PROTOCOL.md §12.4): what a
-/// firing's body did inside the tokens it holds goes out after its
-/// `launched` and before its own `mutated`s and its `distributed` (or
-/// `fired`, or `failed`).
-///
-/// The core lifts a mutated token's inner events just before that token's
-/// `Mutated` (DESIGN §6.6, rule 2) and a produced token's just after the
-/// firing's `Distributed` or `Fired`, under its new place and id (rule 4).
-/// Here every `Nested` of the landing comes first (those lifted for mutated
-/// tokens, then those for produced ones, each in the order logged), then the
-/// `Mutated`s, then the event that ends the firing. The core's own log
-/// keeps its rules; only the wire is reordered.
-pub(super) fn wire_order(events: &[Event]) -> Vec<&Event> {
-    let mut ordered: Vec<&Event> = Vec::with_capacity(events.len());
-    let mut index = 0;
-    while index < events.len() {
-        let event = &events[index];
-        index += 1;
-        let produced: &[(PlaceId, TokenId)] = match event {
-            Event::Fired { produced, .. } | Event::Distributed { produced, .. } => produced,
-            Event::Failed { .. } => &[],
-            _ => {
-                ordered.push(event);
-                continue;
+/// Each token of a `Landed` or a `Failed` and where it is: what a log
+/// entry names.
+pub(super) fn pairs(tokens: &[PlacedToken]) -> Vec<(PlaceId, TokenId)> {
+    tokens.iter().map(|token| (token.place, token.id)).collect()
+}
+
+/// The entries as an inner firing's launch left them, taken just before
+/// its body ran within an unnamed `fire` (`Net::fire_choice_with`): what
+/// the `enabled`s right after its `launched` tell, ahead of the landing the
+/// same call made ([`Owner::tell_events`]).
+pub(super) struct AfterLaunch {
+    /// The loaded net's.
+    outer: Vec<(String, Enabling)>,
+    /// By nested id, the entries of each inner net the launch's events may
+    /// touch ([`Loaded::cross`]): the net the firing is in, its subnets,
+    /// and the net around it when it is a subnet. A net with no topology
+    /// on record yet is left out, and compared after the landing.
+    inner: Vec<(NetId, Vec<(String, Enabling)>)>,
+}
+
+impl AfterLaunch {
+    /// The entries of `outer`, the loaded net as a launch left it, named by
+    /// `names`, its subnet places `seats`, the inner nets by `records`, for
+    /// a firing in the inner net `within`, or in the loaded net for `None`,
+    /// each judged against `room`, the capacity as that launch left it.
+    pub(super) fn take(
+        outer: &Net,
+        names: &Names,
+        seats: &[Seat],
+        records: &HashMap<NetId, Inner>,
+        within: Option<NetId>,
+        room: &Room,
+    ) -> AfterLaunch {
+        let mut ids: Vec<NetId> = Vec::new();
+        match within {
+            None => ids.extend(seats.iter().map(|seat| seat.id)),
+            Some(id) => {
+                ids.push(id);
+                if let Some(record) = records.get(&id) {
+                    ids.extend(record.seats.iter().map(|seat| seat.id));
+                    if let Some(Around::Inner(around)) = record.around {
+                        ids.push(around);
+                    }
+                }
             }
-        };
-        // The landing so far: the run of `Nested` and `Mutated` written
-        // since the firing's `Launched` (or since the batch began).
-        let start = ordered
-            .iter()
-            .rposition(|e| !matches!(e, Event::Nested { .. } | Event::Mutated { .. }))
-            .map_or(0, |at| at + 1);
-        let landing: Vec<&Event> = ordered.drain(start..).collect();
-        let mut arrivals = Vec::new();
-        while let Some(next @ Event::Nested { place, token, .. }) = events.get(index)
-            && produced.contains(&(*place, *token))
-        {
-            arrivals.push(next);
-            index += 1;
         }
-        ordered.extend(
-            landing
-                .iter()
-                .copied()
-                .filter(|e| matches!(e, Event::Nested { .. })),
-        );
-        ordered.extend(arrivals);
-        ordered.extend(
-            landing
-                .iter()
-                .copied()
-                .filter(|e| matches!(e, Event::Mutated { .. })),
-        );
-        ordered.push(event);
+        let inner = ids
+            .into_iter()
+            .filter_map(|id| {
+                let record = records
+                    .get(&id)
+                    .filter(|record| record.topology.is_some())?;
+                let (_, net) = locate(outer, id, Some(&record.last_path))?;
+                Some((id, enablings(net, &record.names, room)))
+            })
+            .collect();
+        AfterLaunch {
+            outer: enablings(outer, names, room),
+            inner,
+        }
     }
-    ordered
+
+    /// The degrees the launch left the inner net `id` with, if they were
+    /// taken.
+    fn inner_of(&self, id: NetId) -> Option<&[(String, Enabling)]> {
+        self.inner
+            .iter()
+            .find(|(net, _)| *net == id)
+            .map(|(_, enabled)| enabled.as_slice())
+    }
+}
+
+/// What one flush wrote: the events, for the caller to read ids off.
+pub(super) struct Flushed {
+    pub(super) events: Vec<Event>,
 }
 
 /// Whether a net's own event is told as a state notification, one that
-/// raises that net's marking version: a firing's, a token's, a `toggled` or a
-/// `param_changed`. A resync, and an event this runner does not know, are
+/// raises that net's marking version: a firing's, an abandoned function's
+/// return, a token's, a `switched` or a `param_changed`. A resync, and an event this runner does not know, are
 /// told as a `reloaded`, which raises nothing. A `Nested` event raises the
 /// version of the net it happened in, which this does not answer for.
 pub(super) fn is_state_event(event: &Event) -> bool {
     matches!(
         event,
-        Event::Fired { .. }
-            | Event::Launched { .. }
-            | Event::Distributed { .. }
+        Event::Launched { .. }
+            | Event::Landed { .. }
             | Event::Failed { .. }
+            | Event::FunctionReturned { .. }
             | Event::Added { .. }
             | Event::Removed { .. }
             | Event::Mutated { .. }
-            | Event::Toggled { .. }
+            | Event::Switched { .. }
             | Event::ParamChanged { .. }
     )
 }
 
-/// A net's fireable set by name, in declaration order; see [`fireable`].
-pub(super) fn fireable_names(net: &Net, names: &Names) -> Vec<String> {
-    fireable(net)
-        .into_iter()
-        .map(|t| names.transition(t))
+/// Every transition of a net by name, in declaration order, with its
+/// entry ([`enabling`]), whether it waits for a thread judged against
+/// `room`, the loaded net's capacity in threads as the lines have told it.
+pub(super) fn enablings(net: &Net, names: &Names, room: &Room) -> Vec<(String, Enabling)> {
+    let standing = net.standing();
+    net.transitions()
+        .zip(standing)
+        .map(|((transition, info), standing)| {
+            let mut entry = enabling(net, names, transition, standing);
+            entry.waiting_for_thread = room.waits(
+                info.inline,
+                info.per_thread,
+                entry.firable,
+                entry.enabling_degree,
+            );
+            (names.transition(transition), entry)
+        })
         .collect()
 }
 
-/// A net's fireable transitions, in declaration order. A guard that
-/// panics leaves its transition out, as a guard that says no would, and
-/// the runner goes on (since 2026-11-28; until then the panic ended the
-/// process), so that a guard which panics is met as a refused step, never
+/// One transition's enabling degree, whether it waits for a free token:
+/// enabled with degree 0, and whether it is firable, what outranks it and
+/// whether its priority function failed, as [`Net::standing`] read them,
+/// not yet whether it waits for a thread. A guard that panics leaves its
+/// transition not enabled, as a guard that says no would, and the runner
+/// goes on, so that a guard which panics is met as a refused step, never
 /// as a lost runner.
-pub(super) fn fireable(net: &Net) -> Vec<TransitionId> {
-    catch_unwind(AssertUnwindSafe(|| net.fireable())).unwrap_or_else(|_| {
-        net.transitions()
-            .map(|(transition, _)| transition)
-            .filter(|&transition| is_fireable(net, transition))
-            .collect()
-    })
-}
-
-/// Whether one transition is fireable, a guard that panics saying no; see
-/// [`fireable`].
-pub(super) fn is_fireable(net: &Net, transition: TransitionId) -> bool {
-    catch_unwind(AssertUnwindSafe(|| net.is_fireable(transition))).unwrap_or(false)
-}
-
-/// `produced` entries, labelled from `net` when it can be read, with their
-/// keys where their place declares some, and with `""` and no keys when it
-/// cannot (an inner net whose token a body holds).
-fn produced(
+pub(super) fn enabling(
+    net: &Net,
     names: &Names,
-    net: Option<&Net>,
-    tokens: &[(PlaceId, TokenId)],
-) -> Vec<protocol::Produced> {
-    match net {
-        Some(net) => names.produced(net, tokens),
-        None => tokens
-            .iter()
-            .map(|&(place, token)| protocol::Produced {
-                place: names.place_name(place),
-                id: token.to_string(),
-                label: String::new(),
-                color: None,
-                keys: None,
-            })
-            .collect(),
+    transition: TransitionId,
+    standing: Standing,
+) -> Enabling {
+    let degree = catch_unwind(AssertUnwindSafe(|| net.enabling_degree(transition)));
+    let Ok(enabling_degree) = degree else {
+        return Enabling::default();
+    };
+    Enabling {
+        enabling_degree,
+        waiting_for_free_token: enabling_degree == 0 && is_enabled(net, transition),
+        firable: standing.firable,
+        waiting_for_thread: false,
+        outranked_by: standing
+            .outranked_by
+            .map(|outranker| protocol::OutrankedBy {
+                transition: names.transition(outranker.transition),
+                priority: outranker.priority,
+                firing: outranker.firing.map(FiringId::get),
+            }),
+        priority_failed: standing.priority_failed,
     }
+}
+
+/// The entries of `now` that differ from `last`, in the order of `now`: a
+/// transition `last` does not name stood at degree 0, not waiting, not
+/// firable, which is what a net that was never told stands at.
+pub(super) fn changed_since(
+    last: &[(String, Enabling)],
+    now: &[(String, Enabling)],
+) -> Vec<(String, Enabling)> {
+    now.iter()
+        .filter(|(name, enabling)| {
+            let before = last
+                .iter()
+                .find(|(was, _)| was == name)
+                .map(|(_, enabling)| enabling.clone())
+                .unwrap_or_default();
+            before != *enabling
+        })
+        .cloned()
+        .collect()
+}
+
+/// Whether one transition is enabled, a guard that panics saying no; see
+/// [`enabled`].
+pub(super) fn is_enabled(net: &Net, transition: TransitionId) -> bool {
+    catch_unwind(AssertUnwindSafe(|| net.is_enabled(transition))).unwrap_or(false)
 }
 
 /// A token event (`Added`, `Removed` or `Mutated`) as the notification the
@@ -199,8 +252,20 @@ fn token_line(
     running: bool,
 ) -> Option<Notification> {
     let keys = |place, token| net.and_then(|net| translate::keys(net, place, token));
-    let added = |place, token| added_line(names, net, place, token, marking_version, running);
-    let removed = |place, token| removed_line(names, place, token, marking_version, running);
+    let added = |place, token, firing: Option<FiringId>| {
+        let mut line = added_line(names, net, place, token, marking_version, running);
+        if let Notification::Added { firing: by, .. } = &mut line {
+            *by = firing.map(FiringId::get);
+        }
+        line
+    };
+    let removed = |place, token, firing: Option<FiringId>| {
+        let mut line = removed_line(names, place, token, marking_version, running);
+        if let Notification::Removed { firing: by, .. } = &mut line {
+            *by = firing.map(FiringId::get);
+        }
+        line
+    };
     let hidden = |kind, place| {
         let (place, port) = names.split(place);
         Notification::Hidden {
@@ -214,27 +279,40 @@ fn token_line(
         }
     };
     Some(match *event {
-        Event::Added { place, token } => {
+        Event::Added {
+            place,
+            token,
+            firing,
+        } => {
             if lens.arrived(net, place, token) {
-                added(place, token)
+                added(place, token, firing)
             } else {
                 hidden(HiddenKind::Added, place)
             }
         }
-        Event::Removed { place, token } => {
+        Event::Removed {
+            place,
+            token,
+            firing,
+        } => {
             if lens.left(place, token) {
-                removed(place, token)
+                removed(place, token, firing)
             } else {
                 hidden(HiddenKind::Removed, place)
             }
         }
-        Event::Mutated { place, token } => match lens.changed(net, place, token) {
+        Event::Mutated {
+            place,
+            token,
+            firing,
+        } => match lens.changed(net, place, token) {
             Seen::Mutated => {
                 let (where_, port) = names.split(place);
                 Notification::Mutated {
                     place: where_,
                     port,
                     id: token.to_string(),
+                    firing: firing.map(FiringId::get),
                     label: net
                         .and_then(|net| net.debug(place, token))
                         .map(translate::cut),
@@ -245,8 +323,8 @@ fn token_line(
                     running,
                 }
             }
-            Seen::Added => added(place, token),
-            Seen::Removed => removed(place, token),
+            Seen::Added => added(place, token, firing),
+            Seen::Removed => removed(place, token, firing),
             Seen::Hidden => hidden(HiddenKind::Mutated, place),
         },
         _ => return None,
@@ -279,8 +357,8 @@ fn view_lines(
     lines
 }
 
-/// An `added` of `token` in `place`, labelled, coloured and keyed from
-/// `net` when it can be read, and with `""` and no colour or keys when it
+/// An `added` of `token` in `place`, labelled, filled and keyed from
+/// `net` when it can be read, and with `""` and no fill or keys when it
 /// cannot. A port of one of the net's subnet places is named by the pair
 /// (§12.7).
 fn added_line(
@@ -296,8 +374,9 @@ fn added_line(
         place: where_,
         port,
         id: token.to_string(),
+        firing: None,
         label: net.map_or_else(String::new, |net| translate::label(net, place, token)),
-        color: net.and_then(|net| translate::color(net, place, token)),
+        fill: net.and_then(|net| translate::fill(net, place, token)),
         keys: net.and_then(|net| translate::keys(net, place, token)),
         subnet_marking_versions: None,
         outer_marking_version: None,
@@ -319,6 +398,7 @@ fn removed_line(
         place,
         port,
         id: token.to_string(),
+        firing: None,
         subnet_marking_versions: None,
         outer_marking_version: None,
         marking_version,
@@ -326,23 +406,48 @@ fn removed_line(
     }
 }
 
-/// The tokens one firing event names, as the connection is told of them:
-/// what `consumed` it took (moved out of view, kept for a restore) and what
-/// `produced` it placed, through the projections `lens` holds, every one of
-/// them where none covers its place. `landed` says the firing ended with
-/// this event.
-fn firing_tokens(
+/// The tokens the `launched` of `firing` names, as the connection is told
+/// of them, through the projections `lens` holds (PROTOCOL.md §13.4): each
+/// token taken that the connection was shown, which moves out of its view,
+/// kept for a failure of that firing that puts it back; and each token read
+/// that it was shown, which stays where it is. Every one where no
+/// projection covers its place.
+fn launched_tokens(lens: &mut Lens, firing: FiringId, tokens: &[InputToken]) -> Vec<InputToken> {
+    tokens
+        .iter()
+        .copied()
+        .filter(|token| match token.does {
+            Does::Read => lens.shows(token.place, token.id),
+            _ => !lens.took(firing, &[(token.place, token.id)]).is_empty(),
+        })
+        .collect()
+}
+
+/// The tokens the `landed` of `firing` names: what that firing took is gone
+/// for good, and each token it produced that comes into the connection's
+/// view is told.
+fn landed_tokens(
     lens: &mut Lens,
     net: Option<&Net>,
-    consumed: &[(PlaceId, TokenId)],
-    produced: &[(PlaceId, TokenId)],
-    landed: bool,
-) -> (Pairs, Pairs) {
-    let consumed = lens.took(consumed);
-    if landed {
-        lens.landed();
-    }
-    (consumed, lens.placed(net, produced))
+    firing: FiringId,
+    produced: &[PlacedToken],
+) -> Vec<PlacedToken> {
+    lens.landed(firing);
+    produced
+        .iter()
+        .copied()
+        .filter(|token| !lens.placed(net, &[(token.place, token.id)]).is_empty())
+        .collect()
+}
+
+/// The tokens a `failed` names: of those it took and put back, the ones the
+/// connection was shown, shown again.
+fn put_back_tokens(lens: &mut Lens, put_back: &[PlacedToken]) -> Vec<PlacedToken> {
+    put_back
+        .iter()
+        .copied()
+        .filter(|token| !lens.failed(&[(token.place, token.id)]).is_empty())
+        .collect()
 }
 
 /// How one net's own events are told: what [`Telling::line`] needs besides
@@ -358,12 +463,6 @@ pub(super) struct Telling<'a> {
     pub(super) generation: u64,
     /// Whether the loaded net runs.
     pub(super) running: bool,
-    /// The `duration_ms` of a firing that the `took` of [`line`](Self::line)
-    /// does not time: the landing flight's in the loaded net, or 0 when no
-    /// firing lands there, and 0 in an inner net.
-    pub(super) flight_ms: f64,
-    /// The name the `set_param` being served used, if one is.
-    pub(super) param: Option<&'a str>,
 }
 
 impl Telling<'_> {
@@ -372,112 +471,123 @@ impl Telling<'_> {
     /// version before it, or a `reloaded` carrying `at`. The tokens a firing
     /// or a token event names go through the projections `lens` holds.
     /// `took` is how long the firing this event ends took, when the owner
-    /// timed it. An event lifted out of an inner net is that net's own, and
-    /// is told inside a `nested` line (§12.4).
+    /// timed it, and 0 otherwise. `carried` names a firing of a net the
+    /// loaded net replaced whose function returned: its transition's name
+    /// there, and its generation. An event lifted out of
+    /// an inner net is that net's own, and is told inside a `nested` line
+    /// (§12.4).
     pub(super) fn line(
         &self,
         lens: &mut Lens,
         event: &Event,
         at: u64,
         took: Option<Duration>,
+        carried: Option<(String, u64)>,
     ) -> Notification {
         let (names, net, running) = (self.names, self.net, self.running);
         let version = at + 1;
         match event {
-            // A firing in one piece. An inner firing is inline in the core
-            // (`step_deep`), so it is one piece on the wire too.
-            Event::Fired {
-                transition,
-                consumed,
-                produced: made,
-            } => {
-                let (consumed, made) = firing_tokens(lens, net, consumed, made, true);
-                Notification::Fired {
-                    transition: names.transition(*transition),
-                    consumed: names.pairs(&consumed),
-                    produced: produced(names, net, &made),
-                    duration_ms: took.map_or(self.flight_ms, millis),
-                    subnet_marking_versions: None,
-                    outer_marking_version: None,
-                    marking_version: version,
-                    running,
-                }
-            }
             Event::Launched {
+                firing,
                 transition,
-                consumed,
-            } => {
-                let (consumed, _) = firing_tokens(lens, net, consumed, &[], false);
-                Notification::Launched {
-                    transition: names.transition(*transition),
-                    consumed: names.pairs(&consumed),
-                    subnet_marking_versions: None,
-                    outer_marking_version: None,
-                    marking_version: version,
-                    running,
-                }
-            }
-            // The landing of a staged firing. One inside an inner net was
-            // made in stages by a body or the host program: the owner ran
-            // neither stage, and timed nothing.
-            Event::Distributed {
-                transition,
-                produced: made,
-            } => {
-                let (_, made) = firing_tokens(lens, net, &[], made, true);
-                Notification::Distributed {
-                    transition: names.transition(*transition),
-                    produced: produced(names, net, &made),
-                    duration_ms: self.flight_ms,
-                    subnet_marking_versions: None,
-                    outer_marking_version: None,
-                    marking_version: version,
-                    running,
-                }
-            }
-            Event::Failed {
-                transition,
-                consumed,
-                restored,
-                error,
-            } => {
-                let told = lens.failed(consumed, *restored);
-                Notification::Failed {
-                    transition: names.transition(*transition),
-                    error: error.clone(),
-                    restored: *restored,
-                    consumed: names.pairs(&told),
-                    subnet_marking_versions: None,
-                    outer_marking_version: None,
-                    marking_version: version,
-                    running,
-                }
-            }
-            // Under rule 3 (lifted at launch, the token in the body's hands)
-            // an inner net has no net to label from, nor to read keys from.
-            event @ (Event::Added { .. } | Event::Removed { .. } | Event::Mutated { .. }) => {
-                token_line(names, net, lens, event, version, running).expect("a token event")
-            }
-            Event::Toggled {
-                transition,
-                enabled,
-            } => Notification::Toggled {
+                launched_at,
+                tokens,
+            } => Notification::Launched {
+                firing: firing.get(),
                 transition: names.transition(*transition),
-                enabled: *enabled,
+                launched_at: iso8601(*launched_at),
+                tokens: names.firing_tokens(*transition, &launched_tokens(lens, *firing, tokens)),
+                subnet_marking_versions: None,
+                outer_marking_version: None,
                 marking_version: version,
                 running,
             },
-            // The name the `set_param` being served used; for a change
-            // nobody asked for over the wire, the wire name the net
-            // registered, or the type name if it registered none. A body
-            // that set an inner parameter is told of by the name from the
-            // inner net, which only the outer net's own `set_param` names.
-            Event::ParamChanged { type_name } => Notification::ParamChanged {
-                param: self
-                    .param
-                    .or_else(|| net.and_then(|net| net.param_name(type_name)))
-                    .unwrap_or(type_name)
-                    .to_owned(),
+            // A firing lands with the time from its `launched` to its
+            // landing; one the owner did not time, the host program's
+            // inside an inner net, with 0.
+            Event::Landed {
+                firing,
+                transition,
+                produced,
+            } => Notification::Landed {
+                firing: firing.get(),
+                transition: names.transition(*transition),
+                produced: names.produced(
+                    net,
+                    *transition,
+                    &landed_tokens(lens, net, *firing, produced),
+                ),
+                duration_ms: took.map_or(0.0, millis),
+                subnet_marking_versions: None,
+                outer_marking_version: None,
+                marking_version: version,
+                running,
+            },
+            Event::Failed {
+                firing,
+                transition,
+                kind,
+                error,
+                put_back,
+                abandoned,
+            } => Notification::Failed {
+                firing: firing.get(),
+                transition: names.transition(*transition),
+                kind: match kind {
+                    FailureKind::Body => protocol::FailureKind::Body,
+                    FailureKind::Unplaced => protocol::FailureKind::Unplaced,
+                    FailureKind::Cancelled => protocol::FailureKind::Cancelled,
+                    FailureKind::TimedOut => protocol::FailureKind::TimedOut,
+                    // A kind this runner does not know yet goes by the
+                    // core's own word for it.
+                    other => protocol::FailureKind::Other(
+                        serde_json::to_value(other)
+                            .ok()
+                            .and_then(|word| word.as_str().map(str::to_owned))
+                            .unwrap_or_else(|| format!("{other:?}")),
+                    ),
+                },
+                error: error.clone(),
+                put_back: names.put_back(*transition, &put_back_tokens(lens, put_back)),
+                abandoned: *abandoned,
+                subnet_marking_versions: None,
+                outer_marking_version: None,
+                marking_version: version,
+                running,
+            },
+            Event::FunctionReturned {
+                firing, transition, ..
+            } => {
+                let (transition, generation) = match carried {
+                    Some((name, generation)) => (name, Some(generation)),
+                    None => (names.transition(*transition), None),
+                };
+                Notification::FunctionReturned {
+                    firing: firing.get(),
+                    transition,
+                    generation,
+                    marking_version: version,
+                    running,
+                }
+            }
+            // An inner net whose token a body holds, or which is gone by
+            // the time its events are written, has no net to label from, nor
+            // to read keys from.
+            event @ (Event::Added { .. } | Event::Removed { .. } | Event::Mutated { .. }) => {
+                token_line(names, net, lens, event, version, running).expect("a token event")
+            }
+            Event::Switched {
+                transition,
+                switched_on,
+            } => Notification::Switched {
+                transition: names.transition(*transition),
+                switched_on: *switched_on,
+                marking_version: version,
+                running,
+            },
+            // The parameter's name, which the event carries.
+            Event::ParamChanged { name } => Notification::ParamChanged {
+                param: name.clone(),
                 marking_version: version,
                 running,
             },
@@ -508,6 +618,7 @@ impl Loaded {
     /// each of its subnets', for the places it has for their ports
     /// (PROTOCOL.md §12.7). [`restore`](Loaded::restore) puts them back.
     pub(super) fn lens(&mut self, of: Option<NetId>) -> Lens {
+        let net = of.unwrap_or_else(|| self.net.id());
         let (own, seats) = match of {
             None => (self.projection.take(), self.seats.clone()),
             Some(id) => self.inner.get_mut(&id).map_or((None, Vec::new()), |inner| {
@@ -526,7 +637,7 @@ impl Loaded {
                 windows: seat.windows,
             })
             .collect();
-        Lens { own, subnets }
+        Lens { net, own, subnets }
     }
 
     /// Puts back the projections [`lens`](Loaded::lens) took.
@@ -555,7 +666,7 @@ impl Loaded {
     /// `of` is a subnet and one of its own ports changed, the new version of
     /// the net around it, its `outer_marking_version`, which for the loaded
     /// net is `loaded_version`. Each net moves once, however many of its
-    /// ports changed, and is touched, so that its fireable set is compared.
+    /// ports changed, and is touched, so that its enabled set is compared.
     /// The caller has raised `of`'s own version.
     pub(super) fn cross(
         &mut self,
@@ -598,7 +709,7 @@ impl Loaded {
             let inner = self
                 .inner
                 .entry(id)
-                .or_insert_with(|| Inner::new(None, Vec::new(), true, Some(here)));
+                .or_insert_with(|| Inner::new(None, Vec::new(), None, Some(here)));
             inner.marking_version += 1;
             subnets.insert(name, inner.marking_version);
             self.touch(id);
@@ -623,7 +734,7 @@ impl Loaded {
         ((!subnets.is_empty()).then_some(subnets), outer)
     }
 
-    /// Notes that the inner net `id` had an event, so that its fireable set
+    /// Notes that the inner net `id` had an event, so that its enabled set
     /// is compared at the next comparison.
     pub(super) fn touch(&mut self, id: NetId) {
         if !self.touched.contains(&id) {
@@ -634,8 +745,8 @@ impl Loaded {
     /// The `added`s and `removed`s of the tokens that came into a
     /// projection's view, or went out of it, with no token event of their
     /// own (PROTOCOL.md §13.4), after a batch's events and before its
-    /// `fireable`s, as the Python runner tells them: after a change of a net
-    /// parameter a `{key, param}` clause names, every token is compared;
+    /// `enabled`s, as the Python runner tells them: after a change of a net
+    /// parameter a filter names, every token is compared;
     /// after inner events, the tokens they were lifted through, whose keys
     /// may read the nets they hold. The outer net's first, then each inner
     /// net's, `nested`; each line a state notification of its own net.
@@ -731,16 +842,67 @@ impl Loaded {
         }
     }
 
-    /// The `fireable` of each inner net that had events since it was last
+    /// The loaded net's `enabled`, naming each transition whose entry
+    /// changed since the last one told, with the capacity when what is in
+    /// use changed since the last one told (PROTOCOL.md §7.2), then each
+    /// touched inner net's ([`compare_inner_enabled`]): the entries as they
+    /// stand, or with `after`, as a launch left them. None is sent where
+    /// nothing changed.
+    ///
+    /// [`compare_inner_enabled`]: Loaded::compare_inner_enabled
+    fn compare_enabled(
+        &mut self,
+        outer_version: u64,
+        after: Option<&AfterLaunch>,
+        out: &mut Vec<Outgoing>,
+    ) {
+        let now = match after {
+            Some(after) => after.outer.clone(),
+            None => enablings(&self.net, &self.names, &self.room),
+        };
+        let changed = changed_since(&self.last_enabled, &now);
+        self.last_enabled = now;
+        let in_use = self.room.in_use();
+        let capacity = (in_use != self.last_in_use).then(|| self.room.wire());
+        self.last_in_use = in_use;
+        if !changed.is_empty() || capacity.is_some() {
+            push(
+                out,
+                Notification::Enabled {
+                    transitions: EnabledTransitions(changed),
+                    capacity,
+                    marking_version: outer_version,
+                    running: self.running,
+                },
+            );
+        }
+        self.compare_inner_enabled(outer_version, after, out);
+    }
+
+    /// The `enabled` of each inner net that had events since it was last
     /// compared, or whose ports a change told by another net touched
-    /// (§12.7), `nested`, when it differs from the last one sent: after the
+    /// (§12.7), `nested`, when a degree changed since the last one told: after the
     /// outer net's, and a net's before those of the nets inside it, so
     /// shallower nets first (PROTOCOL.md §12.4). Not a state notification,
     /// so no version moves. A net whose token is gone, or in a body's
-    /// hands, is skipped.
-    fn compare_inner_fireable(&mut self, outer_version: u64, out: &mut Vec<Outgoing>) {
+    /// hands, is skipped. With `after`, each net's degrees are those the
+    /// launch left, and a net touched whose degrees it did not take stays
+    /// touched, to be compared after the landing.
+    fn compare_inner_enabled(
+        &mut self,
+        outer_version: u64,
+        after: Option<&AfterLaunch>,
+        out: &mut Vec<Outgoing>,
+    ) {
         let running = self.running;
-        let ids = std::mem::take(&mut self.touched);
+        let mut ids = std::mem::take(&mut self.touched);
+        if let Some(after) = after {
+            let later;
+            (ids, later) = ids
+                .into_iter()
+                .partition(|&id| after.inner_of(id).is_some());
+            self.touched = later;
+        }
         let (outer, records) = (&self.net, &self.inner);
         let mut touched: Vec<(NetId, Found, &Net)> = ids
             .into_iter()
@@ -757,18 +919,23 @@ impl Loaded {
             };
             inner.see(net);
             inner.last_path.clone_from(&found.path);
-            let fireable = fireable_names(net, &inner.names);
-            if fireable == inner.last_fireable {
+            let now = match after.and_then(|after| after.inner_of(id)) {
+                Some(enabled) => enabled.to_vec(),
+                None => enablings(net, &inner.names, &self.room),
+            };
+            let changed = changed_since(&inner.last_enabled, &now);
+            inner.last_enabled = now;
+            if changed.is_empty() {
                 continue;
             }
-            inner.last_fireable.clone_from(&fireable);
             push(
                 out,
                 Notification::Nested {
                     path: found.path,
                     nested_id: id.to_string(),
-                    event: Box::new(Notification::Fireable {
-                        transitions: fireable,
+                    event: Box::new(Notification::Enabled {
+                        transitions: EnabledTransitions(changed),
+                        capacity: None,
                         marking_version: inner.marking_version,
                         running,
                     }),
@@ -781,74 +948,92 @@ impl Loaded {
 }
 
 impl Owner {
-    /// [`flush_events`](Owner::flush_events) after an inject, which first
-    /// takes the fireable sets of the nets inside the token it brought,
-    /// silently, as the owner sees from then on those the marking held at
-    /// `load` (§7.2).
-    pub(super) fn flush_injected(&mut self, now: SystemTime, out: &mut Vec<Outgoing>) -> Flushed {
-        let loaded = self.loaded_mut();
-        let events = loaded.drain_named();
-        loaded.know_new_after(&events);
-        self.tell_events(events, now, None, None, true, out)
-    }
-
-    /// Drains the net's log and writes one notification per event, in the
-    /// wire's order ([`wire_order`]): each state notification of the outer
-    /// net raising its `marking_version` by one, each inner event `nested`
-    /// and raising its own net's. Then, if asked and anything happened, the
-    /// outer `fireable` set if it changed, and each touched inner net's
-    /// after it. Returns the events for the caller to read ids off, and the
-    /// inner firings it reported.
-    pub(super) fn flush_events(
+    /// Drains the loaded net's log and tells what it holds ([`tell_events`],
+    /// the entries an inner launch left, `after`, told after that
+    /// launch's `launched`, and `started` when that inner firing began);
+    /// takes silently the entries of the inner nets the batch brought;
+    /// forgets the records of the inner nets it took away, once no firing
+    /// of the loaded net holds a token; then answers the requests whose
+    /// firings have all ended. Returns what it told.
+    ///
+    /// [`tell_events`]: Owner::tell_events
+    pub(super) fn tell_now(
         &mut self,
         now: SystemTime,
-        flight: Option<&InFlight>,
-        compare_fireable: bool,
+        after: Option<&AfterLaunch>,
+        started: InnerStart,
         out: &mut Vec<Outgoing>,
     ) -> Flushed {
-        let loaded = self.loaded.as_mut().expect("events need a net");
+        let loaded = self.loaded_mut();
         let events = loaded.drain_named();
-        self.tell_events(events, now, flight, None, compare_fireable, out)
+        // A token the batch put into a nested place may carry nets nobody
+        // has seen: their entries are taken now, silently (§7.2), so that
+        // the first `enabled` for one reports its first change.
+        let live = loaded.know_new_after(&events);
+        let flushed = self.tell_events(events, now, started, after, out);
+        let loaded = self.loaded_mut();
+        // A token a firing consumed and did not put back took its inner
+        // nets with it (§12.6); while a firing holds a token, the nets in it
+        // keep their records.
+        if let Some(live) = &live
+            && loaded.flights.is_empty()
+        {
+            loaded.prune(live);
+        }
+        self.answer_waits(out);
+        flushed
     }
 
     /// Writes one notification per event of `events`, a batch drained from
-    /// the net's log, as [`flush_events`](Owner::flush_events) says.
+    /// the net's log, in the order logged: each state notification of the
+    /// outer net raising its `marking_version` by one, each inner event
+    /// `nested` and raising its own net's. Then, if anything happened, the
+    /// outer `enabled` if an entry or the capacity changed, and each touched
+    /// inner net's after it.
     ///
-    /// A firing's `duration_ms` is the landing `flight`'s, or `timed`'s for
-    /// the one firing it names, a deep step's or a press's; any other
-    /// firing in the batch was made by a body or by the host program, and
-    /// carries 0, since the owner timed nothing of it.
+    /// Each firing is counted in the capacity from its `launched` to its
+    /// `landed` or `failed`, kept from its `launched` for its log entry and
+    /// `duration_ms`, and its end kept for an answer that names it. A
+    /// firing of the loaded net lands with the time since its `launched`;
+    /// the inner firing `started` names, with the time since it began; any
+    /// other firing inside, the host program's, with 0.
+    ///
+    /// A batch one core call logged in which an inner firing was launched
+    /// and landed comes with `after_launch`, the entries as that launch
+    /// left them: they are compared right after the batch's first
+    /// `Launched` at any depth, and the entries as they stand at its end,
+    /// as always. What may come into a projection's view is compared at
+    /// the end alone, against the net as the landing left it, which lifts
+    /// through the same tokens as the launch.
     pub(super) fn tell_events(
         &mut self,
         events: Vec<Event>,
         now: SystemTime,
-        flight: Option<&InFlight>,
-        timed: Option<&Timed>,
-        compare_fireable: bool,
+        started: InnerStart,
+        mut after_launch: Option<&AfterLaunch>,
         out: &mut Vec<Outgoing>,
     ) -> Flushed {
         let generation = self.generation;
         let hosted = self.hosted;
-        let host_flights = &mut self.host_flights;
         let marking_version = &mut self.marking_version;
         let loaded = self.loaded.as_mut().expect("events need a net");
+        if hosted {
+            loaded.room.set_threads(loaded.net.threads().get() as u64);
+        }
         let running = loaded.running;
-        let inline = flight.is_some_and(|f| f.inline.is_some());
-        let duration = flight.map_or(0.0, |f| f.duration_ms(now));
-        let mut inline_consumed: Vec<(PlaceId, TokenId)> = Vec::new();
-        // What an inline firing's `launched` took, as it happened, for the
-        // port places its one `fired` changed (§12.7).
-        let mut inline_taken: Vec<PlaceId> = Vec::new();
-        let mut inner_launched = HashMap::new();
-        let mut inner_firings = Vec::new();
         // What may bring tokens into a projection's view, or take them out
         // of it, with no token event (PROTOCOL.md §13.4): a parameter that
         // changed, in the outer net (`None`) or an inner one, and the tokens
         // inner events were lifted through, by the net that holds them.
         let mut params_changed: Vec<Option<NetId>> = Vec::new();
         let mut lifted_through: Vec<(Option<NetId>, PlaceId, TokenId)> = Vec::new();
-        for event in wire_order(&events) {
-            let took = timed.and_then(|timed| timed.of(event));
+        for event in &events {
+            // The entries a launch left go with the batch's first `Launched`.
+            let launched = matches!(
+                Lifted::of(event).map_or(event, |lifted| lifted.event),
+                Event::Launched { .. }
+            );
+            let after = if launched { after_launch.take() } else { None };
             if let Some(lifted) = Lifted::of(event) {
                 let mut above = None;
                 for level in &lifted.levels {
@@ -861,68 +1046,54 @@ impl Owner {
                 if matches!(lifted.event, Event::ParamChanged { .. }) {
                     params_changed.push(Some(lifted.nested_id()));
                 }
-                let line = loaded.lift(
-                    event,
-                    marking_version,
-                    now,
-                    took,
-                    &mut inner_launched,
-                    &mut inner_firings,
-                );
+                let id = lifted.nested_id();
+                let took = match lifted.event {
+                    Event::Landed { firing, .. } | Event::Failed { firing, .. } => started
+                        .filter(|(key, _)| *key == (id, *firing))
+                        .map(|(_, at)| at.elapsed()),
+                    _ => None,
+                };
+                let line = loaded.lift(event, marking_version, now, took);
+                loaded.count_inside(&lifted, &line);
                 push(out, line);
+                if after.is_some() {
+                    loaded.compare_enabled(*marking_version, after, out);
+                }
                 continue;
             }
             // The connection's projection of the outer net, if it set one,
             // and of its subnets, for its windows: every token a line names
             // goes through the one that covers its place (§12.7, §13.4).
+            // A firing of the loaded net is timed from its `launched` line to
+            // this one; the host program's firings the owner does not time.
+            let took = match event {
+                Event::Landed { firing, .. } | Event::Failed { firing, .. } if !hosted => loaded
+                    .flights
+                    .iter()
+                    .find(|flight| flight.firing == *firing)
+                    .map(|flight| flight.started.elapsed()),
+                _ => None,
+            };
+            let returned = match event {
+                Event::FunctionReturned { firing, net, .. } => loaded.carried_return(*net, *firing),
+                _ => None,
+            };
             let mut lens = loaded.lens(None);
             let names = &loaded.names;
             let net = &loaded.net;
             let version = *marking_version + 1;
-            let mut changed = changed_places(event);
+            let changed = changed_places(event);
             if matches!(event, Event::ParamChanged { .. }) {
                 params_changed.push(None);
             }
-            let notification = match event {
-                Event::Launched { consumed, .. } if inline => {
-                    // Reported with the landing, as one `fired`.
-                    inline_consumed = firing_tokens(&mut lens, Some(net), consumed, &[], false).0;
-                    inline_taken = changed_places(event);
-                    None
-                }
-                Event::Distributed {
-                    transition,
-                    produced,
-                } if inline => {
-                    let (_, produced) = firing_tokens(&mut lens, Some(net), &[], produced, true);
-                    changed.append(&mut inline_taken);
-                    Some(Notification::Fired {
-                        transition: names.transition(*transition),
-                        consumed: names.pairs(&inline_consumed),
-                        produced: names.produced(net, &produced),
-                        duration_ms: duration,
-                        subnet_marking_versions: None,
-                        outer_marking_version: None,
-                        marking_version: version,
-                        running,
-                    })
-                }
-                event => {
-                    let telling = Telling {
-                        names,
-                        net: Some(net),
-                        generation,
-                        running,
-                        flight_ms: duration,
-                        param: loaded.pending_param.as_deref(),
-                    };
-                    Some(telling.line(&mut lens, event, *marking_version, took))
-                }
+            let telling = Telling {
+                names,
+                net: Some(net),
+                generation,
+                running,
             };
+            let mut notification = telling.line(&mut lens, event, *marking_version, took, returned);
             loaded.restore(None, lens);
-            let Some(mut notification) = notification else {
-                continue;
-            };
             // The quiet path (`note_events`) raises the version by this
             // rule without building the notification: the two must agree.
             debug_assert_eq!(notification.is_state(), is_state_event(event));
@@ -933,96 +1104,188 @@ impl Owner {
                 let (subnets, _) = loaded.cross(None, &changed, marking_version);
                 notification.across(subnets, None);
             }
+            loaded.count_own(event, &notification);
             push(out, notification);
-            if hosted {
-                // Nobody launched this over the wire, so no landing will
-                // log it: the firings of a hosted net are logged here, in
-                // order with the inner ones.
-                loaded.record_host_firing(event, now, host_flights);
+            // Every firing of the loaded net is logged at its end, in order
+            // with the inner ones, whoever launched it.
+            loaded.record_firing(event, now, took);
+            if after.is_some() {
+                loaded.compare_enabled(*marking_version, after, out);
             }
         }
         loaded.reproject(marking_version, &params_changed, &lifted_through, out);
         if hosted {
-            reconcile(host_flights, &loaded.net);
+            reconcile(&mut loaded.flights, &mut loaded.room, &loaded.net);
         }
-        // A staged firing the host has in flight is between its `launched`
-        // and its `distributed`: the sets are compared when it lands.
-        let compare_fireable = compare_fireable && host_flights.is_empty();
-        if compare_fireable && !events.is_empty() {
-            let fireable = fireable_names(&loaded.net, &loaded.names);
-            if fireable != loaded.last_fireable {
-                loaded.last_fireable.clone_from(&fireable);
-                push(
-                    out,
-                    Notification::Fireable {
-                        transitions: fireable,
-                        marking_version: *marking_version,
-                        running,
-                    },
-                );
+        if !events.is_empty() {
+            loaded.compare_enabled(*marking_version, None, out);
+        }
+        Flushed { events }
+    }
+}
+
+impl Loaded {
+    /// Counts a firing of the loaded net in the capacity from its
+    /// `launched` to its end, and keeps its end, as `told` told it, for an
+    /// answer that names it.
+    fn count_own(&mut self, event: &Event, told: &Notification) {
+        match *event {
+            Event::Launched {
+                firing, transition, ..
+            } => self.room.launched(&self.net, firing, transition),
+            Event::Landed { firing, .. } | Event::Failed { firing, .. } => {
+                self.room.ended(self.net.id(), firing);
+                if let Some(end) = end_of(told, None, None) {
+                    self.ends.insert((self.net.id(), firing), end);
+                }
             }
-            loaded.compare_inner_fireable(*marking_version, out);
-        }
-        Flushed {
-            events,
-            inner_firings,
+            _ => {}
         }
     }
+
+    /// [`count_own`](Loaded::count_own) for a firing inside the inner net
+    /// `lifted` happened in, `line` being its `nested` line.
+    fn count_inside(&mut self, lifted: &Lifted<'_>, line: &Notification) {
+        let id = lifted.nested_id();
+        match *lifted.event {
+            Event::Launched {
+                firing, transition, ..
+            } => {
+                let per_thread = self.inner_share(lifted, transition);
+                self.room.launched_as(id, firing, per_thread);
+            }
+            Event::Landed { firing, .. } | Event::Failed { firing, .. } => {
+                self.room.ended(id, firing);
+                if let Notification::Nested {
+                    path,
+                    nested_id,
+                    event,
+                    ..
+                } = line
+                    && let Some(end) = end_of(event, Some(path.clone()), Some(nested_id.clone()))
+                {
+                    self.ends.insert((id, firing), end);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The `per_thread` of `transition` of the inner net `lifted` happened
+    /// in, or `None` for an inline one: by its record, or the net itself.
+    fn inner_share(&self, lifted: &Lifted<'_>, transition: TransitionId) -> Option<NonZeroU32> {
+        let topology = self
+            .inner
+            .get(&lifted.nested_id())
+            .and_then(|record| record.topology.as_ref());
+        if let Some(each) =
+            topology.and_then(|topology| topology.transitions.get(transition.index() as usize))
+        {
+            return (!each.inline)
+                .then(|| NonZeroU32::new(each.per_thread).unwrap_or(NonZeroU32::MIN));
+        }
+        match lifted.live(&self.net) {
+            Some(net) => share(net, transition),
+            None => Some(NonZeroU32::MIN),
+        }
+    }
+
+    /// The transition's name and the generation of the firing `firing` of
+    /// the net `net` whose function returned, when the loaded net took it on
+    /// from `net`, a net it replaced; `None` for one of its own. Forgotten
+    /// once told.
+    fn carried_return(&mut self, net: NetId, firing: FiringId) -> Option<(String, u64)> {
+        let at = self
+            .carried
+            .iter()
+            .position(|each| each.net == net && each.firing == firing)?;
+        let each = self.carried.remove(at);
+        Some((each.name, each.generation))
+    }
+}
+
+/// How the firing a `landed` or a `failed` tells of ended, as an answer
+/// names it; `None` for any other notification.
+fn end_of(
+    told: &Notification,
+    path: Option<Vec<protocol::PathStep>>,
+    nested_id: Option<String>,
+) -> Option<End> {
+    let (transition, how) = match told {
+        Notification::Landed {
+            transition,
+            produced,
+            ..
+        } => (transition, Ok(produced.clone())),
+        Notification::Failed {
+            transition,
+            kind,
+            error,
+            ..
+        } => (transition, Err((kind.clone(), error.clone()))),
+        _ => return None,
+    };
+    Some(End {
+        path,
+        nested_id,
+        transition: transition.clone(),
+        how,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use petritype::{MutateEdge, NetBuilder, TakeEdge};
 
+    fn at(enabling_degree: u32, waiting_for_free_token: bool, firable: bool) -> Enabling {
+        Enabling {
+            enabling_degree,
+            waiting_for_free_token,
+            firable,
+            ..Enabling::default()
+        }
+    }
+
+    /// What changed, in the order of the net's transitions as it now
+    /// lists them, a name never told standing at degree 0, not waiting,
+    /// not firable; a change of firable alone is a change.
     #[test]
-    fn the_wire_tells_a_landing_s_inner_effects_before_the_landing() {
-        // A mutate edge and a produced nested token in one firing: the
-        // core's rules 2 and 4 put the inner events on both sides of the
-        // `Mutated` and after the `Distributed`.
-        let mut inner = NetBuilder::new();
-        let seen = inner.place::<u32>("Seen");
-        inner.port(seen);
-        let inner = inner.build().unwrap();
-        let mut b = NetBuilder::new();
-        let here = b.place_nested::<Net>("Here");
-        let there = b.place_nested::<Net>("There");
-        let ticks = b.place::<u32>("Ticks");
-        b.seed(here, [inner]);
-        b.seed(ticks, [1]);
-        b.transition(
-            "Touch",
-            (TakeEdge(ticks), MutateEdge(here).reaching(["Seen"])),
-            (there,),
-            move |n: u32, held: &mut Net| {
-                held.put(seen, n);
-                let mut copy = NetBuilder::new();
-                let marks = copy.place::<u32>("Marks");
-                copy.port(marks);
-                let mut copy = copy.build().unwrap();
-                copy.put(marks, n);
-                (copy,)
-            },
-        );
-        let mut net = b.build().unwrap();
-        net.step().unwrap();
-        let events: Vec<Event> = net.drain_events().collect();
-        let kinds = |events: &[&Event]| -> Vec<&'static str> {
-            events
-                .iter()
-                .map(|e| match e {
-                    Event::Nested { .. } => "nested",
-                    Event::Mutated { .. } => "mutated",
-                    Event::Fired { .. } => "fired",
-                    _ => "other",
-                })
+    fn what_changed_keeps_the_declared_order_and_a_name_never_told_stood_at_zero() {
+        let named = |each: &[(&str, Enabling)]| -> Vec<(String, Enabling)> {
+            each.iter()
+                .map(|(name, enabling)| ((*name).to_owned(), enabling.clone()))
                 .collect()
         };
-        let core: Vec<&Event> = events.iter().collect();
-        assert_eq!(kinds(&core), ["nested", "mutated", "fired", "nested"]);
+        let last = named(&[
+            ("Walk", at(1, false, true)),
+            ("Change", at(1, false, true)),
+            ("Rest", at(1, false, true)),
+        ]);
+        let now = named(&[
+            ("Walk", at(1, false, true)),
+            ("Change", at(0, true, true)),
+            ("Rest", at(1, false, false)),
+            ("Apply", at(0, false, false)),
+            ("Bake", at(2, false, true)),
+        ]);
         assert_eq!(
-            kinds(&wire_order(&events)),
-            ["nested", "nested", "mutated", "fired"]
+            changed_since(&last, &now),
+            named(&[
+                ("Change", at(0, true, true)),
+                ("Rest", at(1, false, false)),
+                ("Bake", at(2, false, true)),
+            ]),
+            "Apply was never told and is still at 0; Rest is held back now"
+        );
+        assert!(changed_since(&now, &now).is_empty());
+        assert_eq!(
+            changed_since(&[], &now),
+            named(&[
+                ("Walk", at(1, false, true)),
+                ("Change", at(0, true, true)),
+                ("Rest", at(1, false, false)),
+                ("Bake", at(2, false, true)),
+            ])
         );
     }
 }

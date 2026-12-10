@@ -11,19 +11,24 @@
 //!
 //! It carries one net, `slow-office`: a clerk at the `Desk`, a net the
 //! desk's one token carries, who files `jobs` letters one at a time, and
-//! out in the office a `Tally` with a mutate edge, which counts `tallies`
-//! receipts. Every body sleeps `ms` milliseconds. Both kinds of body run
-//! inline, on the owner's thread, so while one runs the process answers no
-//! request and its heartbeat names the body: `File` with the clerk's `path`
-//! and `nested_id`, `Tally` with neither. The desk is
-//! inner first, so the clerk files every letter before the tally counts.
-//! The runner's tests over real pipes start this binary.
+//! out in the office a `Tally`, which moves `tallies` receipts one at a
+//! time to `Tallied` and reads the office's `Stamp` as it does. Every body
+//! sleeps `ms` milliseconds. `File` runs inline, on the owner's thread,
+//! inside the deep step, so while it runs the process answers no request;
+//! `Tally` runs on a thread of its own, as every body of the loaded net
+//! does, one that reads included, so reads are answered meanwhile. The
+//! heartbeat names the body that runs: `File` with the clerk's `path` and
+//! `nested_id`, `Tally` with neither. The desk
+//! is inner first, so the clerk files every letter before the first tally.
+//! `Tally` prints a line for each receipt, which the runner sends to
+//! stderr, never into the protocol on stdout. The runner's tests over real
+//! pipes start this binary.
 
 use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
 
-use petritype::{MutateEdge, Net, NetBuilder, TakeEdge};
+use petritype::{Lent, Net, NetBuilder, ReadArc, TakeArc};
 use petritype_runner::{LoadError, NetEntry, ParamSpec};
 use serde::Deserialize;
 
@@ -34,7 +39,7 @@ struct Office {
     ms: u64,
     /// How many letters the clerk files.
     jobs: u32,
-    /// How many receipts the tally counts.
+    /// How many receipts the tally moves.
     tallies: u32,
 }
 
@@ -44,31 +49,41 @@ fn clerk(jobs: u32, pause: Duration) -> Result<Net, LoadError> {
     let letters = b.place::<u32>("Letters");
     let filed = b.place::<u32>("Filed");
     b.seed(letters, 0..jobs);
-    b.transition("File", (TakeEdge(letters),), (filed,), move |n: u32| {
-        thread::sleep(pause);
-        (n,)
-    });
+    b.transition(
+        "File",
+        (TakeArc::new(letters).named("letters"),),
+        (filed.named("filed"),),
+        move |n: Lent<u32>| {
+            thread::sleep(pause);
+            (n.pass_on(),)
+        },
+    );
     Ok(b.build()?)
 }
 
-/// The office: the clerk on the `Desk`, and `Receipts -Tally->`, which
-/// counts each receipt in `Count`.
+/// The office: the clerk on the `Desk`, and `Receipts -Tally-> Tallied`,
+/// which reads the `Stamp` as it moves each receipt.
 fn slow_office(office: Office) -> Result<Net, LoadError> {
     let pause = Duration::from_millis(office.ms);
     let mut b = NetBuilder::new();
     let desk = b.place_nested::<Net>("Desk");
     let receipts = b.place::<u32>("Receipts");
-    let count = b.place::<u64>("Count");
+    let tallied = b.place::<u32>("Tallied");
+    let stamp = b.place::<String>("Stamp");
     b.seed(desk, [clerk(office.jobs, pause)?]);
     b.seed(receipts, 0..office.tallies);
-    b.seed(count, [0]);
+    b.seed(stamp, ["Tallied".to_owned()]);
     b.transition(
         "Tally",
-        (TakeEdge(receipts), MutateEdge(count)),
-        (),
-        move |_: u32, count: &mut u64| {
+        (
+            TakeArc::new(receipts).named("receipts"),
+            ReadArc::new(stamp).named("stamp"),
+        ),
+        (tallied.named("tallied"),),
+        move |receipt: Lent<u32>, _: &String| {
             thread::sleep(pause);
-            *count += 1;
+            println!("tallying receipt {}", *receipt);
+            (receipt.pass_on(),)
         },
     );
     Ok(b.build()?)

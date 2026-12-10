@@ -1,8 +1,19 @@
-//! A struct of edges with every field wired: the body takes the struct the
-//! wiring was derived from, and the net sees one edge per field, in field
+//! A struct of arcs with every field wired: the body takes the struct the
+//! wiring was derived from, and the net sees one arc per field, in field
 //! order. `fail_inputs_missing_field.rs` leaves one out.
 
-use petritype::{EdgeKind, Inputs, NetBuilder, SurveyEdge, TakeEdge};
+use petritype::{ArcKind, Inputs, Lent, NetBuilder, SurveyArc, TakeArc, Count, Does};
+
+/// A survey arc with no least.
+const SURVEY: ArcKind = ArcKind {
+    does: Does::Read,
+    count: Count::All { at_least: 0 },
+};
+/// A take arc of one token.
+const TAKE: ArcKind = ArcKind {
+    does: Does::Take,
+    count: Count::Number(1),
+};
 
 #[derive(Debug, Clone)]
 struct Order(u32);
@@ -11,12 +22,12 @@ struct Order(u32);
 struct Promo(u32);
 
 #[derive(Inputs)]
-struct Pricing {
-    order: Order,
-    promos: Vec<Promo>,
+struct Pricing<'a> {
+    order: Lent<'a, Order>,
+    promos: Vec<&'a Promo>,
 }
 
-fn price(p: Pricing) -> (Order,) {
+fn price(p: Pricing<'_>) -> (Order,) {
     (Order(p.order.0 - p.promos.len() as u32),)
 }
 
@@ -28,14 +39,14 @@ fn main() {
 
     b.transition(
         "Price Order",
-        (PricingEdges { order: TakeEdge(orders), promos: SurveyEdge(promos) },),
-        (priced,),
+        (PricingArcs { order: TakeArc::new(orders), promos: SurveyArc::new(promos) },),
+        (priced.named("priced"),),
         price,
     );
     let net = b.build().unwrap();
     let (_, info) = net.transitions().next().unwrap();
     assert_eq!(
         info.inputs,
-        [(orders.id(), EdgeKind::Take), (promos.id(), EdgeKind::Survey)]
+        [(orders.id(), TAKE), (promos.id(), SURVEY)]
     );
 }

@@ -6,13 +6,18 @@
 //! id, a net a token carries, nets with no groups at any depth, and that a
 //! firing and the log name no group.
 
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use petritype::{Net, NetBuilder, Params};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner};
 use serde_json::{Value, json};
+
+#[path = "common/gate.rs"]
+#[allow(dead_code)]
+mod gate;
+
+use gate::{Wakes, settle};
 
 #[path = "../examples/parcel_runner/nets.rs"]
 #[allow(dead_code)]
@@ -22,20 +27,25 @@ fn now() -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(1_795_770_000_000)
 }
 
-/// An owner over some nets: ids `"1"`, `"2"`, ... in order, and every
-/// launch landed at once.
+/// An owner over some nets: ids `"1"`, `"2"`, ... in order, and each
+/// request followed while a firing is in flight, each body's return fed as
+/// the owner's wake tells it.
 struct H {
     owner: Owner,
+    wakes: Wakes,
     next: u64,
 }
 
 impl H {
     fn loaded(nets: Vec<NetEntry>, net: &str) -> H {
+        let mut owner = Owner::new(nets, Default::default(), Duration::from_secs(30));
+        let wakes = Wakes::of(&mut owner);
         let mut h = H {
-            owner: Owner::new(nets, Arc::new(Mutex::new(None)), Duration::from_secs(30)),
+            owner,
+            wakes,
             next: 0,
         };
-        let lines = h.send("load", json!({ "net": net }));
+        let lines = h.send("load", json!({"net": net, "threads": 4}));
         assert_eq!(
             lines.last().unwrap()["result"]["status"],
             "loaded",
@@ -45,15 +55,13 @@ impl H {
     }
 
     fn feed(&mut self, input: Input) -> Vec<Value> {
-        let mut lines = Vec::new();
-        for outgoing in self.owner.handle(input, now()) {
-            match outgoing {
-                Outgoing::Line(line) => lines.push(serde_json::from_str(&line).unwrap()),
-                Outgoing::Launch(firing) => lines.extend(self.feed(Input::Completed(firing.run()))),
-                Outgoing::Exit => {}
-            }
-        }
-        lines
+        settle(&mut self.owner, &self.wakes, input, now(), true)
+            .into_iter()
+            .filter_map(|outgoing| match outgoing {
+                Outgoing::Line(line) => Some(serde_json::from_str(&line).unwrap()),
+                Outgoing::Exit => None,
+            })
+            .collect()
     }
 
     fn send(&mut self, method: &str, params: Value) -> Vec<Value> {
@@ -215,12 +223,13 @@ fn a_firing_and_the_log_name_no_group() {
     let mut lines = Vec::new();
     // Sort, Pack into the box's tray, and the box's own Seal.
     for _ in 0..3 {
-        lines.extend(h.send("step", json!({})));
+        lines.extend(h.send("fire", json!({"wait": true})));
     }
     let fired: Vec<&Value> = lines
         .iter()
         .filter_map(|line| line.get("result"))
-        .map(|result| &result["transition"])
+        .flat_map(|result| result["firings"].as_array().expect("firings"))
+        .map(|firing| &firing["transition"])
         .collect();
     assert_eq!(fired, [&json!("Sort"), &json!("Pack"), &json!("Seal")]);
     lines.extend(h.send("get_log", json!({})));

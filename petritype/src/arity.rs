@@ -3,21 +3,21 @@
 //!
 //! Input arity and output arity are both capped at 16, as in DESIGN §5: where
 //! Bevy's `IntoSystem` and axum's handlers stop. The cap exists because each
-//! arity costs an impl per trait, thirteen impls in all across the edge, body
+//! arity costs an impl per trait, thirteen impls in all across the arc, body
 //! and output macros. It was 12 until 2026-10-15, when a game's busiest
 //! transitions were heading for fourteen to sixteen inputs and thirteen to
 //! fifteen outputs, and every way of staying under twelve hid something the
-//! net was built to show (`dev-docs/TRANSITION_ARITY.md`). The four arities
-//! that took it to 16 cost about a tenth of a second on a full recompile of
-//! the crate (that document's "As built").
+//! net was built to show. The four arities that took it to 16 cost about a
+//! tenth of a second on a full recompile of the crate: 1.41 s against
+//! 1.32 s at 12.
 
 /// Invokes `$m` once per arity from 0 to 16, with one `(type, value, index)`
-/// triple per slot.
+/// triple per element.
 ///
 /// The consumer matches `($(($t:ident, $r:ident, $i:tt)),*)` and uses what it
-/// needs: the edge and place impls only want `$t`, the positional output impl
+/// needs: the arc and place impls only want `$t`, the positional output impl
 /// wants all three (`$t` for the place's token type, `$r` for the type of
-/// the value in that slot, and `$i` for the slot's index, which is a literal
+/// the value in that element, and `$i` for the element's index, which is a literal
 /// rather than a counter so that the generated code has nothing to increment).
 macro_rules! for_each_arity {
     ($m:ident) => {

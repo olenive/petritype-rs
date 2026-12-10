@@ -7,7 +7,10 @@
 
 use std::time::Duration;
 
-use petritype::{Net, NetBuilder, PlaceId, TakeEdge, TokenId, TransitionId};
+use petritype::{
+    Does, FailureKind, FiringId, InputToken, Launch, Lent, Net, NetBuilder, Outcome, PlaceId,
+    TakeArc, TokenId, TransitionId,
+};
 use petritype_activity::{
     Activity, ActivitySettings, Delta, Entry, EventLog, EventPlayer, GlowMode, Grid, Logged, Look,
     PlaceDelta, Player, Recorder, Roster, Standing,
@@ -25,7 +28,12 @@ fn net(seed: &[u32]) -> Net {
     let input = b.place::<u32>("In");
     let out = b.place::<u32>("Out");
     b.seed(input, seed.to_vec());
-    b.transition("Go", (TakeEdge(input),), (out,), |n: u32| (n,));
+    b.transition(
+        "Go",
+        (TakeArc::new(input).named("input"),),
+        (out.named("out"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
     b.build().expect("the net builds")
 }
 
@@ -183,12 +191,17 @@ fn a_recorder_that_keeps_every_bin_closes_at_most_so_many_empty_ones_for_a_frame
 #[test]
 fn a_fold_keeps_no_account() {
     let mut net = net(&[1]);
+    net.record_events(true);
     let grid = grid_of(&net);
     let settings = ActivitySettings::default();
     let mut live = Activity::from_net(&net, settings.clone());
     let mut recorder = Recorder::new(ms(100), None, None);
     let mut log = EventLog::new(None, None, live.standing_state());
-    net.step().expect("Go fires");
+    let firing = net
+        .fire_with(None, Launch::WAIT)
+        .expect("the net can fire")
+        .expect("Go fires");
+    assert!(firing.outcome().is_some_and(Outcome::landed));
     for (seq, event) in net.drain_events().enumerate() {
         live.apply(&event);
         if let Some(entry) = Entry::from_event(&event) {
@@ -210,7 +223,7 @@ fn a_fold_keeps_no_account() {
     assert!(events.before_first().clone().take_delta().is_empty());
     // A fresh model of the record keeps one, for a caller to record.
     let mut fresh = record.model(settings);
-    fresh.fired(GO);
+    fresh.launched(GO, FiringId::new(1));
     assert!(!fresh.take_delta().is_empty());
 }
 
@@ -240,6 +253,20 @@ fn t(n: u64) -> TokenId {
     TokenId::new(n)
 }
 
+/// The launch of firing `firing` of `Go`, taking `token` from `In`.
+fn launched(firing: u64, token: TokenId) -> Entry {
+    Entry::Launched {
+        firing: FiringId::new(firing),
+        transition: GO,
+        tokens: vec![InputToken {
+            arc: 0,
+            place: IN,
+            id: token,
+            does: Does::Take,
+        }],
+    }
+}
+
 /// `In` naming tokens 1 and 2, each with a look.
 fn roster() -> Roster {
     let mut roster = Roster::default();
@@ -247,34 +274,48 @@ fn roster() -> Roster {
     roster
 }
 
+/// The landing of firing `firing` of `Go`, producing nothing.
+fn landed(firing: u64) -> Entry {
+    Entry::Landed {
+        firing: FiringId::new(firing),
+        transition: GO,
+        produced: Vec::new(),
+    }
+}
+
 #[test]
-fn a_second_launch_with_no_landing_forgets_the_look_of_what_the_first_took() {
+fn a_second_launch_with_no_landing_leaves_the_first_in_flight() {
+    // Until 2026-12-07 a second launch of a transition stood for a landing
+    // the host missed, and the first one's tokens were forgotten. Now it is
+    // a second firing in flight beside the first, each ended by its own
+    // landing.
     let mut roster = roster();
-    let launch = |token| {
-        logged(Entry::Launched {
-            transition: GO,
-            consumed: vec![(IN, token)],
-        })
-    };
-    roster.advance(&launch(t(1)));
-    // As a host that missed the landing logs it.
-    roster.advance(&launch(t(2)));
-    assert_eq!(roster.look(t(1)), None, "named nowhere now");
+    roster.advance(&logged(launched(1, t(1))));
+    roster.advance(&logged(launched(2, t(2))));
+    assert_eq!(roster.look(t(1)), Some(&look("one")), "in flight");
     assert_eq!(roster.look(t(2)), Some(&look("two")), "in flight");
+    assert!(roster.tokens(IN).is_empty());
+    roster.advance(&logged(landed(2)));
+    assert_eq!(roster.look(t(2)), None, "landed");
+    assert_eq!(roster.look(t(1)), Some(&look("one")), "still in flight");
+    // A landing of a firing the roster never saw launched ends no other.
+    roster.advance(&logged(landed(9)));
+    assert_eq!(roster.look(t(1)), Some(&look("one")), "still in flight");
+    roster.advance(&logged(landed(1)));
+    assert_eq!(roster.look(t(1)), None, "landed");
+    assert!(roster.is_empty());
 }
 
 #[test]
 fn a_failure_that_names_none_of_what_its_launch_took_forgets_their_looks() {
     let mut roster = roster();
-    roster.advance(&logged(Entry::Launched {
-        transition: GO,
-        consumed: vec![(IN, t(1))],
-    }));
+    roster.advance(&logged(launched(1, t(1))));
     roster.advance(&logged(Entry::Failed {
+        firing: FiringId::new(1),
         transition: GO,
-        consumed: Vec::new(),
-        restored: false,
-        error: "lost".to_owned(),
+        kind: FailureKind::Body,
+        error: "hidden".to_owned(),
+        put_back: Vec::new(),
     }));
     assert_eq!(roster.look(t(1)), None);
     assert_eq!(roster.tokens(IN), [t(2)]);
@@ -284,10 +325,7 @@ fn a_failure_that_names_none_of_what_its_launch_took_forgets_their_looks() {
 #[test]
 fn a_roster_worked_back_past_a_launch_before_its_entries_keeps_no_look_of_it() {
     let mut roster = roster();
-    roster.advance(&logged(Entry::Launched {
-        transition: GO,
-        consumed: vec![(IN, t(1))],
-    }));
+    roster.advance(&logged(launched(1, t(1))));
     let back = roster.worked_back(&[added(6)]);
     assert_eq!(back.look(t(1)), None, "what the launch took is not known");
     assert_eq!(back.tokens(IN), [t(2)]);

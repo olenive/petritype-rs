@@ -1,0 +1,1482 @@
+{
+ "net": "couriers",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "describe"
+   },
+   "expect": [
+    {
+     "id": "1",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "runtime_version": "<label>",
+      "nets": [
+       {
+        "name": "couriers",
+        "description": "Orders are loaded onto the courier they name, and a call sends that courier out",
+        "mode": "manual",
+        "params": []
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "couriers",
+     "threads": 4
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "2",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "3",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "couriers",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Couriers",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "name",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Orders",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "courier",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Calls",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "courier",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Loaded",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "On Road",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Load",
+         "detail": "<any>",
+         "guard": {
+          "function": "same_key",
+          "arcs": [
+           {
+            "arc": "order",
+            "key": "courier"
+           },
+           {
+            "arc": "courier",
+            "key": "name"
+           }
+          ]
+         },
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Dispatch",
+         "detail": "<any>",
+         "guard": {
+          "function": "same_key",
+          "arcs": [
+           {
+            "arc": "call",
+            "key": "courier"
+           },
+           {
+            "arc": "courier",
+            "key": "name"
+           }
+          ]
+         },
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        }
+       ],
+       "arcs": [
+        {
+         "name": "order",
+         "place": "Orders",
+         "transition": "Load",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "courier",
+         "place": "Couriers",
+         "transition": "Load",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "order",
+         "place": "Loaded",
+         "transition": "Load",
+         "direction": "out"
+        },
+        {
+         "name": "courier",
+         "place": "Couriers",
+         "transition": "Load",
+         "direction": "out"
+        },
+        {
+         "name": "call",
+         "place": "Calls",
+         "transition": "Dispatch",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "courier",
+         "place": "Couriers",
+         "transition": "Dispatch",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "courier",
+         "place": "On Road",
+         "transition": "Dispatch",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Load": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Dispatch": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Couriers": {
+         "count": 3,
+         "tokens": [
+          {
+           "id": "<id:ada>",
+           "label": "<label>",
+           "keys": {
+            "name": "Ada"
+           }
+          },
+          {
+           "id": "<id:ben>",
+           "label": "<label>",
+           "keys": {
+            "name": "Ben"
+           }
+          },
+          {
+           "id": "<id:dot>",
+           "label": "<label>",
+           "keys": {
+            "name": "Dot"
+           }
+          }
+         ]
+        },
+        "Orders": {
+         "count": 3,
+         "tokens": [
+          {
+           "id": "<id:lamp>",
+           "label": "<label>",
+           "keys": {
+            "courier": "Cleo"
+           }
+          },
+          {
+           "id": "<id:book>",
+           "label": "<label>",
+           "keys": {
+            "courier": "Ben"
+           }
+          },
+          {
+           "id": "<id:kite>",
+           "label": "<label>",
+           "keys": {
+            "courier": "Ada"
+           }
+          }
+         ]
+        },
+        "Calls": {
+         "count": 0,
+         "tokens": []
+        },
+        "Loaded": {
+         "count": 0,
+         "tokens": []
+        },
+        "On Road": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "Load",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "order",
+        "place": "Orders",
+        "id": "<id:book>",
+        "does": "take"
+       },
+       {
+        "arc": "courier",
+        "place": "Couriers",
+        "id": "<id:ben>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Load",
+      "produced": [
+       {
+        "arc": "order",
+        "place": "Loaded",
+        "id": "<id:book>",
+        "label": "<label>"
+       },
+       {
+        "arc": "courier",
+        "place": "Couriers",
+        "id": "<id:ben_couriers>",
+        "label": "<label>",
+        "keys": {
+         "name": "Ben"
+        }
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "4",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Load",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "order",
+          "place": "Loaded",
+          "id": "<id:book>",
+          "label": "<label>"
+         },
+         {
+          "arc": "courier",
+          "place": "Couriers",
+          "id": "<id:ben_couriers>",
+          "label": "<label>",
+          "keys": {
+           "name": "Ben"
+          }
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "Load",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "order",
+        "place": "Orders",
+        "id": "<id:kite>",
+        "does": "take"
+       },
+       {
+        "arc": "courier",
+        "place": "Couriers",
+        "id": "<id:ada>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "Load",
+      "produced": [
+       {
+        "arc": "order",
+        "place": "Loaded",
+        "id": "<id:kite>",
+        "label": "<label>"
+       },
+       {
+        "arc": "courier",
+        "place": "Couriers",
+        "id": "<id:ada_couriers>",
+        "label": "<label>",
+        "keys": {
+         "name": "Ada"
+        }
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "5",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Load",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "order",
+          "place": "Loaded",
+          "id": "<id:kite>",
+          "label": "<label>"
+         },
+         {
+          "arc": "courier",
+          "place": "Couriers",
+          "id": "<id:ada_couriers>",
+          "label": "<label>",
+          "keys": {
+           "name": "Ada"
+          }
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "id": "6",
+     "result": {
+      "firings": [],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_place_tokens",
+    "params": {
+     "place": "Orders"
+    }
+   },
+   "expect": [
+    {
+     "id": "7",
+     "result": {
+      "place": "Orders",
+      "marking_version": "<version>",
+      "count": 1,
+      "offset": 0,
+      "limit": 200,
+      "tokens": [
+       {
+        "id": "<id:lamp>",
+        "label": "<label>",
+        "keys": {
+         "courier": "Cleo"
+        }
+       }
+      ],
+      "has_more": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "query",
+    "params": {
+     "filter": {
+      "function": "equal_to_input",
+      "key": "name",
+      "input": "Orders",
+      "input_key": "courier"
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "8",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_params"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "set_filter",
+    "params": {
+     "filter": {
+      "function": "equal_to_input",
+      "key": "name",
+      "input": "Orders",
+      "input_key": "courier"
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "9",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_params"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Calls",
+     "token": {
+      "courier": "Ben"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Calls",
+      "id": "<id:ben_calls>",
+      "label": "<label>",
+      "keys": {
+       "courier": "Ben"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dispatch": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "10",
+     "result": {
+      "status": "injected",
+      "id": "<id:ben_calls>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 3,
+      "transition": "Dispatch",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "call",
+        "place": "Calls",
+        "id": "<id:ben_calls>",
+        "does": "take"
+       },
+       {
+        "arc": "courier",
+        "place": "Couriers",
+        "id": "<id:ben_couriers>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dispatch": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 3,
+      "transition": "Dispatch",
+      "produced": [
+       {
+        "arc": "courier",
+        "place": "On Road",
+        "id": "<id:ben_couriers>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "11",
+     "result": {
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Dispatch",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "courier",
+          "place": "On Road",
+          "id": "<id:ben_couriers>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Calls",
+     "token": {
+      "courier": "Dot"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Calls",
+      "id": "<id:dot_calls>",
+      "label": "<label>",
+      "keys": {
+       "courier": "Dot"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dispatch": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "12",
+     "result": {
+      "status": "injected",
+      "id": "<id:dot_calls>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 4,
+      "transition": "Dispatch",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "call",
+        "place": "Calls",
+        "id": "<id:dot_calls>",
+        "does": "take"
+       },
+       {
+        "arc": "courier",
+        "place": "Couriers",
+        "id": "<id:dot>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dispatch": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "failed",
+     "params": {
+      "firing": 4,
+      "transition": "Dispatch",
+      "kind": "body",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "call",
+        "place": "Calls",
+        "id": "<id:dot_calls>"
+       },
+       {
+        "arc": "courier",
+        "place": "Couriers",
+        "id": "<id:dot>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dispatch": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "13",
+     "result": {
+      "firings": [
+       {
+        "firing": 4,
+        "transition": "Dispatch",
+        "status": "failed",
+        "kind": "body",
+        "error": "<label>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "14",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "couriers",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "topology": {
+       "places": [
+        {
+         "name": "Couriers",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "name",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Orders",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "courier",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Calls",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "courier",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Loaded",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "On Road",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Load",
+         "detail": "<any>",
+         "guard": {
+          "function": "same_key",
+          "arcs": [
+           {
+            "arc": "order",
+            "key": "courier"
+           },
+           {
+            "arc": "courier",
+            "key": "name"
+           }
+          ]
+         },
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        },
+        {
+         "name": "Dispatch",
+         "detail": "<any>",
+         "guard": {
+          "function": "same_key",
+          "arcs": [
+           {
+            "arc": "call",
+            "key": "courier"
+           },
+           {
+            "arc": "courier",
+            "key": "name"
+           }
+          ]
+         },
+         "inline": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0
+        }
+       ],
+       "arcs": [
+        {
+         "name": "order",
+         "place": "Orders",
+         "transition": "Load",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "courier",
+         "place": "Couriers",
+         "transition": "Load",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "order",
+         "place": "Loaded",
+         "transition": "Load",
+         "direction": "out"
+        },
+        {
+         "name": "courier",
+         "place": "Couriers",
+         "transition": "Load",
+         "direction": "out"
+        },
+        {
+         "name": "call",
+         "place": "Calls",
+         "transition": "Dispatch",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "courier",
+         "place": "Couriers",
+         "transition": "Dispatch",
+         "direction": "in",
+         "does": "take",
+         "count": 1
+        },
+        {
+         "name": "courier",
+         "place": "On Road",
+         "transition": "Dispatch",
+         "direction": "out"
+        }
+       ],
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Load": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        }
+       },
+       "Dispatch": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "in_flight": [],
+        "counts": {
+         "launched": 2,
+         "landed": 1,
+         "failed": 1
+        },
+        "priority": 0.0
+       }
+      },
+      "marking": {
+       "places": {
+        "Couriers": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:dot>",
+           "label": "<label>",
+           "keys": {
+            "name": "Dot"
+           }
+          },
+          {
+           "id": "<id:ada_couriers>",
+           "label": "<label>",
+           "keys": {
+            "name": "Ada"
+           }
+          }
+         ]
+        },
+        "Orders": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:lamp>",
+           "label": "<label>",
+           "keys": {
+            "courier": "Cleo"
+           }
+          }
+         ]
+        },
+        "Calls": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:dot_calls>",
+           "label": "<label>",
+           "keys": {
+            "courier": "Dot"
+           }
+          }
+         ]
+        },
+        "Loaded": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:book>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:kite>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "On Road": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:ben_couriers>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "launched": 4,
+        "landed": 3,
+        "failed": 1
+       },
+       "last_landed": "Dispatch",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Couriers",
+     "token": {
+      "name": "Cleo",
+      "parcels": 0
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Couriers",
+      "id": "<id:cleo>",
+      "label": "<label>",
+      "keys": {
+       "name": "Cleo"
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "15",
+     "result": {
+      "status": "injected",
+      "id": "<id:cleo>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 5,
+      "transition": "Load",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "order",
+        "place": "Orders",
+        "id": "<id:lamp>",
+        "does": "take"
+       },
+       {
+        "arc": "courier",
+        "place": "Couriers",
+        "id": "<id:cleo>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 5,
+      "transition": "Load",
+      "produced": [
+       {
+        "arc": "order",
+        "place": "Loaded",
+        "id": "<id:lamp>",
+        "label": "<label>"
+       },
+       {
+        "arc": "courier",
+        "place": "Couriers",
+        "id": "<id:cleo_couriers>",
+        "label": "<label>",
+        "keys": {
+         "name": "Cleo"
+        }
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "16",
+     "result": {
+      "firings": [
+       {
+        "firing": 5,
+        "transition": "Load",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "order",
+          "place": "Loaded",
+          "id": "<id:lamp>",
+          "label": "<label>"
+         },
+         {
+          "arc": "courier",
+          "place": "Couriers",
+          "id": "<id:cleo_couriers>",
+          "label": "<label>",
+          "keys": {
+           "name": "Cleo"
+          }
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  }
+ ]
+}

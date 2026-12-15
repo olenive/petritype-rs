@@ -1,0 +1,1481 @@
+{
+ "net": "kiln",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "kiln",
+     "threads": 4
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "1",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Clay",
+     "token": {
+      "id": "l1"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Clay",
+      "id": "<id:l1>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "2",
+     "result": {
+      "status": "injected",
+      "id": "<id:l1>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Clay",
+     "token": {
+      "id": "l2"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Clay",
+      "id": "<id:l2>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "3",
+     "result": {
+      "status": "injected",
+      "id": "<id:l2>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Throw"
+    }
+   },
+   "expect": [
+    {
+     "id": "4",
+     "error": {
+      "message": "<label>",
+      "code": "not_enabled"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Clay",
+     "token": {
+      "id": "l3"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Clay",
+      "id": "<id:l3>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "5",
+     "result": {
+      "status": "injected",
+      "id": "<id:l3>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Clay",
+     "token": {
+      "id": "l4"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Clay",
+      "id": "<id:l4>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Throw": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "6",
+     "result": {
+      "status": "injected",
+      "id": "<id:l4>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Throw",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "Throw",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "lumps",
+        "place": "Clay",
+        "id": "<id:l1>",
+        "does": "take"
+       },
+       {
+        "arc": "lumps",
+        "place": "Clay",
+        "id": "<id:l2>",
+        "does": "take"
+       },
+       {
+        "arc": "lumps",
+        "place": "Clay",
+        "id": "<id:l3>",
+        "does": "take"
+       },
+       {
+        "arc": "lumps",
+        "place": "Clay",
+        "id": "<id:l4>",
+        "does": "take"
+       },
+       {
+        "arc": "wheel",
+        "place": "Wheel",
+        "id": "<id:wheel>",
+        "does": "read"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Greenware",
+        "room": 2
+       }
+      ],
+      "times": 2,
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Throw": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Throw",
+      "produced": [
+       {
+        "arc": "thrown",
+        "place": "Greenware",
+        "id": "<id:pot_l1>",
+        "label": "<label>"
+       },
+       {
+        "arc": "thrown",
+        "place": "Greenware",
+        "id": "<id:pot_l3>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Throw",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "thrown",
+          "place": "Greenware",
+          "id": "<id:pot_l1>",
+          "label": "<label>"
+         },
+         {
+          "arc": "thrown",
+          "place": "Greenware",
+          "id": "<id:pot_l3>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Clay",
+     "token": {
+      "id": "l5"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Clay",
+      "id": "<id:l5>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "8",
+     "result": {
+      "status": "injected",
+      "id": "<id:l5>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Clay",
+     "token": {
+      "id": "l6"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Clay",
+      "id": "<id:l6>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "9",
+     "result": {
+      "status": "injected",
+      "id": "<id:l6>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Clay",
+     "token": {
+      "id": "l7"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Clay",
+      "id": "<id:l7>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "10",
+     "result": {
+      "status": "injected",
+      "id": "<id:l7>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Clay",
+     "token": {
+      "id": "l8"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Clay",
+      "id": "<id:l8>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Throw": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "11",
+     "result": {
+      "status": "injected",
+      "id": "<id:l8>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Clay",
+     "token": {
+      "id": "l9"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Clay",
+      "id": "<id:l9>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "12",
+     "result": {
+      "status": "injected",
+      "id": "<id:l9>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Clay",
+     "token": {
+      "id": "l10"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Clay",
+      "id": "<id:l10>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "13",
+     "result": {
+      "status": "injected",
+      "id": "<id:l10>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Clay",
+     "token": {
+      "id": "l11"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Clay",
+      "id": "<id:l11>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "14",
+     "result": {
+      "status": "injected",
+      "id": "<id:l11>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Clay",
+     "token": {
+      "id": "l12"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Clay",
+      "id": "<id:l12>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "15",
+     "result": {
+      "status": "injected",
+      "id": "<id:l12>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Throw",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "Throw",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "lumps",
+        "place": "Clay",
+        "id": "<id:l5>",
+        "does": "take"
+       },
+       {
+        "arc": "lumps",
+        "place": "Clay",
+        "id": "<id:l6>",
+        "does": "take"
+       },
+       {
+        "arc": "lumps",
+        "place": "Clay",
+        "id": "<id:l7>",
+        "does": "take"
+       },
+       {
+        "arc": "lumps",
+        "place": "Clay",
+        "id": "<id:l8>",
+        "does": "take"
+       },
+       {
+        "arc": "lumps",
+        "place": "Clay",
+        "id": "<id:l9>",
+        "does": "take"
+       },
+       {
+        "arc": "lumps",
+        "place": "Clay",
+        "id": "<id:l10>",
+        "does": "take"
+       },
+       {
+        "arc": "wheel",
+        "place": "Wheel",
+        "id": "<id:wheel>",
+        "does": "read"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Greenware",
+        "room": 3
+       }
+      ],
+      "times": 3,
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Throw": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "Throw",
+      "produced": [
+       {
+        "arc": "thrown",
+        "place": "Greenware",
+        "id": "<id:pot_l5>",
+        "label": "<label>"
+       },
+       {
+        "arc": "thrown",
+        "place": "Greenware",
+        "id": "<id:pot_l7>",
+        "label": "<label>"
+       },
+       {
+        "arc": "thrown",
+        "place": "Greenware",
+        "id": "<id:pot_l9>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "16",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Throw",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "thrown",
+          "place": "Greenware",
+          "id": "<id:pot_l5>",
+          "label": "<label>"
+         },
+         {
+          "arc": "thrown",
+          "place": "Greenware",
+          "id": "<id:pot_l7>",
+          "label": "<label>"
+         },
+         {
+          "arc": "thrown",
+          "place": "Greenware",
+          "id": "<id:pot_l9>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Load"
+    }
+   },
+   "expect": [
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 3,
+      "transition": "Load",
+      "reserved_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:pot_l1>",
+        "does": "take"
+       },
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:pot_l3>",
+        "does": "take"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Kiln",
+        "room": 2
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "held_back": {
+         "limit": "room",
+         "arc": "loaded",
+         "place": "Kiln"
+        }
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "17",
+     "result": {
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 3,
+        "transition": "Load"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "transition": "Load",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 3,
+      "transition": "Load",
+      "launched_at": "<time>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 3,
+      "transition": "Load",
+      "produced": [
+       {
+        "arc": "loaded",
+        "place": "Kiln",
+        "id": "<id:pot_l1>",
+        "label": "<label>"
+       },
+       {
+        "arc": "loaded",
+        "place": "Kiln",
+        "id": "<id:pot_l3>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Fire": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "18",
+     "result": {
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Load",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "loaded",
+          "place": "Kiln",
+          "id": "<id:pot_l1>",
+          "label": "<label>"
+         },
+         {
+          "arc": "loaded",
+          "place": "Kiln",
+          "id": "<id:pot_l3>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Greenware",
+     "token": {
+      "id": "g1"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Greenware",
+      "id": "<id:g1>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "19",
+     "result": {
+      "status": "injected",
+      "id": "<id:g1>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Clay",
+     "token": {
+      "id": "l13"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Clay",
+      "id": "<id:l13>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "20",
+     "result": {
+      "status": "injected",
+      "id": "<id:l13>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Clay",
+     "token": {
+      "id": "l14"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Clay",
+      "id": "<id:l14>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Throw": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "21",
+     "result": {
+      "status": "injected",
+      "id": "<id:l14>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Clay",
+     "token": {
+      "id": "l15"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Clay",
+      "id": "<id:l15>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "22",
+     "result": {
+      "status": "injected",
+      "id": "<id:l15>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Clay",
+     "token": {
+      "id": "l16"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Clay",
+      "id": "<id:l16>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "23",
+     "result": {
+      "status": "injected",
+      "id": "<id:l16>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Throw",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 4,
+      "transition": "Throw",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "lumps",
+        "place": "Clay",
+        "id": "<id:l11>",
+        "does": "take"
+       },
+       {
+        "arc": "lumps",
+        "place": "Clay",
+        "id": "<id:l12>",
+        "does": "take"
+       },
+       {
+        "arc": "lumps",
+        "place": "Clay",
+        "id": "<id:l13>",
+        "does": "take"
+       },
+       {
+        "arc": "lumps",
+        "place": "Clay",
+        "id": "<id:l14>",
+        "does": "take"
+       },
+       {
+        "arc": "wheel",
+        "place": "Wheel",
+        "id": "<id:wheel>",
+        "does": "read"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Greenware",
+        "room": 2
+       }
+      ],
+      "times": 2,
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Throw": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 4,
+      "transition": "Throw",
+      "produced": [
+       {
+        "arc": "thrown",
+        "place": "Greenware",
+        "id": "<id:pot_l11>",
+        "label": "<label>"
+       },
+       {
+        "arc": "thrown",
+        "place": "Greenware",
+        "id": "<id:pot_l13>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "24",
+     "result": {
+      "firings": [
+       {
+        "firing": 4,
+        "transition": "Throw",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "thrown",
+          "place": "Greenware",
+          "id": "<id:pot_l11>",
+          "label": "<label>"
+         },
+         {
+          "arc": "thrown",
+          "place": "Greenware",
+          "id": "<id:pot_l13>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_log",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "25",
+     "result": {
+      "entries": [
+       {
+        "seq": 1,
+        "firing": 1,
+        "transition": "Throw",
+        "started_at": "<time>",
+        "times": 2,
+        "duration_ms": "<ms>",
+        "outcome": "landed",
+        "consumed": [
+         {
+          "arc": "lumps",
+          "place": "Clay",
+          "id": "<id:l1>"
+         },
+         {
+          "arc": "lumps",
+          "place": "Clay",
+          "id": "<id:l2>"
+         },
+         {
+          "arc": "lumps",
+          "place": "Clay",
+          "id": "<id:l3>"
+         },
+         {
+          "arc": "lumps",
+          "place": "Clay",
+          "id": "<id:l4>"
+         }
+        ],
+        "produced": [
+         {
+          "arc": "thrown",
+          "place": "Greenware",
+          "id": "<id:pot_l1>"
+         },
+         {
+          "arc": "thrown",
+          "place": "Greenware",
+          "id": "<id:pot_l3>"
+         }
+        ]
+       },
+       {
+        "seq": 2,
+        "firing": 2,
+        "transition": "Throw",
+        "started_at": "<time>",
+        "times": 3,
+        "duration_ms": "<ms>",
+        "outcome": "landed",
+        "consumed": [
+         {
+          "arc": "lumps",
+          "place": "Clay",
+          "id": "<id:l5>"
+         },
+         {
+          "arc": "lumps",
+          "place": "Clay",
+          "id": "<id:l6>"
+         },
+         {
+          "arc": "lumps",
+          "place": "Clay",
+          "id": "<id:l7>"
+         },
+         {
+          "arc": "lumps",
+          "place": "Clay",
+          "id": "<id:l8>"
+         },
+         {
+          "arc": "lumps",
+          "place": "Clay",
+          "id": "<id:l9>"
+         },
+         {
+          "arc": "lumps",
+          "place": "Clay",
+          "id": "<id:l10>"
+         }
+        ],
+        "produced": [
+         {
+          "arc": "thrown",
+          "place": "Greenware",
+          "id": "<id:pot_l5>"
+         },
+         {
+          "arc": "thrown",
+          "place": "Greenware",
+          "id": "<id:pot_l7>"
+         },
+         {
+          "arc": "thrown",
+          "place": "Greenware",
+          "id": "<id:pot_l9>"
+         }
+        ]
+       },
+       {
+        "seq": 3,
+        "firing": 3,
+        "transition": "Load",
+        "started_at": "<time>",
+        "duration_ms": "<ms>",
+        "outcome": "landed",
+        "consumed": [
+         {
+          "arc": "pots",
+          "place": "Greenware",
+          "id": "<id:pot_l1>"
+         },
+         {
+          "arc": "pots",
+          "place": "Greenware",
+          "id": "<id:pot_l3>"
+         }
+        ],
+        "produced": [
+         {
+          "arc": "loaded",
+          "place": "Kiln",
+          "id": "<id:pot_l1>"
+         },
+         {
+          "arc": "loaded",
+          "place": "Kiln",
+          "id": "<id:pot_l3>"
+         }
+        ]
+       },
+       {
+        "seq": 4,
+        "firing": 4,
+        "transition": "Throw",
+        "started_at": "<time>",
+        "times": 2,
+        "duration_ms": "<ms>",
+        "outcome": "landed",
+        "consumed": [
+         {
+          "arc": "lumps",
+          "place": "Clay",
+          "id": "<id:l11>"
+         },
+         {
+          "arc": "lumps",
+          "place": "Clay",
+          "id": "<id:l12>"
+         },
+         {
+          "arc": "lumps",
+          "place": "Clay",
+          "id": "<id:l13>"
+         },
+         {
+          "arc": "lumps",
+          "place": "Clay",
+          "id": "<id:l14>"
+         }
+        ],
+        "produced": [
+         {
+          "arc": "thrown",
+          "place": "Greenware",
+          "id": "<id:pot_l11>"
+         },
+         {
+          "arc": "thrown",
+          "place": "Greenware",
+          "id": "<id:pot_l13>"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}

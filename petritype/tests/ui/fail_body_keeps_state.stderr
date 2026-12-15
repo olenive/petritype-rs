@@ -1,0 +1,25 @@
+error[E0525]: expected a closure that implements the `Fn` trait, but this closure only implements `FnMut`
+  --> tests/ui/fail_body_keeps_state.rs:14:95
+   |
+14 |       b.transition("Running total", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), move |n: Lent<u32>| {
+   |         ----------                                                                              -^^^^^^^^^^^^^^^^^^
+   |         |                                                                                       |
+   |  _______|_______________________________________________________________________________________this closure implements `FnMut`, not `Fn`
+   | |       |
+   | |       required by a bound introduced by this call
+15 | |         total += *n;
+   | |         ----- closure is `FnMut` because it mutates the variable `total` here
+16 | |         (total,)
+17 | |     });
+   | |_____- the requirement to implement `Fn` derives from here
+   |
+   = note: required for `{closure@$DIR/tests/ui/fail_body_keeps_state.rs:14:95: 14:114}` to implement `TransitionBody<(NamedArc<TakeArc<u32>>,), (OutputArc<u32>,), (Positional, (u32,))>`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, Body, Marker>(
+...
+   |         Body: TransitionBody<Arcs, Outputs, Marker>,
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`

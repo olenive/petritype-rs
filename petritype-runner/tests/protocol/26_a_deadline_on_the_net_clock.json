@@ -1,0 +1,504 @@
+{
+ "net": "bakery",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "bakery",
+     "threads": 4,
+     "clock": {
+      "kind": "simulated",
+      "start": "2026-12-12T06:00:00.000Z"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "1",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Tray",
+     "token": "bun"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Tray",
+      "id": "<id:bun>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Proof": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "2",
+     "result": {
+      "status": "injected",
+      "id": "<id:bun>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Bell",
+     "token": "ding"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Bell",
+      "id": "<id:ding>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Ring": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "3",
+     "result": {
+      "status": "injected",
+      "id": "<id:ding>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "step",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "Proof",
+      "launched_at": "2026-12-12T06:00:00.000Z",
+      "deadline_at": "2026-12-12T06:05:00.000Z",
+      "tokens": [
+       {
+        "arc": "token",
+        "place": "Tray",
+        "id": "<id:bun>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "Ring",
+      "launched_at": "2026-12-12T06:00:00.000Z",
+      "tokens": [
+       {
+        "arc": "token",
+        "place": "Bell",
+        "id": "<id:ding>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "Ring",
+      "produced": [
+       {
+        "arc": "token",
+        "place": "Rung",
+        "id": "<id:ding>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Proof": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Ring": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Proof",
+      "produced": [
+       {
+        "arc": "token",
+        "place": "Proofed",
+        "id": "<id:bun>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "4",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Proof",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "token",
+          "place": "Proofed",
+          "id": "<id:bun>",
+          "label": "<label>"
+         }
+        ]
+       },
+       {
+        "firing": 2,
+        "transition": "Ring",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "token",
+          "place": "Rung",
+          "id": "<id:ding>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "set_param",
+    "params": {
+     "param": "proving",
+     "value": 0
+    }
+   },
+   "expect": [
+    {
+     "method": "param_changed",
+     "params": {
+      "param": "proving",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "5",
+     "result": {
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Tray",
+     "token": "roll"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Tray",
+      "id": "<id:roll>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Proof": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "6",
+     "result": {
+      "status": "injected",
+      "id": "<id:roll>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Proof"
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 3,
+      "transition": "Proof",
+      "launched_at": "2026-12-12T06:00:00.000Z",
+      "deadline_at": "2026-12-12T06:00:00.000Z",
+      "tokens": [
+       {
+        "arc": "token",
+        "place": "Tray",
+        "id": "<id:roll>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "failed",
+     "params": {
+      "firing": 3,
+      "transition": "Proof",
+      "kind": "deadline_passed",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "token",
+        "place": "Tray",
+        "id": "<id:roll>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Proof",
+        "status": "failed",
+        "kind": "deadline_passed",
+        "error": "<label>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_log"
+   },
+   "expect": [
+    {
+     "id": "8",
+     "result": {
+      "entries": [
+       {
+        "seq": 1,
+        "firing": 2,
+        "transition": "Ring",
+        "started_at": "2026-12-12T06:00:00.000Z",
+        "duration_ms": "<ms>",
+        "outcome": "landed",
+        "consumed": [
+         {
+          "arc": "token",
+          "place": "Bell",
+          "id": "<id:ding>"
+         }
+        ],
+        "produced": [
+         {
+          "arc": "token",
+          "place": "Rung",
+          "id": "<id:ding>"
+         }
+        ]
+       },
+       {
+        "seq": 2,
+        "firing": 1,
+        "transition": "Proof",
+        "started_at": "2026-12-12T06:00:00.000Z",
+        "deadline_at": "2026-12-12T06:05:00.000Z",
+        "duration_ms": "<ms>",
+        "outcome": "landed",
+        "consumed": [
+         {
+          "arc": "token",
+          "place": "Tray",
+          "id": "<id:bun>"
+         }
+        ],
+        "produced": [
+         {
+          "arc": "token",
+          "place": "Proofed",
+          "id": "<id:bun>"
+         }
+        ]
+       },
+       {
+        "seq": 3,
+        "firing": 3,
+        "transition": "Proof",
+        "started_at": "2026-12-12T06:00:00.000Z",
+        "deadline_at": "2026-12-12T06:00:00.000Z",
+        "duration_ms": "<ms>",
+        "outcome": "failed",
+        "consumed": [
+         {
+          "arc": "token",
+          "place": "Tray",
+          "id": "<id:roll>"
+         }
+        ],
+        "produced": [],
+        "error": "<label>"
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}

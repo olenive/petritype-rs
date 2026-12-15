@@ -158,9 +158,8 @@ impl Bounds {
     /// The box grown by `by` on every side. A negative `by` shrinks it, and
     /// along an axis it shrinks past nothing it is the box's centre on that
     /// axis: a line or a point at the middle of the box, inside it and
-    /// never inside out (since 2026-11-28; until then it was a line or a
-    /// point at the old `max` side moved by `by`, outside the box). A `by`
-    /// that is not a number shrinks the box to its centre the same way.
+    /// never inside out. A `by` that is not a number shrinks the box to its
+    /// centre the same way.
     ///
     /// ```
     /// use petritype_layout::{Bounds, Point};

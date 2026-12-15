@@ -1,11 +1,11 @@
 //! The core's errors mapped onto the protocol's closed set of codes
 //! (DESIGN §19.3.7): one function, a test per arm; and the message of a
-//! refusal of the rule of closed nets, with each net named as the wire
+//! refusal of the rule of encapsulated nets, with each net named as the wire
 //! names it.
 
 use std::fmt;
 
-use petritype::{ClosedRefusal, CommandError, Net, NetError, NetId, PressError};
+use petritype::{CommandError, EncapsulatedRefusal, Net, NetError, NetId, PressError};
 
 use crate::protocol::ErrorCode;
 use crate::registry::LoadError;
@@ -27,8 +27,8 @@ pub(crate) enum CoreError<'a> {
 }
 
 /// The protocol code for a core or factory error. The message sent with it is
-/// the error's `Display`, but for a refusal of the rule of closed nets
-/// ([`closed_message`]).
+/// the error's `Display`, but for a refusal of the rule of encapsulated nets
+/// ([`encapsulated_message`]).
 pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
     match error {
         CoreError::Command(error) => match error {
@@ -45,15 +45,17 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             CommandError::InvalidToken { .. } => ErrorCode::InvalidToken,
             // A name no parameter of the net goes by: the runtime can set
             // parameters (§6.4), the request named one that is not there.
-            // `unsupported` until 2026-10-09, when the shared transcript
-            // `05_nested_nets.json` pinned `invalid_params`.
+            // The shared transcript `05_nested_nets.json` pins it.
             CommandError::NoSuchParamName { .. } => ErrorCode::InvalidParams,
-            // A parameter type with no wire name cannot cross the wire at
-            // all: this runtime cannot do it.
+            // A parameter not given with `serializable_param` cannot cross
+            // the wire at all: this runtime cannot do it.
             CommandError::ParamNotSerializable { .. } => ErrorCode::Unsupported,
             // The value is a request parameter that did not decode, not a
             // token: `invalid_params`.
             CommandError::InvalidParam { .. } => ErrorCode::InvalidParams,
+            // A launch or a cancel naming both a transition and a firing,
+            // or neither, as the `launch` request answers it (§6.3).
+            CommandError::NotOneReservation { .. } => ErrorCode::InvalidParams,
             _ => ErrorCode::Internal,
         },
         CoreError::Net(error) => match error {
@@ -61,15 +63,75 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // have, from `Net::query` and `Net::query_ids` (PROTOCOL.md
             // §13.2).
             NetError::NoSuchPlace { .. } => ErrorCode::UnknownPlace,
-            NetError::NoSuchTransition { .. } => ErrorCode::UnknownTransition,
+            NetError::UnknownTransition { .. } => ErrorCode::UnknownTransition,
             NetError::NoSuchToken { .. } => ErrorCode::UnknownToken,
             NetError::NoSuchParam { .. } => ErrorCode::Unsupported,
-            // A write the rule of closed nets refuses (PROTOCOL.md §3,
-            // since 2026-11-23): an `inject` outside the ports of a closed
-            // net, at the top level or by path, or, since 2026-11-28, at any
-            // place of a net inside a closed net. Every `why` is the one
-            // code.
-            NetError::ClosedNet { .. } => ErrorCode::ClosedNet,
+            // A write the rule of encapsulated nets refuses (PROTOCOL.md §3): an
+            // `inject` outside the ports of an encapsulated net, at the top
+            // level or by path, or at any place of a net inside an
+            // encapsulated net. Every `why` is the one code.
+            NetError::EncapsulatedNet { .. } => ErrorCode::EncapsulatedNet,
+            // A query's filter that asks what cannot be asked of a place it
+            // covers (§13.2), such as equality on a key that is a number
+            // with a fraction: the request's filter is wrong.
+            NetError::FilterRefused(_) => ErrorCode::InvalidParams,
+            // A token whose key its place cannot take, a number that is not
+            // finite or a key function that panics on it: the token brought
+            // is refused, as one that does not decode is.
+            NetError::KeyRefused(_) => ErrorCode::InvalidToken,
+            // A launch while a function the engine abandoned still runs
+            // (§6.3).
+            NetError::FunctionStillRunning(_) => ErrorCode::FunctionStillRunning,
+            // A launch no thread can be had for: its transition is not
+            // inline.
+            NetError::ThreadUnavailable(_) => ErrorCode::ThreadUnavailable,
+            // The refusals of a launch, in the library's order (§6.3): held
+            // still, not enabled, not due, outranked, waiting for a
+            // free token, waiting for a thread.
+            NetError::NetHeld(_) => ErrorCode::NetHeld,
+            // A change into a subnet a firing of the net around holds at its
+            // ports (§12.3), at a port included: the core names the holding
+            // transition.
+            NetError::SubnetHeld { .. } => ErrorCode::HeldByFiring,
+            NetError::NotEnabled { .. } => ErrorCode::NotEnabled,
+            NetError::NotDue(_) => ErrorCode::NotDue,
+            NetError::Outranked(_) => ErrorCode::Outranked,
+            NetError::TokensBeingRead { .. } => ErrorCode::TokensBeingRead,
+            NetError::CarrierBusy { .. } => ErrorCode::CarrierBusy,
+            NetError::WaitingForThread(_) => ErrorCode::WaitingForThread,
+            // A selector, a priority, a guard or a filter that failed before
+            // any launch.
+            NetError::SelectionFailed(_) => ErrorCode::NetFunctionFailed,
+            // A launch of nothing reserved (PROTOCOL.md §6.3).
+            NetError::NotReserved(_) => ErrorCode::NotReserved,
+            // A launch handed a number that is not finite: the request's
+            // `value` is wrong. JSON spells no such number, so only a
+            // program's own call meets it.
+            NetError::LaunchValueNotFinite { .. } => ErrorCode::InvalidParams,
+            // An `advance` or a `set_clock_rate` of the real clock, or an
+            // `advance` that something due comes before.
+            NetError::ClockNotSimulated => ErrorCode::ClockNotSimulated,
+            NetError::DueFirst(_) => ErrorCode::DueFirst,
+            // A write that would break a place's limit, refused whole
+            // (PROTOCOL.md §3): an `inject`, a control's, a `load`'s.
+            NetError::PlaceFull { .. } => ErrorCode::PlaceFull,
+            NetError::BelowMinimum { .. } => ErrorCode::BelowMinimum,
+            // A net that arrives where an arc that takes from the place
+            // reaches one of its places with a capacity and declares no
+            // most: the token brought is refused, as one that does not
+            // decode is.
+            NetError::ReachWithoutMost { .. } | NetError::NetsShareName { .. } => {
+                ErrorCode::InvalidToken
+            }
+            // An `advance` to an instant before the clock's reading or past
+            // the last it keeps, or to the next time anything is due with
+            // nothing due, and a rate or a start a clock cannot have: the
+            // request's parameters are wrong.
+            NetError::BeforeNow { .. }
+            | NetError::PastLastInstant { .. }
+            | NetError::NothingDue
+            | NetError::InvalidClockRate { .. }
+            | NetError::InvalidClockStart { .. } => ErrorCode::InvalidParams,
             _ => ErrorCode::Internal,
         },
         CoreError::Load(error) => match error {
@@ -77,10 +139,11 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             LoadError::Build(_) | LoadError::Other(_) => ErrorCode::LoadFailed,
         },
         CoreError::Filter(error) => match error {
-            // A clause with neither `values` nor `param`, a field a filter
-            // does not have, a value that is not a string, an integer or a
-            // boolean: the request's parameters are wrong.
-            FilterError::Shape(_) => ErrorCode::InvalidParams,
+            // A filter of no shape, a function the runner does not have, a
+            // filter over all, or one that asks what cannot
+            // be asked of a place it covers: the request's parameters are
+            // wrong.
+            FilterError::Shape(_) | FilterError::Refused(_) => ErrorCode::InvalidParams,
             // A port its subnet place does not have, or a port beside a
             // place that is no subnet place (PROTOCOL.md §12.7).
             FilterError::UnknownPlace(_) | FilterError::UnknownPort { .. } => {
@@ -92,19 +155,47 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // The type, an option not listed, a number out of range: the
             // request's `value` is wrong.
             PressError::WrongKind { .. } => ErrorCode::InvalidParams,
-            // The handler ran and could not do it: the net's own failure,
-            // as a handler that raises is in Python.
+            // A control's command is refused by the refusal's own code, as
+            // the same command from the program is (§6.6): a fire, a
+            // launch or a cancel as a named `fire`, a `launch` or a
+            // `cancel` is, and a switch as `switch_on` is.
+            PressError::Fire(error)
+            | PressError::Launch(error)
+            | PressError::Cancel(error)
+            | PressError::Switch(error) => code_of(CoreError::Net(error)),
+            // A write of tokens as an `inject` is: `place_full`,
+            // `below_minimum`, `unknown_place`, `unknown_token`; a token
+            // of another type is `invalid_token`, one a firing reads,
+            // which stays, `tokens_being_read`, and one whose net has a
+            // firing reserved or in flight, which stays too, `carrier_busy`;
+            // a write at a port of a subnet a firing holds, `held_by_firing`.
+            PressError::Write(error) => match error {
+                NetError::TypeMismatch { .. } => ErrorCode::InvalidToken,
+                NetError::BeingRead { .. } => ErrorCode::TokensBeingRead,
+                NetError::InFlight { .. } => ErrorCode::CarrierBusy,
+                error => code_of(CoreError::Net(error)),
+            },
+            // A parameter as `set_param` answers it: a name the net has no
+            // parameter by, or a value not of its type, `invalid_params`.
+            PressError::SetParam(error) => match error {
+                NetError::NoSuchParam { .. } | NetError::ParamTypeMismatch { .. } => {
+                    ErrorCode::InvalidParams
+                }
+                error => code_of(CoreError::Net(error)),
+            },
+            // The control's function refused in its own words, as one that
+            // raises is in Python.
             _ => ErrorCode::Internal,
         },
     }
 }
 
-/// How the runner's text names a net (since 2026-11-30): the loaded net by
-/// the name `load` gave it, `net "controls"`; an inner net by its template
-/// and nested id, `net "Cabin" (nested_id 17)`, or by its nested id alone
-/// when no template built it, `the net with nested_id 17`; and a net that
-/// is not loaded, one a body built itself, say, `net "Cabin" (not loaded)`,
-/// or `a net that is not loaded`. The core names a net with no template by
+/// How the runner's text names a net: the loaded net by the name `load`
+/// gave it, `net "controls"`; an inner net by its template and nested id,
+/// `net "Cabin" (nested_id 17)`, or by its nested id alone when no template
+/// built it, `the net with nested_id 17`; and a net that is not loaded, one
+/// a body built itself, say, `net "Cabin" (not loaded)`, or
+/// `a net that is not loaded`. The core names a net with no template by
 /// its id's `Debug` form, `NetId(17)`, which the wire spells nowhere else.
 #[derive(Debug)]
 pub(crate) enum WireNet {
@@ -197,29 +288,29 @@ impl Named {
 }
 
 /// The nets a refusal of a request's write can name: the net written to,
-/// and the nearest closed net around it, if there is one.
+/// and the nearest encapsulated net around it, if there is one.
 #[derive(Debug)]
 pub(crate) struct Reached {
     pub(crate) net: Named,
     pub(crate) around: Option<Named>,
 }
 
-/// The message of a [`NetError::ClosedNet`] that a request's write met,
+/// The message of a [`NetError::EncapsulatedNet`] that a request's write met,
 /// the core's ([`NetError::message_naming`]) with each net named as the
 /// wire names it ([`WireNet`]).
 ///
 /// A net is renamed only when it is the one `reached` expects there, under
 /// the core's name for it: the net written to for the refused net, and the
-/// nearest closed net around it for the net of [`ClosedRefusal::Around`].
+/// nearest encapsulated net around it for the net of [`EncapsulatedRefusal::Around`].
 /// So a template that looks like an id names its own net. `None`, the
 /// message staying the core's, for any other error, for a name that is not
 /// the expected net's, and for a refusal no request meets: an import, and a
-/// body's ([`ClosedRefusal::Undeclared`], [`ClosedRefusal::Deeper`]).
-pub(crate) fn closed_message(error: CoreError<'_>, reached: &Reached) -> Option<String> {
+/// body's ([`EncapsulatedRefusal::Undeclared`], [`EncapsulatedRefusal::Deeper`]).
+pub(crate) fn encapsulated_message(error: CoreError<'_>, reached: &Reached) -> Option<String> {
     let (CoreError::Net(error) | CoreError::Command(CommandError::Net(error))) = error else {
         return None;
     };
-    let NetError::ClosedNet {
+    let NetError::EncapsulatedNet {
         net,
         place: Some(_),
         why,
@@ -235,8 +326,8 @@ pub(crate) fn closed_message(error: CoreError<'_>, reached: &Reached) -> Option<
     };
     let net = wire(net, Some(&reached.net))?;
     let around = match why {
-        ClosedRefusal::NotAPort => None,
-        ClosedRefusal::Around { net: around } => Some(wire(around, reached.around.as_ref())?),
+        EncapsulatedRefusal::NotAPort => None,
+        EncapsulatedRefusal::Around { net: around } => Some(wire(around, reached.around.as_ref())?),
         _ => return None,
     };
     Some(named_message(error, Some(&net), around.as_ref()))
@@ -281,12 +372,108 @@ mod tests {
         code_of(CoreError::Press(&error))
     }
 
+    /// A write that would break a place's limit is `place_full` or
+    /// `below_minimum`, whether it came from a command, the net's own call
+    /// or an inject control's press; a net refused on arrival for a reach
+    /// with no most is `invalid_token`.
+    #[test]
+    fn a_write_that_breaks_a_limit_has_a_code_of_its_own() {
+        use petritype::control::{Control, Value};
+        use petritype::{Command, TakeArc};
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let float = b.place::<u32>("Float");
+        let shelf = b.place::<u32>("Shelf");
+        b.serializable(shelf);
+        b.minimum(float, 2);
+        b.capacity(shelf, 1);
+        b.seed(float, [1, 2]);
+        b.seed(shelf, [9]);
+        b.control(Control::inject("add", "Add", shelf, |_, _| 1));
+        let mut n = b.build().unwrap();
+        let (first, _) = n.tokens(float.id()).next().unwrap();
+        assert_eq!(
+            net(n.remove(float.id(), first).unwrap_err()),
+            ErrorCode::BelowMinimum
+        );
+        assert_eq!(
+            command(
+                n.apply(Command::set_tokens(float, Vec::<u32>::new()))
+                    .unwrap_err()
+            ),
+            ErrorCode::BelowMinimum
+        );
+        assert_eq!(net(n.try_put(shelf, 2).unwrap_err()), ErrorCode::PlaceFull);
+        assert_eq!(
+            command(
+                n.apply_json(JsonCommand::Extend {
+                    place: "Shelf".into(),
+                    tokens: vec![json!(3)],
+                })
+                .unwrap_err()
+            ),
+            ErrorCode::PlaceFull
+        );
+        assert_eq!(
+            press(n.press("add", Value::None).unwrap_err()),
+            ErrorCode::PlaceFull
+        );
+
+        let mut inner = NetBuilder::new();
+        let seats = inner.place::<u32>("Seats");
+        inner.port(seats);
+        inner.capacity(seats, 1);
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let stop = b.place_nested::<Net>("Stop");
+        b.transition(
+            "Board",
+            (TakeArc::new(stop).reaching(["Seats"]).named("bus"),),
+            (stop.named("bus").passing_on("bus"),),
+            |bus: petritype::Lent<Net>| (bus.pass_on(),),
+        );
+        let mut n = b.build().unwrap();
+        let refused = n.try_put(stop, inner.build().unwrap()).unwrap_err();
+        assert!(
+            matches!(refused, NetError::ReachWithoutMost { .. }),
+            "{refused:?}"
+        );
+        assert_eq!(net(refused), ErrorCode::InvalidToken);
+    }
+
+    /// A token whose nets share a name is an invalid token, as one whose
+    /// net a reach could not reserve room in is.
+    #[test]
+    fn a_token_whose_nets_share_a_name_is_an_invalid_token() {
+        #[derive(Debug)]
+        struct Twins(Net, Net);
+        impl petritype::Nested for Twins {
+            fn nets(&self) -> Vec<(&str, &Net)> {
+                vec![("twin", &self.0), ("twin", &self.1)]
+            }
+            fn nets_mut(&mut self) -> Vec<(&str, &mut Net)> {
+                vec![("twin", &mut self.0), ("twin", &mut self.1)]
+            }
+        }
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let pairs = b.place_nested::<Twins>("Pairs");
+        let mut n = b.build().unwrap();
+        let empty = || NetBuilder::new().build().unwrap();
+        let refused = n.try_put(pairs, Twins(empty(), empty())).unwrap_err();
+        assert!(
+            matches!(refused, NetError::NetsShareName { .. }),
+            "{refused:?}"
+        );
+        assert_eq!(net(refused), ErrorCode::InvalidToken);
+    }
+
     #[test]
     fn press_errors_map_to_unknown_control_invalid_params_and_internal() {
-        use petritype::control::{Control, Pressed, Value};
+        use petritype::control::{Control, Value};
         let mut b = NetBuilder::new();
         b.control(Control::button("no", "No", |_, _| Err("no".into())));
-        b.control(Control::button("yes", "Yes", |_, _| Ok(Pressed::Applied)));
+        b.control(Control::button("yes", "Yes", |_, _| Ok(None)));
         let mut net = b.build().unwrap();
         let mut code = |name: &str, value: Value| press(net.press(name, value).unwrap_err());
         assert_eq!(code("maybe", Value::None), ErrorCode::UnknownControl);
@@ -294,18 +481,407 @@ mod tests {
         assert_eq!(code("no", Value::None), ErrorCode::Internal);
     }
 
+    /// A control's command refused has the refusal's own code, never
+    /// `internal`: as the same write, switch, parameter change, fire,
+    /// launch or cancel from the program has, and as `set_param` answers a
+    /// parameter.
+    #[test]
+    fn a_control_s_command_refused_has_the_refusal_s_own_code() {
+        use std::any::Any;
+        use std::sync::{Arc, Barrier};
+
+        use petritype::control::{Control, Value};
+        use petritype::{Command, Lent, ReadArc, TakeArc};
+
+        let (started, gate) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+        let (starts, held) = (Arc::clone(&started), Arc::clone(&gate));
+        let mut elsewhere = NetBuilder::new();
+        let foreign = elsewhere.place::<u32>("Shelf");
+        let mut b = NetBuilder::new();
+        let shelf = b.place::<u32>("Shelf");
+        let full = b.place::<u32>("Full");
+        let held_back = b.place::<u32>("Held Back");
+        b.seed(shelf, [1]);
+        b.seed(full, [2]);
+        b.seed(held_back, [3]);
+        b.capacity(full, 1);
+        b.minimum(held_back, 1);
+        b.param("speed", 1_u32);
+        let look = b
+            .transition(
+                "Look",
+                (ReadArc::new(shelf).named("shelf"),),
+                (),
+                move |_: &u32| {
+                    starts.wait();
+                    held.wait();
+                },
+            )
+            .waits_for_launch()
+            .id();
+        // A transition of a net with more of them: out of range here.
+        let other = {
+            let p = elsewhere.place::<u32>("P");
+            elsewhere.transition("A", (TakeArc::new(p).named("p"),), (), |_: Lent<u32>| ());
+            elsewhere
+                .transition("B", (TakeArc::new(p).named("p"),), (), |_: Lent<u32>| ())
+                .id()
+        };
+        let first = |net: &Net, place: petritype::PlaceRef<u32>| {
+            net.tokens(place.id()).next().expect("a token").0
+        };
+        let cases: Vec<(&str, Control, ErrorCode)> = vec![
+            (
+                "foreign",
+                Control::button("foreign", "", move |_, _| {
+                    Ok(Some(Command::put(foreign, 1)))
+                }),
+                ErrorCode::UnknownPlace,
+            ),
+            (
+                "mistyped",
+                Control::button("mistyped", "", move |_, _| {
+                    let tokens: Vec<Box<dyn Any + Send + Sync>> = vec![Box::new("one")];
+                    Ok(Some(Command::Extend {
+                        place: shelf.id(),
+                        tokens,
+                        net: None,
+                    }))
+                }),
+                ErrorCode::InvalidToken,
+            ),
+            (
+                "overfull",
+                Control::button("overfull", "", move |_, _| Ok(Some(Command::put(full, 9)))),
+                ErrorCode::PlaceFull,
+            ),
+            (
+                "below",
+                Control::button("below", "", move |_, net| {
+                    Ok(Some(Command::remove(held_back, first(net, held_back))))
+                }),
+                ErrorCode::BelowMinimum,
+            ),
+            (
+                "gone",
+                Control::button("gone", "", move |_, net| {
+                    Ok(Some(Command::remove(full, first(net, shelf))))
+                }),
+                ErrorCode::UnknownToken,
+            ),
+            (
+                "read",
+                Control::button("read", "", move |_, net| {
+                    Ok(Some(Command::remove(shelf, first(net, shelf))))
+                }),
+                ErrorCode::TokensBeingRead,
+            ),
+            (
+                "reread",
+                Control::button("reread", "", move |_, net| {
+                    Ok(Some(Command::replace(shelf, first(net, shelf), 5)))
+                }),
+                ErrorCode::TokensBeingRead,
+            ),
+            (
+                "switch",
+                Control::button("switch", "", move |_, _| {
+                    Ok(Some(Command::switch_off(other)))
+                }),
+                ErrorCode::UnknownTransition,
+            ),
+            (
+                "fire",
+                Control::button("fire", "", move |_, _| Ok(Some(Command::fire(other)))),
+                ErrorCode::UnknownTransition,
+            ),
+            (
+                "no_param",
+                Control::button("no_param", "", |_, _| {
+                    Ok(Some(Command::set_param("slow", 1_u32)))
+                }),
+                ErrorCode::InvalidParams,
+            ),
+            (
+                "param_type",
+                Control::button("param_type", "", |_, _| {
+                    Ok(Some(Command::set_param("speed", 1_i64)))
+                }),
+                ErrorCode::InvalidParams,
+            ),
+            (
+                "launch",
+                Control::button("launch", "", move |_, _| {
+                    Ok(Some(Command::launch(look, Value::None)))
+                }),
+                ErrorCode::NotReserved,
+            ),
+            (
+                "cancel",
+                Control::button("cancel", "", move |_, _| Ok(Some(Command::cancel(look)))),
+                ErrorCode::NotReserved,
+            ),
+        ];
+        for (_, control, _) in &cases {
+            b.control(control.clone());
+        }
+        let mut net = b.build().unwrap();
+        // `Look` reads the shelf's token, reserved then launched, until the
+        // test lets it go.
+        let reading = net.fire(look).unwrap().expect("named");
+        for (name, _, code) in &cases {
+            if *name == "read" {
+                net.launch(reading.id(), Value::None).unwrap();
+                started.wait();
+            }
+            let refused = net.press(name, Value::None).unwrap_err();
+            assert_eq!(press(refused), *code, "{name}");
+        }
+        gate.wait();
+        assert!(net.wait(&[reading]).unwrap()[0].landed());
+        let held: Vec<usize> = [shelf, full, held_back]
+            .iter()
+            .map(|place| net.count(place.id()))
+            .collect();
+        assert_eq!(held, [1, 1, 1], "nothing changed");
+    }
+
+    /// A control's command that would send away a token whose net has a
+    /// firing reserved or in flight, a removal, a replacement or a set of
+    /// its place's tokens, is `carrier_busy`: the token stays.
+    #[test]
+    fn a_control_s_command_that_would_send_a_busy_carrier_away_is_carrier_busy() {
+        use petritype::control::{Control, Value};
+        use petritype::{Command, Lent, TakeArc};
+
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("In");
+        b.seed(inbox, [1]);
+        let work = b
+            .transition(
+                "Work",
+                (TakeArc::new(inbox).named("job"),),
+                (),
+                |_: Lent<u32>| (),
+            )
+            .waits_for_launch()
+            .id();
+        let worker = b.build().unwrap();
+        let mut b = NetBuilder::new();
+        let dock = b.place_nested::<Net>("Dock");
+        b.seed(dock, [worker]);
+        let first = move |net: &Net| net.tokens(dock.id()).next().expect("the worker").0;
+        let cases = [
+            Control::button("remove", "", move |_, net| {
+                Ok(Some(Command::remove(dock, first(net))))
+            }),
+            Control::button("replace", "", move |_, net| {
+                let other = NetBuilder::new().build().map_err(|e| e.to_string())?;
+                Ok(Some(Command::replace(dock, first(net), other)))
+            }),
+            Control::button("set", "", move |_, _| {
+                Ok(Some(Command::set_tokens(dock, Vec::<Net>::new())))
+            }),
+        ];
+        for control in &cases {
+            b.control(control.clone());
+        }
+        let mut net = b.build().unwrap();
+        let token = first(&net);
+        net.nested_scope(dock.id(), token, |nets| {
+            nets[0].1.fire(work).unwrap().expect("reserved")
+        })
+        .unwrap();
+        for name in ["remove", "replace", "set"] {
+            let refused = net.press(name, Value::None).unwrap_err();
+            assert_eq!(press(refused), ErrorCode::CarrierBusy, "{name}");
+        }
+        assert_eq!(net.tokens(dock.id()).next().map(|(id, _)| id), Some(token));
+    }
+
+    /// A control's command that would bring in a net with a firing reserved,
+    /// going by another clock, is `carrier_busy`, whether it puts the net or
+    /// replaces a token with it.
+    #[test]
+    fn a_control_s_command_bringing_in_a_busy_net_is_carrier_busy() {
+        use petritype::control::{Control, Value};
+        use petritype::{Command, Lent, TakeArc};
+
+        fn reserving() -> Result<Net, String> {
+            let mut b = NetBuilder::new();
+            let inbox = b.place::<u32>("In");
+            b.seed(inbox, [1]);
+            b.transition(
+                "Work",
+                (TakeArc::new(inbox).named("job"),),
+                (),
+                |_: Lent<u32>| (),
+            )
+            .waits_for_launch();
+            let mut net = b.build().map_err(|e| e.to_string())?;
+            net.step().map_err(|e| e.to_string())?;
+            Ok(net)
+        }
+        let mut b = NetBuilder::new();
+        let dock = b.place_nested::<Net>("Dock");
+        b.seed(dock, [NetBuilder::new().build().unwrap()]);
+        b.control(Control::button("put", "", move |_, _| {
+            Ok(Some(Command::put(dock, reserving()?)))
+        }));
+        b.control(Control::button("replace", "", move |_, net| {
+            let token = net.tokens(dock.id()).next().expect("the net").0;
+            Ok(Some(Command::replace(dock, token, reserving()?)))
+        }));
+        let mut net = b.build().unwrap();
+        for name in ["put", "replace"] {
+            let refused = net.press(name, Value::None).unwrap_err();
+            assert_eq!(press(refused), ErrorCode::CarrierBusy, "{name}");
+        }
+        assert_eq!(net.count(dock.id()), 1);
+    }
+
+    /// A launch no thread can be had for, of a transition or by a fire
+    /// control, is `thread_unavailable`.
+    #[test]
+    fn a_launch_no_thread_can_be_had_for_is_thread_unavailable() {
+        use petritype::control::{Control, Value};
+        use petritype::{Lent, TakeArc};
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.seed(inbox, [1]);
+        let away = b
+            .transition(
+                "Away",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out").passing_on("inbox"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
+            .id();
+        b.control(Control::fire("away", "Away", away));
+        let mut n = b.build().unwrap();
+        n.set_thread_starter(|_| Err(std::io::Error::other("no threads here")));
+        assert_eq!(net(n.fire(away).unwrap_err()), ErrorCode::ThreadUnavailable);
+        assert_eq!(
+            press(n.press("away", Value::None).unwrap_err()),
+            ErrorCode::ThreadUnavailable
+        );
+    }
+
+    /// Each refusal of a named launch, produced the honest way, maps to its
+    /// own code (PROTOCOL.md §3, §6.3): not enabled, outranked, waiting for
+    /// a free token a reader holds, waiting for a thread, and a choice that
+    /// could not be made, which failed before any launch. A press of a fire
+    /// control maps as the `fire` it is.
+    #[test]
+    fn the_refusals_of_a_launch_map_to_their_own_codes() {
+        use std::num::NonZeroUsize;
+        use std::sync::{Arc, Barrier};
+
+        use petritype::control::{Control, Value};
+        use petritype::{Launch, Lent, Priority, ReadArc, TakeArc};
+
+        // A reader held until the test lets it go, after it has started.
+        let (started, gate) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+        let (starts, held) = (Arc::clone(&started), Arc::clone(&gate));
+        let mut b = NetBuilder::new();
+        let shelf = b.place::<u32>("Shelf");
+        let spare = b.place::<u32>("Spare");
+        let odd = b.place::<u32>("Odd");
+        b.seed(shelf, [1]);
+        b.seed(spare, [2]);
+        b.seed(odd, [3]);
+        let look = b
+            .transition(
+                "Look",
+                (ReadArc::new(shelf).named("shelf"),),
+                (),
+                move |_: &u32| {
+                    starts.wait();
+                    held.wait();
+                },
+            )
+            .id();
+        let take = b
+            .transition(
+                "Take",
+                (TakeArc::new(shelf).named("shelf"),),
+                (),
+                |_: Lent<u32>| (),
+            )
+            .id();
+        let low = b
+            .transition(
+                "Low",
+                (TakeArc::new(spare).named("spare"),),
+                (),
+                |_: Lent<u32>| (),
+            )
+            .priority(-1.0)
+            .id();
+        let high = b
+            .transition(
+                "High",
+                (TakeArc::new(spare).named("spare"),),
+                (),
+                |_: Lent<u32>| (),
+            )
+            .id();
+        let nan = b
+            .transition(
+                "Nan",
+                (TakeArc::new(odd).named("odd"),),
+                (),
+                |_: Lent<u32>| (),
+            )
+            .priority(Priority::function("nan", ("odd",), |_: &u32| f64::NAN))
+            .id();
+        b.control(Control::fire("low", "Low", low));
+        let mut n = b.build().unwrap();
+        // A priority that is not a number fails every choice of the net:
+        // it is switched on last.
+        n.switch_off(nan).unwrap();
+        let one = Launch {
+            threads: NonZeroUsize::new(1),
+            wait: false,
+        };
+
+        assert_eq!(net(n.fire(low).unwrap_err()), ErrorCode::Outranked);
+        assert_eq!(
+            press(n.press("low", Value::None).unwrap_err()),
+            ErrorCode::Outranked
+        );
+        n.switch_off(high).unwrap();
+        n.switch_off(low).unwrap();
+        assert_eq!(net(n.fire(high).unwrap_err()), ErrorCode::NotEnabled);
+        n.switch_on(high).unwrap();
+
+        n.fire_with(look, one).unwrap();
+        started.wait();
+        assert_eq!(net(n.fire(take).unwrap_err()), ErrorCode::TokensBeingRead);
+        assert_eq!(
+            net(n.fire_with(high, one).unwrap_err()),
+            ErrorCode::WaitingForThread,
+            "the one thread is the reader's"
+        );
+        gate.wait();
+        n.switch_on(nan).unwrap();
+        assert_eq!(net(n.fire(nan).unwrap_err()), ErrorCode::NetFunctionFailed);
+    }
+
     /// A net with one serializable place, its port, one plain place and one
     /// serializable parameter, for errors produced the honest way.
     fn sample() -> Net {
-        #[derive(Clone, serde::Serialize, serde::Deserialize)]
-        struct Limit(u32);
         let mut b = NetBuilder::new();
         let numbers = b.place::<u32>("Numbers");
         b.place::<String>("Notes");
         b.serializable(numbers);
         b.port(numbers);
-        b.param(Limit(1));
-        b.serializable_param::<Limit>("limit");
+        b.key(numbers, "n", |n: &u32| *n);
+        b.key(numbers, "half", |n: &u32| f64::from(*n) / 2.0);
+        b.key(numbers, "odd", |n: &u32| n % 2 == 1);
+        b.serializable_param("limit", 1_u32);
+        b.param("secret", "s3cret".to_owned());
         b.build().unwrap()
     }
 
@@ -324,10 +900,27 @@ mod tests {
 
     #[test]
     fn unknown_transition_name() {
-        let e = apply(JsonCommand::Enable {
+        let e = apply(JsonCommand::SwitchOn {
             transition: "Nope".into(),
         });
         assert_eq!(command(e), ErrorCode::UnknownTransition);
+    }
+
+    /// A launch or a cancel naming both a transition and a firing, or
+    /// neither, is answered as the `launch` request answers it.
+    #[test]
+    fn a_launch_naming_no_one_reservation_is_invalid_params() {
+        let e = apply(JsonCommand::Launch {
+            transition: None,
+            firing: None,
+            value: petritype::control::Value::None,
+        });
+        assert_eq!(command(e), ErrorCode::InvalidParams);
+        let e = apply(JsonCommand::Cancel {
+            transition: Some("Nope".into()),
+            firing: Some(petritype::FiringId::new(1)),
+        });
+        assert_eq!(command(e), ErrorCode::InvalidParams);
     }
 
     #[test]
@@ -368,8 +961,7 @@ mod tests {
             let mut b = NetBuilder::new();
             let items = b.place::<u32>("Items");
             b.serializable(items);
-            b.param(Size(1));
-            b.serializable_param::<Size>("size");
+            b.serializable_param("size", Size(1));
             b.build()
         });
         let mut b = NetBuilder::new();
@@ -381,10 +973,12 @@ mod tests {
     }
 
     fn inject_net(saved: serde_json::Value) -> Result<(), CommandError> {
-        yard().apply_json(JsonCommand::Extend {
-            place: "Yard".into(),
-            tokens: vec![saved],
-        })
+        yard()
+            .apply_json(JsonCommand::Extend {
+                place: "Yard".into(),
+                tokens: vec![saved],
+            })
+            .map(drop)
     }
 
     #[test]
@@ -412,7 +1006,7 @@ mod tests {
                 "an inner token that does not decode",
             ),
             (
-                json!({"template": "Box", "marking": {}, "enabled": {"Pack": true}}),
+                json!({"template": "Box", "marking": {}, "switched_on": {"Pack": true}}),
                 "an unknown inner transition",
             ),
         ] {
@@ -422,9 +1016,15 @@ mod tests {
         }
     }
 
+    /// A parameter the net has, given without `serializable_param`, cannot
+    /// cross the wire: this runtime cannot set it from there.
     #[test]
     fn param_not_serializable_is_unsupported() {
-        let e = CommandError::ParamNotSerializable { type_name: "Limit" };
+        let e = apply(JsonCommand::SetParam {
+            param: "secret".into(),
+            value: json!("new"),
+        });
+        assert!(matches!(e, CommandError::ParamNotSerializable { ref name } if name == "secret"));
         assert_eq!(command(e), ErrorCode::Unsupported);
     }
 
@@ -448,26 +1048,29 @@ mod tests {
     }
 
     #[test]
-    fn a_write_outside_the_ports_of_a_closed_net_is_closed_net() {
+    fn a_write_outside_the_ports_of_an_encapsulated_net_is_encapsulated_net() {
         let mut b = NetBuilder::new();
         let inbox = b.place::<u32>("Inbox");
         let ledger = b.place::<u32>("Ledger");
         b.serializable(inbox);
         b.serializable(ledger);
         b.port(inbox);
-        let mut closed = b.build().unwrap();
-        let e = closed
+        let mut encapsulated = b.build().unwrap();
+        let e = encapsulated
             .apply_json(JsonCommand::Extend {
                 place: "Ledger".into(),
                 tokens: vec![json!(1)],
             })
             .unwrap_err();
-        assert!(matches!(e, CommandError::Net(NetError::ClosedNet { .. })));
-        assert_eq!(command(e), ErrorCode::ClosedNet);
-        assert_eq!(ErrorCode::ClosedNet.as_str(), "closed_net");
+        assert!(matches!(
+            e,
+            CommandError::Net(NetError::EncapsulatedNet { .. })
+        ));
+        assert_eq!(command(e), ErrorCode::EncapsulatedNet);
+        assert_eq!(ErrorCode::EncapsulatedNet.as_str(), "encapsulated_net");
     }
 
-    /// A closed post, `Inbox` its port and `Ledger` not, built by the
+    /// An encapsulated post, `Inbox` its port and `Ledger` not, built by the
     /// template `template` when one is given.
     fn post(template: Option<&str>) -> Net {
         let build = |_: &petritype::Params| {
@@ -498,7 +1101,7 @@ mod tests {
             })
             .unwrap_err();
         match error {
-            CommandError::Net(NetError::ClosedNet { net, .. }) => net,
+            CommandError::Net(NetError::EncapsulatedNet { net, .. }) => net,
             other => panic!("not a refusal: {other}"),
         }
     }
@@ -563,8 +1166,8 @@ mod tests {
         assert_eq!(phrases(loaded).1, "net \"controls\"");
     }
 
-    fn refusal(net: &str, place: Option<&str>, why: ClosedRefusal) -> NetError {
-        NetError::ClosedNet {
+    fn refusal(net: &str, place: Option<&str>, why: EncapsulatedRefusal) -> NetError {
+        NetError::EncapsulatedNet {
             net: net.into(),
             place: place.map(str::to_owned),
             act: "add tokens to",
@@ -584,39 +1187,39 @@ mod tests {
     fn a_refusal_names_its_nets_as_the_wire_does_in_both_wrappings() {
         let (controls, cabin) = (post(None), post(Some("Cabin")));
         let reached = reached(&controls, &cabin);
-        let around = ClosedRefusal::Around {
+        let around = EncapsulatedRefusal::Around {
             net: format!("{:?}", controls.id()),
         };
         let cabin_id = cabin.id();
         for (why, said) in [
             (
-                ClosedRefusal::NotAPort,
+                EncapsulatedRefusal::NotAPort,
                 format!(
                     "cannot add tokens to \"Ledger\" from outside net \"Cabin\" (nested_id \
-                     {cabin_id}), which is closed: from outside it, tokens are written only at \
+                     {cabin_id}), which is encapsulated: from outside it, tokens are written only at \
                      its ports, and \"Ledger\" is not one. Mark the place as a port, start the \
-                     net with the token in its definition, or declare the net open"
+                     net with the token in its definition, or declare the net exposed"
                 ),
             ),
             (
                 around,
                 format!(
                     "cannot add tokens to \"Ledger\" of net \"Cabin\" (nested_id {cabin_id}): the \
-                     net is inside net \"controls\", which is closed, so from outside net \
+                     net is inside net \"controls\", which is encapsulated, so from outside net \
                      \"controls\" nothing inside it is written. Put the token at a port of net \
                      \"controls\" and let one of its transitions carry it in, or declare net \
-                     \"controls\" open"
+                     \"controls\" exposed"
                 ),
             ),
         ] {
             let error = refusal("Cabin", Some("Ledger"), why);
             assert_eq!(
-                closed_message(CoreError::Net(&error), &reached).as_deref(),
+                encapsulated_message(CoreError::Net(&error), &reached).as_deref(),
                 Some(&said[..])
             );
             let error = CommandError::Net(error);
             assert_eq!(
-                closed_message(CoreError::Command(&error), &reached).as_deref(),
+                encapsulated_message(CoreError::Command(&error), &reached).as_deref(),
                 Some(&said[..])
             );
         }
@@ -626,15 +1229,15 @@ mod tests {
     fn a_refusal_keeps_the_core_s_message_unless_it_names_the_nets_expected() {
         let (controls, cabin) = (post(None), post(Some("Cabin")));
         let reached = reached(&controls, &cabin);
-        let around = |net: &str| ClosedRefusal::Around { net: net.into() };
+        let around = |net: &str| EncapsulatedRefusal::Around { net: net.into() };
         let controls_id = format!("{:?}", controls.id());
         for (error, why) in [
             (
-                refusal("Galley", Some("Ledger"), ClosedRefusal::NotAPort),
+                refusal("Galley", Some("Ledger"), EncapsulatedRefusal::NotAPort),
                 "another net written to",
             ),
             (
-                refusal(&controls_id, Some("Ledger"), ClosedRefusal::NotAPort),
+                refusal(&controls_id, Some("Ledger"), EncapsulatedRefusal::NotAPort),
                 "the net around as the net written to",
             ),
             (
@@ -646,17 +1249,17 @@ mod tests {
                 "an import, which no request makes",
             ),
             (
-                refusal("Cabin", Some("Ledger"), ClosedRefusal::Undeclared),
+                refusal("Cabin", Some("Ledger"), EncapsulatedRefusal::Undeclared),
                 "a body's",
             ),
             (
-                refusal("Cabin", Some("Ledger"), ClosedRefusal::Deeper),
+                refusal("Cabin", Some("Ledger"), EncapsulatedRefusal::Deeper),
                 "a body's",
             ),
-            (NetError::NoSuchParam { type_name: "X" }, "not a refusal"),
+            (NetError::NoSuchParam { name: "x".into() }, "not a refusal"),
         ] {
             assert_eq!(
-                closed_message(CoreError::Net(&error), &reached),
+                encapsulated_message(CoreError::Net(&error), &reached),
                 None,
                 "{why}"
             );
@@ -667,9 +1270,9 @@ mod tests {
         };
         let error = refusal("Cabin", Some("Ledger"), around(&controls_id));
         assert_eq!(
-            closed_message(CoreError::Net(&error), &alone),
+            encapsulated_message(CoreError::Net(&error), &alone),
             None,
-            "no closed net around"
+            "no encapsulated net around"
         );
     }
 
@@ -685,7 +1288,7 @@ mod tests {
     fn net_no_such_transition() {
         let transition: TransitionId = serde_json::from_value(json!(9)).unwrap();
         assert_eq!(
-            net(NetError::NoSuchTransition { transition }),
+            net(NetError::UnknownTransition { transition }),
             ErrorCode::UnknownTransition
         );
     }
@@ -700,18 +1303,89 @@ mod tests {
 
     #[test]
     fn net_no_such_param() {
-        let e = NetError::NoSuchParam { type_name: "X" };
+        let e = NetError::NoSuchParam { name: "x".into() };
         assert_eq!(net(e), ErrorCode::Unsupported);
+    }
+
+    /// The refusals to move a clock: of the real clock, of a clock that
+    /// stands still with something due first, and of what the request got
+    /// wrong.
+    #[test]
+    fn the_refusals_of_a_clock_map_to_their_own_codes() {
+        use petritype::{Clock, ExternalState, Guard, Lent, TakeArc};
+        use std::time::{Duration, SystemTime};
+
+        let mut real = sample();
+        assert_eq!(
+            net(real.advance().unwrap_err()),
+            ErrorCode::ClockNotSimulated
+        );
+        let mut b = NetBuilder::new();
+        let lamp = b.place::<u32>("Lamp");
+        b.seed(lamp, [1]);
+        b.transition(
+            "Look",
+            (TakeArc::new(lamp).named("lamp"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .guard(Guard::function("dark", ("lamp",), |_: &u32| false))
+        .reads_external_state(ExternalState::new().recheck_every(Duration::from_secs(1)));
+        b.clock(Clock::simulated(
+            SystemTime::UNIX_EPOCH + Duration::from_secs(60),
+        ));
+        let mut still = b.build().unwrap();
+        assert_eq!(
+            net(still.advance().unwrap_err()),
+            ErrorCode::InvalidParams,
+            "nothing due"
+        );
+        assert_eq!(
+            net(still.advance_to(SystemTime::UNIX_EPOCH).unwrap_err()),
+            ErrorCode::InvalidParams,
+            "before the reading"
+        );
+        assert_eq!(
+            net(still.set_clock_rate(-1.0).unwrap_err()),
+            ErrorCode::InvalidParams
+        );
+        let before_1970 = SystemTime::UNIX_EPOCH - Duration::from_millis(1);
+        assert_eq!(
+            net(still.set_clock(Clock::simulated(before_1970)).unwrap_err()),
+            ErrorCode::InvalidParams,
+            "a start before 1970"
+        );
+        assert!(still.fire(None).unwrap().is_none(), "asked");
+        assert_eq!(
+            net(still.advance_by(Duration::from_secs(2)).unwrap_err()),
+            ErrorCode::DueFirst
+        );
+        // A named fire of a timed transition enabled and not yet due.
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(SystemTime::UNIX_EPOCH));
+        let dough = b.place::<u32>("Dough");
+        b.seed(dough, [1]);
+        let bake = b
+            .transition(
+                "Bake",
+                (TakeArc::new(dough).named("dough"),),
+                (),
+                |_: Lent<u32>| {},
+            )
+            .timing(petritype::Timing::after(Duration::from_secs(5)))
+            .id();
+        let mut bakery = b.build().unwrap();
+        assert_eq!(net(bakery.fire(bake).unwrap_err()), ErrorCode::NotDue);
     }
 
     #[test]
     fn anything_else_is_internal() {
         let mut n = sample();
         let unknown = serde_json::from_value::<TransitionId>(json!(0)).unwrap();
-        // No transitions at all, so launching one is a NoSuchTransition; a
-        // not-fireable transition is the "anything else" case.
+        // No transitions at all, so firing one is an UnknownTransition; a
+        // not-enabled transition is the "anything else" case.
         assert_eq!(
-            net(n.launch(unknown).unwrap_err()),
+            net(n.fire(unknown).unwrap_err()),
             ErrorCode::UnknownTransition
         );
         let e = NetError::NoClonePlace {
@@ -726,36 +1400,71 @@ mod tests {
         assert_eq!(command(e), ErrorCode::Internal);
     }
 
-    fn filter(value: serde_json::Value) -> Result<petritype::Filter, FilterError> {
-        crate::translate::filter(&value, &sample())
+    fn query(
+        filter: Option<serde_json::Value>,
+        places: Option<serde_json::Value>,
+        prefix: Option<serde_json::Value>,
+    ) -> Result<Option<petritype::Query>, FilterError> {
+        crate::translate::query(filter.as_ref(), places.as_ref(), prefix.as_ref(), &sample())
+    }
+
+    fn filter(value: serde_json::Value) -> Result<Option<petritype::Query>, FilterError> {
+        query(Some(value), None, None)
     }
 
     #[test]
     fn a_filter_of_the_wrong_shape_is_invalid_params() {
-        assert!(filter(json!({"clauses": [{"key": "n", "values": [1]}]})).is_ok());
+        assert!(filter(json!({"function": "equal", "key": "n", "value": 1})).is_ok());
+        assert!(filter(json!({"function": "at_most", "key": "n", "parameter": "limit"})).is_ok());
+        assert_eq!(query(None, None, None), Ok(None), "nothing asked");
         for (shape, why) in [
             (json!([1]), "not an object"),
+            (json!({"key": "n", "values": [1]}), "no function"),
             (
-                json!({"clauses": [{"key": "n"}]}),
-                "neither values nor param",
+                json!({"function": "equal", "key": "n"}),
+                "neither value nor parameter",
             ),
             (
-                json!({"clauses": [{"key": "n", "values": [1], "param": "limit"}]}),
-                "both values and param",
+                json!({"function": "equal", "key": "n", "value": 1, "parameter": "limit"}),
+                "both value and parameter",
             ),
             (
-                json!({"clauses": [{"key": "n", "values": []}]}),
+                json!({"function": "one_of", "key": "n", "values": []}),
                 "no values",
             ),
             (
-                json!({"clauses": [{"key": "n", "values": [1.5]}]}),
-                "a float",
+                json!({"function": "equal", "key": "n", "value": [1]}),
+                "a list for a value",
             ),
-            (json!({"clauses": [{"values": [1]}]}), "no key"),
-            (json!({"clauses": {"key": "n"}}), "clauses not a list"),
-            (json!({"places": "Numbers"}), "places not a list"),
-            (json!({"prefix": 3}), "prefix not a string"),
-            (json!({"where": []}), "a field a filter has not"),
+            (json!({"function": "equal", "value": 1}), "no key"),
+            (
+                json!({"function": "equal", "key": "n", "value": 1, "where": []}),
+                "a member a comparison has not",
+            ),
+            (
+                json!({"function": "even_n"}),
+                "a function the runner does not have",
+            ),
+            (
+                json!({"function": "two_largest", "over": "all"}),
+                "a filter over all",
+            ),
+            (
+                json!({"function": "equal_to_input", "key": "n", "input": "Numbers",
+                       "input_key": "n"}),
+                "a designer's filter with members, as the former equal_to_input is read",
+            ),
+            (
+                json!({"function": "all_of", "filters": [
+                    {"function": "present", "key": "n"},
+                    {"function": "even_n"}]}),
+                "a function the runner does not have inside all_of",
+            ),
+            (
+                json!({"function": "all_of", "filters": [
+                    {"function": "two_largest", "over": "all"}]}),
+                "a filter over all inside all_of",
+            ),
         ] {
             let error = filter(shape).expect_err(why);
             assert!(matches!(error, FilterError::Shape(_)), "{why}: {error}");
@@ -765,17 +1474,68 @@ mod tests {
                 "{why}"
             );
         }
+        for (error, why) in [
+            (
+                query(None, Some(json!("Numbers")), None),
+                "places not a list",
+            ),
+            (query(None, None, Some(json!(3))), "prefix not a string"),
+        ] {
+            let error = error.expect_err(why);
+            assert!(matches!(error, FilterError::Shape(_)), "{why}: {error}");
+        }
+    }
+
+    /// What a filter asks that a place it covers cannot answer is
+    /// `invalid_params`, as a shape is.
+    #[test]
+    fn a_filter_a_place_cannot_answer_is_invalid_params() {
+        for (shape, why) in [
+            (
+                json!({"function": "equal", "key": "half", "value": 1.5}),
+                "equality on a fraction",
+            ),
+            (
+                json!({"function": "less_than", "key": "odd", "value": true}),
+                "order on true or false",
+            ),
+            (
+                json!({"function": "equal", "key": "n", "value": "one"}),
+                "a value of another kind",
+            ),
+            (
+                json!({"function": "equal", "key": "n", "parameter": "speed"}),
+                "a parameter the net does not have",
+            ),
+            (
+                json!({"function": "equal", "key": "n", "parameter": "secret"}),
+                "a parameter of another kind",
+            ),
+        ] {
+            let error = filter(shape).expect_err(why);
+            assert!(matches!(error, FilterError::Refused(_)), "{why}: {error}");
+            assert_eq!(
+                code_of(CoreError::Filter(&error)),
+                ErrorCode::InvalidParams,
+                "{why}"
+            );
+        }
+        // The core's own answer, from a query it is asked: the same code.
+        let refused = sample()
+            .query_ids(&petritype::Query::from(petritype::Filter::equal("half", 1)))
+            .unwrap_err();
+        assert_eq!(net(refused), ErrorCode::InvalidParams);
     }
 
     #[test]
-    fn a_filter_naming_a_place_the_net_lacks_is_unknown_place() {
-        let error = filter(json!({"places": ["Numbers", "Nowhere"]})).unwrap_err();
+    fn a_query_naming_a_place_the_net_lacks_is_unknown_place() {
+        let error = query(None, Some(json!(["Numbers", "Nowhere"])), None).unwrap_err();
         assert_eq!(error, FilterError::UnknownPlace("Nowhere".into()));
         assert_eq!(code_of(CoreError::Filter(&error)), ErrorCode::UnknownPlace);
         // The core's own answer to a place id it does not have, from a
         // query: the same code.
         let error = sample()
-            .query_ids(&petritype::Filter::new().in_places([place(7)]))
+            .query_ids(&petritype::Query::new().in_places([place(7)]))
             .unwrap_err();
         assert_eq!(net(error), ErrorCode::UnknownPlace);
     }

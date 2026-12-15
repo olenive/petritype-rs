@@ -1,4 +1,4 @@
-error: `Inputs` cannot be derived for a generic struct: each field's type is what a net wires against, so it must be concrete; bind a generic body by position, with a tuple of edges
+error: `Inputs` cannot be derived for a generic struct: each field's type is what a net wires against, so it must be concrete; wire a generic body by position, with a tuple of arcs
  --> tests/ui/fail_inputs_type_parameter.rs:7:16
   |
 7 | struct Pricing<T> {

@@ -1,0 +1,1737 @@
+//! Declared tries for a firing, and what follows its failure: one test per
+//! example of the rules, each on the net `Till`, a place `Orders`, a
+//! transition `Charge` that takes one order, and a place `Paid`, its clock
+//! simulated and standing still unless said, so that every instant is exact.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
+use std::time::{Duration, SystemTime};
+
+use petritype::drivers::{self, DriverError, Limits, Mode};
+use petritype::{
+    BuildError, Clock, Distribution, Event, FailureKind, Lent, ManualTime, Named, Net, NetBuilder,
+    NetError, Outcome, PlaceRef, Reach, TakeArc, Timing, TimingRefusal, TransitionBuilder,
+    TransitionId, Waited,
+};
+
+/// 2027-01-15T08:00:00Z.
+fn nine() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
+}
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+fn millis(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+/// What a declined charge fails with: the number of the call.
+#[derive(Debug)]
+struct Declined(u32);
+
+impl std::fmt::Display for Declined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "declined on call {}", self.0)
+    }
+}
+
+impl std::error::Error for Declined {}
+
+/// The net `Till`, its handles, and how many times `Charge`'s function was
+/// called.
+struct Till {
+    net: Net,
+    orders: PlaceRef<u32>,
+    paid: PlaceRef<u32>,
+    charge: TransitionId,
+    calls: Arc<AtomicU32>,
+}
+
+/// `Till` with one order, `Charge` declining the calls `plan` says, in
+/// order, and charging once it runs out; `on_net` declares on the net
+/// before `Charge`, `on_charge` on `Charge`.
+fn till(
+    plan: &[bool],
+    clock: Clock,
+    on_net: impl FnOnce(&mut NetBuilder),
+    on_charge: impl FnOnce(&mut TransitionBuilder<'_>),
+) -> Till {
+    let mut b = NetBuilder::new();
+    b.clock(clock);
+    b.exposed();
+    on_net(&mut b);
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [1]);
+    let calls = Arc::new(AtomicU32::new(0));
+    let plan = Arc::new(Mutex::new(plan.iter().copied().collect::<VecDeque<bool>>()));
+    let (counted, planned) = (Arc::clone(&calls), Arc::clone(&plan));
+    let mut charge = b.transition(
+        "Charge",
+        (TakeArc::new(orders).named("order"),),
+        (paid.named("paid"),),
+        move |order: Lent<u32>| {
+            let call = counted.fetch_add(1, Ordering::SeqCst) + 1;
+            if planned.lock().unwrap().pop_front().unwrap_or(true) {
+                Ok((*order,))
+            } else {
+                Err(Declined(call))
+            }
+        },
+    );
+    on_charge(&mut charge);
+    let charge = charge.id();
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    Till {
+        net,
+        orders,
+        paid,
+        charge,
+        calls,
+    }
+}
+
+/// `Till` on a clock that stands still.
+fn still(
+    plan: &[bool],
+    on_net: impl FnOnce(&mut NetBuilder),
+    on_charge: impl FnOnce(&mut TransitionBuilder<'_>),
+) -> Till {
+    till(plan, Clock::simulated(nine()), on_net, on_charge)
+}
+
+fn nothing(_: &mut NetBuilder) {}
+
+/// Milliseconds since nine.
+fn at(time: SystemTime) -> u128 {
+    time.duration_since(nine()).unwrap().as_millis()
+}
+
+/// What the net told since last asked, of the firings' lives and switches,
+/// in short words.
+fn told(net: &mut Net) -> Vec<String> {
+    net.drain_events()
+        .filter_map(|event| match event {
+            Event::Launched { .. } => Some("launched".to_owned()),
+            Event::TryFailed {
+                try_number,
+                kind,
+                error,
+                next_try_at,
+                abandoned,
+                ..
+            } => Some(format!(
+                "try_failed {try_number} {kind:?} ({error}) next at {}{}",
+                at(next_try_at),
+                if abandoned { " abandoned" } else { "" }
+            )),
+            Event::TryLaunched {
+                try_number,
+                launched_at,
+                ..
+            } => Some(format!("try_launched {try_number} at {}", at(launched_at))),
+            Event::Landed { .. } => Some("landed".to_owned()),
+            Event::Failed { kind, error, .. } => Some(format!("failed {kind:?} ({error})")),
+            Event::Switched { switched_on, .. } => Some(format!(
+                "switched {}",
+                if switched_on { "on" } else { "off" }
+            )),
+            Event::FunctionReturned { .. } => Some("function_returned".to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The firing waited for, handed back as the wait left it.
+fn wait(net: &mut Net, firing: &petritype::Firing) -> Waited {
+    net.wait(std::slice::from_ref(firing))
+        .unwrap()
+        .pop()
+        .unwrap()
+}
+
+#[test]
+fn a_firing_with_one_try_fails_as_before() {
+    let mut till = still(&[false], nothing, |_| {});
+    let firing = till.net.fire(till.charge).unwrap().unwrap();
+    let waited = wait(&mut till.net, &firing);
+    assert_eq!(
+        waited.failure().map(|failed| failed.kind),
+        Some(FailureKind::Body)
+    );
+    assert_eq!(
+        told(&mut till.net),
+        ["launched", "failed Body (declined on call 1)"]
+    );
+    assert_eq!(till.net.count(till.orders.id()), 1, "the order is back");
+    let (_, info) = till.net.transitions().next().unwrap();
+    assert_eq!(info.tries, 1);
+    assert_eq!(info.wait_between_tries, None);
+
+    let mut till = still(&[false], nothing, |_| {});
+    let error = drivers::run(&mut till.net, Mode::Sequential, Limits::default()).unwrap_err();
+    assert!(
+        matches!(&error, DriverError::FiringFailed { error, .. } if error.kind == FailureKind::Body),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_retry_is_the_same_firing_and_lands() {
+    let mut till = still(&[false, false, true], nothing, |charge| {
+        charge.tries(3);
+    });
+    let firing = till.net.fire(till.charge).unwrap().unwrap();
+    assert!(matches!(
+        wait(&mut till.net, &firing),
+        Waited::BetweenTries(_)
+    ));
+    assert!(firing.is_between_tries());
+    assert_eq!(
+        told(&mut till.net),
+        [
+            "launched",
+            "try_failed 1 Body (declined on call 1) next at 1000"
+        ]
+    );
+    let between = till.net.firings_between_tries();
+    assert_eq!(between.len(), 1);
+    assert_eq!(
+        (
+            between[0].firing,
+            between[0].try_number,
+            at(between[0].next_try_at)
+        ),
+        (firing.id(), 1, 1000)
+    );
+    assert!(till.net.firings_in_flight().is_empty());
+    assert_eq!(
+        till.net.count(till.orders.id()),
+        0,
+        "the firing keeps its order"
+    );
+    assert_eq!(till.net.next_due(), Some(nine() + secs(1)));
+
+    till.net.advance().unwrap();
+    assert!(matches!(
+        wait(&mut till.net, &firing),
+        Waited::BetweenTries(_)
+    ));
+    assert_eq!(
+        told(&mut till.net),
+        [
+            "try_launched 2 at 1000",
+            "try_failed 2 Body (declined on call 2) next at 3000"
+        ]
+    );
+    assert_eq!(
+        till.net.count(till.orders.id()),
+        0,
+        "the firing keeps its order"
+    );
+
+    till.net.advance().unwrap();
+    assert_eq!(till.net.now(), nine() + secs(3));
+    assert!(wait(&mut till.net, &firing).landed());
+    assert_eq!(told(&mut till.net), ["try_launched 3 at 3000", "landed"]);
+    let counts = till.net.transition_counts(till.charge);
+    assert_eq!(
+        (
+            counts.reserved,
+            counts.launched,
+            counts.landed,
+            counts.failed
+        ),
+        (1, 1, 1, 0)
+    );
+    assert_eq!(till.net.count(till.paid.id()), 1);
+    assert_eq!(till.calls.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn the_last_try_fails_the_firing_and_ends_a_run() {
+    let mut till = still(&[false, false, false], nothing, |charge| {
+        charge.tries(3);
+    });
+    let firing = till.net.fire(till.charge).unwrap().unwrap();
+    wait(&mut till.net, &firing);
+    till.net.advance().unwrap();
+    wait(&mut till.net, &firing);
+    till.net.advance().unwrap();
+    let failed = wait(&mut till.net, &firing);
+    assert_eq!(
+        failed
+            .failure()
+            .map(|failed| (failed.kind, failed.error.to_string())),
+        Some((FailureKind::Body, "declined on call 3".to_owned()))
+    );
+    assert_eq!(
+        told(&mut till.net),
+        [
+            "launched",
+            "try_failed 1 Body (declined on call 1) next at 1000",
+            "try_launched 2 at 1000",
+            "try_failed 2 Body (declined on call 2) next at 3000",
+            "try_launched 3 at 3000",
+            "failed Body (declined on call 3)"
+        ]
+    );
+    assert_eq!(till.net.count(till.orders.id()), 1, "the order is back");
+    assert_eq!(till.net.transition_counts(till.charge).failed, 1);
+
+    // A run ends with it, given an instant to move the clock to on the way.
+    let mut till = still(&[false, false, false], nothing, |charge| {
+        charge.tries(3);
+    });
+    let limits = Limits {
+        until: Some(nine() + secs(60)),
+        ..Limits::default()
+    };
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let mut till_again = still(&[false, false, false], nothing, |charge| {
+            charge.tries(3);
+        });
+        let error = drivers::run(&mut till_again.net, mode, limits).unwrap_err();
+        assert!(
+            matches!(&error, DriverError::FiringFailed { error, .. }
+                if error.error.to_string() == "declined on call 3"),
+            "{mode:?}: {error}"
+        );
+        assert_eq!(till_again.net.now(), nine() + secs(3), "{mode:?}");
+    }
+    drop(till.net.drain_events());
+}
+
+#[test]
+fn a_wait_of_nothing_tries_again_in_the_same_call() {
+    let mut till = still(&[false, true], nothing, |charge| {
+        charge
+            .tries(3)
+            .wait_between_tries(Timing::after(Duration::ZERO));
+    });
+    let firing = till.net.fire(till.charge).unwrap().unwrap();
+    assert!(wait(&mut till.net, &firing).landed(), "in the one wait");
+    assert_eq!(
+        told(&mut till.net),
+        [
+            "launched",
+            "try_failed 1 Body (declined on call 1) next at 0",
+            "try_launched 2 at 0",
+            "landed"
+        ]
+    );
+
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let mut till = still(&[false, true], nothing, |charge| {
+            charge
+                .tries(3)
+                .wait_between_tries(Timing::after(Duration::ZERO));
+        });
+        let summary = drivers::run(&mut till.net, mode, Limits::default()).unwrap();
+        assert!(summary.quiesced, "{mode:?}");
+        assert_eq!(till.net.count(till.paid.id()), 1, "{mode:?}");
+        assert_eq!(till.net.now(), nine(), "{mode:?}: the clock never moved");
+    }
+}
+
+/// `Till` whose first try holds its function until the test lets it go,
+/// with 2 tries, a real-time limit of 50 ms on the source `hand`,
+/// `switched_off_when_failed` where `declared`, and its calls counted: the
+/// net, `Charge`, the barrier the first try's start meets, the one that
+/// lets it go, and the count.
+type Held = (
+    Net,
+    TransitionId,
+    Arc<Barrier>,
+    Arc<Barrier>,
+    Arc<AtomicU32>,
+);
+
+fn held_till(hand: &ManualTime, declared: bool) -> Held {
+    let (started, gate) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+    let (starts, held) = (Arc::clone(&started), Arc::clone(&gate));
+    let calls = Arc::new(AtomicU32::new(0));
+    let counted = Arc::clone(&calls);
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()).source(hand.clone()));
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [1]);
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid"),),
+            move |order: Lent<u32>| {
+                if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                    starts.wait();
+                    held.wait();
+                }
+                (*order,)
+            },
+        )
+        .tries(2)
+        .real_time_limit(millis(50))
+        .switched_off_when_failed(declared)
+        .id();
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    (net, charge, started, gate, calls)
+}
+
+/// The words a run ends with.
+fn still_running(error: &DriverError) -> &petritype::FunctionStillRunning {
+    match error {
+        DriverError::FunctionStillRunning { error, .. } => error,
+        other => panic!("a function still running, not {other}"),
+    }
+}
+
+/// Example 5, by the program's own calls: a catch-up leaves the try due
+/// while the function runs; once it has returned, the try launches with
+/// the whole limit.
+#[test]
+fn a_try_past_its_real_time_limit_has_the_whole_limit_once_its_function_returned() {
+    let hand = ManualTime::new(nine());
+    let (mut net, charge, started, gate, calls) = held_till(&hand, false);
+    let (returned, heard) = std::sync::mpsc::channel();
+    net.wake_on_return(move || {
+        let _ = returned.send(());
+    });
+    let firing = net.fire(charge).unwrap().unwrap();
+    started.wait();
+    hand.move_on(millis(60));
+    net.catch_up();
+    assert!(firing.is_between_tries());
+    let words = told(&mut net);
+    assert_eq!(words.len(), 2, "{words:?}");
+    assert!(
+        words[1].starts_with("try_failed 1 TimedOut")
+            && words[1].ends_with("next at 1000 abandoned"),
+        "{words:?}"
+    );
+    assert_eq!(net.abandoned().len(), 1);
+
+    // Due, the try waits for the abandoned function's return.
+    net.advance().unwrap();
+    net.catch_up();
+    assert!(
+        firing.is_between_tries(),
+        "not launched while its function runs"
+    );
+    assert!(told(&mut net).is_empty());
+
+    gate.wait();
+    heard.recv().unwrap();
+    // The function's return is noticed at a call, which launches the try;
+    // its limit counts from its own launch, and the source has not moved.
+    assert!(matches!(
+        wait(&mut net, &firing),
+        Waited::Ended(Outcome::Landed { .. })
+    ));
+    assert_eq!(
+        told(&mut net),
+        ["function_returned", "try_launched 2 at 1000", "landed"]
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+/// A run waits for the return of the function of a try abandoned at its
+/// real-time limit, its firing between tries, rather than stop.
+/// Tells `heard` each time `net` tells an event `which` picks.
+fn hear(net: &mut Net, which: fn(&Event) -> bool) -> std::sync::mpsc::Receiver<()> {
+    let (tell, heard) = std::sync::mpsc::channel();
+    let tell = Mutex::new(tell);
+    net.observe(move |event, _, _| {
+        if which(event) {
+            let _ = tell.lock().unwrap().send(());
+        }
+    });
+    heard
+}
+
+/// Example 5: a run that needs to launch while the function of a try past
+/// its limit runs, its transition not switched off when its firing fails,
+/// ends with the function still running; the firing stays between tries,
+/// and once the function has returned a new run launches the second try,
+/// which has the whole limit.
+#[test]
+fn a_try_past_its_real_time_limit_is_tried_again_after_its_function_returns() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let hand = ManualTime::new(nine());
+        let (mut net, _, started, gate, calls) = held_till(&hand, false);
+        let heard = hear(&mut net, |event| matches!(event, Event::TryFailed { .. }));
+        let (returned, home) = std::sync::mpsc::channel();
+        net.wake_on_return(move || {
+            let _ = returned.send(());
+        });
+        let mover = hand.clone();
+        let helper = std::thread::spawn(move || {
+            started.wait();
+            mover.move_on(millis(60));
+            heard.recv().unwrap();
+        });
+        let limits = Limits {
+            until: Some(nine() + secs(5)),
+            ..Limits::default()
+        };
+        let error = drivers::run(&mut net, mode, limits).unwrap_err();
+        helper.join().unwrap();
+        assert_eq!(still_running(&error).name, "Charge", "{mode:?}");
+        assert_eq!(net.firings_between_tries().len(), 1, "{mode:?}");
+        gate.wait();
+        home.recv().unwrap();
+        let summary = drivers::run(&mut net, mode, limits).unwrap();
+        assert_eq!(summary.counts.landed, 1, "{mode:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "{mode:?}");
+        let words = told(&mut net);
+        assert!(
+            words
+                .iter()
+                .any(|word| word.ends_with("next at 1000 abandoned")),
+            "{mode:?}: {words:?}"
+        );
+        assert!(
+            words.ends_with(&["try_launched 2 at 1000".to_owned(), "landed".to_owned()]),
+            "{mode:?}: {words:?}"
+        );
+    }
+}
+
+/// Example 20: as example 5, its transition switched off when its firing
+/// fails: the run waits for the function's return, then launches the
+/// second try.
+#[test]
+fn a_run_waits_for_a_function_whose_transition_is_switched_off_when_failed() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let hand = ManualTime::new(nine());
+        let (mut net, _, started, gate, calls) = held_till(&hand, true);
+        let heard = hear(&mut net, |event| matches!(event, Event::TryFailed { .. }));
+        let helper = std::thread::spawn(move || {
+            started.wait();
+            hand.move_on(millis(60));
+            heard.recv().unwrap();
+            gate.wait();
+        });
+        let limits = Limits {
+            until: Some(nine() + secs(5)),
+            ..Limits::default()
+        };
+        let summary = drivers::run(&mut net, mode, limits).unwrap();
+        helper.join().unwrap();
+        assert_eq!(summary.counts.landed, 1, "{mode:?}");
+        assert_eq!(summary.counts.failed, 0, "{mode:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "{mode:?}");
+        let words = told(&mut net);
+        assert!(
+            words
+                .iter()
+                .any(|word| word.ends_with("next at 1000 abandoned")),
+            "{mode:?}: {words:?}"
+        );
+        // The function's return is told before the try it allows.
+        assert!(
+            words.ends_with(&[
+                "function_returned".to_owned(),
+                "try_launched 2 at 1000".to_owned(),
+                "landed".to_owned()
+            ]),
+            "{mode:?}: {words:?}"
+        );
+    }
+}
+
+/// A wait for a firing whose try is due and whose last try's function
+/// still runs: the function still running, where its transition is not
+/// switched off when its firing fails; else it waits for the return.
+#[test]
+fn a_wait_for_a_due_try_follows_the_declaration() {
+    for declared in [false, true] {
+        let hand = ManualTime::new(nine());
+        let (mut net, charge, started, gate, _) = held_till(&hand, declared);
+        let firing = net.fire(charge).unwrap().unwrap();
+        started.wait();
+        hand.move_on(millis(60));
+        net.catch_up();
+        net.advance().unwrap();
+        net.catch_up();
+        assert!(firing.is_between_tries(), "{declared}: the try is left due");
+        if declared {
+            let opener = std::thread::spawn(move || gate.wait());
+            assert!(wait(&mut net, &firing).landed(), "waited for the return");
+            opener.join().unwrap();
+        } else {
+            assert!(matches!(
+                net.wait(std::slice::from_ref(&firing)),
+                Err(NetError::FunctionStillRunning(_))
+            ));
+            gate.wait();
+        }
+    }
+}
+
+/// `Charge`, whose function holds until the test lets it go, with a
+/// real-time limit of 50 ms on `hand`, switched off when its firing fails
+/// where `declared`, and of priority 1; and `Refund`, of priority 0,
+/// enabled all along, which it holds back while in flight, and which notes
+/// whether `Charge`'s function had returned when its own ran.
+fn charge_and_refund(hand: &ManualTime, declared: bool) -> (Net, Arc<Barrier>, Arc<Barrier>) {
+    charge_and_refund_noting(hand, declared, Arc::default())
+}
+
+/// [`charge_and_refund`], `Refund` noting in `saw` whether `Charge`'s
+/// function had returned when its own ran.
+fn charge_and_refund_noting(
+    hand: &ManualTime,
+    declared: bool,
+    saw: Arc<Mutex<Option<bool>>>,
+) -> (Net, Arc<Barrier>, Arc<Barrier>) {
+    let (started, gate) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+    let (starts, held) = (Arc::clone(&started), Arc::clone(&gate));
+    let returned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (charged, looked) = (Arc::clone(&returned), returned);
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()).source(hand.clone()));
+    let orders = b.place::<u32>("Orders");
+    let refunds = b.place::<u32>("Refunds");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [1]);
+    b.seed(refunds, [2]);
+    b.transition(
+        "Charge",
+        (TakeArc::new(orders).named("order"),),
+        (paid.named("paid"),),
+        move |order: Lent<u32>| {
+            starts.wait();
+            held.wait();
+            charged.store(true, Ordering::SeqCst);
+            (*order,)
+        },
+    )
+    .real_time_limit(millis(50))
+    .switched_off_when_failed(declared)
+    .priority(1.0);
+    b.transition(
+        "Refund",
+        (TakeArc::new(refunds).named("refund"),),
+        (paid.named("paid"),),
+        move |refund: Lent<u32>| {
+            *saw.lock().unwrap() = Some(looked.load(Ordering::SeqCst));
+            (*refund,)
+        },
+    );
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    (net, started, gate)
+}
+
+/// Example 21: a function past its limit, its transition switched off when
+/// its firing fails: the firing fails as timed out and its transition is
+/// switched off, the run waits for the function's return, then fires
+/// `Refund`, and ends without error.
+#[test]
+fn a_run_waits_for_a_failed_firings_function_then_fires_what_is_enabled() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let hand = ManualTime::new(nine());
+        let saw: Arc<Mutex<Option<bool>>> = Arc::default();
+        let (mut net, started, gate) = charge_and_refund_noting(&hand, true, Arc::clone(&saw));
+        let heard = hear(&mut net, |event| matches!(event, Event::Failed { .. }));
+        let helper = std::thread::spawn(move || {
+            started.wait();
+            hand.move_on(millis(60));
+            heard.recv().unwrap();
+            gate.wait();
+        });
+        let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
+        helper.join().unwrap();
+        assert!(summary.quiesced, "{mode:?}");
+        let words = told(&mut net);
+        let failed = words
+            .iter()
+            .position(|word| word.starts_with("failed TimedOut"));
+        assert!(failed.is_some(), "{mode:?}: {words:?}");
+        // The function's return is told before the launch it allows.
+        assert_eq!(
+            words[failed.unwrap() + 1..],
+            ["switched off", "function_returned", "launched", "landed"],
+            "{mode:?}"
+        );
+        assert_eq!(
+            *saw.lock().unwrap(),
+            Some(true),
+            "{mode:?}: Refund ran once Charge's function had returned"
+        );
+    }
+}
+
+/// A receipt whose drop takes 20 ms: a result that comes back late keeps
+/// its body's thread that long after its function has returned.
+#[derive(Clone, Debug)]
+struct SlowReceipt;
+
+impl Drop for SlowReceipt {
+    fn drop(&mut self) {
+        std::thread::sleep(millis(20));
+    }
+}
+
+/// Example 21 in a concurrent run, `Charge`'s late receipt slow to drop on
+/// its body's thread: `Refund` launches only once that thread has let go,
+/// after `function_returned`, and never between the function's return and
+/// then, nor in the pass that finds `Charge` past its limit. Repeated, as
+/// where the run finds the limit passed depends on its threads.
+#[test]
+fn a_launch_waits_for_the_thread_of_a_function_that_returned() {
+    for round in 0..5 {
+        let hand = ManualTime::new(nine());
+        let (started, gate) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+        let (starts, held) = (Arc::clone(&started), Arc::clone(&gate));
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(nine()).source(hand.clone()));
+        let orders = b.place::<u32>("Orders");
+        let refunds = b.place::<u32>("Refunds");
+        let receipts = b.place::<SlowReceipt>("Receipts");
+        let paid = b.place::<u32>("Paid");
+        b.seed(orders, [1]);
+        b.seed(refunds, [2]);
+        b.transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (receipts.named("receipt"),),
+            move |_: Lent<u32>| {
+                starts.wait();
+                held.wait();
+                (SlowReceipt,)
+            },
+        )
+        .real_time_limit(millis(50))
+        .switched_off_when_failed(true)
+        .priority(1.0);
+        b.transition(
+            "Refund",
+            (TakeArc::new(refunds).named("refund"),),
+            (paid.named("paid"),),
+            |refund: Lent<u32>| (*refund,),
+        );
+        let mut net = b.build().unwrap();
+        net.record_events(true);
+        let heard = hear(&mut net, |event| matches!(event, Event::Failed { .. }));
+        let helper = std::thread::spawn(move || {
+            started.wait();
+            hand.move_on(millis(60));
+            heard.recv().unwrap();
+            gate.wait();
+        });
+        let summary = drivers::run(&mut net, Mode::Concurrent, Limits::default()).unwrap();
+        helper.join().unwrap();
+        assert!(summary.quiesced, "round {round}");
+        let words = told(&mut net);
+        let failed = words
+            .iter()
+            .position(|word| word.starts_with("failed TimedOut"));
+        assert!(failed.is_some(), "round {round}: {words:?}");
+        assert_eq!(
+            words[failed.unwrap() + 1..],
+            ["switched off", "function_returned", "launched", "landed"],
+            "round {round}"
+        );
+    }
+}
+
+/// Example 22: with nothing declared, a function the program's cancel
+/// abandoned ends a run that wants to fire `Refund`, as before.
+#[test]
+fn a_run_ends_beside_a_cancelled_firings_function_as_before() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let hand = ManualTime::new(nine());
+        let (mut net, started, gate) = charge_and_refund(&hand, false);
+        let firing = net.fire(None).unwrap().unwrap();
+        started.wait();
+        assert_eq!(net.cancel_in_flight(), [firing], "{mode:?}");
+        let error = drivers::run(&mut net, mode, Limits::default()).unwrap_err();
+        assert_eq!(still_running(&error).name, "Charge", "{mode:?}");
+        gate.wait();
+    }
+}
+
+/// Example 23: `Charge` switched off when its firing fails and `Audit` and
+/// `Weigh` not, each with its function abandoned and running: a run ends
+/// with the error, naming `Audit`'s and `Weigh`'s functions, in the order
+/// they were abandoned, and not `Charge`'s.
+#[test]
+fn a_run_names_only_the_functions_it_does_not_wait_for() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let hand = ManualTime::new(nine());
+        let started = Arc::new(Barrier::new(4));
+        let gate = Arc::new(Barrier::new(4));
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(nine()).source(hand.clone()));
+        let orders = b.place::<u32>("Orders");
+        let audits = b.place::<u32>("Audits");
+        let scales = b.place::<u32>("Scales");
+        b.seed(orders, [1, 2]);
+        b.seed(audits, [3]);
+        b.seed(scales, [4]);
+        for (name, place, declared) in [
+            ("Charge", orders, true),
+            ("Audit", audits, false),
+            ("Weigh", scales, false),
+        ] {
+            let (starts, held) = (Arc::clone(&started), Arc::clone(&gate));
+            b.transition(
+                name,
+                (TakeArc::new(place).named("token"),),
+                (),
+                move |_: Lent<u32>| {
+                    starts.wait();
+                    held.wait();
+                },
+            )
+            .real_time_limit(millis(50))
+            .switched_off_when_failed(declared);
+        }
+        let mut net = b.build().unwrap();
+        let firings = net.step().unwrap();
+        assert_eq!(firings.len(), 3, "{mode:?}");
+        started.wait();
+        hand.move_on(millis(60));
+        net.catch_up();
+        assert_eq!(net.abandoned().len(), 3, "{mode:?}");
+        let error = drivers::run(&mut net, mode, Limits::default()).unwrap_err();
+        let refused = still_running(&error);
+        let named: Vec<&str> = std::iter::once(refused)
+            .chain(&refused.also)
+            .map(|each| each.name.as_str())
+            .collect();
+        assert_eq!(named, ["Audit", "Weigh"], "{mode:?}");
+        let words = refused.to_string();
+        assert!(
+            words.contains("the functions of firing 2 of transition \"Audit\", firing 3 of transition \"Weigh\" still run"),
+            "{mode:?}: {words}"
+        );
+        gate.wait();
+    }
+}
+
+#[test]
+fn a_deadline_before_the_next_try_fails_the_firing() {
+    let mut till = still(&[false, true], nothing, |charge| {
+        charge
+            .tries(3)
+            .net_time_deadline(Timing::after(millis(500)));
+    });
+    let firing = till.net.fire(till.charge).unwrap().unwrap();
+    assert!(matches!(
+        wait(&mut till.net, &firing),
+        Waited::BetweenTries(_)
+    ));
+    assert_eq!(
+        till.net.next_due(),
+        Some(nine() + millis(500)),
+        "the deadline first"
+    );
+    assert!(
+        matches!(till.net.advance_by(secs(1)), Err(NetError::DueFirst(_))),
+        "past the deadline"
+    );
+    till.net.advance().unwrap();
+    till.net.catch_up();
+    assert_eq!(
+        firing
+            .outcome()
+            .and_then(Outcome::failure)
+            .map(|failed| failed.kind),
+        Some(FailureKind::DeadlinePassed)
+    );
+    let words = told(&mut till.net);
+    assert_eq!(words.len(), 3, "{words:?}");
+    assert!(words[2].starts_with("failed DeadlinePassed"), "{words:?}");
+    assert_eq!(till.calls.load(Ordering::SeqCst), 1, "no second try");
+    assert_eq!(till.net.count(till.orders.id()), 1);
+}
+
+#[test]
+fn a_result_that_cannot_be_placed_is_not_tried_again() {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [1]);
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid"),),
+            // Orders is no output of Charge.
+            move |order: Lent<u32>| Distribution::new().to(orders, *order),
+        )
+        .tries(3)
+        .id();
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    let firing = net.fire(charge).unwrap().unwrap();
+    let waited = wait(&mut net, &firing);
+    assert_eq!(
+        waited.failure().map(|failed| failed.kind),
+        Some(FailureKind::Unplaced)
+    );
+    let words = told(&mut net);
+    assert_eq!(words.len(), 2, "{words:?}");
+    assert!(words[1].starts_with("failed Unplaced"), "{words:?}");
+    assert_eq!(net.count(orders.id()), 1);
+}
+
+#[test]
+fn a_firing_between_tries_is_cancelled_by_its_id() {
+    let mut till = still(&[false, true], nothing, |charge| {
+        charge.tries(3);
+    });
+    // A run on a clock that stands still ends at rest with it between tries.
+    let summary = drivers::run(&mut till.net, Mode::Sequential, Limits::default()).unwrap();
+    assert_eq!(summary.waiting.as_deref(), Some(petritype::WAITS_FOR_CLOCK));
+    let between = till.net.firings_between_tries();
+    assert_eq!(between.len(), 1);
+    // A cancel of the oldest reservation passes it by.
+    assert!(matches!(
+        till.net.cancel(till.charge),
+        Err(NetError::NotReserved(_))
+    ));
+    let cancelled = till.net.cancel(between[0].firing).unwrap();
+    assert_eq!(
+        cancelled
+            .outcome()
+            .and_then(Outcome::failure)
+            .map(|failed| (failed.kind, failed.switched_off)),
+        Some((FailureKind::Cancelled, false))
+    );
+    assert_eq!(till.net.count(till.orders.id()), 1, "the order is back");
+    assert!(till.net.is_switched_on(till.charge), "nothing switched off");
+    drop(till.net.drain_events());
+
+    // A run goes on: the order is charged by a new firing.
+    let summary = drivers::run(&mut till.net, Mode::Concurrent, Limits::default()).unwrap();
+    assert!(summary.quiesced);
+    assert_eq!(till.net.count(till.paid.id()), 1);
+}
+
+#[test]
+fn the_last_failure_switches_the_transition_off_and_the_run_goes_on() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let mut till = still(&[false, false], nothing, |charge| {
+            charge.tries(2).switched_off_when_failed(true);
+        });
+        let limits = Limits {
+            until: Some(nine() + secs(10)),
+            ..Limits::default()
+        };
+        let summary = drivers::run(&mut till.net, mode, limits).unwrap();
+        assert_eq!(summary.counts.failed, 1, "{mode:?}");
+        let words = told(&mut till.net);
+        assert_eq!(
+            words[words.len() - 2..],
+            ["failed Body (declined on call 2)", "switched off"],
+            "{mode:?}"
+        );
+        assert!(!till.net.is_switched_on(till.charge), "{mode:?}");
+        assert_eq!(till.net.count(till.orders.id()), 1, "{mode:?}");
+        till.net.switch_on(till.charge).unwrap();
+        let firing = till.net.fire(till.charge).unwrap().unwrap();
+        assert!(wait(&mut till.net, &firing).landed(), "{mode:?}");
+    }
+}
+
+#[test]
+fn switched_off_when_failed_alone_switches_off_at_the_first_failure() {
+    let mut till = still(&[false], nothing, |charge| {
+        charge.switched_off_when_failed(true);
+    });
+    let summary = drivers::run(&mut till.net, Mode::Concurrent, Limits::default()).unwrap();
+    assert!(summary.quiesced, "no run ends");
+    assert_eq!(summary.counts.failed, 1);
+    assert_eq!(
+        told(&mut till.net),
+        [
+            "launched",
+            "failed Body (declined on call 1)",
+            "switched off"
+        ]
+    );
+
+    // Declared on the net, it holds for each transition that says nothing.
+    let till = still(
+        &[false],
+        |b| {
+            b.switched_off_when_failed(true);
+        },
+        |_| {},
+    );
+    let (_, info) = till.net.transitions().next().unwrap();
+    assert!(info.switched_off_when_failed);
+}
+
+#[test]
+fn a_transitions_own_tries_win_over_its_nets() {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    b.tries(3);
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [1]);
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid"),),
+            |order: Lent<u32>| Err::<(u32,), _>(Declined(*order)),
+        )
+        .tries(1)
+        .id();
+    b.transition(
+        "Refund",
+        (TakeArc::new(paid).named("paid"),),
+        (orders.named("order"),),
+        |paid: Lent<u32>| (*paid,),
+    );
+    let mut net = b.build().unwrap();
+    let firing = net.fire(charge).unwrap().unwrap();
+    assert!(
+        wait(&mut net, &firing).failure().is_some(),
+        "failed at once"
+    );
+    let tries: Vec<(String, u32, bool)> = net
+        .transitions()
+        .map(|(_, info)| {
+            (
+                info.name.to_owned(),
+                info.tries,
+                info.wait_between_tries.is_some(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        tries,
+        [
+            ("Charge".to_owned(), 1, false),
+            ("Refund".to_owned(), 3, true)
+        ]
+    );
+    let (_, refund) = net.transitions().nth(1).unwrap();
+    assert_eq!(
+        refund.wait_between_tries,
+        Some(&Timing::doubling(secs(1))),
+        "the default wait"
+    );
+}
+
+#[test]
+fn a_firing_between_tries_holds_its_tokens_and_its_place() {
+    let mut till = still(&[false], nothing, |charge| {
+        charge.tries(3);
+    });
+    let token = till.net.tokens(till.orders.id()).next().unwrap().0;
+    let firing = till.net.fire(till.charge).unwrap().unwrap();
+    assert!(matches!(
+        wait(&mut till.net, &firing),
+        Waited::BetweenTries(_)
+    ));
+    till.net.put(till.orders, 2);
+    assert!(
+        !till.net.is_enabled(till.charge),
+        "its auto-concurrency of 1 is reached"
+    );
+    assert!(matches!(
+        till.net.remove(till.orders.id(), token),
+        Err(NetError::NoSuchToken { .. })
+    ));
+    let refused = till
+        .net
+        .launch(firing.id(), petritype::control::Value::None)
+        .unwrap_err();
+    assert!(matches!(refused, NetError::NotReserved(_)));
+    assert!(
+        refused.to_string().ends_with(
+            "is between tries, its next try due at 2027-01-15T08:00:01.000Z; it launches then, not \
+             on request"
+        ),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_run_on_a_clock_that_stands_still_rests_between_tries() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let mut till = still(&[false, true], nothing, |charge| {
+            charge.tries(3);
+        });
+        let summary = drivers::run(&mut till.net, mode, Limits::default()).unwrap();
+        assert_eq!(
+            summary.waiting.as_deref(),
+            Some(petritype::WAITS_FOR_CLOCK),
+            "{mode:?}"
+        );
+        assert_eq!(till.net.firings_between_tries().len(), 1, "{mode:?}");
+        assert_eq!(till.net.next_due(), Some(nine() + secs(1)), "{mode:?}");
+        assert!(
+            matches!(
+                till.net.advance_to(nine() + millis(1_001)),
+                Err(NetError::DueFirst(_))
+            ),
+            "{mode:?}: past the next try"
+        );
+        let limits = Limits {
+            until: Some(nine() + secs(5)),
+            ..Limits::default()
+        };
+        drivers::run(&mut till.net, mode, limits).unwrap();
+        assert_eq!(
+            till.net.count(till.paid.id()),
+            1,
+            "{mode:?}: tried on the way"
+        );
+        assert_eq!(till.net.now(), nine() + secs(5), "{mode:?}");
+        let words = told(&mut till.net);
+        assert!(
+            words.contains(&"try_launched 2 at 1000".to_owned()),
+            "{mode:?}: {words:?}"
+        );
+    }
+}
+
+#[test]
+fn a_wait_on_a_clock_that_moves_sleeps_to_the_next_try() {
+    let hand = ManualTime::new(nine());
+    let mut till = till(
+        &[false, true],
+        Clock::simulated(nine()).rate(1.0).source(hand.clone()),
+        nothing,
+        |charge| {
+            charge.tries(3);
+        },
+    );
+    // The clock moves once the try has failed, whenever that is.
+    let heard = hear(&mut till.net, |event| {
+        matches!(event, Event::TryFailed { .. })
+    });
+    let mover = std::thread::spawn(move || {
+        heard.recv().unwrap();
+        hand.move_on(secs(1));
+    });
+    let firing = till.net.fire(till.charge).unwrap().unwrap();
+    assert!(wait(&mut till.net, &firing).landed());
+    mover.join().unwrap();
+    assert_eq!(
+        told(&mut till.net),
+        [
+            "launched",
+            "try_failed 1 Body (declined on call 1) next at 1000",
+            "try_launched 2 at 1000",
+            "landed"
+        ]
+    );
+}
+
+#[test]
+fn a_try_waits_while_its_transition_is_switched_off() {
+    let mut till = still(&[false, true], nothing, |charge| {
+        charge.tries(3);
+    });
+    let firing = till.net.fire(till.charge).unwrap().unwrap();
+    wait(&mut till.net, &firing);
+    till.net.switch_off(till.charge).unwrap();
+    till.net.advance_to(nine() + secs(2)).unwrap();
+    assert!(matches!(
+        wait(&mut till.net, &firing),
+        Waited::BetweenTries(_)
+    ));
+    till.net.catch_up();
+    assert!(firing.is_between_tries(), "not launched while switched off");
+    till.net.switch_on(till.charge).unwrap();
+    assert!(wait(&mut till.net, &firing).landed());
+    let words = told(&mut till.net);
+    assert!(
+        words.contains(&"try_launched 2 at 2000".to_owned()),
+        "{words:?}"
+    );
+}
+
+#[test]
+fn an_inline_try_runs_inside_the_call_that_finds_it_due() {
+    let mut till = still(&[false, true], nothing, |charge| {
+        charge.tries(3).inline();
+    });
+    let firing = till.net.fire(till.charge).unwrap().unwrap();
+    assert!(firing.is_between_tries(), "the fire answers between tries");
+    till.net.advance().unwrap();
+    let ended = till.net.catch_up();
+    assert_eq!(ended, std::slice::from_ref(&firing));
+    assert!(firing.outcome().is_some_and(Outcome::landed));
+    assert_eq!(
+        told(&mut till.net),
+        [
+            "launched",
+            "try_failed 1 Body (declined on call 1) next at 1000",
+            "try_launched 2 at 1000",
+            "landed"
+        ]
+    );
+}
+
+#[test]
+fn a_net_inside_takes_no_tries_from_the_net_around() {
+    let inner = still(&[false], nothing, |_| {});
+    let mut b = NetBuilder::new();
+    b.tries(5);
+    let tills = b.place_nested::<Net>("Tills");
+    let done = b.place_nested::<Net>("Done");
+    b.seed(tills, [inner.net]);
+    b.transition(
+        "Close",
+        (TakeArc::new(tills).named("till"),),
+        (done.named("till").passing_on("till"),),
+        |till: Lent<Net>| (till.pass_on(),),
+    );
+    let mut net = b.build().unwrap();
+    let (_, close) = net.transitions().next().unwrap();
+    assert_eq!(close.tries, 5);
+    let (token, _) = net.tokens(tills.id()).next().unwrap();
+    let carried = net.nested(tills.id(), token).unwrap()[0].1;
+    let (_, charge) = carried.transitions().next().unwrap();
+    assert_eq!(charge.tries, 1, "its own net's");
+    // It fails at once, as a firing of one try.
+    let firing = net.fire(None).unwrap().unwrap();
+    assert!(firing.path().is_empty() || firing.outcome().is_some());
+}
+
+#[test]
+fn declarations_that_cannot_hold_are_refused_at_build() {
+    let refused = |on_net: fn(&mut NetBuilder), on_charge: fn(&mut TransitionBuilder<'_>)| {
+        let mut b = NetBuilder::new();
+        on_net(&mut b);
+        let orders = b.place::<u32>("Orders");
+        let mut charge = b.transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (),
+            |_: Lent<u32>| {},
+        );
+        on_charge(&mut charge);
+        b.build().unwrap_err()
+    };
+    assert!(matches!(
+        refused(nothing, |charge| {
+            charge.wait_between_tries(Timing::after(secs(1)));
+        }),
+        BuildError::WaitWithoutTries { transition: Some(name) } if name == "Charge"
+    ));
+    assert!(matches!(
+        refused(
+            |b| {
+                b.wait_between_tries(Timing::after(secs(1)));
+            },
+            |_| {}
+        ),
+        BuildError::WaitWithoutTries { transition: None }
+    ));
+    assert!(matches!(
+        refused(nothing, |charge| {
+            charge.tries(0);
+        }),
+        BuildError::InvalidTries { transition: Some(name), tries: 0 } if name == "Charge"
+    ));
+    assert!(matches!(
+        refused(
+            |b| {
+                b.tries(0);
+            },
+            |_| {}
+        ),
+        BuildError::InvalidTries {
+            transition: None,
+            tries: 0
+        }
+    ));
+    let refusal = |error: BuildError| match error {
+        BuildError::TimingRefused { refusal, .. }
+        | BuildError::DeadlineRefused { refusal, .. }
+        | BuildError::WaitRefused { refusal, .. } => *refusal,
+        other => panic!("not a timing refused: {other}"),
+    };
+    assert!(matches!(
+        refusal(refused(nothing, |charge| {
+            charge.timing(Timing::doubling(secs(1)));
+        })),
+        TimingRefusal::WaitAlone { .. }
+    ));
+    assert!(matches!(
+        refusal(refused(nothing, |charge| {
+            charge.net_time_deadline(Timing::wait_function(
+                "a second a try",
+                (),
+                |start: SystemTime, try_number: u32| start.checked_add(secs(u64::from(try_number))),
+            ));
+        })),
+        TimingRefusal::WaitAlone { .. }
+    ));
+    assert!(matches!(
+        refusal(refused(nothing, |charge| {
+            charge.tries(2).wait_between_tries(Timing::function(
+                "rested",
+                (),
+                |start: SystemTime| Some(start),
+            ));
+        })),
+        TimingRefusal::NotAWait { .. }
+    ));
+    assert!(matches!(
+        refusal(refused(nothing, |charge| {
+            charge
+                .tries(2)
+                .wait_between_tries(Timing::doubling(Duration::ZERO));
+        })),
+        TimingRefusal::DoublingFromZero
+    ));
+}
+
+/// A designer's wait between tries named `name`: a second a try.
+fn wait_named(name: &str) -> Timing {
+    Timing::wait_function(name, (), |start: SystemTime, try_number: u32| {
+        start.checked_add(secs(u64::from(try_number)))
+    })
+}
+
+/// [`NetBuilder::build`]'s error for `Till` with a wait between tries
+/// named `name`, declared on `Charge` where `on_charge`, else on the net.
+fn wait_refused(name: &str, on_charge: bool) -> BuildError {
+    let mut b = NetBuilder::new();
+    if !on_charge {
+        b.tries(2).wait_between_tries(wait_named(name));
+    }
+    let orders = b.place::<u32>("Orders");
+    let mut charge = b.transition(
+        "Charge",
+        (TakeArc::new(orders).named("order"),),
+        (),
+        |_: Lent<u32>| {},
+    );
+    if on_charge {
+        charge.tries(2).wait_between_tries(wait_named(name));
+    }
+    b.build().unwrap_err()
+}
+
+/// A designer's wait named by the empty string is refused when the net is
+/// built, a transition's and the net's, as a timing function's is.
+#[test]
+fn a_wait_named_by_the_empty_string_is_refused_at_build() {
+    assert!(matches!(
+        wait_refused("", true),
+        BuildError::EmptyName { what: Named::WaitOf { transition } } if transition == "Charge"
+    ));
+    assert!(matches!(
+        wait_refused("", false),
+        BuildError::EmptyName {
+            what: Named::NetWait
+        }
+    ));
+}
+
+/// A designer's wait may not take the name of a standard timing, `doubling`
+/// among them, nor of a standard filter or guard, a transition's nor the
+/// net's: refused when the net is built, as a timing function's is.
+#[test]
+fn a_wait_named_as_a_standard_function_is_refused_at_build() {
+    for name in [
+        "after", "every", "daily_at", "doubling", "equal", "one_of", "same_key",
+    ] {
+        for on_charge in [true, false] {
+            assert!(
+                matches!(
+                    wait_refused(name, on_charge),
+                    BuildError::StandardFunctionName { name: said } if said == name
+                ),
+                "{name}, on Charge: {on_charge}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_retry_is_handed_the_carried_net_as_the_first_try_was() {
+    let basket = || {
+        let mut b = NetBuilder::new();
+        let notes = b.place::<String>("Notes");
+        b.port(notes);
+        b.build().unwrap()
+    };
+    let seen: Arc<Mutex<Vec<usize>>> = Arc::default();
+    let calls = Arc::new(AtomicU32::new(0));
+    let (looked, counted) = (Arc::clone(&seen), Arc::clone(&calls));
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let orders = b.place_nested::<Net>("Orders");
+    let paid = b.place_nested::<Net>("Paid");
+    b.seed(orders, [basket()]);
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders)
+                .reaching([Reach::new("Notes")])
+                .named("order"),),
+            (paid.named("paid").passing_on("order"),),
+            move |order: Lent<Net>| {
+                let call = counted.fetch_add(1, Ordering::SeqCst) + 1;
+                let notes = order.place_ref::<String>("Notes").expect("notes");
+                looked.lock().unwrap().push(order.net().count(notes.id()));
+                order
+                    .net()
+                    .put(notes, format!("written on call {call}"))
+                    .unwrap();
+                if call == 1 {
+                    Err(Declined(call))
+                } else {
+                    Ok((order.pass_on(),))
+                }
+            },
+        )
+        .tries(2)
+        .id();
+    let mut net = b.build().unwrap();
+    let firing = net.fire(charge).unwrap().unwrap();
+    assert!(matches!(wait(&mut net, &firing), Waited::BetweenTries(_)));
+    net.advance().unwrap();
+    assert!(wait(&mut net, &firing).landed());
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [0, 0],
+        "each try saw the net as it was"
+    );
+    let (token, _) = net.tokens(paid.id()).next().unwrap();
+    let landed = net.nested(paid.id(), token).unwrap()[0].1;
+    let notes = landed.place_named("Notes").unwrap();
+    let written: Vec<String> = landed
+        .tokens(notes)
+        .map(|(_, value)| value.downcast_ref::<String>().unwrap().clone())
+        .collect();
+    assert_eq!(
+        written,
+        ["written on call 2"],
+        "the failed try left nothing"
+    );
+}
+
+/// A changed parameter works the next try's due instant out again from
+/// the same start (`rules/time.md` 12).
+#[test]
+fn a_changed_parameter_works_the_next_try_out_again() {
+    let mut till = still(
+        &[false, true],
+        |b| {
+            b.param("pause", secs(1));
+        },
+        |charge| {
+            charge
+                .tries(2)
+                .wait_between_tries(Timing::after(petritype::Parameter::named("pause")));
+        },
+    );
+    let firing = till.net.fire(till.charge).unwrap().unwrap();
+    wait(&mut till.net, &firing);
+    assert_eq!(till.net.next_due(), Some(nine() + secs(1)));
+    till.net.set_param("pause", secs(5)).unwrap();
+    assert_eq!(till.net.next_due(), Some(nine() + secs(5)));
+    assert_eq!(
+        till.net.firings_between_tries()[0].next_try_at,
+        nine() + secs(5)
+    );
+}
+
+/// A wait that answers no instant fails the firing at once, as a deadline
+/// that fails at a launch does: of kind `body`, its order back, and no
+/// `try_failed` told.
+#[test]
+fn a_wait_that_fails_fails_the_firing_at_once() {
+    let mut till = still(&[false, true], nothing, |charge| {
+        charge.tries(3).wait_between_tries(Timing::wait_function(
+            "never",
+            (),
+            |_: SystemTime, _: u32| None,
+        ));
+    });
+    let firing = till.net.fire(till.charge).unwrap().unwrap();
+    let failed = wait(&mut till.net, &firing);
+    let failed = failed.failure().expect("failed");
+    assert_eq!(failed.kind, FailureKind::Body);
+    assert!(
+        failed
+            .error
+            .downcast_ref::<petritype::WaitFailed>()
+            .is_some()
+    );
+    let words = told(&mut till.net);
+    assert_eq!(words.len(), 2, "{words:?}");
+    assert!(
+        words[1].starts_with("failed Body (the wait_between_tries of firing 1"),
+        "{words:?}"
+    );
+    assert_eq!(till.net.count(till.orders.id()), 1);
+}
+
+/// A firing between tries is counted apart from those reserved and those
+/// in flight, and holds the net its token carries as such.
+#[test]
+fn a_firing_between_tries_is_counted_and_holds_apart() {
+    let basket = || NetBuilder::new().build().unwrap();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let orders = b.place_nested::<Net>("Orders");
+    b.seed(orders, [basket()]);
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (),
+            |_: Lent<Net>| Err::<(), _>(Declined(1)),
+        )
+        .tries(2)
+        .inline()
+        .id();
+    let mut net = b.build().unwrap();
+    let token = net.tokens(orders.id()).next().unwrap().0;
+    let inner = net.nested(orders.id(), token).unwrap()[0].1.id();
+    let firing = net.fire(charge).unwrap().unwrap();
+    assert!(firing.is_between_tries());
+    let summary = net.in_flight_summary();
+    assert_eq!(
+        (summary.reserved, summary.in_flight, summary.between_tries),
+        (0, 0, 1)
+    );
+    let held_by = net.net_held_by(inner);
+    assert_eq!(held_by.len(), 1);
+    assert!(held_by[0].between_tries && !held_by[0].reserved);
+}
+
+/// An arc that cancels what is reserved cancels a firing between tries in
+/// the net its token carries (`rules/nets-inside-nets.md` 20).
+#[test]
+fn an_arc_that_cancels_what_is_reserved_cancels_a_firing_between_tries() {
+    let inner = still(&[false, true], nothing, |charge| {
+        charge.tries(3).inline();
+    });
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let tills = b.place_nested::<Net>("Tills");
+    let closing = b.place::<()>("Closing");
+    let closed = b.place_nested::<Net>("Closed");
+    b.exposed();
+    b.seed(tills, [inner.net]);
+    let close = b
+        .transition(
+            "Close",
+            (
+                TakeArc::new(tills).cancels_reserved().named("till"),
+                TakeArc::new(closing).named("closing"),
+            ),
+            (closed.named("till").passing_on("till"),),
+            |till: Lent<Net>, _: Lent<()>| (till.pass_on(),),
+        )
+        .inline()
+        .id();
+    let mut net = b.build().unwrap();
+    // The net's choice is Charge, inside the till.
+    let firing = net.fire(None).unwrap().unwrap();
+    assert!(firing.is_between_tries(), "{:?}", firing.outcome());
+    net.put(closing, ());
+    let closed_now = net.fire(close).unwrap().unwrap();
+    assert!(closed_now.outcome().is_some_and(Outcome::landed));
+    let token = net.tokens(closed.id()).next().unwrap().0;
+    let till = net.nested(closed.id(), token).unwrap()[0].1;
+    assert!(till.firings_between_tries().is_empty());
+    let orders = till.place_named("Orders").unwrap();
+    assert_eq!(till.count(orders), 1, "its order is back");
+    let (_, charge) = till.transitions().next().unwrap();
+    assert_eq!(charge.counts.failed, 1);
+}
+
+/// A deadline that fails at a firing's launch is no failure of its
+/// function: the firing fails at once, its function never called, and is
+/// not tried again.
+#[test]
+fn a_deadline_that_fails_at_the_launch_is_not_tried_again() {
+    let mut till = still(&[true], nothing, |charge| {
+        charge
+            .tries(3)
+            .net_time_deadline(Timing::function("never", (), |_: SystemTime| None));
+    });
+    let firing = till.net.fire(till.charge).unwrap().unwrap();
+    let failed = wait(&mut till.net, &firing);
+    let failed = failed.failure().expect("failed");
+    assert!(
+        failed
+            .error
+            .downcast_ref::<petritype::DeadlineFailed>()
+            .is_some()
+    );
+    assert_eq!(
+        till.calls.load(Ordering::SeqCst),
+        0,
+        "its function never ran"
+    );
+    assert!(till.net.firings_between_tries().is_empty());
+}
+
+/// A run at rest with a firing between tries whose transition is switched
+/// off says it waits for the switch; a wait that fails for a changed
+/// parameter makes the try due at once, and the next call fails it.
+#[test]
+fn a_try_held_by_its_switch_is_what_a_run_waits_for() {
+    let mut till = still(&[false, true], nothing, |charge| {
+        charge.tries(3);
+    });
+    let firing = till.net.fire(till.charge).unwrap().unwrap();
+    wait(&mut till.net, &firing);
+    till.net.switch_off(till.charge).unwrap();
+    assert_eq!(till.net.next_due(), None, "held by its switch, due nowhere");
+    let summary = drivers::run(&mut till.net, Mode::Sequential, Limits::default()).unwrap();
+    assert_eq!(
+        summary.waiting.as_deref(),
+        Some(
+            "firing 1 of transition 'Charge' waits between tries for its transition to be switched on"
+        )
+    );
+
+    let mut till = still(
+        &[false, true],
+        |b| {
+            b.param("pause", secs(1));
+        },
+        |charge| {
+            charge
+                .tries(2)
+                .wait_between_tries(Timing::after(petritype::Parameter::named("pause")));
+        },
+    );
+    let firing = till.net.fire(till.charge).unwrap().unwrap();
+    wait(&mut till.net, &firing);
+    till.net.set_param("pause", Duration::MAX).unwrap();
+    assert_eq!(till.net.next_due(), Some(nine()), "due at once");
+    assert!(firing.is_between_tries(), "a setting fails nothing");
+    till.net.catch_up();
+    assert_eq!(
+        firing
+            .outcome()
+            .and_then(Outcome::failure)
+            .map(|failed| failed.kind),
+        Some(FailureKind::Body)
+    );
+}
+
+/// A sequential run counts every landing in its tree, whoever made it: a
+/// try of a net inside that lands as the run's fire goes down into it is
+/// counted landed, once, as the firing's launch was.
+#[test]
+fn a_run_counts_a_try_landed_inside_a_net_within() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let inner = still(&[false, true], nothing, |charge| {
+            charge.tries(2).inline();
+        });
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(nine()));
+        let tills = b.place_nested::<Net>("Tills");
+        b.seed(tills, [inner.net]);
+        let mut net = b.build().unwrap();
+        let limits = Limits {
+            until: Some(nine() + secs(5)),
+            ..Limits::default()
+        };
+        let summary = drivers::run(&mut net, mode, limits).unwrap();
+        assert_eq!(
+            (
+                summary.counts.launched,
+                summary.counts.landed,
+                summary.counts.failed
+            ),
+            (1, 1, 0),
+            "{mode:?}"
+        );
+        let token = net.tokens(tills.id()).next().unwrap().0;
+        let till = net.nested(tills.id(), token).unwrap()[0].1;
+        let paid = till.place_named("Paid").unwrap();
+        assert_eq!(till.count(paid), 1, "{mode:?}: the try landed");
+    }
+}
+
+/// A function asking for its firing is told the firing's first launch at
+/// every try, as every list of the firing gives it.
+#[test]
+fn every_try_is_told_the_firings_first_launch() {
+    let seen: Arc<Mutex<Vec<SystemTime>>> = Arc::default();
+    let calls = Arc::new(AtomicU32::new(0));
+    let (looked, counted) = (Arc::clone(&seen), Arc::clone(&calls));
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [1]);
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"), petritype::AskFiring),
+            (paid.named("paid"),),
+            move |order: Lent<u32>, firing: petritype::FiringInfo| {
+                looked.lock().unwrap().push(firing.launched_at());
+                if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Err(Declined(1))
+                } else {
+                    Ok((*order,))
+                }
+            },
+        )
+        .tries(2)
+        .inline()
+        .id();
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    let firing = net.fire(charge).unwrap().unwrap();
+    net.advance().unwrap();
+    net.catch_up();
+    assert!(firing.outcome().is_some_and(Outcome::landed));
+    assert_eq!(*seen.lock().unwrap(), [nine(), nine()]);
+    assert!(told(&mut net).contains(&"try_launched 2 at 1000".to_owned()));
+}
+
+/// A run launches the tries due in every net of its tree, a net in a place
+/// no step enters among them.
+#[test]
+fn a_run_launches_a_try_in_a_net_no_step_enters() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let inner = still(&[false, true], nothing, |charge| {
+            charge.tries(2).inline();
+        });
+        let charge = inner.charge;
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(nine()));
+        let tills = b.place_nested::<Net>("Tills");
+        b.stepping(tills, petritype::Stepping::Passive);
+        b.seed(tills, [inner.net]);
+        let mut net = b.build().unwrap();
+        let token = net.tokens(tills.id()).next().unwrap().0;
+        net.nested_scope(tills.id(), token, |nets| {
+            let firing = nets[0].1.fire(charge).unwrap().unwrap();
+            assert!(firing.is_between_tries(), "{mode:?}");
+        })
+        .unwrap();
+        let limits = Limits {
+            until: Some(nine() + secs(5)),
+            ..Limits::default()
+        };
+        let summary = drivers::run(&mut net, mode, limits).unwrap();
+        assert_eq!(summary.counts.landed, 1, "{mode:?}");
+        let till = net.nested(tills.id(), token).unwrap()[0].1;
+        let paid = till.place_named("Paid").unwrap();
+        assert_eq!(till.count(paid), 1, "{mode:?}: the try landed");
+    }
+}

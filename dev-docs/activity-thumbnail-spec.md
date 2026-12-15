@@ -28,10 +28,9 @@ keeps the decisions with their reasons, and what was deferred.
   the ember and as the start of the pulse's decay, which still reads.
 - **The ember counts events and the pulse counts tokens** (2026-10-20),
   after a quarter per token saturated the ember on a busy run.
-- **A token changed in place** by a mutate edge or a replace hits its place
-  and leaves the flow alone, since nothing entered or left (2026-10-19);
-  without this a firing whose only input is a mutate edge never lights its
-  place.
+- **A token changed in place** by a replace hits its place and leaves the
+  flow alone, since nothing entered or left (2026-10-19; mutate edges, the
+  other cause then, went on 2026-12-05).
 - **A launch and its distribute are one exchange for the flow**, counted at
   the distribute (2026-10-20), so a place whose token is out while a body
   runs reads neutral rather than draining.

@@ -108,9 +108,9 @@ pub struct ErrorBody {
 
 /// The error codes of PROTOCOL.md §3.
 ///
-/// Read tolerantly (since 2026-11-23): a code this version does not know is
-/// kept as [`Other`](ErrorCode::Other), its name as written, and the rest of
-/// the answer is read, so that a client meets a later runner's new code as a
+/// Read tolerantly: a code this version does not know is kept as
+/// [`Other`](ErrorCode::Other), its name as written, and the rest of the
+/// answer is read, so that a client meets a later runner's new code as a
 /// failed request with that code (§3). A client built on 0.2.x fails to read
 /// such an answer at all. No longer `Copy`, since `Other` holds its name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -140,15 +140,73 @@ pub enum ErrorCode {
     Unsupported,
     /// `press` named a control the net does not declare.
     UnknownControl,
-    /// `inject` named a place of a closed net that is not one of its ports
-    /// (§3, §6.4, since 2026-11-23): the net does not declare itself open.
-    /// Every net is closed unless it does, since 2026-11-28 in this runner;
-    /// until then only a net that marked a port was. Also, since
-    /// 2026-11-28, any place, a port included, of a net inside a closed
-    /// net, addressed by `path` or by `nested_id`. An older client sees a
-    /// code it does not know, which §3 tells it to treat as a failed
-    /// request.
-    ClosedNet,
+    /// `inject` named a place of an encapsulated net that is not one of its ports
+    /// (§3, §6.4): the net does not declare itself exposed. Every net is
+    /// encapsulated unless it does. Also any place, a port included, of a net
+    /// inside an encapsulated net, addressed by `path` or by `nested_id`. An
+    /// older client sees a code it does not know, which §3 tells it to treat as
+    /// a failed request.
+    EncapsulatedNet,
+    /// `fire`, `step`, `start` or a `press` that fires, while a function
+    /// the engine abandoned still runs, in the net or in any net inside it
+    /// (§6.3). A `reset` does not lift it.
+    FunctionStillRunning,
+    /// A launch whose body's thread the system refused with nothing in
+    /// flight. Nothing was taken.
+    ThreadUnavailable,
+    /// A launch in a net held still (§12.3); no request
+    /// reaches one yet.
+    NetHeld,
+    /// A `fire` or a press of a transition that is not enabled, the message
+    /// saying why where one reason is plain.
+    NotEnabled,
+    /// A `fire` or a press of a timed transition that is enabled and not
+    /// yet due: the message names the transition, its net and the instant
+    /// it is due. Nothing changed.
+    NotDue,
+    /// A `fire` or a press of a transition that is enabled and held back by
+    /// one of higher priority in its net, firable or with a firing in
+    /// flight. Nothing changed.
+    Outranked,
+    /// A `fire` or a press of a transition that waits for a free token: one
+    /// a firing in flight reads.
+    TokensBeingRead,
+    /// A `fire` or a press of a transition that waits for a free token: one
+    /// carrying a net with a firing in flight.
+    CarrierBusy,
+    /// A `fire` or a press of a transition whose body does not fit the
+    /// capacity in threads.
+    WaitingForThread,
+    /// A request that would change a net, addressed into a net a firing
+    /// holds (§12.3): an `inject` by its `nested_id`, or by a path through a
+    /// token a firing reads or an abandoned function keeps. The message
+    /// names each firing that holds it. Nothing changed.
+    HeldByFiring,
+    /// A guard, filter, priority or selector, or a copy of a token, failed
+    /// before any launch.
+    NetFunctionFailed,
+    /// A `launch`, or a press of a launch control, that named nothing
+    /// reserved: a transition with no firing reserved, one that does not
+    /// wait for its launch, or a firing that is not reserved. Nothing
+    /// changed.
+    NotReserved,
+    /// An `advance` or a `set_clock_rate` of the real clock, which follows
+    /// the time of day: only a simulated clock is advanced or given a rate.
+    /// Nothing changed.
+    ClockNotSimulated,
+    /// An `advance` of a clock that stands still while something is due
+    /// and has not happened, or past the next time something is due: the
+    /// message names what is due and when. Nothing changed.
+    DueFirst,
+    /// A request's write that would take a place over its capacity,
+    /// counted over the firings reserved or in flight: an `inject`, a
+    /// control's, a `load`'s, or any other that puts or replaces tokens.
+    /// Of an `inject`'s refusals it comes after every other. Nothing
+    /// changed.
+    PlaceFull,
+    /// A request's write that would leave fewer tokens present in a place
+    /// than before and fewer than its minimum. Nothing changed.
+    BelowMinimum,
     /// Anything else.
     Internal,
     /// A code this version does not know, by the name it was written with,
@@ -173,7 +231,23 @@ impl ErrorCode {
             ErrorCode::InvalidToken => "invalid_token",
             ErrorCode::Unsupported => "unsupported",
             ErrorCode::UnknownControl => "unknown_control",
-            ErrorCode::ClosedNet => "closed_net",
+            ErrorCode::EncapsulatedNet => "encapsulated_net",
+            ErrorCode::FunctionStillRunning => "function_still_running",
+            ErrorCode::ThreadUnavailable => "thread_unavailable",
+            ErrorCode::NetHeld => "net_held",
+            ErrorCode::NotEnabled => "not_enabled",
+            ErrorCode::NotDue => "not_due",
+            ErrorCode::Outranked => "outranked",
+            ErrorCode::TokensBeingRead => "tokens_being_read",
+            ErrorCode::CarrierBusy => "carrier_busy",
+            ErrorCode::WaitingForThread => "waiting_for_thread",
+            ErrorCode::HeldByFiring => "held_by_firing",
+            ErrorCode::NetFunctionFailed => "net_function_failed",
+            ErrorCode::NotReserved => "not_reserved",
+            ErrorCode::ClockNotSimulated => "clock_not_simulated",
+            ErrorCode::DueFirst => "due_first",
+            ErrorCode::PlaceFull => "place_full",
+            ErrorCode::BelowMinimum => "below_minimum",
             ErrorCode::Internal => "internal",
             ErrorCode::Other(code) => code,
         }
@@ -192,10 +266,9 @@ impl Response {
     /// # Errors
     ///
     /// What `serde_json` says when `result` cannot be written as JSON: its
-    /// own `Serialize` refused, or it is a map whose keys are not strings
-    /// (since 2026-11-28; until then this panicked). The runner answers the
-    /// request with an `internal` error instead and says on stderr what was
-    /// lost, as the Python runner does.
+    /// own `Serialize` refused, or it is a map whose keys are not strings.
+    /// The runner answers the request with an `internal` error instead and
+    /// says on stderr what was lost, as the Python runner does.
     pub fn result(
         id: impl Into<String>,
         result: impl Serialize,
@@ -221,9 +294,9 @@ impl Response {
     ///
     /// # Errors
     ///
-    /// What `serde_json` says when the response cannot be written (since
-    /// 2026-11-28; until then this panicked). A response holds JSON values
-    /// and strings only, which always write, so this is for completeness.
+    /// What `serde_json` says when the response cannot be written. A
+    /// response holds JSON values and strings only, which always write,
+    /// so this is for completeness.
     pub fn to_line(&self) -> Result<String, serde_json::Error> {
         to_line(self)
     }
@@ -286,17 +359,17 @@ mod tests {
             to_value(&err),
             json!({"id": "2", "error": {"message": "no", "code": "unknown_place"}})
         );
-        let n = Notification::Toggled {
+        let n = Notification::Switched {
             transition: "T".into(),
-            enabled: false,
+            switched_on: false,
             marking_version: 3,
             running: false,
         };
         assert!(n.is_state());
         assert_eq!(
             to_value(&n),
-            json!({"method": "toggled", "params": {
-                "transition": "T", "enabled": false, "marking_version": 3, "running": false}})
+            json!({"method": "switched", "params": {
+                "transition": "T", "switched_on": false, "marking_version": 3, "running": false}})
         );
         let back: Notification = serde_json::from_value(to_value(&n)).unwrap();
         assert_eq!(back, n);
@@ -317,7 +390,23 @@ mod tests {
             ErrorCode::InvalidToken,
             ErrorCode::Unsupported,
             ErrorCode::UnknownControl,
-            ErrorCode::ClosedNet,
+            ErrorCode::EncapsulatedNet,
+            ErrorCode::FunctionStillRunning,
+            ErrorCode::ThreadUnavailable,
+            ErrorCode::NetHeld,
+            ErrorCode::NotEnabled,
+            ErrorCode::NotDue,
+            ErrorCode::Outranked,
+            ErrorCode::TokensBeingRead,
+            ErrorCode::CarrierBusy,
+            ErrorCode::WaitingForThread,
+            ErrorCode::HeldByFiring,
+            ErrorCode::NetFunctionFailed,
+            ErrorCode::NotReserved,
+            ErrorCode::ClockNotSimulated,
+            ErrorCode::DueFirst,
+            ErrorCode::PlaceFull,
+            ErrorCode::BelowMinimum,
             ErrorCode::Internal,
         ] {
             assert_eq!(to_value(&code), json!(code.as_str()));
@@ -342,7 +431,7 @@ mod tests {
             to_value(&answer),
             json!({"id": "7", "error": {"code": "teapot_full", "message": "no room"}})
         );
-        let known: ErrorCode = serde_json::from_value(json!("closed_net")).unwrap();
-        assert_eq!(known, ErrorCode::ClosedNet);
+        let known: ErrorCode = serde_json::from_value(json!("encapsulated_net")).unwrap();
+        assert_eq!(known, ErrorCode::EncapsulatedNet);
     }
 }

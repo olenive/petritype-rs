@@ -1,0 +1,37 @@
+error[E0596]: cannot borrow data in dereference of `CarriedNet<'_>` as mutable
+  --> tests/ui/fail_a_body_moves_no_clock.rs:11:13
+   |
+11 |     let _ = unit.net().advance();
+   |             ^^^^^^^^^^ cannot borrow as mutable
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `CarriedNet<'_>`
+
+error[E0596]: cannot borrow data in dereference of `CarriedNet<'_>` as mutable
+  --> tests/ui/fail_a_body_moves_no_clock.rs:12:13
+   |
+12 |     let _ = unit.net().advance_by(Duration::from_secs(1));
+   |             ^^^^^^^^^^ cannot borrow as mutable
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `CarriedNet<'_>`
+
+error[E0596]: cannot borrow data in dereference of `CarriedNet<'_>` as mutable
+  --> tests/ui/fail_a_body_moves_no_clock.rs:16:13
+   |
+16 |     let _ = unit.net().set_clock_rate(2.0);
+   |             ^^^^^^^^^^ cannot borrow as mutable
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `CarriedNet<'_>`
+
+error[E0596]: cannot borrow data in dereference of `CarriedNet<'_>` as mutable
+  --> tests/ui/fail_a_body_moves_no_clock.rs:17:13
+   |
+17 |     let _ = unit.net().set_clock(Clock::real());
+   |             ^^^^^^^^^^ cannot borrow as mutable
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `CarriedNet<'_>`
+
+error[E0596]: cannot borrow `*unit` as mutable, as it is behind a `&` reference
+  --> tests/ui/fail_a_body_moves_no_clock.rs:29:21
+   |
+29 |             let _ = unit.advance();
+   |                     ^^^^ `unit` is a `&` reference, so it cannot be borrowed as mutable

@@ -1,11 +1,13 @@
 //! A subnet place's box: which side each port goes on, its size, and
-//! where its title, its count and its circles go.
+//! where its title, its count, its circles and its ports' cells go.
+
+use std::collections::HashMap;
 
 use petritype::PlaceId;
 
 use crate::{
     Bounds, COUNT_WIDTH, Direction, GHOST_CLEARANCE, Layout, PLACE_CHAR_WIDTH, Point, PortCircle,
-    SubnetBox,
+    ReachCell, SubnetBox,
 };
 
 /// The room between a subnet place's box and what it holds. It is also the
@@ -23,8 +25,9 @@ const BOX_GAP: f32 = 6.0;
 const PORT_COUNT_WIDTH: f32 = 24.0;
 /// The room between a port's circle and its count.
 const PORT_COUNT_GAP: f32 = 4.0;
-/// The room between one port's count and the next port's circle.
-const PORT_SPACING: f32 = 8.0;
+/// The room between one port's count and the next port's circle, and
+/// between neighbouring reach cells.
+pub(crate) const PORT_SPACING: f32 = 8.0;
 
 /// Which side of a subnet place's box a port's circle is on, along the main
 /// axis.
@@ -36,27 +39,42 @@ pub(crate) enum BoxSide {
     After,
 }
 
+impl BoxSide {
+    /// The side of a port joined to `before` transitions in earlier ranks
+    /// and `after` in later ones: the side of more of them, `None` on a tie.
+    pub(crate) fn of(before: usize, after: usize) -> Option<Self> {
+        match before.cmp(&after) {
+            std::cmp::Ordering::Greater => Some(Self::Before),
+            std::cmp::Ordering::Less => Some(Self::After),
+            std::cmp::Ordering::Equal => None,
+        }
+    }
+}
+
 impl Layout {
     /// The plan of a subnet place's box titled `title`: which side each
-    /// port goes on, and the size that makes room for them. A port with no
-    /// side of its own joins the side with more ports, the side the ranks
-    /// come from on a tie.
-    pub(crate) fn plan_box(&self, title: &str, sides: &[(PlaceId, Option<BoxSide>)]) -> BoxPlan {
-        let clear = |side: BoxSide| sides.iter().filter(|(_, s)| *s == Some(side)).count();
-        let fallback = if clear(BoxSide::After) > clear(BoxSide::Before) {
-            BoxSide::After
-        } else {
-            BoxSide::Before
+    /// port goes on, and the size that makes room for them and for the
+    /// cells `reached` names for each port. A port with no side of its own
+    /// joins the side with more ports, the side the ranks come from on a
+    /// tie.
+    pub(crate) fn plan_box(
+        &self,
+        title: &str,
+        sides: &[(PlaceId, Option<BoxSide>)],
+        reached: &HashMap<PlaceId, Vec<String>>,
+    ) -> BoxPlan {
+        let (before, after) = split_sides(sides);
+        let mut plan = BoxPlan {
+            size: Point::ZERO,
+            order: sides.iter().map(|&(port, _)| port).collect(),
+            before,
+            after,
+            cells: sides
+                .iter()
+                .filter_map(|(port, _)| Some((*port, reached.get(port)?.clone())))
+                .collect(),
         };
-        let mut plan = BoxPlan::default();
-        for &(port, side) in sides {
-            plan.order.push(port);
-            match side.unwrap_or(fallback) {
-                BoxSide::Before => plan.before.push(port),
-                BoxSide::After => plan.after.push(port),
-            }
-        }
-        plan.size = self.box_size(title, plan.before.len(), plan.after.len());
+        plan.size = self.box_size(title, &plan);
         plan
     }
 
@@ -65,11 +83,30 @@ impl Layout {
         2.0 * self.port_radius + PORT_COUNT_GAP + PORT_COUNT_WIDTH
     }
 
+    /// How far a reach cell and the room before it reach along a row or a
+    /// column of them.
+    pub(crate) fn cell_step(&self) -> f32 {
+        2.0 * self.port_radius + PORT_SPACING
+    }
+
+    /// How much longer the cells of the ports in `list` make their row or
+    /// column: nothing for ports with none.
+    fn cells_run(&self, plan: &BoxPlan, list: &[PlaceId]) -> f32 {
+        let count: usize = list.iter().map(|port| plan.cells_of(*port).len()).sum();
+        count as f32 * self.cell_step()
+    }
+
     /// The width and height of a subnet place's box titled `title`, with
-    /// `before` ports on the side the ranks come from and `after` on the
-    /// other. Top down, the ports are rows above and below the title and the
-    /// count; left to right, columns beside them.
-    fn box_size(&self, title: &str, before: usize, after: usize) -> Point {
+    /// the ports and their cells of `plan`. Top down, the ports are rows
+    /// above and below the title and the count, each port's cells after its
+    /// count; left to right, columns beside them, each port's cells under
+    /// its circle.
+    fn box_size(&self, title: &str, plan: &BoxPlan) -> Point {
+        let (before, after) = (plan.before.len(), plan.after.len());
+        let (more_before, more_after) = (
+            self.cells_run(plan, &plan.before),
+            self.cells_run(plan, &plan.after),
+        );
         let r = self.port_radius;
         let cell = self.port_cell();
         let text = (title.chars().count() as f32 * PLACE_CHAR_WIDTH).max(COUNT_WIDTH);
@@ -84,7 +121,10 @@ impl Layout {
             Direction::TopDown => {
                 let side = |n: usize| if n == 0 { 0.0 } else { 2.0 * r + BOX_GAP };
                 Point::new(
-                    run(before, cell).max(run(after, cell)).max(text) + 2.0 * BOX_PAD,
+                    (run(before, cell) + more_before)
+                        .max(run(after, cell) + more_after)
+                        .max(text)
+                        + 2.0 * BOX_PAD,
                     BOX_TITLE + BOX_COUNT + side(before) + side(after) + 2.0 * BOX_PAD,
                 )
             }
@@ -92,8 +132,8 @@ impl Layout {
                 let side = |n: usize| if n == 0 { 0.0 } else { cell + BOX_GAP };
                 Point::new(
                     text + side(before) + side(after) + 2.0 * BOX_PAD,
-                    run(before, 2.0 * r)
-                        .max(run(after, 2.0 * r))
+                    (run(before, 2.0 * r) + more_before)
+                        .max(run(after, 2.0 * r) + more_after)
                         .max(BOX_TITLE + BOX_COUNT)
                         + 2.0 * BOX_PAD,
                 )
@@ -113,12 +153,30 @@ impl Layout {
     ) -> SubnetBox {
         let r = self.port_radius;
         let cell = self.port_cell();
+        let step = self.cell_step();
         let half = plan.size / 2.0;
         let title_width = title.chars().count() as f32 * PLACE_CHAR_WIDTH;
         // From a circle's centre to the middle of its count's room.
         let beside = r + PORT_COUNT_GAP + PORT_COUNT_WIDTH / 2.0;
         let mut circles: Vec<PortCircle> = Vec::with_capacity(plan.order.len());
-        let mut circle = |place: PlaceId, at: Point, count_at: Point| {
+        // A port's circle, with its count's room and its cells, the first
+        // at `first` and each next one `next` on from the one before.
+        let mut circle = |place: PlaceId, at: Point, count_at: Point, first: Point, next: Point| {
+            let mut cell_at = first;
+            let cells = plan
+                .cells_of(place)
+                .iter()
+                .map(|name| {
+                    let centre = cell_at;
+                    cell_at += next;
+                    ReachCell {
+                        name: name.clone(),
+                        centre,
+                        radius: r,
+                        label: None,
+                    }
+                })
+                .collect();
             circles.push(PortCircle {
                 place,
                 centre: at,
@@ -127,19 +185,31 @@ impl Layout {
                     count_at,
                     Point::new(PORT_COUNT_WIDTH / 2.0, r),
                 ),
+                cells,
             });
         };
         let (title_at, count_at) = match self.direction {
             Direction::TopDown => {
-                // A row of circles, each with its count to its right,
-                // centred across the box.
+                // A row of circles, each with its count to its right and
+                // then its cells, centred across the box.
                 let mut row = |list: &[PlaceId], y: f32| {
                     let n = list.len() as f32;
-                    let extent = n * cell + (n - 1.0) * PORT_SPACING;
+                    let extent = n * cell + (n - 1.0) * PORT_SPACING + self.cells_run(plan, list);
                     let mut x = centre.x - extent / 2.0 + r;
                     for &place in list {
-                        circle(place, Point::new(x, y), Point::new(x + beside, y));
+                        let first = Point::new(x + cell + PORT_SPACING, y);
+                        circle(
+                            place,
+                            Point::new(x, y),
+                            Point::new(x + beside, y),
+                            first,
+                            Point::new(step, 0.0),
+                        );
                         x += cell + PORT_SPACING;
+                        let cells = plan.cells_of(place).len();
+                        if cells > 0 {
+                            x += cells as f32 * step;
+                        }
                     }
                 };
                 let mut y = centre.y + half.y - BOX_PAD;
@@ -158,14 +228,26 @@ impl Layout {
             }
             Direction::LeftRight => {
                 // A column of circles at each side, each with its count on
-                // the side toward the middle, centred down the box.
+                // the side toward the middle and its cells under it, centred
+                // down the box.
                 let mut column = |list: &[PlaceId], x: f32, toward: f32| {
                     let n = list.len() as f32;
-                    let extent = n * 2.0 * r + (n - 1.0) * PORT_SPACING;
+                    let extent =
+                        n * 2.0 * r + (n - 1.0) * PORT_SPACING + self.cells_run(plan, list);
                     let mut y = centre.y + extent / 2.0 - r;
                     for &place in list {
-                        circle(place, Point::new(x, y), Point::new(x + toward, y));
+                        circle(
+                            place,
+                            Point::new(x, y),
+                            Point::new(x + toward, y),
+                            Point::new(x, y - step),
+                            Point::new(0.0, -step),
+                        );
                         y -= 2.0 * r + PORT_SPACING;
+                        let cells = plan.cells_of(place).len();
+                        if cells > 0 {
+                            y -= cells as f32 * step;
+                        }
                     }
                 };
                 let mut text_left = centre.x - half.x + BOX_PAD;
@@ -213,8 +295,8 @@ impl Layout {
     }
 }
 
-/// A subnet place's box before it is placed: its size, and which ports go
-/// on which side.
+/// A subnet place's box before it is placed: its size, which ports go on
+/// which side, and the cells of each port that holds nets.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BoxPlan {
     /// The box's width and height.
@@ -225,11 +307,42 @@ pub(crate) struct BoxPlan {
     pub(crate) before: Vec<PlaceId>,
     /// The ports on the other side, in the order given.
     pub(crate) after: Vec<PlaceId>,
+    /// The names of the cells of each port with any, in the order first
+    /// named.
+    cells: HashMap<PlaceId, Vec<String>>,
+}
+
+impl BoxPlan {
+    /// The names of a port's cells, in the order first named: none for a
+    /// port with none.
+    fn cells_of(&self, port: PlaceId) -> &[String] {
+        self.cells.get(&port).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// Each of `sides` on the side given with it, `(before, after)`, in the
+/// order given: one with no side of its own on the side with more, the side
+/// the ranks come from on a tie.
+pub(crate) fn split_sides<T: Clone>(sides: &[(T, Option<BoxSide>)]) -> (Vec<T>, Vec<T>) {
+    let clear = |side: BoxSide| sides.iter().filter(|(_, s)| *s == Some(side)).count();
+    let fallback = if clear(BoxSide::After) > clear(BoxSide::Before) {
+        BoxSide::After
+    } else {
+        BoxSide::Before
+    };
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    for (item, side) in sides {
+        match side.unwrap_or(fallback) {
+            BoxSide::Before => before.push(item.clone()),
+            BoxSide::After => after.push(item.clone()),
+        }
+    }
+    (before, after)
 }
 
 #[cfg(test)]
 mod tests {
-    use petritype::{Net, NetBuilder, TakeEdge, TransitionId};
+    use petritype::{Lent, Net, NetBuilder, TakeArc, TransitionId};
 
     use super::*;
     use crate::tests::{id_of, laid_out, laid_out_open};
@@ -266,10 +379,20 @@ mod tests {
         let exit = b.port_of::<u32>(level, "Exit Hall");
         let out = b.place::<u32>("Out");
         let enter = b
-            .transition("Enter", (TakeEdge(door),), (lobby,), |n: u32| (n,))
+            .transition(
+                "Enter",
+                (TakeArc::new(door).named("door"),),
+                (lobby.named("lobby").passing_on("door"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
             .id();
         let leave = b
-            .transition("Leave", (TakeEdge(exit),), (out,), |n: u32| (n,))
+            .transition(
+                "Leave",
+                (TakeArc::new(exit).named("exit"),),
+                (out.named("out").passing_on("exit"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
             .id();
         World {
             net: b.build().expect("the world builds"),
@@ -362,13 +485,28 @@ mod tests {
         let subnet = b.subnet_place("Box", ports_only(&["A", "B", "C", "U"]));
         let [a, b_, c, u] = ["A", "B", "C", "U"].map(|n| b.port_of::<u32>(subnet, n));
         let t1 = b
-            .transition("T1", (TakeEdge(p[0]),), (c,), |n: u32| (n,))
+            .transition(
+                "T1",
+                (TakeArc::new(p[0]).named("p_0"),),
+                (c.named("c").passing_on("p_0"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
             .id();
         let t2 = b
-            .transition("T2", (TakeEdge(p[1]),), (b_,), |n: u32| (n,))
+            .transition(
+                "T2",
+                (TakeArc::new(p[1]).named("p_1"),),
+                (b_.named("b_").passing_on("p_1"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
             .id();
         let t3 = b
-            .transition("T3", (TakeEdge(p[2]),), (a,), |n: u32| (n,))
+            .transition(
+                "T3",
+                (TakeArc::new(p[2]).named("p_2"),),
+                (a.named("a").passing_on("p_2"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
             .id();
         (
             b.build().expect("the net builds"),
@@ -425,14 +563,19 @@ mod tests {
                 let from = b.place::<u32>(format!("From {i}"));
                 b.transition(
                     format!("Put {i}"),
-                    (TakeEdge(from),),
-                    (port,),
-                    |n: u32| (n,),
+                    (TakeArc::new(from).named("from"),),
+                    (port.named("port").passing_on("from"),),
+                    |n: Lent<u32>| (n.pass_on(),),
                 );
             }
             if read {
                 let to = b.place::<u32>(format!("To {i}"));
-                b.transition(format!("Take {i}"), (TakeEdge(port),), (to,), |n: u32| (n,));
+                b.transition(
+                    format!("Take {i}"),
+                    (TakeArc::new(port).named("port"),),
+                    (to.named("to").passing_on("port"),),
+                    |n: Lent<u32>| (n.pass_on(),),
+                );
             }
         }
         (b.build().expect("the net builds"), subnet.id())
@@ -485,6 +628,33 @@ mod tests {
                 ] {
                     assert!(!overlap(x, y), "{a:?} {b:?}");
                 }
+            }
+        }
+        // The cells of the ports that hold nets: clear of the corners, the
+        // title and the count, every port's circle and count, and each
+        // other.
+        let cells: Vec<Bounds> = drawn
+            .ports
+            .iter()
+            .flat_map(|port| &port.cells)
+            .map(|c| Bounds::from_center_half_size(c.centre, Point::new(c.radius, c.radius)))
+            .collect();
+        for (i, &cell) in cells.iter().enumerate() {
+            assert!(
+                inner.contains(cell.min) && inner.contains(cell.max),
+                "{cell:?}"
+            );
+            for text in [drawn.title, drawn.count] {
+                assert!(!overlap(cell, text), "{cell:?}");
+            }
+            for port in &drawn.ports {
+                assert!(
+                    !overlap(cell, circle(port)) && !overlap(cell, port.count),
+                    "{cell:?} {port:?}"
+                );
+            }
+            for &other in &cells[i + 1..] {
+                assert!(!overlap(cell, other), "{cell:?} {other:?}");
             }
         }
         let nodes = net
@@ -605,14 +775,19 @@ mod tests {
     }
 
     #[test]
-    fn a_loop_through_a_box_is_a_back_edge_named_by_its_port() {
+    fn a_loop_through_a_box_is_a_back_arc_named_by_its_port() {
         // `Work` takes from the exit hall and puts back into the lobby.
         let mut b = NetBuilder::new();
         let level = b.subnet_place("Level", ports_only(&["Lobby", "Exit Hall"]));
         let lobby = b.port_of::<u32>(level, "Lobby");
         let exit = b.port_of::<u32>(level, "Exit Hall");
         let work = b
-            .transition("Work", (TakeEdge(exit),), (lobby,), |n: u32| (n,))
+            .transition(
+                "Work",
+                (TakeArc::new(exit).named("exit"),),
+                (lobby.named("lobby").passing_on("exit"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
             .id();
         let net = b.build().expect("the net builds");
         let layout = laid_out(&net, Layout::default());
@@ -621,10 +796,10 @@ mod tests {
             LayoutNode::Place(lobby.id()),
             LayoutNode::Place(exit.id()),
         );
-        assert_eq!(layout.back_edges().count(), 1);
-        assert!(layout.is_back_edge(work, lobby));
-        assert!(!layout.is_back_edge(exit, work));
-        assert!(!layout.is_back_edge(work, LayoutNode::Place(level.id())));
+        assert_eq!(layout.back_arcs().count(), 1);
+        assert!(layout.is_back_arc(work, lobby));
+        assert!(!layout.is_back_arc(exit, work));
+        assert!(!layout.is_back_arc(work, LayoutNode::Place(level.id())));
         assert_eq!(layout.rank_count(), 2);
     }
 
@@ -643,16 +818,16 @@ mod tests {
                 LayoutPlace::new(id, info.name, kind)
             }),
             w.net.transitions().map(|(id, i)| (id, i.name.to_owned())),
-            w.net.edges(),
+            w.net.arcs(),
             &[],
         );
         assert_eq!(by_name, by_net);
-        // Without the kinds, the old drawing: every port a place of its own.
+        // Without the kinds, every port is a place of its own.
         let mut plain = Layout::default();
         plain.compute_named(
             w.net.places().map(|(id, i)| (id, i.name.to_owned())),
             w.net.transitions().map(|(id, i)| (id, i.name.to_owned())),
-            w.net.edges(),
+            w.net.arcs(),
             &[],
         );
         assert!(plain.subnet_box(w.level).is_none());
@@ -672,8 +847,8 @@ mod tests {
         layout.compute_subgraph(
             places,
             w.net.transitions().map(|(id, i)| (id, i.name.to_owned())),
-            w.net.edges(),
-            w.net.edges(),
+            w.net.arcs(),
+            w.net.arcs(),
             &[],
             None,
         );
@@ -696,10 +871,20 @@ mod tests {
         b.in_group(def, door);
         b.in_group(def, level);
         b.in_group(atk, camp);
-        b.transition("Enter", (TakeEdge(door),), (lobby,), |n: u32| (n,))
-            .group(def);
-        b.transition("Raid", (TakeEdge(camp),), (lobby,), |n: u32| (n,))
-            .group(atk);
+        b.transition(
+            "Enter",
+            (TakeArc::new(door).named("door"),),
+            (lobby.named("lobby").passing_on("door"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        )
+        .group(def);
+        b.transition(
+            "Raid",
+            (TakeArc::new(camp).named("camp"),),
+            (lobby.named("lobby").passing_on("camp"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        )
+        .group(atk);
         let net = b.build().expect("the net builds");
         let layout = laid_out_open(&net);
         assert_eq!(layout.group_names().collect::<Vec<_>>(), ["Def", "Atk"]);
@@ -711,7 +896,7 @@ mod tests {
         assert!(frame.contains(drawn.min) && frame.contains(drawn.max));
         let other = layout.group_bounds("Atk").unwrap();
         assert!(!overlap(other, frame));
-        // The edge from the other group still ends at the lobby's circle,
+        // The arc from the other group still ends at the lobby's circle,
         // which faces `Enter`, the transition in its own group.
         assert!(layout.position_of_place(lobby).unwrap().y > drawn.center().y);
         assert_clear(&layout, &net, level);
@@ -727,7 +912,7 @@ mod tests {
         assert!(layout.is_ghosted(w.lobby));
         assert!(
             !layout.is_ghosted(w.level),
-            "a subnet place has no edges to ghost"
+            "a subnet place has no arcs to ghost"
         );
         assert!(
             layout
@@ -735,7 +920,7 @@ mod tests {
                 .is_some()
         );
         assert!(layout.position_of_place(w.lobby).is_some());
-        // Without the lobby's edge, nothing ranks the box after Enter.
+        // Without the lobby's arc, nothing ranks the box after Enter.
         assert_eq!(
             layout.placement(LayoutNode::Place(w.level)).unwrap().rank,
             0
@@ -749,7 +934,12 @@ mod tests {
         let level = b.subnet_place("Level 3", ports_only(&["Lobby"]));
         let lobby = b.port_of::<u32>(level, "Lobby");
         let side = b.place::<u32>("Side");
-        b.transition("Enter", (TakeEdge(door),), (lobby, side), |n: u32| (n, n));
+        b.transition(
+            "Enter",
+            (TakeArc::new(door).named("door"),),
+            (lobby.named("lobby"), side.named("side").passing_on("door")),
+            |n: Lent<u32>| (*n, n.pass_on()),
+        );
         let net = b.build().expect("the net builds");
         let layout = laid_out(&net, Layout::default());
         let drawn = layout.subnet_box(level.id()).unwrap();
@@ -761,5 +951,122 @@ mod tests {
             "{clear}"
         );
         assert_clear(&layout, &net, level.id());
+    }
+
+    /// `Door -> Enter -> Yard [Gate | Lot | Bay]`, where `Lot` and `Bay`
+    /// hold nets: `Wash` takes from `Lot` and puts it back, `Tidy` takes
+    /// from `Lot` into `Clean` and `Park` from `Bay` into `Parked`. With
+    /// `reaching`, `Wash` reaches `Seats` and `Bays`, `Tidy` `Bays` and
+    /// `Wheels`, and `Park` `Lamp`.
+    fn yard_net(reaching: bool) -> (Net, PlaceId, [PlaceId; 3]) {
+        let mut inner = NetBuilder::new();
+        let gate = inner.place::<u32>("Gate");
+        inner.port(gate);
+        for name in ["Lot", "Bay"] {
+            let place = inner.place_nested::<Net>(name);
+            inner.port(place);
+        }
+        let mut b = NetBuilder::new();
+        let door = b.place::<u32>("Door");
+        let yard = b.subnet_place("Yard", inner.build().expect("the yard builds"));
+        let gate = b.port_of::<u32>(yard, "Gate");
+        let lot = b.port_of::<Net>(yard, "Lot");
+        let bay = b.port_of::<Net>(yard, "Bay");
+        let clean = b.place_nested::<Net>("Clean");
+        let parked = b.place_nested::<Net>("Parked");
+        let reach = |names: &[&'static str]| if reaching { names.to_vec() } else { Vec::new() };
+        b.transition(
+            "Enter",
+            (TakeArc::new(door).named("door"),),
+            (gate.named("gate").passing_on("door"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
+        b.transition(
+            "Wash",
+            (TakeArc::new(lot)
+                .reaching(reach(&["Seats", "Bays"]))
+                .named("bus"),),
+            (lot.named("bus").passing_on("bus"),),
+            |bus: Lent<Net>| (bus.pass_on(),),
+        );
+        b.transition(
+            "Tidy",
+            (TakeArc::new(lot)
+                .reaching(reach(&["Bays", "Wheels"]))
+                .named("bus"),),
+            (clean.named("clean").passing_on("bus"),),
+            |bus: Lent<Net>| (bus.pass_on(),),
+        );
+        b.transition(
+            "Park",
+            (TakeArc::new(bay).reaching(reach(&["Lamp"])).named("bus"),),
+            (parked.named("parked").passing_on("bus"),),
+            |bus: Lent<Net>| (bus.pass_on(),),
+        );
+        let net = b.build().expect("the net builds");
+        (net, yard.id(), [gate.id(), lot.id(), bay.id()])
+    }
+
+    #[test]
+    fn a_reached_port_holds_its_cells_in_its_subnet_place_s_box() {
+        let (net, yard, [gate, lot, bay]) = yard_net(true);
+        let (plain, _, _) = yard_net(false);
+        let names = |cells: &[ReachCell]| cells.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        for direction in [Direction::TopDown, Direction::LeftRight] {
+            for fit_labels in [true, false] {
+                let mut layout = Layout::default().with_direction(direction);
+                layout.fit_labels = fit_labels;
+                layout.compute(&net);
+                let drawn = layout.subnet_box(yard).expect("a box");
+                let port = |id: PlaceId| drawn.ports.iter().find(|c| c.place == id).unwrap();
+                // In the order first named, and the same by the queries.
+                assert_eq!(names(&port(lot).cells), ["Seats", "Bays", "Wheels"]);
+                assert_eq!(names(&port(bay).cells), ["Lamp"]);
+                assert!(port(gate).cells.is_empty());
+                assert_eq!(layout.reach_cells(lot), port(lot).cells.as_slice());
+                assert_eq!(layout.reach_cell(lot, "Wheels"), Some(&port(lot).cells[2]));
+                assert_eq!(layout.reach_cell(bay, "Lamp"), Some(&port(bay).cells[0]));
+                assert!(layout.reach_cells(gate).is_empty());
+                assert!(layout.reach_cells(yard).is_empty(), "the box has none");
+                // Each port's cells beside its count top down, under its
+                // circle left to right, and port sized.
+                for circle in &drawn.ports {
+                    for cell in &circle.cells {
+                        assert_eq!(cell.radius, layout.port_radius);
+                        match direction {
+                            Direction::TopDown => {
+                                assert_eq!(cell.centre.y, circle.centre.y);
+                                assert!(cell.centre.x - cell.radius > circle.count.max.x);
+                            }
+                            Direction::LeftRight => {
+                                assert_eq!(cell.centre.x, circle.centre.x);
+                                assert!(cell.centre.y < circle.centre.y - 2.0 * circle.radius);
+                            }
+                        }
+                    }
+                    // A port's arc still ends on its circle.
+                    assert_eq!(layout.position_of_place(circle.place), Some(circle.centre));
+                    assert_eq!(
+                        layout.radius_of_place(circle.place),
+                        Some(layout.port_radius)
+                    );
+                }
+                assert_clear(&layout, &net, yard);
+                // The box grew for them along its rows or its columns, and
+                // the bounds hold them.
+                let mut without = Layout::default().with_direction(direction);
+                without.fit_labels = fit_labels;
+                without.compute(&plain);
+                let size = |l: &Layout| l.subnet_box(yard).unwrap().size;
+                match direction {
+                    Direction::TopDown => assert!(size(&layout).x > size(&without).x),
+                    Direction::LeftRight => assert!(size(&layout).y > size(&without).y),
+                }
+                let bounds = layout.bounds().unwrap();
+                for cell in drawn.ports.iter().flat_map(|c| &c.cells) {
+                    assert!(bounds.contains(cell.centre));
+                }
+            }
+        }
     }
 }

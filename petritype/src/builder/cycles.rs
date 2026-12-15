@@ -42,8 +42,8 @@ enum Colour {
 /// own flow leads a token to, at any depth ([`port_paths`]).
 struct Flow {
     /// Per place, the transitions that always take a token from it, in
-    /// declaration order. Non-consuming edges are not token flow, and a
-    /// drain, which may take nothing, is no part of the proof
+    /// declaration order. Non-consuming arcs are not token flow, and a
+    /// reset arc with no least, which may take nothing, is no part of the proof
     /// (`assert_acyclic`'s docs).
     consumers: Vec<Vec<u32>>,
     /// Per place, the places a token put there goes on to through a subnet:
@@ -89,7 +89,7 @@ impl Flow {
         Flow { consumers, through }
     }
 
-    /// Where the `index`-th edge out of `node` leads, or `None` once they are
+    /// Where the `index`-th arc out of `node` leads, or `None` once they are
     /// exhausted: a transition's output places; or the transitions that
     /// consume a place and then the places a subnet leads it to, each in
     /// declaration order.
@@ -116,7 +116,7 @@ impl Flow {
 /// can reach through the net's token flow, in place order: its own subnets'
 /// ports included, at any depth ([`Flow`]), and the port itself among them
 /// when a path leads back to it. What the net around it walks through the
-/// net's subnet place (since 2026-11-28).
+/// net's subnet place.
 fn port_paths(net: &Net) -> Vec<(PlaceId, Vec<PlaceId>)> {
     let flow = Flow::of(&net.places, &net.transitions);
     let ports: Vec<PlaceId> = net

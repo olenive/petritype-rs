@@ -12,8 +12,18 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-petritype = { path = "../petritype", version = "0.4.0" }
+petritype = { path = "../petritype", version = "0.5.0" }
 serde = { version = "1", features = ["derive"], optional = true }
+
+[dev-dependencies]
+# No `version`: path-only dev-dependencies are stripped when the crate is
+# packaged. The tests lay out the protocol's conformance nets, included by
+# path from the runner's `parcel_runner` example, which uses the runner,
+# `serde` and `serde_json`, and read the cells `petritype-dot` draws.
+petritype-dot = { path = "../petritype-dot" }
+petritype-runner = { path = "../petritype-runner" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [features]
 # `Direction` and `LayoutNode` as JSON, for a thumbnail's grid saved in a

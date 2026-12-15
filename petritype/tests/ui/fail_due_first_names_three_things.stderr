@@ -1,0 +1,17 @@
+error[E0616]: field `name` of struct `petritype::DueFirst` is private
+ --> tests/ui/fail_due_first_names_three_things.rs:9:18
+  |
+9 |     let _ = &due.name;
+  |                  ^^^^ private field
+
+error[E0616]: field `path` of struct `petritype::DueFirst` is private
+  --> tests/ui/fail_due_first_names_three_things.rs:10:18
+   |
+10 |     let _ = &due.path;
+   |                  ^^^^ private field
+
+error[E0616]: field `reached` of struct `petritype::DueFirst` is private
+  --> tests/ui/fail_due_first_names_three_things.rs:11:17
+   |
+11 |     let _ = due.reached;
+   |                 ^^^^^^^ private field

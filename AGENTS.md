@@ -5,7 +5,7 @@
 # Code
 - The core crate knows nothing of viewers or runtimes; serde-only things sit behind the `serde` feature.
 - No global mutable state; pass configuration as values.
-- Gates before hand-over: `just check` (the workspace suite with serde, the core crate alone, clippy with no warnings, `cargo fmt --check`, `cargo doc` with `-D warnings`); `just` lists the recipes. CI runs the same `just check` on every push to `main` and every pull request, and a weekly RustSec advisory audit; Dependabot proposes crate and action updates.
+- Gates before hand-over: `just check` (the workspace suite with serde, the core crate alone, clippy with no warnings, `cargo fmt --check`, `cargo doc` with `-D warnings`, clippy on the runner for `wasm32-unknown-unknown`, which the viewer builds for); `just` lists the recipes. CI runs the same `just check` on every push to `main` and every pull request, and a weekly RustSec advisory audit; Dependabot proposes crate and action updates.
 - Conformance transcripts are shared with `../petritype`: change both runtimes together, re-record there, copy verbatim here.
 
 # Writing

@@ -1,0 +1,35 @@
+error[E0277]: `u64` is not a key type
+  --> tests/ui/fail_key_type.rs:10:7
+   |
+10 |     b.key(counts, "count", |n: &u64| *n);
+   |       ^^^ a key function returns a string, a whole number, true or false, or a number with a fraction, or an `Option` of one for a key that may be absent
+   |
+   = help: the trait `KeyType` is not implemented for `u64`
+   = note: a key type is `String` or `&'static str`; `i64`, `i32`, `i16`, `i8`, `u32`, `u16` or `u8`; `bool`; or `f64`; or an `Option` of one of these
+note: required by a bound in `NetBuilder::key`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn key<T, K>(
+...
+   |         K: crate::KeyType,
+   |            ^^^^^^^^^^^^^^ required by this bound in `NetBuilder::key`
+
+error[E0277]: `KeyValue` is not a key type
+  --> tests/ui/fail_key_type.rs:11:7
+   |
+11 |     b.key(counts, "value", |n: &u64| KeyValue::from(n.to_string()));
+   |       ^^^ a key function returns a string, a whole number, true or false, or a number with a fraction, or an `Option` of one for a key that may be absent
+   |
+   = help: the trait `KeyType` is not implemented for `KeyValue`
+   = note: a key type is `String` or `&'static str`; `i64`, `i32`, `i16`, `i8`, `u32`, `u16` or `u8`; `bool`; or `f64`; or an `Option` of one of these
+note: required by a bound in `NetBuilder::key`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn key<T, K>(
+...
+   |         K: crate::KeyType,
+   |            ^^^^^^^^^^^^^^ required by this bound in `NetBuilder::key`

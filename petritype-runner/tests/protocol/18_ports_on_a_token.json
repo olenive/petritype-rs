@@ -11,7 +11,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -30,7 +30,8 @@
    "send": {
     "method": "load",
     "params": {
-     "net": "trays"
+     "net": "trays",
+     "threads": 4
     }
    },
    "expect": [
@@ -71,19 +72,24 @@
     {
      "id": "3",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "trays",
       "generation": 1,
       "marking_version": "<version>",
       "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
       "topology": {
        "places": [
         {
          "name": "Orders",
          "type_name": "<label>",
          "serializable": true,
-         "port": true
+         "port": true,
+         "capacity": 1
         },
         {
          "name": "Field",
@@ -96,70 +102,217 @@
          "name": "Reports",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Changes",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [
         {
          "name": "Hand Over",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         },
         {
          "name": "Collect",
-         "detail": "<any>"
+         "detail": "<any>",
+         "guard": {
+          "function": "a_shot_is_waiting"
+         },
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Change Order",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Orders",
-          "transition": "Hand Over",
-          "direction": "in",
-          "kind": "take"
+       "arcs": [
+        {
+         "name": "order",
+         "place": "Orders",
+         "transition": "Hand Over",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "unit",
+         "place": "Field",
+         "transition": "Hand Over",
+         "direction": "in",
+         "does": "take",
+         "reaches": [
+          {
+           "place": "Orders In",
+           "count": {
+            "as_many_as": "order"
+           },
+           "passes_on": "order"
+          }
+         ]
+        },
+        {
+         "name": "unit",
+         "place": "Field",
+         "transition": "Hand Over",
+         "direction": "out",
+         "count": {
+          "as_many_as": "unit"
          },
-         {
-          "place": "Field",
-          "transition": "Hand Over",
-          "direction": "in",
-          "kind": "mutate",
-          "reaches": [
-           "Orders In"
-          ]
+         "passes_on": "unit"
+        },
+        {
+         "name": "unit",
+         "place": "Field",
+         "transition": "Collect",
+         "direction": "in",
+         "does": "take",
+         "reaches": [
+          {
+           "place": "Shots Out",
+           "removes_at_least": 1,
+           "removes_at_most": "any"
+          }
+         ]
+        },
+        {
+         "name": "shots",
+         "place": "Reports",
+         "transition": "Collect",
+         "direction": "out",
+         "at_least": 1,
+         "at_most": "any"
+        },
+        {
+         "name": "unit",
+         "place": "Field",
+         "transition": "Collect",
+         "direction": "out",
+         "count": {
+          "as_many_as": "unit"
          },
-         {
-          "place": "Field",
-          "transition": "Collect",
-          "direction": "in",
-          "kind": "mutate",
-          "reaches": [
-           "Shots Out"
-          ]
+         "passes_on": "unit"
+        },
+        {
+         "name": "change",
+         "place": "Changes",
+         "transition": "Change Order",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "unit",
+         "place": "Field",
+         "transition": "Change Order",
+         "direction": "in",
+         "does": "take",
+         "reaches": [
+          {
+           "place": "Orders In",
+           "count": {
+            "as_many_as": "change"
+           },
+           "passes_on": "change",
+           "removes": 1
+          }
+         ]
+        },
+        {
+         "name": "unit",
+         "place": "Field",
+         "transition": "Change Order",
+         "direction": "out",
+         "count": {
+          "as_many_as": "unit"
          },
-         {
-          "place": "Reports",
-          "transition": "Collect",
-          "direction": "out"
-         }
-        ]
-       }
+         "passes_on": "unit"
+        }
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Hand Over": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        },
        "Collect": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Change Order": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
        "places": {
         "Orders": {
          "count": 0,
+         "out": 0,
+         "coming": 0,
          "tokens": []
         },
         "Field": {
@@ -189,14 +342,27 @@
         "Reports": {
          "count": 0,
          "tokens": []
+        },
+        "Changes": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "reserved": 0,
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       }
      }
     }
@@ -219,19 +385,24 @@
     {
      "id": "4",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "",
       "generation": 1,
       "marking_version": "<version>",
       "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
       "topology": {
        "places": [
         {
          "name": "Orders In",
          "type_name": "<label>",
          "serializable": true,
-         "port": true
+         "port": true,
+         "capacity": 1
         },
         {
          "name": "Shots Out",
@@ -243,37 +414,60 @@
        "transitions": [
         {
          "name": "Fire",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Orders In",
-          "transition": "Fire",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Shots Out",
-          "transition": "Fire",
-          "direction": "out"
-         }
-        ]
-       }
+       "arcs": [
+        {
+         "name": "order",
+         "place": "Orders In",
+         "transition": "Fire",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "shot",
+         "place": "Shots Out",
+         "transition": "Fire",
+         "direction": "out",
+         "count": 1
+        }
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Fire": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
        "places": {
         "Orders In": {
          "count": 0,
+         "out": 0,
+         "coming": 0,
          "tokens": []
         },
         "Shots Out": {
@@ -283,10 +477,19 @@
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "reserved": 0,
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "path": [
        {
@@ -321,11 +524,16 @@
      }
     },
     {
-     "method": "fireable",
+     "method": "enabled",
      "params": {
-      "transitions": [
-       "Hand Over"
-      ],
+      "transitions": {
+       "Hand Over": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -342,10 +550,101 @@
   },
   {
    "send": {
-    "method": "step",
-    "params": {}
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "Hand Over",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "order",
+        "place": "Orders",
+        "id": "<id:hold_the_bridge>",
+        "does": "take"
+       },
+       {
+        "arc": "unit",
+        "place": "Field",
+        "id": "<id:unit>",
+        "does": "take"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Orders In",
+        "nested_id": "<id:unit_2>",
+        "room": 1
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [
+         {
+          "firing": 1,
+          "transition": "Hand Over"
+         }
+        ],
+        "places": [
+         {
+          "place": "Orders In",
+          "coming": 1
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Hand Over": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
     {
      "method": "nested",
      "params": {
@@ -363,6 +662,7 @@
         "place": "Orders In",
         "id": "<id:unit_hold_the_bridge>",
         "label": "<label>",
+        "firing": 1,
         "marking_version": "<version>",
         "running": false
        }
@@ -372,35 +672,19 @@
      }
     },
     {
-     "method": "mutated",
+     "method": "landed",
      "params": {
-      "place": "Field",
-      "id": "<id:unit>",
-      "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
-     }
-    },
-    {
-     "method": "fired",
-     "params": {
+      "firing": 1,
       "transition": "Hand Over",
-      "consumed": [
-       [
-        "Orders",
-        "<id:hold_the_bridge>"
-       ]
+      "produced": [
+       {
+        "arc": "unit",
+        "place": "Field",
+        "id": "<id:unit>",
+        "label": "<label>"
+       }
       ],
-      "produced": [],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
-     }
-    },
-    {
-     "method": "fireable",
-     "params": {
-      "transitions": [],
       "marking_version": "<version>",
       "running": false
      }
@@ -417,11 +701,57 @@
       ],
       "nested_id": "<id:unit_2>",
       "event": {
-       "method": "fireable",
+       "method": "held",
        "params": {
-        "transitions": [
-         "Fire"
+        "held_by": [],
+        "places": [
+         {
+          "place": "Orders In",
+          "coming": 0
+         }
         ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fire": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
         "marking_version": "<version>",
         "running": false
        }
@@ -433,8 +763,21 @@
     {
      "id": "6",
      "result": {
-      "fired": true,
-      "transition": "Hand Over",
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Hand Over",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "unit",
+          "place": "Field",
+          "id": "<id:unit>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -443,8 +786,10 @@
   },
   {
    "send": {
-    "method": "step",
-    "params": {}
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
@@ -459,21 +804,97 @@
       ],
       "nested_id": "<id:unit_2>",
       "event": {
-       "method": "fired",
+       "method": "launched",
        "params": {
+        "firing": 1,
         "transition": "Fire",
-        "consumed": [
-         [
-          "Orders In",
-          "<id:unit_hold_the_bridge>"
-         ]
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "order",
+          "place": "Orders In",
+          "id": "<id:unit_hold_the_bridge>",
+          "does": "take"
+         }
         ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fire": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 1,
+        "transition": "Fire",
         "produced": [
-         [
-          "Shots Out",
-          "<id:unit_shot_hold_the_bridge>",
-          "<label>"
-         ]
+         {
+          "arc": "shot",
+          "place": "Shots Out",
+          "id": "<id:unit_shot_hold_the_bridge>",
+          "label": "<label>"
+         }
         ],
         "duration_ms": "<ms>",
         "marking_version": "<version>",
@@ -485,10 +906,77 @@
      }
     },
     {
-     "method": "fireable",
+     "method": "enabled",
      "params": {
-      "transitions": [
-       "Collect"
+      "transitions": {
+       "Collect": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Fire",
+        "path": [
+         {
+          "place": "Field",
+          "token": "<id:unit>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:unit_2>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "shot",
+          "place": "Shots Out",
+          "id": "<id:unit_shot_hold_the_bridge>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "Collect",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "unit",
+        "place": "Field",
+        "id": "<id:unit>",
+        "does": "take"
+       }
       ],
       "marking_version": "<version>",
       "running": false
@@ -506,9 +994,14 @@
       ],
       "nested_id": "<id:unit_2>",
       "event": {
-       "method": "fireable",
+       "method": "held",
        "params": {
-        "transitions": [],
+        "held_by": [
+         {
+          "firing": 2,
+          "transition": "Collect"
+         }
+        ],
         "marking_version": "<version>",
         "running": false
        }
@@ -518,30 +1011,29 @@
      }
     },
     {
-     "id": "7",
-     "result": {
-      "fired": true,
-      "transition": "Fire",
-      "path": [
-       {
-        "place": "Field",
-        "token": "<id:unit>",
-        "net": ""
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Collect": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
        }
-      ],
-      "nested_id": "<id:unit_2>",
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
       "marking_version": "<version>",
       "running": false
      }
-    }
-   ]
-  },
-  {
-   "send": {
-    "method": "step",
-    "params": {}
-   },
-   "expect": [
+    },
     {
      "method": "nested",
      "params": {
@@ -558,6 +1050,7 @@
        "params": {
         "place": "Shots Out",
         "id": "<id:unit_shot_hold_the_bridge>",
+        "firing": 2,
         "marking_version": "<version>",
         "running": false
        }
@@ -567,26 +1060,23 @@
      }
     },
     {
-     "method": "mutated",
+     "method": "landed",
      "params": {
-      "place": "Field",
-      "id": "<id:unit>",
-      "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
-     }
-    },
-    {
-     "method": "fired",
-     "params": {
+      "firing": 2,
       "transition": "Collect",
-      "consumed": [],
       "produced": [
-       [
-        "Reports",
-        "<id:shot_hold_the_bridge>",
-        "<label>"
-       ]
+       {
+        "arc": "shots",
+        "place": "Reports",
+        "id": "<id:shot_hold_the_bridge>",
+        "label": "<label>"
+       },
+       {
+        "arc": "unit",
+        "place": "Field",
+        "id": "<id:unit>",
+        "label": "<label>"
+       }
       ],
       "duration_ms": "<ms>",
       "marking_version": "<version>",
@@ -594,9 +1084,36 @@
      }
     },
     {
-     "method": "fireable",
+     "method": "nested",
      "params": {
-      "transitions": [],
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -604,8 +1121,27 @@
     {
      "id": "8",
      "result": {
-      "fired": true,
-      "transition": "Collect",
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Collect",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "shots",
+          "place": "Reports",
+          "id": "<id:shot_hold_the_bridge>",
+          "label": "<label>"
+         },
+         {
+          "arc": "unit",
+          "place": "Field",
+          "id": "<id:unit>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -629,19 +1165,24 @@
     {
      "id": "9",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "",
       "generation": 1,
       "marking_version": "<version>",
       "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
       "topology": {
        "places": [
         {
          "name": "Orders In",
          "type_name": "<label>",
          "serializable": true,
-         "port": true
+         "port": true,
+         "capacity": 1
         },
         {
          "name": "Shots Out",
@@ -653,37 +1194,60 @@
        "transitions": [
         {
          "name": "Fire",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Orders In",
-          "transition": "Fire",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Shots Out",
-          "transition": "Fire",
-          "direction": "out"
-         }
-        ]
-       }
+       "arcs": [
+        {
+         "name": "order",
+         "place": "Orders In",
+         "transition": "Fire",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "shot",
+         "place": "Shots Out",
+         "transition": "Fire",
+         "direction": "out",
+         "count": 1
+        }
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Fire": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 1,
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
        }
       },
       "marking": {
        "places": {
         "Orders In": {
          "count": 0,
+         "out": 0,
+         "coming": 0,
          "tokens": []
         },
         "Shots Out": {
@@ -693,12 +1257,19 @@
        }
       },
       "progress": {
-       "step_count": 1,
-       "last_fired": "Fire",
-       "fired_counts": {
-        "Fire": 1
+       "counts": {
+        "reserved": 1,
+        "launched": 1,
+        "landed": 1,
+        "failed": 0
        },
+       "last_landed": "Fire",
        "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "path": [
        {
@@ -717,11 +1288,9 @@
    "send": {
     "method": "query",
     "params": {
-     "filter": {
-      "places": [
-       "Reports"
-      ]
-     }
+     "places": [
+      "Reports"
+     ]
     }
    },
    "expect": [
@@ -740,6 +1309,1779 @@
         "json": "Shot: Hold the bridge"
        }
       ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Orders",
+     "token": "Hold the line"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Orders",
+      "id": "<id:hold_the_line>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Hand Over": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "11",
+     "result": {
+      "status": "injected",
+      "id": "<id:hold_the_line>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Hand Over",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 3,
+      "transition": "Hand Over",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "order",
+        "place": "Orders",
+        "id": "<id:hold_the_line>",
+        "does": "take"
+       },
+       {
+        "arc": "unit",
+        "place": "Field",
+        "id": "<id:unit>",
+        "does": "take"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Orders In",
+        "nested_id": "<id:unit_2>",
+        "room": 1
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [
+         {
+          "firing": 3,
+          "transition": "Hand Over"
+         }
+        ],
+        "places": [
+         {
+          "place": "Orders In",
+          "coming": 1
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Hand Over": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "added",
+       "params": {
+        "place": "Orders In",
+        "id": "<id:unit_hold_the_line>",
+        "label": "<label>",
+        "firing": 3,
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 3,
+      "transition": "Hand Over",
+      "produced": [
+       {
+        "arc": "unit",
+        "place": "Field",
+        "id": "<id:unit>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [],
+        "places": [
+         {
+          "place": "Orders In",
+          "coming": 0
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fire": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "12",
+     "result": {
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Hand Over",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "unit",
+          "place": "Field",
+          "id": "<id:unit>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Orders",
+     "token": "Hold the gate"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Orders",
+      "id": "<id:hold_the_gate>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Hand Over": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "held_back": {
+         "limit": "room",
+         "arc": "unit",
+         "place": "Orders In",
+         "nested_id": "<id:unit_2>"
+        }
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "13",
+     "result": {
+      "status": "injected",
+      "id": "<id:hold_the_gate>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "14",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "trays",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Orders",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "capacity": 1
+        },
+        {
+         "name": "Field",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "stepping": "inner_first"
+        },
+        {
+         "name": "Reports",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Changes",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Hand Over",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Collect",
+         "detail": "<any>",
+         "guard": {
+          "function": "a_shot_is_waiting"
+         },
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Change Order",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        }
+       ],
+       "arcs": [
+        {
+         "name": "order",
+         "place": "Orders",
+         "transition": "Hand Over",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "unit",
+         "place": "Field",
+         "transition": "Hand Over",
+         "direction": "in",
+         "does": "take",
+         "reaches": [
+          {
+           "place": "Orders In",
+           "count": {
+            "as_many_as": "order"
+           },
+           "passes_on": "order"
+          }
+         ]
+        },
+        {
+         "name": "unit",
+         "place": "Field",
+         "transition": "Hand Over",
+         "direction": "out",
+         "count": {
+          "as_many_as": "unit"
+         },
+         "passes_on": "unit"
+        },
+        {
+         "name": "unit",
+         "place": "Field",
+         "transition": "Collect",
+         "direction": "in",
+         "does": "take",
+         "reaches": [
+          {
+           "place": "Shots Out",
+           "removes_at_least": 1,
+           "removes_at_most": "any"
+          }
+         ]
+        },
+        {
+         "name": "shots",
+         "place": "Reports",
+         "transition": "Collect",
+         "direction": "out",
+         "at_least": 1,
+         "at_most": "any"
+        },
+        {
+         "name": "unit",
+         "place": "Field",
+         "transition": "Collect",
+         "direction": "out",
+         "count": {
+          "as_many_as": "unit"
+         },
+         "passes_on": "unit"
+        },
+        {
+         "name": "change",
+         "place": "Changes",
+         "transition": "Change Order",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "unit",
+         "place": "Field",
+         "transition": "Change Order",
+         "direction": "in",
+         "does": "take",
+         "reaches": [
+          {
+           "place": "Orders In",
+           "count": {
+            "as_many_as": "change"
+           },
+           "passes_on": "change",
+           "removes": 1
+          }
+         ]
+        },
+        {
+         "name": "unit",
+         "place": "Field",
+         "transition": "Change Order",
+         "direction": "out",
+         "count": {
+          "as_many_as": "unit"
+         },
+         "passes_on": "unit"
+        }
+       ],
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Hand Over": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 2,
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        },
+        "held_back": {
+         "limit": "room",
+         "arc": "unit",
+         "place": "Orders In",
+         "nested_id": "<id:unit_2>"
+        }
+       },
+       "Collect": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 1,
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "Change Order": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Orders": {
+         "count": 1,
+         "out": 0,
+         "coming": 0,
+         "tokens": [
+          {
+           "id": "<id:hold_the_gate>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Field": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:unit>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:unit_2>",
+             "path": [
+              {
+               "place": "Field",
+               "token": "<id:unit>",
+               "net": ""
+              }
+             ],
+             "template": "Unit",
+             "count": 1
+            }
+           ]
+          }
+         ]
+        },
+        "Reports": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:shot_hold_the_bridge>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Changes": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 3,
+        "launched": 3,
+        "landed": 3,
+        "failed": 0
+       },
+       "last_landed": "Hand Over",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {
+     "path": [
+      {
+       "place": "Field",
+       "token": "<id:unit>",
+       "net": ""
+      }
+     ]
+    }
+   },
+   "expect": [
+    {
+     "id": "15",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Orders In",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "capacity": 1
+        },
+        {
+         "name": "Shots Out",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Fire",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        }
+       ],
+       "arcs": [
+        {
+         "name": "order",
+         "place": "Orders In",
+         "transition": "Fire",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "shot",
+         "place": "Shots Out",
+         "transition": "Fire",
+         "direction": "out",
+         "count": 1
+        }
+       ],
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Fire": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 1,
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        },
+        "priority": 0.0
+       }
+      },
+      "marking": {
+       "places": {
+        "Orders In": {
+         "count": 1,
+         "out": 0,
+         "coming": 0,
+         "tokens": [
+          {
+           "id": "<id:unit_hold_the_line>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Shots Out": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 1,
+        "launched": 1,
+        "landed": 1,
+        "failed": 0
+       },
+       "last_landed": "Fire",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "template": "Unit"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Hand Over"
+    }
+   },
+   "expect": [
+    {
+     "id": "16",
+     "error": {
+      "message": "<label>",
+      "code": "not_enabled"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Orders",
+     "token": "Hold the pass"
+    }
+   },
+   "expect": [
+    {
+     "id": "17",
+     "error": {
+      "message": "<label>",
+      "code": "place_full"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 2,
+        "transition": "Fire",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "order",
+          "place": "Orders In",
+          "id": "<id:unit_hold_the_line>",
+          "does": "take"
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fire": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 2,
+        "transition": "Fire",
+        "produced": [
+         {
+          "arc": "shot",
+          "place": "Shots Out",
+          "id": "<id:unit_shot_hold_the_line>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Hand Over": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Collect": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "18",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Fire",
+        "path": [
+         {
+          "place": "Field",
+          "token": "<id:unit>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:unit_2>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "shot",
+          "place": "Shots Out",
+          "id": "<id:unit_shot_hold_the_line>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Hand Over",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 4,
+      "transition": "Hand Over",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "order",
+        "place": "Orders",
+        "id": "<id:hold_the_gate>",
+        "does": "take"
+       },
+       {
+        "arc": "unit",
+        "place": "Field",
+        "id": "<id:unit>",
+        "does": "take"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Orders In",
+        "nested_id": "<id:unit_2>",
+        "room": 1
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [
+         {
+          "firing": 4,
+          "transition": "Hand Over"
+         }
+        ],
+        "places": [
+         {
+          "place": "Orders In",
+          "coming": 1
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Hand Over": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Collect": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "added",
+       "params": {
+        "place": "Orders In",
+        "id": "<id:unit_hold_the_gate>",
+        "label": "<label>",
+        "firing": 4,
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 4,
+      "transition": "Hand Over",
+      "produced": [
+       {
+        "arc": "unit",
+        "place": "Field",
+        "id": "<id:unit>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [],
+        "places": [
+         {
+          "place": "Orders In",
+          "coming": 0
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Collect": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fire": {
+          "enabling_degree": 1,
+          "waiting_for_free_token": false,
+          "firable": true,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "19",
+     "result": {
+      "firings": [
+       {
+        "firing": 4,
+        "transition": "Hand Over",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "unit",
+          "place": "Field",
+          "id": "<id:unit>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Changes",
+     "token": "Hold the ford"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Changes",
+      "id": "<id:hold_the_ford>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change Order": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "20",
+     "result": {
+      "status": "injected",
+      "id": "<id:hold_the_ford>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Change Order",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 5,
+      "transition": "Change Order",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "change",
+        "place": "Changes",
+        "id": "<id:hold_the_ford>",
+        "does": "take"
+       },
+       {
+        "arc": "unit",
+        "place": "Field",
+        "id": "<id:unit>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [
+         {
+          "firing": 5,
+          "transition": "Change Order"
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Collect": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Change Order": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "removed",
+       "params": {
+        "place": "Orders In",
+        "id": "<id:unit_hold_the_gate>",
+        "firing": 5,
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "added",
+       "params": {
+        "place": "Orders In",
+        "id": "<id:unit_hold_the_ford>",
+        "label": "<label>",
+        "firing": 5,
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 5,
+      "transition": "Change Order",
+      "produced": [
+       {
+        "arc": "unit",
+        "place": "Field",
+        "id": "<id:unit>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Collect": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "21",
+     "result": {
+      "firings": [
+       {
+        "firing": 5,
+        "transition": "Change Order",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "unit",
+          "place": "Field",
+          "id": "<id:unit>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Changes",
+     "token": "Hold the shore"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Changes",
+      "id": "<id:hold_the_shore>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change Order": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "22",
+     "result": {
+      "status": "injected",
+      "id": "<id:hold_the_shore>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "launched",
+       "params": {
+        "firing": 3,
+        "transition": "Fire",
+        "launched_at": "<time>",
+        "tokens": [
+         {
+          "arc": "order",
+          "place": "Orders In",
+          "id": "<id:unit_hold_the_ford>",
+          "does": "take"
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Collect": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": true,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Change Order": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "enabled",
+       "params": {
+        "transitions": {
+         "Fire": {
+          "enabling_degree": 0,
+          "waiting_for_free_token": false,
+          "firable": false,
+          "waiting_for_thread": false
+         }
+        },
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Field",
+        "token": "<id:unit>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:unit_2>",
+      "event": {
+       "method": "landed",
+       "params": {
+        "firing": 3,
+        "transition": "Fire",
+        "produced": [
+         {
+          "arc": "shot",
+          "place": "Shots Out",
+          "id": "<id:unit_shot_hold_the_ford>",
+          "label": "<label>"
+         }
+        ],
+        "duration_ms": "<ms>",
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Collect": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "23",
+     "result": {
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Fire",
+        "path": [
+         {
+          "place": "Field",
+          "token": "<id:unit>",
+          "net": ""
+         }
+        ],
+        "nested_id": "<id:unit_2>",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "shot",
+          "place": "Shots Out",
+          "id": "<id:unit_shot_hold_the_ford>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Change Order"
+    }
+   },
+   "expect": [
+    {
+     "id": "24",
+     "error": {
+      "message": "<label>",
+      "code": "not_enabled"
      }
     }
    ]

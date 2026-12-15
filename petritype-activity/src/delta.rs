@@ -12,7 +12,7 @@ use petritype::{PlaceId, TransitionId};
 /// The model keeps this account as it goes
 /// ([`take_delta`](crate::Activity::take_delta)), so its rules are written
 /// once: one ember hit per event, a pulse hit per token, a launch's flow
-/// held to its distribute, the distribute's smaller hit. A replay applies a
+/// held to its landing, the landing's smaller hit. A replay applies a
 /// delta with [`apply_delta`](crate::Activity::apply_delta) under its own
 /// settings. A node appears when it was touched, or, for a transition, while
 /// it was in flight; an empty delta is `Delta::default()` and costs almost
@@ -24,12 +24,10 @@ use petritype::{PlaceId, TransitionId};
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
 pub struct Delta {
-    /// How many fires and launches were seen: how far the firings clock
-    /// moved.
+    /// How many launches were seen: how far the firings clock moved.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "is_zero"))]
     pub firings: u32,
-    /// Whether a fire, launch, distribute or failure lifted the staleness
-    /// dim.
+    /// Whether a launch, landing or failure lifted the staleness dim.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "is_false"))]
     pub lifted: bool,
     /// Every place touched, by id.
@@ -52,7 +50,7 @@ pub struct PlaceDelta {
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "is_zero"))]
     pub ember_hits: u32,
     /// The tokens the flow counted, added less taken, as the model applied
-    /// them: a launch's take shows here when its distribute lands, and a
+    /// them: a launch's take shows here when its firing lands, and a
     /// token changed in place not at all.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "is_zero_i64"))]
     pub balance: i64,
@@ -66,15 +64,14 @@ pub struct PlaceDelta {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
 pub struct TransitionDelta {
-    /// Full hits: one per fire or launch, and one for a failure with no
-    /// launch before it, which is a firing of its own.
+    /// Full hits: one per launch.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "is_zero"))]
     pub fires: u32,
-    /// Distributes, each a hit of
-    /// [`distribute_hit`](crate::ActivitySettings::distribute_hit) times the
+    /// Landings, each a hit of
+    /// [`landing_hit`](crate::ActivitySettings::landing_hit) times the
     /// jump.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "is_zero"))]
-    pub distributes: u32,
+    pub landings: u32,
     /// Failures, each setting the failure level to 1.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "is_zero"))]
     pub failures: u32,
@@ -113,7 +110,7 @@ impl Delta {
         for (&transition, l) in &later.transitions {
             let e = self.transitions.entry(transition).or_default();
             e.fires = e.fires.saturating_add(l.fires);
-            e.distributes = e.distributes.saturating_add(l.distributes);
+            e.landings = e.landings.saturating_add(l.landings);
             e.failures = e.failures.saturating_add(l.failures);
             e.in_flight_ms += l.in_flight_ms;
             e.in_flight = l.in_flight;
@@ -230,7 +227,7 @@ mod tests {
         later.transitions.insert(
             T,
             TransitionDelta {
-                distributes: 1,
+                landings: 1,
                 failures: 1,
                 in_flight_ms: 10.0,
                 in_flight: false,
@@ -253,7 +250,7 @@ mod tests {
             first.transitions[&T],
             TransitionDelta {
                 fires: 1,
-                distributes: 1,
+                landings: 1,
                 failures: 1,
                 in_flight_ms: 50.0,
                 in_flight: false,

@@ -1,9 +1,9 @@
-//! `#[binding(crate = "..")]` and `#[routed(crate = "..")]` name the path
+//! `#[wiring(crate = "..")]` and `#[routed(crate = "..")]` name the path
 //! the expansion reaches `petritype` by, so a path to nothing is reported
 //! where the expansion uses it.
 
 #[derive(petritype::Inputs)]
-#[binding(crate = "nowhere")]
+#[wiring(crate = "nowhere")]
 struct Pricing {
     order: u32,
 }

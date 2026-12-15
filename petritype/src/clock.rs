@@ -1,0 +1,1115 @@
+//! A net's clock, and the source of real time it reads.
+//!
+//! Every tree of nets has one clock, chosen when the outermost net is made
+//! ([`NetBuilder::clock`](crate::NetBuilder::clock)): real, following the
+//! time of day, or simulated, from a start, at a rate, moved forward by
+//! [`advance`](Net::advance). Every instant a net tells is on it, a whole
+//! millisecond. Real time is read from a [`RealTime`], the machine's unless
+//! the clock is given another, such as a [`ManualTime`] a test moves by
+//! hand: the clock's own reading, the real-time limits, the time a body has
+//! left and the pace of a run all read it, and nothing in the engine reads
+//! the machine's clock for a net otherwise.
+//!
+//! The types the instants are: std's, or in a browser, which has none std
+//! can read, the page's through `web-time`.
+
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use std::time::Instant;
+#[cfg(not(target_arch = "wasm32"))]
+pub use std::time::SystemTime;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use web_time::Instant;
+#[cfg(target_arch = "wasm32")]
+pub use web_time::SystemTime;
+
+use crate::error::{DueFirst, NetError, PathStep};
+use crate::ids::{NetId, TransitionId};
+use crate::net::Net;
+
+// ----- the source of real time ----------------------------------------------
+
+/// A source of real time: the time of day, and how much real time has
+/// passed, which never goes back.
+///
+/// A net's [`Clock`] reads real time from one: the machine's
+/// ([`RealTime::machine`], what a clock reads unless it is given another),
+/// or a [`ManualTime`] a test moves by hand. The real-time limit of a firing
+/// and the time it has left, the pace of a run and the wake of a run for a
+/// time read the same source. A clone is the same source.
+///
+/// ```
+/// use std::time::{Duration, SystemTime};
+/// use petritype::{ManualTime, RealTime};
+///
+/// let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+/// let hand = ManualTime::new(start);
+/// let source = RealTime::from(hand.clone());
+/// hand.move_on(Duration::from_secs(25));
+/// assert_eq!(source.time_of_day(), start + Duration::from_secs(25));
+/// assert_eq!(source.elapsed(), Duration::from_secs(25));
+/// ```
+#[derive(Clone, Debug)]
+pub struct RealTime(Source);
+
+#[derive(Clone, Debug)]
+enum Source {
+    /// The machine's: its time of day, and the real time passed since the
+    /// source was made, by its monotonic clock.
+    Machine { origin: Instant },
+    /// One moved by hand.
+    Manual(ManualTime),
+}
+
+/// What a source moved by hand calls each time it moves: a wait's ping.
+pub(crate) type Moved = Arc<dyn Fn() + Send + Sync>;
+
+impl RealTime {
+    /// The machine's real time: its time of day, and its monotonic clock.
+    pub fn machine() -> RealTime {
+        RealTime(Source::Machine {
+            origin: Instant::now(),
+        })
+    }
+
+    /// The time of day.
+    pub fn time_of_day(&self) -> SystemTime {
+        match &self.0 {
+            Source::Machine { .. } => SystemTime::now(),
+            Source::Manual(manual) => manual.time_of_day(),
+        }
+    }
+
+    /// The real time passed since the source was made: it never goes
+    /// back, whatever is done to the time of day.
+    pub fn elapsed(&self) -> Duration {
+        match &self.0 {
+            Source::Machine { origin } => origin.elapsed(),
+            Source::Manual(manual) => manual.elapsed(),
+        }
+    }
+
+    /// Calls `moved` each time this source is moved by hand, until what it
+    /// returns is dropped: `None` for the machine's, which nobody moves.
+    ///
+    /// What a wait for a time on this source arms before it reads the time,
+    /// so that a move after the reading wakes it.
+    pub(crate) fn listen(&self, moved: Moved) -> Option<Listening> {
+        match &self.0 {
+            Source::Machine { .. } => None,
+            Source::Manual(manual) => Some(manual.listen(moved)),
+        }
+    }
+
+    /// Waits for what `heard` is told, or until `left` of this source's
+    /// real time has passed, for good when `left` is `None`: `Ok(None)`
+    /// when the time came first, and `Err` when every sender is gone.
+    ///
+    /// The machine's waits on its own clock. A source moved by hand waits
+    /// for no real time of its own: with time left it waits until it is
+    /// told, which the [`listen`](RealTime::listen)ing the caller armed
+    /// does at each move, and with none it does not wait.
+    pub(crate) fn hear<T>(
+        &self,
+        heard: &Receiver<T>,
+        left: Option<Duration>,
+    ) -> Result<Option<T>, Gone> {
+        match (&self.0, left) {
+            (_, None) => heard.recv().map(Some).map_err(|_| Gone),
+            (Source::Machine { .. }, Some(left)) => match heard.recv_timeout(left) {
+                Ok(told) => Ok(Some(told)),
+                Err(RecvTimeoutError::Timeout) => Ok(None),
+                Err(RecvTimeoutError::Disconnected) => Err(Gone),
+            },
+            (Source::Manual(_), Some(left)) if left.is_zero() => match heard.try_recv() {
+                Ok(told) => Ok(Some(told)),
+                Err(TryRecvError::Empty) => Ok(None),
+                Err(TryRecvError::Disconnected) => Err(Gone),
+            },
+            (Source::Manual(_), Some(_)) => heard.recv().map(Some).map_err(|_| Gone),
+        }
+    }
+}
+
+/// Every sender of a channel a wait hears on is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Gone;
+
+impl Default for RealTime {
+    /// The machine's.
+    fn default() -> RealTime {
+        RealTime::machine()
+    }
+}
+
+impl From<ManualTime> for RealTime {
+    fn from(manual: ManualTime) -> RealTime {
+        RealTime(Source::Manual(manual))
+    }
+}
+
+/// A source of real time a test moves by hand: made with a time of day to
+/// start at, it never moves by itself, and [`move_on`](ManualTime::move_on)
+/// moves both its readings on by the length it is given.
+///
+/// Given to a net's [`Clock`] (as a [`RealTime`], which it converts into),
+/// it makes every real time the net reads a time the test sets: a test of a
+/// real-time limit, of a recheck or of a pace moves the source past it and
+/// sleeps for nothing. A wait for a time on it wakes when it is moved. A
+/// clone is the same source.
+#[derive(Clone)]
+pub struct ManualTime(Arc<Mutex<Manual>>);
+
+struct Manual {
+    time_of_day: SystemTime,
+    elapsed: Duration,
+    /// What each wait armed on it calls at a move, by the number its
+    /// [`Listening`] removes it by.
+    listeners: Vec<(u64, Moved)>,
+    next: u64,
+}
+
+impl ManualTime {
+    /// A source standing at `time_of_day`, with no real time passed.
+    pub fn new(time_of_day: SystemTime) -> ManualTime {
+        ManualTime(Arc::new(Mutex::new(Manual {
+            time_of_day,
+            elapsed: Duration::ZERO,
+            listeners: Vec::new(),
+            next: 0,
+        })))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Manual> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Moves the time of day and the real time passed on by `length`, and
+    /// wakes every wait for a time on this source, to read it again.
+    ///
+    /// # Panics
+    ///
+    /// If the time of day would go past what [`SystemTime`] can hold.
+    pub fn move_on(&self, length: Duration) {
+        let listeners: Vec<Moved> = {
+            let mut manual = self.lock();
+            manual.time_of_day = manual
+                .time_of_day
+                .checked_add(length)
+                .expect("a manual time moved past what a time of day can hold");
+            manual.elapsed = manual.elapsed.saturating_add(length);
+            manual
+                .listeners
+                .iter()
+                .map(|(_, moved)| Arc::clone(moved))
+                .collect()
+        };
+        for moved in listeners {
+            moved();
+        }
+    }
+
+    /// The time of day.
+    pub fn time_of_day(&self) -> SystemTime {
+        self.lock().time_of_day
+    }
+
+    /// The real time passed since it was made: what it was moved on by.
+    pub fn elapsed(&self) -> Duration {
+        self.lock().elapsed
+    }
+
+    fn listen(&self, moved: Moved) -> Listening {
+        let mut manual = self.lock();
+        let id = manual.next;
+        manual.next += 1;
+        manual.listeners.push((id, moved));
+        Listening {
+            manual: self.clone(),
+            id,
+        }
+    }
+}
+
+impl std::fmt::Debug for ManualTime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let manual = self.lock();
+        f.debug_struct("ManualTime")
+            .field("time_of_day", &manual.time_of_day)
+            .field("elapsed", &manual.elapsed)
+            .field("listeners", &manual.listeners.len())
+            .finish()
+    }
+}
+
+/// A wait armed on a [`ManualTime`]: what it calls at each move, until this
+/// is dropped.
+pub(crate) struct Listening {
+    manual: ManualTime,
+    id: u64,
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        self.manual
+            .lock()
+            .listeners
+            .retain(|(id, _)| *id != self.id);
+    }
+}
+
+// ----- the clock a net is given ---------------------------------------------
+
+/// The clock a tree of nets goes by: a setting, handed to the builder of
+/// the outermost net ([`NetBuilder::clock`](crate::NetBuilder::clock)),
+/// from which the net makes its clock as it is built. Two nets built from
+/// one setting have two clocks.
+///
+/// - [`Clock::real`], the default, follows the time of day of its source.
+/// - [`Clock::simulated`] starts at the instant given and runs at its
+///   [rate](Clock::rate), 0 unless given: at 0 it stands still and moves
+///   only by [`advance`](Net::advance); at 1 it runs at the speed of real
+///   time, at 60 an hour a minute.
+///
+/// Either may be given its [source](Clock::source) of real time, the
+/// machine's unless it is.
+///
+/// ```
+/// use std::time::{Duration, SystemTime};
+/// use petritype::{Clock, NetBuilder};
+///
+/// let nine = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+/// let mut b = NetBuilder::new();
+/// b.clock(Clock::simulated(nine));
+/// let mut net = b.build()?;
+/// assert_eq!(net.now(), nine);
+/// assert_eq!(net.advance_by(Duration::from_secs(90))?, nine + Duration::from_secs(90));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct Clock {
+    start: Option<SystemTime>,
+    rate: Option<f64>,
+    source: Option<RealTime>,
+}
+
+impl Clock {
+    /// The real clock: it follows the time of day of its source.
+    pub fn real() -> Clock {
+        Clock::default()
+    }
+
+    /// A simulated clock that starts at `start`, at rate 0 unless given
+    /// one ([`rate`](Clock::rate)). A start before 1970-01-01T00:00:00Z,
+    /// or after 9999-12-31T23:59:59.999Z, the last instant a clock keeps,
+    /// is refused where the clock is made: by
+    /// [`build`](crate::NetBuilder::build) with
+    /// [`BuildError::InvalidClockStart`](crate::BuildError::InvalidClockStart),
+    /// and by [`set_clock`](Net::set_clock) with
+    /// [`NetError::InvalidClockStart`].
+    pub fn simulated(start: SystemTime) -> Clock {
+        Clock {
+            start: Some(start),
+            ..Clock::default()
+        }
+    }
+
+    /// The rate of a simulated clock: how fast it runs against real time,
+    /// a finite number, 0 or more. Any other, or a rate given the real
+    /// clock, is refused where the clock is made: by
+    /// [`build`](crate::NetBuilder::build) with
+    /// [`BuildError::InvalidClockRate`](crate::BuildError::InvalidClockRate),
+    /// and by [`set_clock`](Net::set_clock) with
+    /// [`NetError::InvalidClockRate`].
+    #[must_use]
+    pub fn rate(mut self, rate: f64) -> Clock {
+        self.rate = Some(rate);
+        self
+    }
+
+    /// The source of real time the clock reads, in place of the machine's.
+    #[must_use]
+    pub fn source(mut self, source: impl Into<RealTime>) -> Clock {
+        self.source = Some(source.into());
+        self
+    }
+
+    /// The rate refused, if the setting has one: one that is not a finite
+    /// number 0 or more, or any given the real clock.
+    pub(crate) fn refused_rate(&self) -> Option<f64> {
+        match (self.start, self.rate) {
+            (None, Some(rate)) => Some(rate),
+            (Some(_), Some(rate)) if !valid_rate(rate) => Some(rate),
+            _ => None,
+        }
+    }
+
+    /// The start refused, if the setting has one: before 1970-01-01, or
+    /// after the [last instant](last_instant) a clock keeps.
+    pub(crate) fn refused_start(&self) -> Option<SystemTime> {
+        self.start
+            .filter(|start| *start < SystemTime::UNIX_EPOCH || *start > last_instant())
+    }
+
+    /// The clock made from this setting, reading `source` unless the
+    /// setting names one. The setting is a valid one.
+    fn made(&self, source: RealTime) -> Reading {
+        let source = self.source.clone().unwrap_or(source);
+        let kind = match self.start {
+            None => Kind::Real,
+            Some(start) => Kind::Simulated {
+                // `+ 0.0` makes a rate of -0 a rate of 0.
+                rate: self.rate.map_or(0.0, |rate| rate + 0.0),
+                at: start,
+                since: source.elapsed(),
+            },
+        };
+        Reading {
+            source,
+            kind,
+            told: None,
+        }
+    }
+}
+
+/// Whether `rate` is one a simulated clock may run at.
+fn valid_rate(rate: f64) -> bool {
+    rate.is_finite() && rate >= 0.0
+}
+
+// ----- a net's clock ---------------------------------------------------------
+
+/// What a net keeps of its clock: the clock of its tree, which every net in
+/// the tree shares, and whether this net is the tree's outermost. Behind a
+/// lock, so that a net that enters a tree, wherever it is, takes the
+/// tree's clock through a shared borrow.
+pub(crate) struct NetClock(Mutex<Link>);
+
+#[derive(Clone)]
+struct Link {
+    shared: Arc<SharedClock>,
+    outermost: bool,
+}
+
+/// The clock of a tree of nets, shared by every net in it.
+pub(crate) struct SharedClock(Mutex<Reading>);
+
+/// A clock's state: its source, its kind, and the last reading it told,
+/// which the next never goes below.
+#[derive(Clone, Debug)]
+struct Reading {
+    source: RealTime,
+    kind: Kind,
+    told: Option<SystemTime>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    Real,
+    /// At `rate`, reading `at` when its source had passed `since`.
+    Simulated {
+        rate: f64,
+        at: SystemTime,
+        since: Duration,
+    },
+}
+
+impl NetClock {
+    /// The clock of an outermost net, made from `setting`, a valid one.
+    pub(crate) fn new(setting: &Clock) -> NetClock {
+        NetClock::of(Arc::new(SharedClock(Mutex::new(
+            setting.made(RealTime::machine()),
+        ))))
+    }
+
+    fn of(shared: Arc<SharedClock>) -> NetClock {
+        NetClock(Mutex::new(Link {
+            shared,
+            outermost: true,
+        }))
+    }
+
+    fn link(&self) -> Link {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The clock of the tree this net is in.
+    pub(crate) fn shared(&self) -> Arc<SharedClock> {
+        self.link().shared
+    }
+
+    /// Whether this net is the outermost of its tree, whose clock it moves.
+    pub(crate) fn is_outermost(&self) -> bool {
+        self.link().outermost
+    }
+
+    /// Goes by `shared`, as a net inside a tree: true if that is another
+    /// clock than the one it went by.
+    fn enter(&self, shared: &Arc<SharedClock>) -> bool {
+        let mut link = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if Arc::ptr_eq(&link.shared, shared) {
+            return false;
+        }
+        link.shared = Arc::clone(shared);
+        link.outermost = false;
+        true
+    }
+
+    /// Leaves the tree this net is in, the outermost net of a tree of its
+    /// own, which goes by a copy of the clock it went by, the same kind,
+    /// reading, rate and source: the copy, for the nets inside it.
+    fn leave(&self) -> Arc<SharedClock> {
+        let mut link = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let copy = Arc::new(SharedClock(Mutex::new(link.shared.lock().clone())));
+        link.shared = Arc::clone(&copy);
+        link.outermost = true;
+        copy
+    }
+
+    /// Goes by `copy`, the clock the net around it took as it left its
+    /// tree, inside it still.
+    fn follow(&self, copy: &Arc<SharedClock>) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).shared = Arc::clone(copy);
+    }
+
+    /// Makes the clock of this net's tree a copy of the one `original`
+    /// goes by, the same kind, reading, rate and source: what a copy of a
+    /// net goes by, a clock of its own.
+    #[cfg(feature = "serde")]
+    pub(crate) fn take_copy_of(&self, original: &NetClock) {
+        let reading = original.shared().lock().clone();
+        *self.shared().lock() = reading;
+    }
+
+    /// The reading the clock tells.
+    pub(crate) fn now(&self) -> SystemTime {
+        self.shared().now()
+    }
+
+    /// The source of real time the clock reads.
+    pub(crate) fn real_time(&self) -> RealTime {
+        self.shared().lock().source.clone()
+    }
+}
+
+impl std::fmt::Debug for NetClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let link = self.link();
+        f.debug_struct("NetClock")
+            .field("reading", &*link.shared.lock())
+            .field("outermost", &link.outermost)
+            .finish()
+    }
+}
+
+impl SharedClock {
+    fn lock(&self) -> MutexGuard<'_, Reading> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The reading the clock tells: a whole millisecond, the exact one
+    /// taken down, and never below one told before.
+    pub(crate) fn now(&self) -> SystemTime {
+        let mut reading = self.lock();
+        let exact = reading.exact();
+        reading.tell(exact)
+    }
+
+    /// The real time until the clock reads `at`, by its source: zero once
+    /// it does, and `None` on a clock that stands still before it, which
+    /// no real time brings there.
+    pub(crate) fn real_time_until(&self, at: SystemTime) -> Option<Duration> {
+        let mut reading = self.lock();
+        let exact = reading.exact();
+        if reading.tell(exact) >= at {
+            return Some(Duration::ZERO);
+        }
+        let ahead = at.duration_since(exact).unwrap_or(Duration::ZERO);
+        match reading.kind {
+            Kind::Real => Some(ahead),
+            Kind::Simulated { rate: 0.0, .. } => None,
+            // Rounded up, so as never to wake early.
+            Kind::Simulated { rate, .. } => {
+                Some(nanoseconds((ahead.as_nanos() as f64 / rate).ceil()))
+            }
+        }
+    }
+
+    /// The rate of a simulated clock; `None` for the real clock.
+    pub(crate) fn rate(&self) -> Option<f64> {
+        match self.lock().kind {
+            Kind::Real => None,
+            Kind::Simulated { rate, .. } => Some(rate),
+        }
+    }
+
+    /// The source of real time the clock reads.
+    pub(crate) fn real_time(&self) -> RealTime {
+        self.lock().source.clone()
+    }
+}
+
+impl Reading {
+    /// The exact reading, before it is taken down to the millisecond: it
+    /// holds at the [last instant](last_instant) a clock keeps.
+    fn exact(&self) -> SystemTime {
+        let exact = match self.kind {
+            Kind::Real => self.source.time_of_day(),
+            Kind::Simulated { rate, at, since } => {
+                let passed = self.source.elapsed().saturating_sub(since);
+                let run = if rate == 0.0 {
+                    Duration::ZERO
+                } else if rate == 1.0 {
+                    passed
+                } else {
+                    nanoseconds((passed.as_nanos() as f64 * rate).round())
+                };
+                at.checked_add(run).unwrap_or_else(last_instant)
+            }
+        };
+        exact.min(last_instant())
+    }
+
+    /// `exact` taken down to the millisecond, as told, and never below what
+    /// was told before.
+    fn tell(&mut self, exact: SystemTime) -> SystemTime {
+        let reading = whole_milliseconds_down(exact);
+        let told = self.told.map_or(reading, |told| told.max(reading));
+        self.told = Some(told);
+        told
+    }
+
+    /// Goes on from `exact` at `rate`, from now.
+    fn set(&mut self, rate: f64, exact: SystemTime) {
+        self.kind = Kind::Simulated {
+            rate,
+            at: exact,
+            since: self.source.elapsed(),
+        };
+    }
+
+    /// The rate of a simulated clock, the one moved.
+    fn rate(&self) -> f64 {
+        match self.kind {
+            Kind::Simulated { rate, .. } => rate,
+            Kind::Real => unreachable!("only a simulated clock is moved"),
+        }
+    }
+}
+
+/// A length of `nanos` nanoseconds, a whole number 0 or more: the longest
+/// length there is for one past what a count of nanoseconds holds.
+fn nanoseconds(nanos: f64) -> Duration {
+    if nanos >= u64::MAX as f64 {
+        Duration::MAX
+    } else {
+        Duration::from_nanos(nanos as u64)
+    }
+}
+
+/// The last instant a net's clock keeps, 9999-12-31T23:59:59.999Z: an
+/// instant on the wire has a year of four digits. A clock does not start
+/// or advance past it, and holds there; a timing or a deadline that
+/// answers a later instant fails, and a recheck that would fall later is
+/// never due.
+pub(crate) fn last_instant() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_millis(253_402_300_799_999)
+}
+
+/// `time` taken down to the whole millisecond at or before it.
+pub(crate) fn whole_milliseconds_down(time: SystemTime) -> SystemTime {
+    match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => time - Duration::from_nanos(u64::from(after.subsec_nanos() % 1_000_000)),
+        Err(before) => {
+            let over = before.duration().subsec_nanos() % 1_000_000;
+            if over == 0 {
+                time
+            } else {
+                time.checked_sub(Duration::from_nanos(u64::from(1_000_000 - over)))
+                    .unwrap_or(time)
+            }
+        }
+    }
+}
+
+/// `time` taken up to the whole millisecond at or after it: a time worked
+/// out between two is the later, so that nothing is early.
+pub(crate) fn whole_milliseconds_up(time: SystemTime) -> SystemTime {
+    let down = whole_milliseconds_down(time);
+    if down == time {
+        time
+    } else {
+        down.checked_add(Duration::from_millis(1)).unwrap_or(down)
+    }
+}
+
+/// `time` as a message writes an instant: ISO 8601 in UTC, to the
+/// millisecond, as the wire writes one.
+pub(crate) fn written(time: SystemTime) -> String {
+    let millis = match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => i128::try_from(after.as_millis()).unwrap_or(i128::MAX),
+        Err(before) => -i128::try_from(before.duration().as_millis()).unwrap_or(i128::MAX),
+    };
+    let days = millis.div_euclid(86_400_000);
+    let of_day = millis.rem_euclid(86_400_000);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        of_day / 3_600_000,
+        of_day / 60_000 % 60,
+        of_day / 1_000 % 60,
+        of_day % 1_000
+    )
+}
+
+/// The instant `text` writes as the wire writes one,
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ`, or without its fraction: `None` for any
+/// other text, a date or a time that does not exist, and an instant before
+/// 1970.
+#[cfg(feature = "serde")]
+pub(crate) fn read_written(text: &str) -> Option<SystemTime> {
+    let bytes = text.as_bytes();
+    let digits = |from: usize, to: usize| -> Option<i128> {
+        let part = bytes.get(from..to)?;
+        part.iter().all(u8::is_ascii_digit).then(|| {
+            part.iter()
+                .fold(0, |sum, &digit| sum * 10 + i128::from(digit - b'0'))
+        })
+    };
+    let at = |index: usize, byte: u8| bytes.get(index) == Some(&byte);
+    if !(at(4, b'-') && at(7, b'-') && at(10, b'T') && at(13, b':') && at(16, b':')) {
+        return None;
+    }
+    let milli = match bytes.len() {
+        20 if at(19, b'Z') => 0,
+        24 if at(19, b'.') && at(23, b'Z') => digits(20, 23)?,
+        _ => return None,
+    };
+    let (year, month, day) = (digits(0, 4)?, digits(5, 7)?, digits(8, 10)?);
+    let (hour, minute, second) = (digits(11, 13)?, digits(14, 16)?, digits(17, 19)?);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if year < 1970
+        || !(1..=12).contains(&month)
+        || !(1..=days_in_month).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    // Howard Hinnant's `days_from_civil`, the inverse of
+    // `civil_from_days`.
+    let shifted = if month <= 2 { year - 1 } else { year };
+    let era = shifted.div_euclid(400);
+    let yoe = shifted - era * 400;
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let millis = ((days * 24 + hour) * 60 + minute) * 60_000 + second * 1_000 + milli;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(u64::try_from(millis).ok()?))
+}
+
+/// The proleptic Gregorian date of the day `days` after 1970-01-01.
+fn civil_from_days(days: i128) -> (i128, i128, i128) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i128::from(month <= 2);
+    (year, month, day)
+}
+
+// ----- what is due -----------------------------------------------------------
+
+/// The earliest thing due in a tree: a timed transition that is enabled,
+/// due at its due instant, the recheck of a transition that reads external
+/// state, due when its answer runs out, or the deadline of a firing in
+/// flight.
+#[derive(Debug, Clone)]
+pub(crate) struct Due {
+    pub(crate) at: SystemTime,
+    pub(crate) transition: TransitionId,
+    pub(crate) name: String,
+    pub(crate) net: NetId,
+    pub(crate) path: Vec<PathStep>,
+    pub(crate) kind: DueKind,
+}
+
+/// What is due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DueKind {
+    /// The recheck of a transition that reads external state.
+    Recheck,
+    /// A timed transition's firing.
+    Fires,
+    /// The net-time deadline of this firing in flight, which happens once
+    /// the firing has ended.
+    Deadline(crate::ids::FiringId),
+    /// The next try of this firing between tries, which happens once it is
+    /// launched or the firing has ended.
+    Try(crate::ids::FiringId),
+}
+
+impl Due {
+    /// The refusal of an advance on a clock that reads `now`, the way to
+    /// what is due named from `net`, the net asked.
+    fn refusal(self, now: SystemTime, net: &Net) -> NetError {
+        NetError::DueFirst(DueFirst {
+            net: self.net,
+            transition: self.transition,
+            due: self.at,
+            name: self.name,
+            names: net.way_names(&self.path),
+            path: self.path,
+            reached: self.at <= now,
+            kind: self.kind,
+        })
+    }
+}
+
+// ----- the clock, asked of a net ---------------------------------------------
+
+impl Net {
+    /// The reading of the net's clock: an instant, a whole millisecond. Of
+    /// a net inside another, in a subnet place or carried by a token, the
+    /// reading of the outermost net's clock, which the whole tree goes by.
+    ///
+    /// The reading never goes back: on the real clock, when the machine's
+    /// time of day is set back, it holds until that passes it again.
+    pub fn now(&self) -> SystemTime {
+        self.clock.now()
+    }
+
+    /// The rate of the net's clock, for a simulated one: how fast it runs
+    /// against real time ([`Clock::rate`]). `None` for the real clock.
+    pub fn clock_rate(&self) -> Option<f64> {
+        self.clock.shared().rate()
+    }
+
+    /// The source of real time the net's clock reads: what its real-time
+    /// limits, the time its bodies have left and its runs' pace read too.
+    /// A program that times the net's firings itself reads it here, as the
+    /// runner does: it times each firing from the line that tells its launch
+    /// to the line that tells its end, and wakes for a firing's real-time
+    /// limit, both on this source.
+    pub fn real_time(&self) -> RealTime {
+        self.clock.real_time()
+    }
+
+    /// Moves a simulated clock forward to the next time anything in the
+    /// tree is due ([`next_due`](Net::next_due)), and hands back the new
+    /// reading. It fires and launches nothing. What can be due, in this net
+    /// or any net inside it, at any depth, held by a firing or not, in a
+    /// place a step enters or not: a [timed](crate::timing) transition that
+    /// is enabled, due at its due instant, which has happened once it is
+    /// chosen to fire or stops being enabled; and the recheck of a
+    /// transition that reads external state
+    /// ([`ExternalState::recheck_every`](crate::ExternalState::recheck_every)),
+    /// once asked: due when its answer runs out, it has happened once the
+    /// transition is asked again, at its net's next choice or a reading of
+    /// its net, which asks what reads external state again too; and the
+    /// [net-time deadline](crate::TransitionBuilder::net_time_deadline) of
+    /// a firing in flight, which has happened once the firing has ended,
+    /// landed or failed. Among instants alike, the net's own comes first,
+    /// then those inside in the order the tree is walked; within a net, the
+    /// due instants of timed transitions in the order the transitions are
+    /// declared, then the rechecks in that order, then the deadlines by
+    /// firing id. On a clock that moves and has passed it already, it
+    /// changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`advance_to`](Net::advance_to), and [`NetError::NothingDue`]
+    /// when nothing in the tree is due.
+    pub fn advance(&mut self) -> Result<SystemTime, NetError> {
+        self.may_move_clock()?;
+        let shared = self.clock.shared();
+        let due = self.first_due();
+        let now = shared.now();
+        if shared.rate() == Some(0.0)
+            && let Some(due) = due.as_ref().filter(|due| due.at <= now)
+        {
+            return Err(due.clone().refusal(now, self));
+        }
+        let Some(due) = due else {
+            return Err(NetError::NothingDue);
+        };
+        let mut reading = shared.lock();
+        let exact = reading.exact();
+        let rate = reading.rate();
+        reading.set(rate, exact.max(due.at));
+        let exact = reading.exact();
+        Ok(reading.tell(exact))
+    }
+
+    /// Moves a simulated clock forward to `to`, and hands back the new
+    /// reading, a whole millisecond. It fires and launches nothing. To the
+    /// reading itself is allowed and changes nothing, whatever is due.
+    ///
+    /// On a clock that stands still (rate 0), a move is refused while
+    /// anything due has not happened, and past the next time anything is
+    /// due, compared with `to` to the nanosecond (see
+    /// [`advance`](Net::advance)): so a history depends on the net alone,
+    /// however the clock was moved. To that instant exactly is allowed. On
+    /// a clock that moves, it is never refused for what is due, and what it
+    /// passes is late.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::NotOutermost`] for a net inside another, whose clock is
+    /// moved through the outermost net; [`NetError::ClockNotSimulated`] on
+    /// the real clock; [`NetError::BeforeNow`] for an instant before the
+    /// reading; [`NetError::PastLastInstant`] for one after
+    /// 9999-12-31T23:59:59.999Z, the last instant a clock keeps;
+    /// [`NetError::DueFirst`] as above. Nothing changed.
+    pub fn advance_to(&mut self, to: SystemTime) -> Result<SystemTime, NetError> {
+        self.may_move_clock()?;
+        let shared = self.clock.shared();
+        let now = shared.now();
+        if to < now {
+            return Err(NetError::BeforeNow { to, now });
+        }
+        self.advance_from(&shared, |exact| Some(exact.max(to)))
+    }
+
+    /// Moves a simulated clock forward by `by`, which may be a fraction of
+    /// a second, and hands back the new reading, a whole millisecond, as
+    /// [`advance_to`](Net::advance_to) does: by nothing it changes nothing,
+    /// whatever is due.
+    ///
+    /// # Errors
+    ///
+    /// As [`advance_to`](Net::advance_to), but for an instant before the
+    /// reading, which a length never reaches.
+    pub fn advance_by(&mut self, by: Duration) -> Result<SystemTime, NetError> {
+        self.may_move_clock()?;
+        let shared = self.clock.shared();
+        self.advance_from(&shared, |exact| exact.checked_add(by))
+    }
+
+    /// Changes the rate of a simulated clock: the reading is the same just
+    /// before and just after.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::NotOutermost`] for a net inside another;
+    /// [`NetError::ClockNotSimulated`] on the real clock;
+    /// [`NetError::InvalidClockRate`] for a rate that is not a finite
+    /// number 0 or more. Nothing changed.
+    pub fn set_clock_rate(&mut self, rate: f64) -> Result<(), NetError> {
+        self.may_move_clock()?;
+        if !valid_rate(rate) {
+            return Err(NetError::InvalidClockRate { rate });
+        }
+        let shared = self.clock.shared();
+        let mut reading = shared.lock();
+        let exact = reading.exact();
+        reading.tell(exact);
+        reading.set(rate + 0.0, exact);
+        Ok(())
+    }
+
+    /// Gives a net made already the clock `clock` makes, in place of its
+    /// own, as [`NetBuilder::clock`](crate::NetBuilder::clock) gives one
+    /// as a net is built: for a program handed a net built elsewhere, such
+    /// as a runner that loads a net a factory built. The clock reads the
+    /// source this net's clock read, unless `clock` names one. Every net
+    /// inside goes by it, and what each waits for starts over, since an
+    /// instant of another clock means nothing on this one.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::NotOutermost`] for a net inside another, which goes by
+    /// the outermost net's clock; [`NetError::InvalidClockRate`] for a
+    /// setting whose rate is refused ([`Clock::rate`]), and
+    /// [`NetError::InvalidClockStart`] for one whose start is
+    /// ([`Clock::simulated`]); then [`NetError::InFlight`] while a firing of
+    /// this net or of any net inside it is reserved or in flight, as an
+    /// import of a marking is refused, its `path` naming the way down to
+    /// the first found in the order the tree is walked. Nothing changed.
+    pub fn set_clock(&mut self, clock: Clock) -> Result<(), NetError> {
+        if !self.clock.is_outermost() {
+            return Err(NetError::NotOutermost { net: self.id });
+        }
+        if let Some(rate) = clock.refused_rate() {
+            return Err(NetError::InvalidClockRate { rate });
+        }
+        if let Some(start) = clock.refused_start() {
+            return Err(NetError::InvalidClockStart { start });
+        }
+        self.check_landed_in_tree()?;
+        let shared = self.clock.shared();
+        let made = clock.made(shared.real_time());
+        *shared.lock() = made;
+        self.restart_waits();
+        Ok(())
+    }
+
+    // ----- internals ------------------------------------------------------
+
+    /// Refuses to move the clock of a net inside another, or the real
+    /// clock.
+    fn may_move_clock(&self) -> Result<(), NetError> {
+        if !self.clock.is_outermost() {
+            return Err(NetError::NotOutermost { net: self.id });
+        }
+        if self.clock.shared().rate().is_none() {
+            return Err(NetError::ClockNotSimulated);
+        }
+        Ok(())
+    }
+
+    /// Moves the clock to where `to` takes its exact reading, `None` for
+    /// past every instant there is: refused past the
+    /// [last instant](last_instant) a clock keeps, and on a clock that
+    /// stands still while anything due has not happened, and past the next
+    /// time anything is due. A move that moves nothing is never refused for
+    /// what is due: it changes nothing.
+    fn advance_from(
+        &self,
+        shared: &Arc<SharedClock>,
+        to: impl FnOnce(SystemTime) -> Option<SystemTime>,
+    ) -> Result<SystemTime, NetError> {
+        let due = if shared.rate() == Some(0.0) {
+            self.first_due()
+        } else {
+            None
+        };
+        let now = shared.now();
+        let mut reading = shared.lock();
+        let exact = reading.exact();
+        let target = match to(exact) {
+            Some(target) if target <= last_instant() => target,
+            past => {
+                return Err(NetError::PastLastInstant {
+                    to: past.unwrap_or_else(|| last_instant() + Duration::from_millis(1)),
+                });
+            }
+        };
+        if target == exact {
+            return Ok(reading.tell(exact));
+        }
+        if let Some(due) = due
+            && (due.at <= now || target > due.at)
+        {
+            return Err(due.refusal(now, self));
+        }
+        let rate = reading.rate();
+        reading.set(rate, target);
+        let exact = reading.exact();
+        Ok(reading.tell(exact))
+    }
+
+    /// Goes by `shared`, the clock of the tree this net enters, and so does
+    /// every net inside it: what each waits for starts over, since an
+    /// instant of another clock means nothing on this one. Nothing changes
+    /// for a net that goes by it already, nor inside it.
+    pub(crate) fn enter_clock(&self, shared: &Arc<SharedClock>) {
+        if self.clock.enter(shared) {
+            self.forget_timed();
+            self.each_net_within(&mut |_, inner| inner.enter_clock(shared));
+        }
+    }
+
+    /// Whether this net goes by `shared` already.
+    pub(crate) fn goes_by(&self, shared: &Arc<SharedClock>) -> bool {
+        Arc::ptr_eq(&self.clock.shared(), shared)
+    }
+
+    /// Makes every net inside this one go by this net's clock.
+    pub(crate) fn share_clock_within(&self) {
+        let shared = self.clock.shared();
+        self.each_net_within(&mut |_, inner| inner.enter_clock(&shared));
+    }
+
+    /// Starts over what this net and every net inside it wait for, after
+    /// the clock was made again: every start of a timed transition is the
+    /// reading now.
+    pub(crate) fn restart_waits(&self) {
+        self.forget_timed();
+        self.each_net_within(&mut |_, inner| inner.restart_waits());
+    }
+
+    /// This net, carried by a token taken out of its tree, leaves the tree
+    /// with every net inside it: it is the outermost net of a tree of its
+    /// own, going by a copy of the clock it went by, which the old tree's
+    /// clock moves no more. The copy reads the same instants, so every
+    /// wait, and every answer kept until an instant, holds as it was.
+    pub(crate) fn leave_tree(&self) {
+        let copy = self.clock.leave();
+        self.each_net_within(&mut |_, inner| inner.follow_clock(&copy));
+    }
+
+    /// Goes by `copy`, with every net inside it: see
+    /// [`leave_tree`](Net::leave_tree).
+    fn follow_clock(&self, copy: &Arc<SharedClock>) {
+        self.clock.follow(copy);
+        self.each_net_within(&mut |_, inner| inner.follow_clock(copy));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(millis: u64, nanos: u32) -> SystemTime {
+        SystemTime::UNIX_EPOCH
+            + Duration::from_millis(millis)
+            + Duration::from_nanos(u64::from(nanos))
+    }
+
+    #[test]
+    fn an_instant_is_taken_down_or_up_to_the_millisecond() {
+        assert_eq!(whole_milliseconds_down(at(5, 999_999)), at(5, 0));
+        assert_eq!(whole_milliseconds_up(at(5, 1)), at(6, 0));
+        assert_eq!(whole_milliseconds_up(at(5, 0)), at(5, 0));
+    }
+
+    #[test]
+    fn an_instant_before_1970_is_taken_down_too() {
+        let before = SystemTime::UNIX_EPOCH - Duration::from_nanos(1_500_000);
+        assert_eq!(
+            whole_milliseconds_down(before),
+            SystemTime::UNIX_EPOCH - Duration::from_millis(2)
+        );
+    }
+
+    /// The reading a net tells never goes back: when the time of day of a
+    /// real clock's source is set back, it holds until the time of day
+    /// passes it again.
+    #[test]
+    fn the_real_clock_holds_while_the_time_of_day_is_set_back() {
+        let hand = ManualTime::new(at(10_000, 0));
+        let clock = NetClock::new(&Clock::real().source(hand.clone()));
+        assert_eq!(clock.now(), at(10_000, 0));
+        hand.lock().time_of_day = at(4_000, 0);
+        assert_eq!(clock.now(), at(10_000, 0), "it holds");
+        hand.move_on(Duration::from_millis(6_001));
+        assert_eq!(clock.now(), at(10_001, 0), "and goes on once passed");
+    }
+
+    #[test]
+    fn an_instant_is_written_as_the_wire_writes_one() {
+        assert_eq!(written(at(0, 0)), "1970-01-01T00:00:00.000Z");
+        assert_eq!(
+            written(at(1_791_020_102_413, 600_000)),
+            "2026-10-03T09:35:02.413Z"
+        );
+    }
+}

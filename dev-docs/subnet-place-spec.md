@@ -70,8 +70,9 @@ Each place that holds nets has one rule. The default is inner first.
 | outer first | `outer_first` | the nets in this place fire only when the net around them and its turn-takers have nothing to fire |
 | passive | `passive` | deep stepping never enters this place; the program or a body steps its nets |
 
-One **deep step** of a net `N` fires at most one transition somewhere in `N`
-or below it. It tries, in this order, and stops at the first that fires:
+One **deep step** of a net `N`, an unnamed `fire`, fires at most one
+transition somewhere in `N` or below it. It tries, in this order, and
+stops at the first that fires:
 
 1. Every net in a place of `N` whose rule is inner first, in walk order: a
    deep step of that net.
@@ -98,12 +99,10 @@ What it replaced:
   passive setting are removed, with no period of deprecation.
 
 A net is quiescent deep when it and every net in its non-passive places are
-at rest, and a plain step fires only the net's own transitions, as before.
-While an outer firing that touches a port place is in flight, the subnet
-behind that port takes no turn. One firing happens at a time across the
-tree in a deep step, except that an outer body may still run on its own
-thread. Firing in parallel across levels was left out of this change; the
-concurrent driver has done it since 0.4.0 (DESIGN §6.4, §13).
+at rest, and a `step` fires only the net's own transitions. While an outer
+firing that touches a port place is in flight, the subnet behind that port
+takes no turn. A deep step launches one firing; the concurrent driver fires
+in parallel across levels (DESIGN §6.4, §13).
 
 ### 1.4 Definitions and saving
 
@@ -165,9 +164,6 @@ into a port place is the subnet's. A first design had an outer firing borrow
 the port's queue into the window for the length of the firing; a spike
 dropped it, since the two nets' counts then differ during a flight, ids
 collide, and two firings in flight on one port lose a token.
-
-**Stepping.** `step_deep_staged` keeps its shape: turns ahead of this net's
-own choice, the choice, turns behind it.
 
 ## 4. Rust: the runner
 

@@ -47,21 +47,21 @@ pub struct Placement {
     pub position: Point,
 }
 
-/// Which places a layout ghosts: draws their edges to a small copy of the
+/// Which places a layout ghosts: draws their arcs to a small copy of the
 /// place beside each transition instead of across the drawing.
 ///
 /// A ghosted place keeps one home node, which holds its tokens and shows its
-/// count, but no edge is drawn to it. Each transition it is joined to gets a
+/// count, but no arc is drawn to it. Each transition it is joined to gets a
 /// ghost of it instead, an input ghost on the side the ranks come from for an
-/// input edge and an output ghost on the other side for an output edge, and
-/// the edge runs between the ghost and the transition. Ghosts and their edges
+/// input arc and an output ghost on the other side for an output arc, and
+/// the arc runs between the ghost and the transition. Ghosts and their arcs
 /// play no part in ranking and ordering, so a hub joined to half the net no
 /// longer pulls it out of shape. Nothing is ghosted by default.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Ghosting {
     /// The names of the places to ghost.
     pub names: Vec<String>,
-    /// Ghost every place with at least this many edges, counting inputs and
+    /// Ghost every place with at least this many arcs, counting inputs and
     /// outputs, whatever its name. `None` ghosts by name only.
     pub min_degree: Option<usize>,
 }
@@ -75,13 +75,13 @@ impl Ghosting {
         }
     }
 
-    /// The same, and every place with at least `degree` edges too.
+    /// The same, and every place with at least `degree` arcs too.
     pub fn with_min_degree(mut self, degree: usize) -> Self {
         self.min_degree = Some(degree);
         self
     }
 
-    /// Whether a place called `name` with `degree` edges is ghosted.
+    /// Whether a place called `name` with `degree` arcs is ghosted.
     pub fn applies(&self, name: &str, degree: usize) -> bool {
         self.names.iter().any(|n| n == name) || self.min_degree.is_some_and(|min| degree >= min)
     }
@@ -107,7 +107,7 @@ pub enum PlaceKind {
     /// layout, drawn closed as a box that holds the circles of its ports.
     Subnet,
     /// A port of the subnet place with this id, as the net around the subnet
-    /// sees it: a circle inside that place's box, where the edges on the port
+    /// sees it: a circle inside that place's box, where the arcs on the port
     /// end. A port whose subnet place is not among the places given is laid
     /// out as an ordinary place.
     Port(PlaceId),
@@ -140,7 +140,7 @@ pub enum PlaceKind {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LayoutPlace {
-    /// The place, as the edges name it.
+    /// The place, as the arcs name it.
     pub id: PlaceId,
     /// Its name: for a port, the port's own name, which need be unique only
     /// among its subnet place's ports.
@@ -215,7 +215,7 @@ impl From<(PlaceId, PlaceInfo<'_>)> for LayoutPlace {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LayoutTransition {
-    /// The transition, as the edges name it.
+    /// The transition, as the arcs name it.
     pub id: TransitionId,
     /// Its name.
     pub name: String,
@@ -292,7 +292,7 @@ impl SubnetBox {
 /// One port's circle inside its subnet place's box.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PortCircle {
-    /// The port, by the id the outer net's edges name it with.
+    /// The port, by the id the outer net's arcs name it with.
     pub place: PlaceId,
     /// The centre of its circle.
     pub centre: Point,
@@ -301,6 +301,38 @@ pub struct PortCircle {
     /// The room left beside the circle for the port's count, on the side
     /// toward the middle of the box.
     pub count: Bounds,
+    /// For a port that holds nets, the cells of the places of theirs that a
+    /// reach of an arc at the port names, in the order first named: beside
+    /// the count top down, under the circle left to right. Empty for any
+    /// other port.
+    pub cells: Vec<ReachCell>,
+}
+
+/// One cell of a place that holds nets: a place of the nets its tokens
+/// carry that a [reach](petritype::Reach) of an arc at it names, by its
+/// name there. The arrows of the reach's entries for that place end on its
+/// circle, as an arc on a port ends on the port's.
+///
+/// The cells of a place are
+/// [`Layout::reach_cells`](crate::Layout::reach_cells), and of a port in
+/// its subnet place's box, its [`PortCircle::cells`] too.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReachCell {
+    /// The place's name in the nets the tokens carry.
+    pub name: String,
+    /// The centre of its circle.
+    pub centre: Point,
+    /// Its radius: [`Layout::port_radius`](crate::Layout::port_radius).
+    pub radius: f32,
+    /// The room left for its name, drawn centred in it in 10-point text,
+    /// the size of a ghost's name; its width is estimated from the name's
+    /// length, as a place's label is. It is on a side of the cell no arrow
+    /// of the reach comes from: between the cell and the place's circle for
+    /// a cell before or after the circle, and for a cell beside it, to the
+    /// right of the cell top down and under it left to right. `None` for a
+    /// cell of a port in its subnet place's box, which has no room for
+    /// names, as its ports have none.
+    pub label: Option<Bounds>,
 }
 
 /// Where the layout put a closed group: one box, and the room it left
@@ -310,7 +342,7 @@ pub struct PortCircle {
 /// It is sized as a [`SubnetBox`] with no ports is, from the length of the
 /// name, and drawn with rounded corners of
 /// [`corner_radius`](GroupBox::corner_radius); nothing inside reaches them.
-/// It has no port circles: every arrow on it ends at its edge.
+/// It has no port circles: every arrow on it ends at its arc.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroupBox {
     /// The centre of the box.
@@ -340,7 +372,7 @@ pub enum ArrowEnd {
     /// place's box, or a transition. A ghosted place's end is drawn at its
     /// ghost beside the box at the other end
     /// ([`Layout::group_ghost_position`](crate::Layout::group_ghost_position)),
-    /// as a ghosted place's edge is drawn at its ghost beside the
+    /// as a ghosted place's arc is drawn at its ghost beside the
     /// transition.
     Node(LayoutNode),
     /// The box of the closed group of this name
@@ -349,26 +381,26 @@ pub enum ArrowEnd {
 }
 
 /// One arrow of the drawing with a closed group's box at one end or at
-/// both: it stands for every edge of the net, in one direction, between the
+/// both: it stands for every arc of the net, in one direction, between the
 /// box and one node or between two boxes.
 ///
-/// Edges with neither end hidden are drawn as themselves and are not
-/// merged; an edge with both ends in one closed group is not drawn at all.
+/// Arcs with neither end hidden are drawn as themselves and are not
+/// merged; an arc with both ends in one closed group is not drawn at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergedArrow {
     /// Where it starts.
     pub from: ArrowEnd,
     /// Where it ends.
     pub to: ArrowEnd,
-    /// The edges of the net it stands for, each as `(from, to)` with a port
+    /// The arcs of the net it stands for, each as `(from, to)` with a port
     /// named by the port, as
-    /// [`Layout::is_back_edge`](crate::Layout::is_back_edge) names an edge,
-    /// in the order the edges were given and without repeats.
-    pub edges: Vec<(LayoutNode, LayoutNode)>,
+    /// [`Layout::is_back_arc`](crate::Layout::is_back_arc) names an arc,
+    /// in the order the arcs were given and without repeats.
+    pub arcs: Vec<(LayoutNode, LayoutNode)>,
     /// Whether it was set aside to break a cycle, and is therefore drawn
-    /// curved, as [`Layout::is_back_edge`](crate::Layout::is_back_edge) says
-    /// of an edge. An arrow that takes no part in the layout (one that
-    /// crosses a frame, or stands for ghosted edges alone) never is.
+    /// curved, as [`Layout::is_back_arc`](crate::Layout::is_back_arc) says
+    /// of an arc. An arrow that takes no part in the layout (one that
+    /// crosses a frame, or stands for ghosted arcs alone) never is.
     pub back: bool,
 }
 

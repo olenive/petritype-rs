@@ -1,0 +1,14 @@
+error[E0382]: use of moved value: `n`
+  --> tests/ui/fail_lent_passed_on_twice.rs:17:38
+   |
+17 |         |n: Lent<u32>| (n.pass_on(), n.pass_on()),
+   |          -                ---------  ^ value used here after move
+   |          |                |
+   |          |                `n` moved due to this method call
+   |          move occurs because `n` has type `Lent<'_, u32>`, which does not implement the `Copy` trait
+   |
+note: `petritype::Lent::<'a, T>::pass_on` takes ownership of the receiver `self`, which moves `n`
+  --> src/lent.rs
+   |
+   |     pub fn pass_on(self) -> PassOn<T> {
+   |                    ^^^^

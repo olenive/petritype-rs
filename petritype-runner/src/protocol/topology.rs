@@ -1,21 +1,40 @@
-//! A net's shape keyed by names: its places, transitions, edges, groups
+//! A net's shape keyed by names: its places, transitions, arcs, groups
 //! and controls.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::Filter;
+use super::{Filter, Guard, Timing};
 
 /// The net's shape keyed by names (PROTOCOL.md §5.1). No `hints`: nothing in
 /// the core produces positions.
+///
+/// Read, it refuses a topology that leaves out a field the protocol always
+/// sends, naming the field: its `tie_break`; a transition's `inline`,
+/// `waits_for_launch`, `real_time_limit`, `auto_concurrency`, `per_thread`
+/// and `priority`; a
+/// place's `serializable`, but on a subnet place, and `stepping` on a place
+/// that holds nets; a subnet place's `ports`; an input arc's `does`, an
+/// inhibitor arc's `count`, and the `at_least` of an arc whose `list_of`
+/// is `"all"`. It refuses too an output arc that carries neither `count`
+/// nor both `at_least` and `at_most`, or both, a field, a number or a word
+/// an arc or a reach entry may not carry where it stands, `count` on an
+/// arc that takes or reads among them, an `at_least` above a numeric
+/// `at_most` on either ([`TopologyArc`]), a place, a port among a
+/// subnet place's `ports` included, with a `capacity` of 0, and a
+/// transition that carries one of `batch_at_least` and `batch_at_most`
+/// without the other, a bound of 0, or a least above a numeric most.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Topology {
     /// Every place, in id order.
+    #[serde(deserialize_with = "places_in_full")]
     pub places: Vec<Place>,
     /// Every transition, in declaration order.
+    #[serde(deserialize_with = "transitions_in_full")]
     pub transitions: Vec<Transition>,
-    /// Every edge, transition by transition, inputs then outputs.
-    pub edges: Vec<Edge>,
+    /// Every arc, transition by transition, inputs then outputs.
+    #[serde(deserialize_with = "arcs_in_full")]
+    pub arcs: Vec<TopologyArc>,
     /// The net's own groups, in declared order (§5.1); written only when
     /// there are some. An inner net's topology carries its own groups and
     /// none of the net around it.
@@ -25,16 +44,50 @@ pub struct Topology {
     /// only when there are some.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<Control>,
-    /// Whether the net's definition declares it open (§5.1, since
-    /// 2026-11-23): `open: true`, written only then. A net without `open`
-    /// is closed: from outside it, tokens are written only at the places it
-    /// shows as `port`, and an `inject` anywhere else is `closed_net`, so a
-    /// net that shows no port takes nothing from outside, and nor does any
-    /// net inside it, at a port or not. (Until 2026-11-28 in this runner, a
-    /// net that showed no port was open too, and a closed net shielded
-    /// nothing inside it.)
+    /// Whether the net's definition declares it exposed (§5.1): `exposed: true`,
+    /// written only then. A net without `exposed` is encapsulated: from
+    /// outside it, tokens are written only at the places it shows as `port`,
+    /// and an `inject` anywhere else is `encapsulated_net`, so a net that
+    /// shows no port takes nothing from outside, and nor does any net inside
+    /// it, at a port or not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub open: bool,
+    pub exposed: bool,
+    /// How the net breaks ties among the transitions it would offer a
+    /// selector (§5.1): always written, and a topology
+    /// that leaves it out is refused. Fixed when the net is built. A net
+    /// inside a net carries its own.
+    pub tie_break: TieBreak,
+    /// The name of the net's selector (§5.1); written only
+    /// for a net with one, which then does not use its tie-break.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+}
+
+/// A [`Topology`]'s `tie_break` (§5.1): how a net with no selector breaks a
+/// tie among the transitions it would offer one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TieBreak {
+    /// The transition declared first.
+    #[default]
+    FirstDeclared,
+    /// The transition declared last.
+    LastDeclared,
+    /// The first declared after the one the tie-break chose last.
+    RoundRobin,
+}
+
+impl TieBreak {
+    /// The wire form of a net's tie-break.
+    pub fn of(tie_break: petritype::TieBreak) -> TieBreak {
+        match tie_break {
+            petritype::TieBreak::LastDeclared => TieBreak::LastDeclared,
+            petritype::TieBreak::RoundRobin => TieBreak::RoundRobin,
+            // `FirstDeclared`, and a tie-break a later core adds, which a
+            // reader of this version knows by no other name.
+            _ => TieBreak::FirstDeclared,
+        }
+    }
 }
 
 /// A control in [`Topology`]: a widget a viewer renders, which `press`
@@ -51,8 +104,8 @@ pub struct Control {
     /// The place or transition the control acts on, by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
-    /// `"inject"`, `"fire"` or `"enable"`: what a press does, for the
-    /// viewer's lighting rule.
+    /// `"inject"`, `"fire"`, `"switch"`, `"launch"` or `"cancel"`: what a
+    /// press does, for the viewer's lighting rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
     /// The kind's settings; omitted when it has none.
@@ -121,8 +174,7 @@ pub struct Place {
     pub ports: Option<Vec<Place>>,
     /// Whether the place is one of the net's ports, where it takes tokens
     /// from outside (§5.1, §12.7), in the net's own topology, whichever net
-    /// it is: the loaded net, a net a token carries or a subnet (since
-    /// 2026-11-23; until then only a subnet's topology showed it). Written
+    /// it is: the loaded net, a net a token carries or a subnet. Written
     /// only when true, so never on a port listed in a subnet place's
     /// `ports`, a list that holds ports alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -132,10 +184,10 @@ pub struct Place {
     /// default rule included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stepping: Option<Stepping>,
-    /// The keys the place derives from its tokens, in declaration order
-    /// (§13.1); written only when there are some.
+    /// The keys the place derives from its tokens, each with its kind, in
+    /// declaration order (§13.1); written only when there are some.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub key_names: Vec<String>,
+    pub keys: Vec<Key>,
     /// How the place itself is drawn (§5.1); written only when it has a
     /// style.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,6 +197,88 @@ pub struct Place {
     /// listed in its subnet place's `ports`, whose group is the subnet's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// The most tokens the place may hold, its own limit, 1 or more
+    /// (§5.1); written exactly for a place that declares one, a port listed
+    /// in a subnet place's `ports` included. Not the state's `capacity`,
+    /// which is the loaded net's in threads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<u32>,
+    /// The fewest tokens a token may leave behind in the place (§5.1);
+    /// written exactly for a place that declares one above 0, a port
+    /// listed in a subnet place's `ports` included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum: Option<u32>,
+}
+
+impl Place {
+    /// The first field the protocol always sends for a place like this one
+    /// that it lacks, or a value it may not carry, the ports' included
+    /// (§5.1, §12.7): `serializable` on any place but a subnet place,
+    /// `stepping` on one that holds nets, and `ports` on a subnet place; and
+    /// a `capacity` of 0.
+    fn lacks(&self) -> Option<String> {
+        let missing = |field: &str| {
+            Some(format!(
+                "missing field `{field}` on place {:?}, which the protocol always sends there",
+                self.name
+            ))
+        };
+        if self.subnet && self.ports.is_none() {
+            return missing("ports");
+        }
+        if !self.subnet && self.serializable.is_none() {
+            return missing("serializable");
+        }
+        if (self.subnet || self.nested) && self.stepping.is_none() {
+            return missing("stepping");
+        }
+        if self.capacity == Some(0) {
+            return Some(format!(
+                "place {:?} carries a capacity of 0, which the protocol refuses there: a \
+                 capacity is 1 or more",
+                self.name
+            ));
+        }
+        self.ports.iter().flatten().find_map(Place::lacks)
+    }
+}
+
+/// [`Topology::places`] read, refused where a place lacks a field the
+/// protocol always sends for it or carries a value it may not
+/// ([`Place::lacks`]).
+fn places_in_full<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Vec<Place>, D::Error> {
+    let places = Vec::<Place>::deserialize(reader)?;
+    match places.iter().find_map(Place::lacks) {
+        Some(why) => Err(serde::de::Error::custom(why)),
+        None => Ok(places),
+    }
+}
+
+/// A key a [`Place`] declares: `{"name": "table", "kind": "whole"}`, with
+/// `"optional": true` for a key a token may lack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Key {
+    /// Unique among the place's keys.
+    pub name: String,
+    /// What kind of value it is.
+    pub kind: KeyKind,
+    /// Whether a token may lack it; written only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+}
+
+/// What kind of value a [`Key`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyKind {
+    /// `"string"`.
+    String,
+    /// `"whole"`: a whole number.
+    Whole,
+    /// `"boolean"`: true or false.
+    Boolean,
+    /// `"real"`: a number with a fraction, compared by order only.
+    Real,
 }
 
 /// A [`Place`]'s `stepping` (PROTOCOL.md §12.3): when the nets in the place
@@ -179,69 +313,462 @@ pub struct PlaceStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Fill {
-    /// With the colour of the one token it holds, while it holds exactly
-    /// one that has a colour.
+    /// With the fill of the one token it holds, while it holds exactly
+    /// one that has a fill.
     Token,
 }
 
-/// A transition in [`Topology`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A transition in [`Topology`]. Its `auto_concurrency`, `per_thread`,
+/// `priority`, `inline`, `waits_for_launch`, `real_time_limit`, `tries` and
+/// `switched_off_when_failed` are always written, and a topology that
+/// leaves one out is refused, naming it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Transition {
     /// Unique within the net.
     pub name: String,
-    /// Rust's introspection: parameter type names and `detachable`.
+    /// Rust's introspection: the parameter type names. Optional in the
+    /// contract, a free object no reader depends on, so one left out, or
+    /// another runtime's, reads as empty.
+    #[serde(default)]
     pub detail: TransitionDetail,
+    /// The most of its firings that may be in flight at once, at least 1
+    /// (§5.1).
+    pub auto_concurrency: u32,
+    /// For a transition that fires in batches (§5.1), the fewest times
+    /// each of its firings does it, 1 or more. Written for such a
+    /// transition alone, beside `batch_at_most`; a topology that carries
+    /// one without the other, a bound of 0 or a least above a numeric most
+    /// is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_at_least: Option<u32>,
+    /// For a transition that fires in batches (§5.1), the most times each
+    /// of its firings does it: a number, or `"any"`. Written for such a
+    /// transition alone, beside `batch_at_least`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_at_most: Option<BatchAtMost>,
+    /// How many of its bodies are counted for each thread of a run's
+    /// capacity, each running on a thread of its own, at least 1 (§5.1).
+    pub per_thread: u32,
+    /// Its priority (§5.1): a number, 0 for one that
+    /// declares none, or its priority function's name.
+    pub priority: Priority,
+    /// Whether its body runs on the thread that runs its firing rather
+    /// than on one of its own (§5.1).
+    pub inline: bool,
+    /// Whether its firings wait to be launched (§5.1): one chosen is
+    /// reserved, its tokens held, and its body starts at a `launch`.
+    pub waits_for_launch: bool,
+    /// The seconds of real time one of its firings may take, its own or its
+    /// net's (§5.1, §6.3).
+    pub real_time_limit: f64,
     /// The name of the group the transition is in, one of
     /// [`Topology::groups`] (§5.1); written only for a transition in a
     /// group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// The transition's guard (§5.1, §13.5); written only for a
+    /// transition with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<Guard>,
+    /// What one of its functions reads that the net does not hold (§5.1);
+    /// written only for a transition that declares it, `{}` for the
+    /// declaration alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads_external_state: Option<ExternalState>,
+    /// Its timing, for a timed transition (§5.1): when it is due, worked
+    /// out from the instant it became enabled. Written only for a timed
+    /// one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<Timing>,
+    /// Its net-time deadline (§5.1): by when each of its firings must have
+    /// landed, worked out from its launch. Written only where one is
+    /// declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_time_deadline: Option<Timing>,
+    /// How many times one of its firings' function may be started, its own
+    /// or its net's, 1 by default (§5.1). Always written.
+    pub tries: u32,
+    /// Whether the failure of one of its firings, a cancel excepted,
+    /// switches it off, its own or its net's, false by default (§5.1).
+    /// Always written.
+    pub switched_off_when_failed: bool,
+    /// The wait between two tries of one of its firings, in a timing's
+    /// shape (§5.1): `{"function": "doubling", "length": 1.0}` by default.
+    /// Written only for a transition of more than 1 try.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_between_tries: Option<Timing>,
 }
 
-/// The Rust runtime's `detail` object.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A [`Transition`]'s `reads_external_state` (§5.1): its declaration that
+/// its guard, a filter or its priority reads something the net does not
+/// hold, a clock for one. Each part is written only when stated, so the
+/// declaration alone is `{}`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExternalState {
+    /// How many seconds an answer holds before a run waiting with nothing
+    /// to do asks again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recheck_every: Option<f64>,
+    /// What is read, in a few words, for a drawing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<String>,
+}
+
+impl ExternalState {
+    /// The wire form of a transition's declaration as the net keeps it.
+    pub fn of(external: &petritype::ExternalState) -> ExternalState {
+        ExternalState {
+            recheck_every: external
+                .recheck_every
+                .as_ref()
+                .map(std::time::Duration::as_secs_f64),
+            what: external.what.clone(),
+        }
+    }
+}
+
+/// A [`Transition`]'s `priority` (§5.1): a number, or the name of its
+/// priority function as a string.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Priority {
+    /// A number, the priority of every binding.
+    Number(f64),
+    /// The name of a designer's priority function.
+    Function(String),
+}
+
+impl Default for Priority {
+    fn default() -> Priority {
+        Priority::Number(0.0)
+    }
+}
+
+impl Priority {
+    /// The wire form of a transition's priority as the net keeps it.
+    pub fn of(info: &petritype::PriorityInfo) -> Priority {
+        match info.function() {
+            Some(function) => Priority::Function(function.name().to_owned()),
+            None => Priority::Number(info.number().unwrap_or(0.0)),
+        }
+    }
+}
+
+/// The Rust runtime's `detail` object. A key it does not name, such as
+/// the `detachable` an earlier runner wrote or a Python runner's
+/// `signature`, is passed over.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransitionDetail {
-    /// The type names of the transition's `Param<T>` inputs.
+    /// The type names of the transition's `Param<T>` inputs; none when
+    /// left out.
+    #[serde(default)]
     pub params: Vec<String>,
-    /// False for a transition with a mutate edge or a read edge, whose body
-    /// runs inline.
-    pub detachable: bool,
 }
 
-/// An edge in [`Topology`]. An edge on a port place of one of the net's
-/// subnet places names the subnet place as `place` and the port as `port`
-/// (§12.7); a reader keys an edge by its place, its port if any, its
-/// transition and its direction.
+/// An arc in [`Topology`], with the fields its definition declares. An
+/// input arc that takes or reads is `{name, place, port?, transition,
+/// direction: "in", does, list_of?, at_least?, filter?, reaches?}`, with
+/// `list_of` where it declares a list and no `list_of` for an arc of one
+/// token; an inhibitor arc carries `count` in place of `list_of`; an output
+/// arc is `{name, place, port?, transition, direction: "out"}` with either
+/// `count` or both `at_least` and `at_most`, and `passes_on` for one that
+/// passes tokens on: a body gives its result per output arc, by name.
+///
+/// An arc on a port place of one of the net's subnet places names the
+/// subnet place as `place` and the port as `port` (§12.7). A reader keys an
+/// arc by its transition, its direction and its name.
+///
+/// Read, an input arc's `list_of` is a number of 1 or more or `"all"`, and
+/// an inhibitor arc's `count` a number; an output arc carries `count`, a
+/// number of 1 or more or [`Count::AsManyAs`], or `at_least` and
+/// `at_most`, the most a number of 1 or more and not below the least,
+/// `"any"` or as many as an input arc took; and each entry of `reaches` is
+/// a [`Reach`]. A topology with another, or with `count` on an arc that
+/// takes or reads or `list_of` on any other, is refused, naming the arc.
+/// An arc whose `does` this version does not know is read with whichever
+/// it carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Edge {
+pub struct TopologyArc {
+    /// Unique among its transition's arcs of the same direction.
+    pub name: String,
     /// The place end, or the subnet place of a port.
     pub place: String,
-    /// The port of the subnet place `place`, for an edge on a port place.
+    /// The port of the subnet place `place`, for an arc on a port place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<String>,
     /// The transition end.
     pub transition: String,
     /// `"in"` (place to transition) or `"out"`.
     pub direction: Direction,
-    /// How an input edge reads its place.
+    /// What an input arc does with its tokens; written for every input
+    /// arc.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<EdgeKind>,
-    /// The filter a keyed edge (`take_where`, `mutate_where`) chooses its
-    /// token with, as declared (§13.5).
+    pub does: Option<Does>,
+    /// How many tokens an input arc that takes or reads hands its body as a
+    /// list, where it declares one, a list of 1 included; an arc of one
+    /// token, handed as it is, carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_of: Option<ListOf>,
+    /// For an inhibitor arc, how many tokens hold its transition back;
+    /// written for every inhibitor arc. For an output arc, exactly how many
+    /// tokens one firing produces along it, 1 for an arc that declares
+    /// nothing, or as many as an input arc took; written for every output
+    /// arc that declares no range. Never on an arc that takes or reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<Count>,
+    /// The least number of tokens the arc carries, 0 included: for an input
+    /// arc written exactly when `list_of` is `"all"`, and for an output arc
+    /// exactly when it declares a range, with `at_most`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_least: Option<u32>,
+    /// The most tokens one firing produces along an output arc that
+    /// declares a range; written exactly then, with `at_least`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_most: Option<AtMost>,
+    /// The input arc whose tokens an output arc passes on, by name;
+    /// written exactly for an output arc that passes tokens on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passes_on: Option<String>,
+    /// The filter an input arc chooses its tokens with, as declared
+    /// (§13.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<Filter>,
-    /// The ports of its tokens' nets an input edge on a place of nets says
-    /// its body reaches, as declared (§5.1, since 2026-11-23); written only
-    /// when there are some.
+    /// The places of its tokens' nets an input arc says its body changes,
+    /// each with what the body puts there, in the declared order (§5.1);
+    /// written only when there are some.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub reaches: Vec<String>,
-    /// The output slot, for a transition with more than one output that
-    /// returns them by position.
+    pub reaches: Vec<Reach>,
+    /// `true` on an input arc that takes and cancels what is reserved in
+    /// the nets of the tokens it takes (§5.1); written only there. Read, it
+    /// is refused on an output arc, on an arc that reads or inhibits, and as
+    /// `false`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub slot: Option<usize>,
+    pub cancels_reserved: Option<bool>,
 }
 
-/// Which way an [`Edge`] points.
+/// An entry of an input [`TopologyArc`]'s `reaches`: `{"place"}`, a place
+/// of the nets the arc's tokens carry, by its name there, with what the
+/// body puts there each firing, in each net taken, where the entry declares
+/// it, in an output arc's words: `count`, or `at_least` and `at_most`, and
+/// `passes_on` for an entry that moves the tokens an input arc took; and
+/// what the body removes there, where the entry states it: `removes`, an
+/// exact number, or `removes_at_least` and `removes_at_most`, a number or
+/// `"any"`. An entry that declares no number carries the place alone, and
+/// one that states a removal alone, which puts none there, carries no
+/// number of what it puts. A least with no most has `"at_most": "any"`, and
+/// `"removes_at_most": "any"` for a removal. A numeric most is never below
+/// the least, and never 0.
+///
+/// `{"place": "Driver", "count": 1, "removes": 1}`, `{"place": "Log",
+/// "removes_at_least": 0, "removes_at_most": 2}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reach {
+    /// The place, by its name in the nets the arc's tokens carry.
+    pub place: String,
+    /// Exactly how many tokens the body puts there: a number of 1 or more,
+    /// or as many as an input arc took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<Count>,
+    /// The fewest it puts there, with `at_most`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_least: Option<u32>,
+    /// The most it puts there, 1 or more, with `at_least`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_most: Option<AtMost>,
+    /// The input arc whose tokens the body moves there, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passes_on: Option<String>,
+    /// Exactly how many tokens the body removes there, 1 or more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removes: Option<u32>,
+    /// The fewest it removes there, with `removes_at_most`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removes_at_least: Option<u32>,
+    /// The most it removes there, with `removes_at_least`: a number of 1
+    /// or more, or [`AtMost::Any`]; never as many as an input arc took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removes_at_most: Option<AtMost>,
+}
+
+impl Reach {
+    /// What is wrong with the entry, or `None`: a `count` that is no number
+    /// of 1 or more and no as-many-as, a least without a most or a most
+    /// without a least, both a count and a range, a least above a numeric
+    /// most, a most of 0, or a most that is no number, `"any"` or
+    /// as-many-as; and of what it removes, the same of `removes`,
+    /// `removes_at_least` and `removes_at_most`, whose numbers are never as
+    /// many as an input arc took.
+    fn fault(&self) -> Option<String> {
+        if let Some(count) = &self.count
+            && !count.is_produced()
+        {
+            return Some(format!("a count of {}", count.words()));
+        }
+        if let Some(AtMost::Number(0)) = self.at_most {
+            return Some(
+                "a most of 0, which the protocol no longer sends: an entry whose body puts none \
+                 there states a removal alone"
+                    .to_owned(),
+            );
+        }
+        let puts = match (&self.count, self.at_least, &self.at_most) {
+            (None, Some(least), Some(most)) => most.below(least),
+            (Some(_), None, None) | (None, None, None) => None,
+            (Some(_), ..) => Some("both a count and a range".to_owned()),
+            (None, Some(_), None) => Some("a least with no most".to_owned()),
+            (None, None, Some(_)) => Some("a most with no least".to_owned()),
+        };
+        puts.or_else(|| self.removal_fault())
+    }
+
+    /// What is wrong with what the entry removes, or `None`.
+    fn removal_fault(&self) -> Option<String> {
+        match self.removes_at_most {
+            Some(AtMost::Number(0)) => return Some("a removal's most of 0".to_owned()),
+            Some(AtMost::AsManyAs(ref arc)) => {
+                return Some(format!(
+                    "a removal's most of as many as {arc:?}: a removal is a number or \"any\""
+                ));
+            }
+            _ => {}
+        }
+        match (self.removes, self.removes_at_least, &self.removes_at_most) {
+            (Some(0), ..) => Some("a removal of 0".to_owned()),
+            (Some(_), None, None) | (None, None, None) => None,
+            (Some(_), ..) => Some("both an exact removal and a range".to_owned()),
+            (None, Some(least), Some(most)) => {
+                most.below(least).map(|why| format!("a removal with {why}"))
+            }
+            (None, Some(_), None) => Some("a removal's least with no most".to_owned()),
+            (None, None, Some(_)) => Some("a removal's most with no least".to_owned()),
+        }
+    }
+}
+
+impl TopologyArc {
+    /// The first field the protocol always sends for an arc like this one
+    /// that it lacks, or a field or a value it may not carry there (§5.1):
+    /// an input arc's `does`; an inhibitor arc's `count`, a number, and no
+    /// `list_of`; no `count` on an arc that takes or reads, and its
+    /// `at_least` where its `list_of` is `"all"`; an output arc's `count`,
+    /// or its `at_least` and `at_most`, in their shapes and the least not
+    /// above a numeric most, and no `list_of`; and each reach entry's.
+    fn lacks(&self) -> Option<String> {
+        let missing = |field: &str| {
+            Some(format!(
+                "missing field `{field}` on input arc {:?} of transition {:?}, which the \
+                 protocol always sends there",
+                self.name, self.transition
+            ))
+        };
+        let refused = |direction: &str, why: String| {
+            Some(format!(
+                "{direction} arc {:?} of transition {:?} carries {why}, which the protocol \
+                 refuses there",
+                self.name, self.transition
+            ))
+        };
+        if self.cancels_reserved == Some(false) {
+            return refused(
+                if self.direction == Direction::In {
+                    "input"
+                } else {
+                    "output"
+                },
+                "`cancels_reserved: false`, which the protocol writes only as true, where an \
+                 arc takes and cancels what is reserved"
+                    .to_owned(),
+            );
+        }
+        if self.direction != Direction::In {
+            if self.cancels_reserved.is_some() {
+                return refused(
+                    "output",
+                    "`cancels_reserved`, which only an arc that takes declares".to_owned(),
+                );
+            }
+            if self.list_of.is_some() {
+                return refused("output", "a `list_of`".to_owned());
+            }
+            if let Some(count) = &self.count
+                && !count.is_produced()
+            {
+                return refused("output", format!("a count of {}", count.words()));
+            }
+            if let Some(AtMost::Number(0)) = self.at_most {
+                return refused("output", "a most of 0".to_owned());
+            }
+            return match (&self.count, self.at_least, &self.at_most) {
+                (None, Some(least), Some(most)) => {
+                    most.below(least).and_then(|why| refused("output", why))
+                }
+                (Some(_), None, None) => None,
+                (Some(_), ..) => refused("output", "both a count and a range".to_owned()),
+                (None, ..) => Some(format!(
+                    "output arc {:?} of transition {:?} carries neither `count` nor both \
+                     `at_least` and `at_most`, one of which the protocol always sends there",
+                    self.name, self.transition
+                )),
+            };
+        }
+        if let Some(Count::AsManyAs(_)) = &self.count {
+            return refused(
+                "input",
+                format!("a count of {}", self.count.as_ref()?.words()),
+            );
+        }
+        if let Some(why) = self.reaches.iter().find_map(|entry| {
+            entry
+                .fault()
+                .map(|fault| format!("a reach entry for {:?} with {fault}", entry.place))
+        }) {
+            return refused("input", why);
+        }
+        if self.cancels_reserved.is_some()
+            && let Some(does @ (Does::Read | Does::Inhibit)) = &self.does
+        {
+            let does = if *does == Does::Read {
+                "reads"
+            } else {
+                "inhibits"
+            };
+            return refused(
+                "input",
+                format!(
+                    "`cancels_reserved` and {does}: only an arc that takes cancels what is \
+                     reserved in the nets of the tokens it takes"
+                ),
+            );
+        }
+        match (&self.does, &self.list_of, &self.count, self.at_least) {
+            (None, ..) => missing("does"),
+            (Some(Does::Take | Does::Read), _, Some(_), _) => refused(
+                "input",
+                "a `count`, which an arc that takes or reads declares as `list_of`".to_owned(),
+            ),
+            (Some(Does::Take | Does::Read), Some(ListOf::All), _, None) => missing("at_least"),
+            (Some(Does::Inhibit), Some(_), ..) => refused("inhibitor", "a `list_of`".to_owned()),
+            (Some(Does::Inhibit), _, None, _) => missing("count"),
+            (Some(Does::Inhibit), _, Some(Count::AsManyAs(_)), _) => refused(
+                "inhibitor",
+                format!("a count of {}", self.count.as_ref()?.words()),
+            ),
+            _ => None,
+        }
+    }
+}
+
+/// [`Topology::arcs`] read, refused where an arc lacks a field the protocol
+/// always sends for it ([`TopologyArc::lacks`]).
+fn arcs_in_full<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Vec<TopologyArc>, D::Error> {
+    let arcs = Vec::<TopologyArc>::deserialize(reader)?;
+    match arcs.iter().find_map(TopologyArc::lacks) {
+        Some(why) => Err(serde::de::Error::custom(why)),
+        None => Ok(arcs),
+    }
+}
+
+/// Which way an [`TopologyArc`] points.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
@@ -251,46 +778,299 @@ pub enum Direction {
     Out,
 }
 
-/// How an input [`Edge`] reads its place.
+/// What an input [`TopologyArc`] does with its tokens.
 ///
-/// Read tolerantly (since 2026-11-23): a kind this version does not know is
-/// kept as [`Other`](EdgeKind::Other), its name as written, and the rest of
-/// the topology is read; a reader draws such an edge as a plain edge
-/// (PROTOCOL.md §5.1). Until then an unknown kind failed the whole topology,
-/// which is what a reader built on 0.2.x still does.
+/// Read tolerantly: a word this version does not know is kept as
+/// [`Other`](Does::Other), as written, and the rest of the topology is
+/// read; a reader draws such an arc as a plain arc (PROTOCOL.md §5.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum EdgeKind {
-    /// Consumes the front token.
+pub enum Does {
+    /// Takes its tokens out of the place.
     Take,
-    /// Consumes every token.
-    TakeAll,
-    /// Reads a clone of the front token.
-    Snapshot,
-    /// Borrows the front token and may change it.
-    Mutate,
-    /// Consumes the oldest token its filter accepts (§13.5).
-    TakeWhere,
-    /// Borrows the oldest token its filter accepts and may change it.
-    MutateWhere,
-    /// Consumes every token, zero or more: an empty place does not hold the
-    /// transition back (§5.1).
-    Drain,
-    /// Reads a clone of every token, zero or more: an empty place does not
-    /// hold the transition back (§5.1).
-    Survey,
-    /// Lends the front token to look at, taking and copying nothing (§5.1,
-    /// since 2026-11-23).
+    /// Lends its tokens where they lie, to look at.
     Read,
-    /// Lends the oldest token its filter accepts to look at (§13.5).
-    ReadWhere,
-    /// Lends every token to look at, zero or more: an empty place does not
-    /// hold the transition back.
-    ReadAll,
-    /// A kind this version does not know, by the name it was written with,
-    /// written back unchanged.
+    /// Hands the body nothing, and enables its transition only while its
+    /// place holds fewer than its `count` of tokens its filter accepts.
+    Inhibit,
+    /// A word this version does not know, written back unchanged.
     #[serde(untagged)]
     Other(String),
+}
+
+/// How many tokens an inhibitor [`TopologyArc`], an output arc or a
+/// [`Reach`] counts or carries: a number; and on an output arc or a reach
+/// entry, as many as an input arc took. An arc that takes or reads says
+/// how many with [`ListOf`].
+///
+/// No longer `Copy`, since [`AsManyAs`](Count::AsManyAs) holds the arc's
+/// name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Count {
+    /// A number of tokens, the arc weight.
+    Number(u32),
+    /// `{"as_many_as": "<input arc>"}`: as many as the input arc of this
+    /// name, of the same transition, took in the same firing.
+    AsManyAs(String),
+}
+
+impl Count {
+    /// Whether an output arc or a reach entry may carry it as its count: a
+    /// number of 1 or more, or as many as an input arc took.
+    fn is_produced(&self) -> bool {
+        matches!(self, Count::Number(1..) | Count::AsManyAs(_))
+    }
+
+    /// The count as a refusal names it.
+    fn words(&self) -> String {
+        match self {
+            Count::Number(count) => count.to_string(),
+            Count::AsManyAs(arc) => format!("as many as {arc:?}"),
+        }
+    }
+}
+
+/// How many tokens an input [`TopologyArc`] that takes or reads hands its
+/// body as a list, its `list_of`: a number of 1 or more, a 1 included, or
+/// `"all"`, every token the place holds that its filter accepts, of which
+/// the arc's `at_least` must be present.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ListOf {
+    /// A number of tokens, 1 or more: the arc weight.
+    Number(u32),
+    /// `"all"`: every token, of which the arc's `at_least` must be present.
+    All,
+}
+
+impl Serialize for ListOf {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            ListOf::Number(count) => serializer.serialize_u32(*count),
+            ListOf::All => serializer.serialize_str("all"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ListOf {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<ListOf, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            Number(u32),
+            Other(Value),
+        }
+        match Written::deserialize(deserializer)? {
+            Written::Number(count @ 1..) => Ok(ListOf::Number(count)),
+            Written::Other(Value::String(word)) if word == "all" => Ok(ListOf::All),
+            Written::Number(other) => Err(serde::de::Error::custom(format!(
+                "a list_of is a number of 1 or more or \"all\", not {other}"
+            ))),
+            Written::Other(other) => Err(serde::de::Error::custom(format!(
+                "a list_of is a number of 1 or more or \"all\", not {other}"
+            ))),
+        }
+    }
+}
+
+/// The JSON object `{"as_many_as": "<input arc>"}`, a [`Count`]'s and an
+/// [`AtMost`]'s shape for a number that follows an input arc.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AsManyAs {
+    as_many_as: String,
+}
+
+impl Serialize for Count {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Count::Number(count) => serializer.serialize_u32(*count),
+            Count::AsManyAs(arc) => AsManyAs {
+                as_many_as: arc.clone(),
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Count {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Count, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            Number(u32),
+            Follows(AsManyAs),
+            Other(Value),
+        }
+        match Written::deserialize(deserializer)? {
+            Written::Number(count) => Ok(Count::Number(count)),
+            Written::Follows(AsManyAs { as_many_as }) => Ok(Count::AsManyAs(as_many_as)),
+            Written::Other(other) => Err(serde::de::Error::custom(format!(
+                "a count is a number or {{\"as_many_as\": an arc}}, not {other}"
+            ))),
+        }
+    }
+}
+
+impl Transition {
+    /// What it carries that the protocol refuses (§5.1): one of
+    /// `batch_at_least` and `batch_at_most` without the other, a bound of 0,
+    /// and a least above a numeric most.
+    fn lacks(&self) -> Option<String> {
+        let refused = |why: String, because: &str| {
+            Some(format!(
+                "transition {:?} carries {why}, which the protocol refuses there{because}",
+                self.name
+            ))
+        };
+        let missing = |field: &str, beside: &str| {
+            Some(format!(
+                "missing field `{field}` on transition {:?}, which the protocol always sends \
+                 beside `{beside}`",
+                self.name
+            ))
+        };
+        let at_least_1 = ": a bound of a batch is 1 or more";
+        match (self.batch_at_least, self.batch_at_most) {
+            (None, None) => None,
+            (Some(_), None) => missing("batch_at_most", "batch_at_least"),
+            (None, Some(_)) => missing("batch_at_least", "batch_at_most"),
+            (Some(0), _) => refused("a `batch_at_least` of 0".into(), at_least_1),
+            (_, Some(BatchAtMost::Number(0))) => {
+                refused("a `batch_at_most` of 0".into(), at_least_1)
+            }
+            (Some(least), Some(BatchAtMost::Number(most))) if least > most => refused(
+                format!("a `batch_at_least` of {least} above a `batch_at_most` of {most}"),
+                "",
+            ),
+            _ => None,
+        }
+    }
+}
+
+/// [`Topology::transitions`] read, refused where a transition carries what
+/// the protocol refuses ([`Transition::lacks`]).
+fn transitions_in_full<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> Result<Vec<Transition>, D::Error> {
+    let transitions = Vec::<Transition>::deserialize(reader)?;
+    match transitions.iter().find_map(Transition::lacks) {
+        Some(why) => Err(serde::de::Error::custom(why)),
+        None => Ok(transitions),
+    }
+}
+
+/// A [`Transition`]'s `batch_at_most`: the most times each of its batch
+/// firings does it, a number, or `"any"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BatchAtMost {
+    /// A number, 1 or more.
+    Number(u32),
+    /// `"any"`: as many times as fit.
+    Any,
+}
+
+impl BatchAtMost {
+    /// The most of a transition's [`Batch`](petritype::Batch) as the wire
+    /// writes it.
+    pub fn of(most: Option<u32>) -> BatchAtMost {
+        most.map_or(BatchAtMost::Any, BatchAtMost::Number)
+    }
+}
+
+impl Serialize for BatchAtMost {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            BatchAtMost::Number(most) => serializer.serialize_u32(*most),
+            BatchAtMost::Any => serializer.serialize_str("any"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for BatchAtMost {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<BatchAtMost, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            Number(u32),
+            Word(String),
+            Other(Value),
+        }
+        let refused = |what: String| {
+            serde::de::Error::custom(format!("a batch's most is a number or \"any\", not {what}"))
+        };
+        match Written::deserialize(deserializer)? {
+            Written::Number(most) => Ok(BatchAtMost::Number(most)),
+            Written::Word(word) if word == "any" => Ok(BatchAtMost::Any),
+            Written::Word(word) => Err(refused(format!("{word:?}"))),
+            Written::Other(other) => Err(refused(other.to_string())),
+        }
+    }
+}
+
+/// The most tokens an output [`TopologyArc`] or a [`Reach`] carries in a
+/// firing, with its `at_least`: a number, `"any"`, or
+/// `{"as_many_as": "<input arc>"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum AtMost {
+    /// A number, not below the least: 1 or more on an output arc, and 0 or
+    /// more on a reach entry, where 0 says the body puts nothing there.
+    Number(u32),
+    /// `"any"`: any number from the least.
+    Any,
+    /// As many as the input arc of this name took in the same firing.
+    AsManyAs(String),
+}
+
+impl AtMost {
+    /// Where the most is a number below `least`, the two as a refusal names
+    /// them; `None` otherwise, a most that is no number included, whose
+    /// value is known only as a firing takes its tokens.
+    fn below(&self, least: u32) -> Option<String> {
+        match self {
+            AtMost::Number(most) if *most < least => {
+                Some(format!("a least of {least} above a most of {most}"))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for AtMost {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            AtMost::Number(most) => serializer.serialize_u32(*most),
+            AtMost::Any => serializer.serialize_str("any"),
+            AtMost::AsManyAs(arc) => AsManyAs {
+                as_many_as: arc.clone(),
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AtMost {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<AtMost, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            Number(u32),
+            Word(String),
+            Follows(AsManyAs),
+            Other(Value),
+        }
+        let refused = |what: String| {
+            serde::de::Error::custom(format!(
+                "a most is a number, \"any\" or {{\"as_many_as\": an arc}}, not {what}"
+            ))
+        };
+        match Written::deserialize(deserializer)? {
+            Written::Number(most) => Ok(AtMost::Number(most)),
+            Written::Word(word) if word == "any" => Ok(AtMost::Any),
+            Written::Follows(AsManyAs { as_many_as }) => Ok(AtMost::AsManyAs(as_many_as)),
+            Written::Word(word) => Err(refused(format!("{word:?}"))),
+            Written::Other(other) => Err(refused(other.to_string())),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -311,9 +1091,11 @@ mod tests {
             ports: None,
             port: false,
             stepping: None,
-            key_names: Vec::new(),
+            keys: Vec::new(),
             style: Some(PlaceStyle { fill: Fill::Token }),
             group: None,
+            capacity: None,
+            minimum: None,
         };
         assert_eq!(
             to_value(&place),
@@ -351,10 +1133,12 @@ mod tests {
         let topology = Topology {
             places: vec![place],
             transitions: Vec::new(),
-            edges: Vec::new(),
+            arcs: Vec::new(),
             groups: Vec::new(),
             controls: Vec::new(),
-            open: false,
+            exposed: false,
+            tie_break: TieBreak::FirstDeclared,
+            selector: None,
         };
         assert!(
             to_value(&topology).get("controls").is_none(),
@@ -369,6 +1153,407 @@ mod tests {
         assert!(ControlConfig::default().is_empty());
     }
 
+    /// A transition's `detail` holds its parameters' type names alone, and
+    /// a topology an earlier runner wrote, whose `detail` also said
+    /// `detachable`, is still read.
+    #[test]
+    fn a_detail_holds_the_params_and_an_earlier_detachable_is_passed_over() {
+        let weigh = Transition {
+            net_time_deadline: None,
+            tries: 1,
+            switched_off_when_failed: false,
+            wait_between_tries: None,
+            timing: None,
+            name: "Weigh".into(),
+            detail: TransitionDetail {
+                params: vec!["f64".into()],
+            },
+            auto_concurrency: 1,
+            batch_at_least: None,
+            batch_at_most: None,
+            per_thread: 1,
+            priority: Priority::Number(0.0),
+            inline: false,
+            waits_for_launch: false,
+            real_time_limit: 300.0,
+            group: None,
+            guard: None,
+            reads_external_state: None,
+        };
+        assert_eq!(
+            to_value(&weigh),
+            json!({"name": "Weigh", "detail": {"params": ["f64"]}, "auto_concurrency": 1,
+                   "per_thread": 1, "priority": 0.0, "inline": false, "waits_for_launch": false, "real_time_limit": 300.0, "tries": 1, "switched_off_when_failed": false})
+        );
+        for detachable in [true, false] {
+            let earlier = json!({"name": "Weigh", "detail": {"params": ["f64"], "detachable": detachable},
+                                 "auto_concurrency": 1, "per_thread": 1, "priority": 0.0,
+                                 "inline": false, "waits_for_launch": false, "real_time_limit": 300.0, "tries": 1, "switched_off_when_failed": false});
+            let read: Transition = serde_json::from_value(earlier).unwrap();
+            assert_eq!(read, weigh, "detachable {detachable} is passed over");
+        }
+    }
+
+    /// Whether a transition waits for its launch is written for every
+    /// transition, directly after `inline`, and read back.
+    #[test]
+    fn waits_for_launch_is_written_after_inline() {
+        let go = Transition {
+            net_time_deadline: None,
+            tries: 1,
+            switched_off_when_failed: false,
+            wait_between_tries: None,
+            timing: None,
+            name: "Go".into(),
+            detail: TransitionDetail { params: Vec::new() },
+            auto_concurrency: 1,
+            batch_at_least: None,
+            batch_at_most: None,
+            per_thread: 1,
+            priority: Priority::Number(0.0),
+            inline: false,
+            waits_for_launch: true,
+            real_time_limit: 300.0,
+            group: None,
+            guard: None,
+            reads_external_state: None,
+        };
+        let text = serde_json::to_string(&go).unwrap();
+        assert!(
+            text.contains(r#""inline":false,"waits_for_launch":true,"real_time_limit":300.0"#),
+            "{text}"
+        );
+        let back: Transition = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, go);
+    }
+
+    /// A transition that declares it reads external state says so: nothing
+    /// for one that declares none, `{}` for the declaration alone, and
+    /// `recheck_every` in seconds and `what` each when stated. Each shape
+    /// reads back as it was written.
+    #[test]
+    fn reads_external_state_is_written_only_when_declared_with_each_part_when_stated() {
+        let tick = Transition {
+            net_time_deadline: None,
+            tries: 1,
+            switched_off_when_failed: false,
+            wait_between_tries: None,
+            timing: None,
+            name: "Tick".into(),
+            detail: TransitionDetail { params: Vec::new() },
+            auto_concurrency: 1,
+            batch_at_least: None,
+            batch_at_most: None,
+            per_thread: 1,
+            priority: Priority::Number(0.0),
+            inline: false,
+            waits_for_launch: false,
+            real_time_limit: 300.0,
+            group: None,
+            guard: None,
+            reads_external_state: None,
+        };
+        let plain = json!({"name": "Tick", "detail": {"params": []}, "auto_concurrency": 1,
+                           "per_thread": 1, "priority": 0.0, "inline": false, "waits_for_launch": false,
+                           "real_time_limit": 300.0, "tries": 1, "switched_off_when_failed": false});
+        let with = |external: Value| {
+            let mut value = plain.clone();
+            value["reads_external_state"] = external;
+            value
+        };
+        for (external, written) in [
+            (None, plain.clone()),
+            (Some(ExternalState::default()), with(json!({}))),
+            (
+                Some(ExternalState {
+                    recheck_every: Some(1.5),
+                    what: Some("the clock".into()),
+                }),
+                with(json!({"recheck_every": 1.5, "what": "the clock"})),
+            ),
+        ] {
+            let marked = Transition {
+                reads_external_state: external,
+                ..tick.clone()
+            };
+            assert_eq!(to_value(&marked), written);
+            let back: Transition = serde_json::from_value(written).unwrap();
+            assert_eq!(back, marked);
+        }
+        let clock = petritype::ExternalState::new()
+            .what("the clock")
+            .recheck_every(std::time::Duration::from_millis(250));
+        assert_eq!(
+            ExternalState::of(&clock),
+            ExternalState {
+                recheck_every: Some(0.25),
+                what: Some("the clock".into()),
+            }
+        );
+        assert_eq!(
+            ExternalState::of(&petritype::ExternalState::new()),
+            ExternalState::default()
+        );
+    }
+
+    /// Auto-concurrency is written on every transition, and a topology
+    /// that leaves it out is refused, naming it.
+    #[test]
+    fn auto_concurrency_is_always_written_and_refused_when_left_out() {
+        let cook = Transition {
+            net_time_deadline: None,
+            tries: 1,
+            switched_off_when_failed: false,
+            wait_between_tries: None,
+            timing: None,
+            name: "Cook".into(),
+            detail: TransitionDetail { params: Vec::new() },
+            auto_concurrency: 3,
+            batch_at_least: None,
+            batch_at_most: None,
+            per_thread: 1,
+            priority: Priority::Number(0.0),
+            inline: false,
+            waits_for_launch: false,
+            real_time_limit: 300.0,
+            group: None,
+            guard: None,
+            reads_external_state: None,
+        };
+        assert_eq!(to_value(&cook)["auto_concurrency"], json!(3));
+        refused_without::<Transition>(to_value(&cook), "auto_concurrency");
+    }
+
+    /// `per_thread` is written on every transition, and a topology that
+    /// leaves it out is refused, naming it.
+    #[test]
+    fn per_thread_is_always_written_and_refused_when_left_out() {
+        let fetch = Transition {
+            net_time_deadline: None,
+            tries: 1,
+            switched_off_when_failed: false,
+            wait_between_tries: None,
+            timing: None,
+            name: "Fetch".into(),
+            detail: TransitionDetail { params: Vec::new() },
+            auto_concurrency: 20,
+            batch_at_least: None,
+            batch_at_most: None,
+            per_thread: 10,
+            priority: Priority::Number(0.0),
+            inline: false,
+            waits_for_launch: false,
+            real_time_limit: 300.0,
+            group: None,
+            guard: None,
+            reads_external_state: None,
+        };
+        let value = to_value(&fetch);
+        assert_eq!(value["per_thread"], json!(10));
+        let back: Transition = serde_json::from_value(value).unwrap();
+        assert_eq!(back, fetch);
+        refused_without::<Transition>(to_value(&fetch), "per_thread");
+    }
+
+    /// A net's tie-break is written on every topology, in snake case, and a
+    /// topology that leaves it out is refused, naming it; its selector's
+    /// name only where it has one.
+    #[test]
+    fn the_tie_break_is_always_written_and_the_selector_only_where_there_is_one() {
+        let plain = Topology {
+            places: Vec::new(),
+            transitions: Vec::new(),
+            arcs: Vec::new(),
+            groups: Vec::new(),
+            controls: Vec::new(),
+            exposed: false,
+            tie_break: TieBreak::FirstDeclared,
+            selector: None,
+        };
+        assert_eq!(
+            to_value(&plain),
+            json!({"places": [], "transitions": [], "arcs": [], "tie_break": "first_declared"})
+        );
+        for (tie_break, written) in [
+            (TieBreak::LastDeclared, "last_declared"),
+            (TieBreak::RoundRobin, "round_robin"),
+        ] {
+            let tied = Topology {
+                tie_break,
+                ..plain.clone()
+            };
+            assert_eq!(to_value(&tied)["tie_break"], json!(written));
+            let back: Topology = serde_json::from_value(to_value(&tied)).unwrap();
+            assert_eq!(back, tied);
+        }
+        let chosen = Topology {
+            selector: Some("prefer_reject".into()),
+            ..plain.clone()
+        };
+        let value = to_value(&chosen);
+        assert_eq!(value["selector"], json!("prefer_reject"));
+        assert_eq!(value["tie_break"], json!("first_declared"));
+        let back: Topology = serde_json::from_value(value).unwrap();
+        assert_eq!(back, chosen);
+        refused_without::<Topology>(to_value(&plain), "tie_break");
+        let unchosen: Topology = serde_json::from_value(to_value(&plain)).unwrap();
+        assert_eq!(unchosen, plain, "a net without a selector leaves it out");
+        assert_eq!(
+            [
+                petritype::TieBreak::FirstDeclared,
+                petritype::TieBreak::LastDeclared,
+                petritype::TieBreak::RoundRobin,
+            ]
+            .map(TieBreak::of),
+            [
+                TieBreak::FirstDeclared,
+                TieBreak::LastDeclared,
+                TieBreak::RoundRobin,
+            ]
+        );
+    }
+
+    /// A priority is written on every transition, a number or a function's
+    /// name, and a topology that leaves it out is refused, naming it.
+    #[test]
+    fn a_priority_is_always_written_as_a_number_or_a_name_and_refused_when_left_out() {
+        let urgent = Transition {
+            net_time_deadline: None,
+            tries: 1,
+            switched_off_when_failed: false,
+            wait_between_tries: None,
+            timing: None,
+            name: "Urgent".into(),
+            detail: TransitionDetail { params: Vec::new() },
+            auto_concurrency: 1,
+            batch_at_least: None,
+            batch_at_most: None,
+            per_thread: 1,
+            priority: Priority::Number(5.0),
+            inline: false,
+            waits_for_launch: false,
+            real_time_limit: 300.0,
+            group: None,
+            guard: None,
+            reads_external_state: None,
+        };
+        assert_eq!(to_value(&urgent)["priority"], json!(5.0));
+        let ranked = Transition {
+            priority: Priority::Function("urgency".into()),
+            ..urgent.clone()
+        };
+        let value = to_value(&ranked);
+        assert_eq!(value["priority"], json!("urgency"));
+        let back: Transition = serde_json::from_value(value).unwrap();
+        assert_eq!(back, ranked);
+        refused_without::<Transition>(to_value(&urgent), "priority");
+    }
+
+    /// Reads `value` without `field`, which must be refused, naming it.
+    fn refused_without<T: serde::de::DeserializeOwned + std::fmt::Debug>(
+        mut value: Value,
+        field: &str,
+    ) {
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove(field)
+            .unwrap_or_else(|| panic!("{field} was written"));
+        let refusal = serde_json::from_value::<T>(value).unwrap_err().to_string();
+        assert!(
+            refusal.contains(&format!("missing field `{field}`")),
+            "{refusal}"
+        );
+    }
+
+    /// `inline`, `waits_for_launch` and `real_time_limit`, which the
+    /// protocol always sends, are refused when left out, naming each.
+    #[test]
+    fn a_transition_without_inline_waits_for_launch_or_its_real_time_limit_is_refused() {
+        let plain = to_value(&Transition {
+            net_time_deadline: None,
+            tries: 1,
+            switched_off_when_failed: false,
+            wait_between_tries: None,
+            timing: None,
+            name: "Plain".into(),
+            detail: TransitionDetail { params: Vec::new() },
+            auto_concurrency: 1,
+            batch_at_least: None,
+            batch_at_most: None,
+            per_thread: 1,
+            priority: Priority::Number(0.0),
+            inline: true,
+            waits_for_launch: false,
+            real_time_limit: 300.0,
+            group: None,
+            guard: None,
+            reads_external_state: None,
+        });
+        for field in ["inline", "waits_for_launch", "real_time_limit"] {
+            refused_without::<Transition>(plain.clone(), field);
+        }
+    }
+
+    /// Every transition carries `tries` and `switched_off_when_failed`, and
+    /// a topology that leaves either out is refused, naming it; one of more
+    /// than 1 try carries `wait_between_tries` in a timing's shape,
+    /// `{"function": "doubling", "length": 1.0}` by default, read back as
+    /// written.
+    #[test]
+    fn tries_are_always_written_and_their_wait_beside_more_than_one() {
+        let one = Transition {
+            net_time_deadline: None,
+            tries: 1,
+            switched_off_when_failed: false,
+            wait_between_tries: None,
+            timing: None,
+            name: "Charge".into(),
+            detail: TransitionDetail { params: Vec::new() },
+            auto_concurrency: 1,
+            batch_at_least: None,
+            batch_at_most: None,
+            per_thread: 1,
+            priority: Priority::Number(0.0),
+            inline: false,
+            waits_for_launch: false,
+            real_time_limit: 300.0,
+            group: None,
+            guard: None,
+            reads_external_state: None,
+        };
+        let written = to_value(&one);
+        assert_eq!(written["tries"], json!(1));
+        assert_eq!(written["switched_off_when_failed"], json!(false));
+        assert!(written.get("wait_between_tries").is_none());
+        for field in ["tries", "switched_off_when_failed"] {
+            refused_without::<Transition>(written.clone(), field);
+        }
+        let three = Transition {
+            tries: 3,
+            switched_off_when_failed: true,
+            wait_between_tries: Some(Timing::of(&petritype::Timing::doubling(
+                std::time::Duration::from_secs(1),
+            ))),
+            ..one
+        };
+        let written = to_value(&three);
+        assert_eq!(
+            (
+                &written["tries"],
+                &written["switched_off_when_failed"],
+                &written["wait_between_tries"]
+            ),
+            (
+                &json!(3),
+                &json!(true),
+                &json!({"function": "doubling", "length": 1.0})
+            )
+        );
+        let back: Transition = serde_json::from_value(written).unwrap();
+        assert_eq!(back, three);
+    }
+
     #[test]
     fn a_group_is_written_only_when_set() {
         let sorted = Place {
@@ -380,34 +1565,52 @@ mod tests {
             ports: None,
             port: false,
             stepping: None,
-            key_names: Vec::new(),
+            keys: Vec::new(),
             style: None,
             group: Some("Sorting".into()),
+            capacity: None,
+            minimum: None,
         };
         let sort = Transition {
+            net_time_deadline: None,
+            tries: 1,
+            switched_off_when_failed: false,
+            wait_between_tries: None,
+            timing: None,
             name: "Sort".into(),
-            detail: TransitionDetail {
-                params: Vec::new(),
-                detachable: true,
-            },
+            detail: TransitionDetail { params: Vec::new() },
+            auto_concurrency: 1,
+            batch_at_least: None,
+            batch_at_most: None,
+            per_thread: 1,
+            priority: Priority::Number(0.0),
+            inline: true,
+            waits_for_launch: false,
+            real_time_limit: 0.05,
             group: Some("Sorting".into()),
+            guard: None,
+            reads_external_state: None,
         };
         let topology = Topology {
             places: vec![sorted.clone()],
             transitions: vec![sort.clone()],
-            edges: Vec::new(),
+            arcs: Vec::new(),
             groups: vec!["Sorting".into(), "Packing".into()],
             controls: Vec::new(),
-            open: false,
+            exposed: false,
+            tie_break: TieBreak::FirstDeclared,
+            selector: None,
         };
         let value = to_value(&topology);
         assert_eq!(
             value,
             json!({"places": [{"name": "Sorted", "type_name": "String", "serializable": true,
                                "group": "Sorting"}],
-                   "transitions": [{"name": "Sort", "detail": {"params": [], "detachable": true},
-                                    "group": "Sorting"}],
-                   "edges": [], "groups": ["Sorting", "Packing"]})
+                   "transitions": [{"name": "Sort", "detail": {"params": []},
+                                    "auto_concurrency": 1, "per_thread": 1, "priority": 0.0,
+                                    "inline": true, "waits_for_launch": false, "real_time_limit": 0.05, "tries": 1, "switched_off_when_failed": false, "group": "Sorting"}],
+                   "arcs": [], "groups": ["Sorting", "Packing"],
+                   "tie_break": "first_declared"})
         );
         let back: Topology = serde_json::from_value(value).unwrap();
         assert_eq!(back, topology);
@@ -432,28 +1635,883 @@ mod tests {
         assert_eq!(back, plain, "a reader takes a topology without them");
     }
 
-    /// An edge's `reaches` is read and written back, and a field this
-    /// version does not know is passed over while the rest is read.
+    /// An arc's `reaches` is read and written back, and a field this
+    /// version does not know is passed over while the rest is read. A
+    /// reach on an arc that does not take is read as it stands, though the
+    /// libraries refuse one when a net is built, and `"mutate"` and
+    /// `"snapshot"`, which no arc of this version says, are words this
+    /// version does not know, kept and written back unchanged.
     #[test]
-    fn an_edge_reads_its_reaches_and_passes_over_a_field_it_does_not_know() {
-        let value = json!({"place": "Field", "transition": "Hand Over", "direction": "in",
-                           "kind": "mutate", "reaches": ["Orders In"], "aim": {"at": 3}});
-        let edge: Edge = serde_json::from_value(value).unwrap();
-        assert_eq!(edge.reaches, ["Orders In"]);
-        assert_eq!(edge.kind, Some(EdgeKind::Mutate));
+    fn an_arc_reads_its_reaches_and_passes_over_a_field_it_does_not_know() {
+        let orders_in = Reach {
+            place: "Orders In".into(),
+            count: None,
+            at_least: None,
+            at_most: None,
+            passes_on: None,
+            removes: None,
+            removes_at_least: None,
+            removes_at_most: None,
+        };
+        let value = json!({"name": "field", "place": "Field", "transition": "Hand Over",
+                           "direction": "in", "does": "mutate", "count": 1,
+                           "reaches": [{"place": "Orders In"}], "aim": {"at": 3}});
+        let arc: TopologyArc = serde_json::from_value(value).unwrap();
+        assert_eq!(arc.reaches, std::slice::from_ref(&orders_in));
+        assert_eq!(arc.does, Some(Does::Other("mutate".to_owned())));
         assert_eq!(
-            to_value(&edge),
-            json!({"place": "Field", "transition": "Hand Over", "direction": "in",
-                   "kind": "mutate", "reaches": ["Orders In"]})
+            to_value(&arc),
+            json!({"name": "field", "place": "Field", "transition": "Hand Over",
+                   "direction": "in", "does": "mutate", "count": 1,
+                   "reaches": [{"place": "Orders In"}]})
         );
-        let plain: Edge = serde_json::from_value(
-            json!({"place": "Field", "transition": "Hand Over", "direction": "in"}),
-        )
+        let read: TopologyArc = serde_json::from_value(json!({"name": "field",
+            "place": "Field", "transition": "Look", "direction": "in",
+            "does": "read", "reaches": [{"place": "Orders In"}]}))
+        .unwrap();
+        assert_eq!(read.does, Some(Does::Read));
+        assert_eq!(read.reaches, [orders_in], "a reach on a read is read");
+        let value = json!({"name": "promotions", "place": "Promotions",
+                           "transition": "Price Order", "direction": "in",
+                           "does": "snapshot", "list_of": "all", "at_least": 0});
+        let snapshot: TopologyArc = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(snapshot.does, Some(Does::Other("snapshot".to_owned())));
+        assert_eq!(to_value(&snapshot), value, "written back unchanged");
+        let plain: TopologyArc = serde_json::from_value(json!({"name": "field",
+            "place": "Field", "transition": "Hand Over", "direction": "in",
+            "does": "take"}))
         .unwrap();
         assert!(plain.reaches.is_empty());
         assert!(
             to_value(&plain).get("reaches").is_none(),
             "written only when there are some"
+        );
+    }
+
+    /// An arc of every token writes its least beside `"all"`, 0 included,
+    /// and an arc of a list its number, 1 included; what an arc does that
+    /// this version does not know is kept as written; a `list_of` is a
+    /// number of 1 or more or `"all"` and nothing else, and a `count` a
+    /// number or as many as an arc took, never `"all"`.
+    #[test]
+    fn a_list_of_is_a_number_or_all_with_its_least() {
+        let reset: TopologyArc = serde_json::from_value(json!({"name": "cars",
+            "place": "Waiting", "transition": "Go", "direction": "in", "does": "take",
+            "list_of": "all", "at_least": 0}))
+        .unwrap();
+        assert_eq!(
+            (reset.list_of, reset.count.clone(), reset.at_least),
+            (Some(ListOf::All), None, Some(0))
+        );
+        assert_eq!(to_value(&reset)["list_of"], json!("all"));
+        assert_eq!(to_value(&reset)["at_least"], json!(0));
+        let one: TopologyArc = serde_json::from_value(json!({"name": "car",
+            "place": "Waiting", "transition": "Go", "direction": "in", "does": "read",
+            "list_of": 1}))
+        .unwrap();
+        assert_eq!(one.list_of, Some(ListOf::Number(1)));
+        assert_eq!(to_value(&one)["list_of"], json!(1), "a 1 written back");
+        let glance: TopologyArc = serde_json::from_value(json!({"name": "book",
+            "place": "Shelf", "transition": "Glance", "direction": "in", "does": "glance",
+            "list_of": 2}))
+        .unwrap();
+        assert_eq!(glance.does, Some(Does::Other("glance".into())));
+        assert_eq!(glance.list_of, Some(ListOf::Number(2)));
+        assert_eq!(
+            to_value(&glance)["does"],
+            json!("glance"),
+            "written back as it was"
+        );
+        for list_of in [json!("some"), json!(0), json!(-1), json!(1.5), json!([1])] {
+            let arc = json!({"name": "book", "place": "Shelf", "transition": "Glance",
+                             "direction": "in", "does": "take", "list_of": list_of});
+            assert!(
+                serde_json::from_value::<TopologyArc>(arc).is_err(),
+                "{list_of}"
+            );
+        }
+        for count in [json!("all"), json!("some"), json!(-1)] {
+            let arc = json!({"name": "calm", "place": "Shelf", "transition": "Glance",
+                             "direction": "in", "does": "inhibit", "count": count});
+            assert!(
+                serde_json::from_value::<TopologyArc>(arc).is_err(),
+                "{count}"
+            );
+        }
+    }
+
+    /// A topology with `places` and `arcs` alone, its tie-break the
+    /// default.
+    fn shaped(places: Value, arcs: Value) -> Value {
+        json!({"places": places, "transitions": [], "arcs": arcs, "tie_break": "first_declared"})
+    }
+
+    /// What reading `topology` was refused for.
+    fn refusal(topology: Value) -> String {
+        serde_json::from_value::<Topology>(topology)
+            .unwrap_err()
+            .to_string()
+    }
+
+    /// `cancels_reserved` is read as `true` on an arc that takes and on one
+    /// whose `does` this version does not know, and written back after
+    /// `reaches`; it is refused on an output arc, on an arc that reads or
+    /// inhibits, and as `false`, naming the arc.
+    #[test]
+    fn cancels_reserved_is_read_on_an_arc_that_takes_and_refused_elsewhere() {
+        let place = json!([{"name": "Sea", "type_name": "Net", "serializable": true}]);
+        let arc = |direction: &str, does: Option<&str>, fields: Value| {
+            let mut arc = json!({"name": "ship", "place": "Sea", "transition": "Scrap",
+                                 "direction": direction});
+            if let Some(does) = does {
+                arc["does"] = json!(does);
+            }
+            arc.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            arc
+        };
+        for does in ["take", "dock"] {
+            let taking = arc(
+                "in",
+                Some(does),
+                json!({"reaches": [{"place": "Deck"}], "cancels_reserved": true}),
+            );
+            let read: Topology =
+                serde_json::from_value(shaped(place.clone(), json!([taking.clone()]))).unwrap();
+            assert_eq!(read.arcs[0].cancels_reserved, Some(true), "{does}");
+            let written = serde_json::to_string(&read.arcs[0]).unwrap();
+            assert!(
+                written.ends_with(r#""reaches":[{"place":"Deck"}],"cancels_reserved":true}"#),
+                "{written}"
+            );
+        }
+        let plain: Topology = serde_json::from_value(shaped(
+            place.clone(),
+            json!([arc("in", Some("take"), json!({}))]),
+        ))
+        .unwrap();
+        assert_eq!(plain.arcs[0].cancels_reserved, None);
+        assert!(
+            !serde_json::to_string(&plain)
+                .unwrap()
+                .contains("cancels_reserved")
+        );
+        for (arc, refused) in [
+            (
+                arc("out", None, json!({"count": 1, "cancels_reserved": true})),
+                "output arc \"ship\" of transition \"Scrap\" carries `cancels_reserved`, which only \
+                 an arc that takes declares, which the protocol refuses there",
+            ),
+            (
+                arc("in", Some("read"), json!({"cancels_reserved": true})),
+                "input arc \"ship\" of transition \"Scrap\" carries `cancels_reserved` and reads: \
+                 only an arc that takes cancels what is reserved in the nets of the tokens it \
+                 takes, which the protocol refuses there",
+            ),
+            (
+                arc(
+                    "in",
+                    Some("inhibit"),
+                    json!({"count": 1, "cancels_reserved": true}),
+                ),
+                "input arc \"ship\" of transition \"Scrap\" carries `cancels_reserved` and \
+                 inhibits: only an arc that takes cancels what is reserved in the nets of the \
+                 tokens it takes, which the protocol refuses there",
+            ),
+            (
+                arc("in", Some("take"), json!({"cancels_reserved": false})),
+                "input arc \"ship\" of transition \"Scrap\" carries `cancels_reserved: false`, \
+                 which the protocol writes only as true, where an arc takes and cancels what is \
+                 reserved, which the protocol refuses there",
+            ),
+        ] {
+            assert_eq!(refusal(shaped(place.clone(), json!([arc]))), refused);
+        }
+    }
+
+    /// A topology whose input arc leaves out `does`, an inhibitor arc's
+    /// `count`, or, for a `list_of` of `"all"`, `at_least`, all of which
+    /// the protocol always sends for such an arc, is refused, naming the
+    /// field and the arc. An output arc carries none of them, and an arc
+    /// that takes or reads with neither `list_of` nor `count` is an arc of
+    /// one token.
+    #[test]
+    fn an_input_arc_without_what_the_protocol_always_sends_for_it_is_refused() {
+        let place = json!([{"name": "Lot", "type_name": "Car", "serializable": true}]);
+        let reset = json!({"name": "cars", "place": "Lot", "transition": "Go",
+                           "direction": "in", "does": "take", "list_of": "all", "at_least": 0});
+        let calm = json!({"name": "calm", "place": "Lot", "transition": "Go",
+                          "direction": "in", "does": "inhibit", "count": 1});
+        let out = json!({"name": "gone", "place": "Lot", "transition": "Go", "direction": "out",
+                         "count": 1});
+        let whole: Topology = serde_json::from_value(shaped(
+            place.clone(),
+            json!([reset.clone(), calm.clone(), out]),
+        ))
+        .unwrap();
+        assert_eq!(whole.arcs.len(), 3, "an output arc needs none of them");
+        for (arc, field) in [(&reset, "does"), (&reset, "at_least"), (&calm, "count")] {
+            let mut arc = arc.clone();
+            arc.as_object_mut().unwrap().remove(field);
+            let name = arc["name"].clone();
+            let refused = refusal(shaped(place.clone(), json!([arc])));
+            assert!(
+                refused.contains(&format!(
+                    "missing field `{field}` on input arc {name} of transition \"Go\""
+                )),
+                "{refused}"
+            );
+        }
+        let plain = json!([{"name": "car", "place": "Lot", "transition": "Go",
+                            "direction": "in", "does": "take"},
+                           {"name": "look", "place": "Lot", "transition": "Go",
+                            "direction": "in", "does": "read"}]);
+        let plain: Topology = serde_json::from_value(shaped(place, plain))
+            .expect("at_least only where the list_of is \"all\", and no list_of for one token");
+        assert_eq!(
+            plain.arcs.iter().map(|arc| arc.list_of).collect::<Vec<_>>(),
+            [None, None]
+        );
+    }
+
+    /// An arc that takes or reads says how many with `list_of`, never
+    /// `count`, and only it carries a `list_of`: a `count` on it, or a
+    /// `list_of` on an inhibitor or an output arc, is refused, naming the
+    /// arc.
+    #[test]
+    fn a_count_on_an_arc_that_takes_or_reads_is_refused_as_a_list_of_elsewhere() {
+        let place = json!([{"name": "Lot", "type_name": "Car", "serializable": true}]);
+        let arc = |direction: &str, does: Option<&str>, fields: Value| {
+            let mut arc = json!({"name": "car", "place": "Lot", "transition": "Go",
+                                 "direction": direction});
+            if let Some(does) = does {
+                arc["does"] = json!(does);
+            }
+            arc.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            arc
+        };
+        for (arc, refused) in [
+            (
+                arc("in", Some("take"), json!({"count": 1})),
+                "input arc \"car\" of transition \"Go\" carries a `count`, which an arc that \
+                 takes or reads declares as `list_of`, which the protocol refuses there",
+            ),
+            (
+                arc("in", Some("read"), json!({"count": 2})),
+                "input arc \"car\" of transition \"Go\" carries a `count`, which an arc that \
+                 takes or reads declares as `list_of`, which the protocol refuses there",
+            ),
+            (
+                arc("in", Some("inhibit"), json!({"count": 1, "list_of": 1})),
+                "inhibitor arc \"car\" of transition \"Go\" carries a `list_of`, which the \
+                 protocol refuses there",
+            ),
+            (
+                arc("out", None, json!({"count": 1, "list_of": 1})),
+                "output arc \"car\" of transition \"Go\" carries a `list_of`, which the \
+                 protocol refuses there",
+            ),
+        ] {
+            let why = refusal(shaped(place.clone(), json!([arc])));
+            assert!(why.contains(refused), "{why}");
+        }
+        let unknown = arc("in", Some("glance"), json!({"count": 2}));
+        serde_json::from_value::<Topology>(shaped(place, json!([unknown])))
+            .expect("an arc of a kind this version does not know is read as it stands");
+    }
+
+    /// Every output arc carries either `count` or both `at_least` and
+    /// `at_most`, in their shapes, and `passes_on` where it passes tokens
+    /// on: each is read and written back as it was.
+    #[test]
+    fn an_output_arc_reads_and_writes_what_it_declares() {
+        let out = |fields: Value| {
+            let mut arc = json!({"name": "shelf", "place": "Shelf", "transition": "Stock",
+                                 "direction": "out"});
+            arc.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            arc
+        };
+        for (fields, count, at_least, at_most, passes_on) in [
+            (
+                json!({"count": 1}),
+                Some(Count::Number(1)),
+                None,
+                None,
+                None,
+            ),
+            (
+                json!({"count": 3}),
+                Some(Count::Number(3)),
+                None,
+                None,
+                None,
+            ),
+            (
+                json!({"count": {"as_many_as": "parcels"}, "passes_on": "parcels"}),
+                Some(Count::AsManyAs("parcels".into())),
+                None,
+                None,
+                Some("parcels"),
+            ),
+            (
+                json!({"at_least": 0, "at_most": 1}),
+                None,
+                Some(0),
+                Some(AtMost::Number(1)),
+                None,
+            ),
+            (
+                json!({"at_least": 1, "at_most": "any"}),
+                None,
+                Some(1),
+                Some(AtMost::Any),
+                None,
+            ),
+            (
+                json!({"at_least": 0, "at_most": {"as_many_as": "parcels"},
+                       "passes_on": "parcels"}),
+                None,
+                Some(0),
+                Some(AtMost::AsManyAs("parcels".into())),
+                Some("parcels"),
+            ),
+        ] {
+            let value = out(fields);
+            let arc: TopologyArc =
+                serde_json::from_value(shaped(json!([]), json!([value.clone()])))
+                    .map(|topology: Topology| topology.arcs[0].clone())
+                    .unwrap();
+            assert_eq!(
+                (
+                    arc.count.clone(),
+                    arc.at_least,
+                    arc.at_most.clone(),
+                    arc.passes_on.as_deref()
+                ),
+                (count, at_least, at_most, passes_on),
+                "{value}"
+            );
+            assert_eq!(to_value(&arc), value, "written back as it was");
+        }
+    }
+
+    /// An output arc that carries neither form, both, or a number or a word
+    /// it may not carry is refused, naming the arc, as an input arc's count
+    /// that is no number of tokens is; and an input arc may not carry a
+    /// count that follows another arc.
+    #[test]
+    fn an_output_arc_that_declares_neither_or_another_shape_is_refused() {
+        let place = json!([{"name": "Shelf", "type_name": "u32", "serializable": true}]);
+        let out = |fields: Value| {
+            let mut arc = json!({"name": "shelf", "place": "Shelf", "transition": "Stock",
+                                 "direction": "out"});
+            arc.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            arc
+        };
+        for (fields, says) in [
+            (
+                json!({}),
+                "carries neither `count` nor both `at_least` and `at_most`",
+            ),
+            (json!({"at_least": 0}), "carries neither"),
+            (json!({"at_most": 2}), "carries neither"),
+            (
+                json!({"count": 1, "at_least": 0, "at_most": 1}),
+                "both a count and a range",
+            ),
+            (json!({"count": "all"}), "a count is a number"),
+            (json!({"count": 0}), "a count of 0"),
+            (json!({"at_least": 0, "at_most": 0}), "a most of 0"),
+            (json!({"count": "some"}), "a count is a number"),
+            (json!({"count": {"as_many": "x"}}), "a count is a number"),
+            (
+                json!({"at_least": 0, "at_most": "lots"}),
+                "a most is a number",
+            ),
+            (json!({"at_least": -1, "at_most": 1}), "invalid value"),
+        ] {
+            let refused = refusal(shaped(place.clone(), json!([out(fields.clone())])));
+            assert!(refused.contains(says), "{fields}: {refused}");
+            if !says.starts_with("a count is")
+                && !says.starts_with("a most is")
+                && says != "invalid value"
+            {
+                assert!(
+                    refused.contains("output arc \"shelf\" of transition \"Stock\""),
+                    "{refused}"
+                );
+            }
+        }
+        let follows = json!([{"name": "n", "place": "Shelf", "transition": "Stock",
+                              "direction": "in", "does": "take",
+                              "count": {"as_many_as": "m"}}]);
+        let refused = refusal(shaped(place, follows));
+        assert!(
+            refused.contains(
+                "input arc \"n\" of transition \"Stock\" carries a count of as many as \"m\""
+            ),
+            "{refused}"
+        );
+    }
+
+    /// An output arc or a reach entry whose least is above its most, where
+    /// the most is a number, is refused, naming the arc and the entry: no
+    /// firing could keep to it. A reach entry's most of 0 is refused
+    /// whatever its least. A least equal to its most is read, and so is any
+    /// least beside a most of `"any"` or one that follows an input arc.
+    #[test]
+    fn a_least_above_a_numeric_most_is_refused() {
+        let place = json!([{"name": "Stop", "type_name": "Net", "serializable": false,
+                            "nested": true, "stepping": "inner_first"}]);
+        let output = |at_least: u32, at_most: Value| {
+            json!({"name": "shelf", "place": "Stop", "transition": "Board",
+                   "direction": "out", "at_least": at_least, "at_most": at_most})
+        };
+        let reaching = |at_least: u32, at_most: Value| {
+            json!({"name": "bus", "place": "Stop", "transition": "Board", "direction": "in",
+                   "does": "take",
+                   "reaches": [{"place": "Seats", "at_least": at_least, "at_most": at_most}]})
+        };
+        let entry = "input arc \"bus\" of transition \"Board\" carries a reach entry for \"Seats\" \
+                     with";
+        for (arc, says) in [
+            (
+                output(3, json!(2)),
+                "output arc \"shelf\" of transition \"Board\" carries a least of 3 above a most \
+                 of 2"
+                    .to_owned(),
+            ),
+            (
+                reaching(3, json!(2)),
+                format!("{entry} a least of 3 above a most of 2"),
+            ),
+            (
+                reaching(1, json!(0)),
+                format!("{entry} a most of 0, which the protocol no longer sends"),
+            ),
+            (
+                reaching(0, json!(0)),
+                format!("{entry} a most of 0, which the protocol no longer sends"),
+            ),
+        ] {
+            let refused = refusal(shaped(place.clone(), json!([arc])));
+            assert!(refused.contains(&says), "{refused}");
+        }
+        let follows = json!({"as_many_as": "bus"});
+        for arc in [
+            output(2, json!(2)),
+            output(5, json!("any")),
+            output(5, follows.clone()),
+            reaching(2, json!(2)),
+            reaching(5, json!("any")),
+            reaching(5, follows.clone()),
+        ] {
+            let read: Topology = serde_json::from_value(shaped(place.clone(), json!([arc])))
+                .unwrap_or_else(|error| panic!("{error}"));
+            assert_eq!(read.arcs.len(), 1);
+        }
+    }
+
+    /// Each reach entry is an object, its place with what it declares in
+    /// an output arc's words: read and written back as it was. An entry
+    /// that is a name alone, or that declares a count and a range, half a
+    /// range, a count of 0 or a most of 0, is refused. What it removes is
+    /// `a_reach_entry_tells_what_its_body_removes`.
+    #[test]
+    fn a_reach_entry_is_an_object_in_an_output_arc_s_words() {
+        let place = json!([{"name": "Stop", "type_name": "Net", "serializable": false,
+                            "nested": true, "stepping": "inner_first"}]);
+        let arc = |reaches: Value| {
+            json!([{"name": "bus", "place": "Stop", "transition": "Board", "direction": "in",
+                    "does": "take", "reaches": reaches}])
+        };
+        let entries = json!([
+            {"place": "Seats", "count": {"as_many_as": "rider"}, "passes_on": "rider"},
+            {"place": "Notes", "count": 2},
+            {"place": "Door", "at_least": 0, "at_most": 1},
+            {"place": "Log", "at_least": 1, "at_most": "any"},
+            {"place": "Spare"},
+        ]);
+        let topology: Topology =
+            serde_json::from_value(shaped(place.clone(), arc(entries.clone()))).unwrap();
+        let reaches = &topology.arcs[0].reaches;
+        assert_eq!(
+            reaches[0],
+            Reach {
+                place: "Seats".into(),
+                count: Some(Count::AsManyAs("rider".into())),
+                at_least: None,
+                at_most: None,
+                passes_on: Some("rider".into()),
+                removes: None,
+                removes_at_least: None,
+                removes_at_most: None,
+            }
+        );
+        assert_eq!(
+            (reaches[2].at_least, reaches[2].at_most.clone()),
+            (Some(0), Some(AtMost::Number(1))),
+            "a range"
+        );
+        assert_eq!(
+            reaches[4],
+            Reach {
+                place: "Spare".into(),
+                count: None,
+                at_least: None,
+                at_most: None,
+                passes_on: None,
+                removes: None,
+                removes_at_least: None,
+                removes_at_most: None,
+            }
+        );
+        assert_eq!(to_value(&topology.arcs[0])["reaches"], entries);
+        for (entries, says) in [
+            (json!(["Seats"]), "invalid type: string"),
+            (json!([{"count": 1}]), "missing field `place`"),
+            (
+                json!([{"place": "Seats", "count": 1, "at_least": 0, "at_most": 1}]),
+                "both a count and a range",
+            ),
+            (
+                json!([{"place": "Seats", "at_least": 1}]),
+                "a least with no most",
+            ),
+            (
+                json!([{"place": "Seats", "at_most": 1}]),
+                "a most with no least",
+            ),
+            (json!([{"place": "Seats", "count": 0}]), "a count of 0"),
+            (
+                json!([{"place": "Seats", "at_least": 0, "at_most": 0}]),
+                "a most of 0, which the protocol no longer sends: an entry whose body puts none \
+                 there states a removal alone",
+            ),
+            (
+                json!([{"place": "Seats", "count": "all"}]),
+                "a count is a number or {\"as_many_as\": an arc}, not \"all\"",
+            ),
+        ] {
+            let refused = refusal(shaped(place.clone(), arc(entries.clone())));
+            assert!(refused.contains(says), "{entries}: {refused}");
+        }
+    }
+
+    /// A reach entry tells what its body removes there, where it states it:
+    /// `removes`, an exact number, or `removes_at_least` and
+    /// `removes_at_most`, a number or `"any"`, read and written back beside
+    /// what it puts. An entry with no removal carries none of the three. A
+    /// removal of 0 or with a most of 0, both forms at once, half a range,
+    /// a least above a numeric most, or a most that follows an input arc is
+    /// refused, naming the entry.
+    #[test]
+    fn a_reach_entry_tells_what_its_body_removes() {
+        let place = json!([{"name": "Rank", "type_name": "Net", "serializable": false,
+                            "nested": true, "stepping": "inner_first"}]);
+        let arc = |reaches: Value| {
+            json!([{"name": "taxi", "place": "Rank", "transition": "Change shift",
+                    "direction": "in", "does": "take", "reaches": reaches}])
+        };
+        let entries = json!([
+            {"place": "Driver", "count": 1, "removes": 1},
+            {"place": "Log", "removes_at_least": 0, "removes_at_most": 2},
+            {"place": "Seats", "at_least": 0, "at_most": 2, "removes_at_least": 1,
+             "removes_at_most": "any"},
+            {"place": "Notes"},
+        ]);
+        let topology: Topology =
+            serde_json::from_value(shaped(place.clone(), arc(entries.clone()))).unwrap();
+        let reaches = &topology.arcs[0].reaches;
+        let removal = |at: usize| {
+            (
+                reaches[at].removes,
+                reaches[at].removes_at_least,
+                reaches[at].removes_at_most.clone(),
+            )
+        };
+        assert_eq!(removal(0), (Some(1), None, None));
+        assert_eq!(removal(1), (None, Some(0), Some(AtMost::Number(2))));
+        assert_eq!(removal(2), (None, Some(1), Some(AtMost::Any)));
+        assert_eq!(removal(3), (None, None, None));
+        assert_eq!(to_value(&topology.arcs[0])["reaches"], entries);
+        let entry = "input arc \"taxi\" of transition \"Change shift\" carries a reach entry for \
+                     \"Log\" with";
+        for (removal, says) in [
+            (json!({"removes": 0}), "a removal of 0"),
+            (
+                json!({"removes_at_least": 0, "removes_at_most": 0}),
+                "a removal's most of 0",
+            ),
+            (
+                json!({"removes": 1, "removes_at_least": 0, "removes_at_most": 1}),
+                "both an exact removal and a range",
+            ),
+            (
+                json!({"removes_at_least": 1}),
+                "a removal's least with no most",
+            ),
+            (
+                json!({"removes_at_most": "any"}),
+                "a removal's most with no least",
+            ),
+            (
+                json!({"removes_at_least": 3, "removes_at_most": 2}),
+                "a removal with a least of 3 above a most of 2",
+            ),
+            (
+                json!({"removes_at_least": 0, "removes_at_most": {"as_many_as": "taxi"}}),
+                "a removal's most of as many as \"taxi\": a removal is a number or \"any\"",
+            ),
+        ] {
+            let mut entry_json = removal.clone();
+            entry_json["place"] = json!("Log");
+            let refused = refusal(shaped(place.clone(), arc(json!([entry_json]))));
+            assert!(
+                refused.contains(&format!("{entry} {says}")),
+                "{removal}: {refused}"
+            );
+        }
+    }
+
+    /// A place carries its own `capacity` and `minimum` exactly where it
+    /// declares them, a port listed under its subnet place too: read and
+    /// written back.
+    #[test]
+    fn a_place_carries_its_limits_where_it_declares_them() {
+        let places = json!([
+            {"name": "Shelf", "type_name": "u32", "serializable": true, "capacity": 3},
+            {"name": "Float", "type_name": "u32", "serializable": true, "capacity": 4,
+             "minimum": 2},
+            {"name": "Plain", "type_name": "u32", "serializable": true},
+            {"name": "Kiln", "type_name": "", "subnet": true, "stepping": "inner_first",
+             "ports": [{"name": "Hatch", "type_name": "u32", "serializable": true,
+                        "capacity": 1}]},
+        ]);
+        let topology: Topology = serde_json::from_value(shaped(places.clone(), json!([]))).unwrap();
+        let limits: Vec<(Option<u32>, Option<u32>)> = topology
+            .places
+            .iter()
+            .map(|place| (place.capacity, place.minimum))
+            .collect();
+        assert_eq!(
+            limits,
+            [
+                (Some(3), None),
+                (Some(4), Some(2)),
+                (None, None),
+                (None, None)
+            ]
+        );
+        assert_eq!(
+            topology.places[3].ports.as_ref().unwrap()[0].capacity,
+            Some(1)
+        );
+        assert_eq!(to_value(&topology)["places"], places);
+    }
+
+    /// A topology whose place leaves out what the protocol always sends for
+    /// it is refused, naming the field and the place: `serializable` on a
+    /// place that is not a subnet place, a port among a subnet place's
+    /// `ports` included; `stepping` on a place that holds nets; and a
+    /// subnet place's `ports`.
+    #[test]
+    fn a_place_without_what_the_protocol_always_sends_for_it_is_refused() {
+        let plain = json!({"name": "Lot", "type_name": "Car", "serializable": true});
+        let nested = json!({"name": "Ships", "type_name": "Ship", "serializable": false,
+                            "nested": true, "stepping": "inner_first"});
+        let subnet = json!({"name": "Kiln", "type_name": "", "subnet": true,
+                            "ports": [{"name": "Hatch", "type_name": "String", "serializable": true}],
+                            "stepping": "inner_first"});
+        let whole: Topology = serde_json::from_value(shaped(
+            json!([plain.clone(), nested.clone(), subnet.clone()]),
+            json!([]),
+        ))
+        .unwrap();
+        assert_eq!(whole.places.len(), 3);
+        for (place, field) in [
+            (&plain, "serializable"),
+            (&nested, "stepping"),
+            (&subnet, "stepping"),
+            (&subnet, "ports"),
+        ] {
+            let mut lacking = place.clone();
+            lacking.as_object_mut().unwrap().remove(field);
+            let name = &place["name"];
+            let refused = refusal(shaped(json!([lacking]), json!([])));
+            assert!(
+                refused.contains(&format!("missing field `{field}` on place {name}")),
+                "{refused}"
+            );
+        }
+        let mut port_lacking = subnet;
+        port_lacking["ports"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("serializable");
+        let refused = refusal(shaped(json!([port_lacking]), json!([])));
+        assert!(
+            refused.contains("missing field `serializable` on place \"Hatch\""),
+            "{refused}"
+        );
+    }
+
+    /// A place with a capacity of 0, which could hold no token, is refused,
+    /// naming the place, a port among a subnet place's `ports` included; a
+    /// capacity of 1 is read.
+    #[test]
+    fn a_place_with_a_capacity_of_0_is_refused() {
+        let shelf = |capacity: u32| {
+            json!({"name": "Shelf", "type_name": "u32", "serializable": true,
+                   "capacity": capacity})
+        };
+        let kiln = |capacity: u32| {
+            json!({"name": "Kiln", "type_name": "", "subnet": true, "stepping": "inner_first",
+                   "ports": [{"name": "Hatch", "type_name": "u32", "serializable": true,
+                              "capacity": capacity}]})
+        };
+        for (place, name) in [(shelf(0), "Shelf"), (kiln(0), "Hatch")] {
+            let refused = refusal(shaped(json!([place]), json!([])));
+            assert!(
+                refused.contains(&format!("place {name:?} carries a capacity of 0")),
+                "{refused}"
+            );
+        }
+        let read: Topology =
+            serde_json::from_value(shaped(json!([shelf(1), kiln(1)]), json!([]))).unwrap();
+        assert_eq!(read.places[0].capacity, Some(1));
+        assert_eq!(read.places[1].ports.as_ref().unwrap()[0].capacity, Some(1));
+    }
+
+    /// A topology of `transitions` alone, with no place and no arc.
+    fn of_transitions(transitions: Value) -> Value {
+        json!({"places": [], "transitions": transitions, "arcs": [], "tie_break": "first_declared"})
+    }
+
+    /// `Throw` as the protocol always sends a transition, with `fields`
+    /// beside.
+    fn throw(fields: Value) -> Value {
+        let mut throw = json!({"name": "Throw", "detail": {"params": []}, "inline": false,
+                               "waits_for_launch": false, "real_time_limit": 300.0,
+                               "auto_concurrency": 1, "per_thread": 1, "priority": 0.0,
+                               "tries": 1, "switched_off_when_failed": false});
+        let throw_fields = throw.as_object_mut().unwrap();
+        for (field, value) in fields.as_object().unwrap() {
+            throw_fields.insert(field.clone(), value.clone());
+        }
+        throw
+    }
+
+    /// A batch transition's `batch_at_least` and `batch_at_most`, a number
+    /// or `"any"`, are read and written back as they came: a least below
+    /// its most, equal to it, or beside `"any"`.
+    #[test]
+    fn a_batch_transition_s_bounds_are_read_and_written_back() {
+        for (least, most, read_most) in [
+            (2, json!(3), BatchAtMost::Number(3)),
+            (2, json!(2), BatchAtMost::Number(2)),
+            (5, json!("any"), BatchAtMost::Any),
+        ] {
+            let topology = of_transitions(json!([throw(
+                json!({"batch_at_least": least, "batch_at_most": most})
+            )]));
+            let read: Topology = serde_json::from_value(topology.clone()).unwrap();
+            let throw = &read.transitions[0];
+            assert_eq!(
+                (throw.batch_at_least, throw.batch_at_most),
+                (Some(least), Some(read_most))
+            );
+            assert_eq!(to_value(&read), topology);
+        }
+    }
+
+    /// A transition that carries one of `batch_at_least` and
+    /// `batch_at_most` without the other, a bound of 0, a bound that is no
+    /// whole number, or a least above a numeric most is refused, naming the
+    /// transition where it is the transition's.
+    #[test]
+    fn a_batch_transition_s_bounds_are_refused_alone_at_0_or_the_least_above_the_most() {
+        for (bounds, says) in [
+            (
+                json!({"batch_at_least": 2}),
+                "missing field `batch_at_most` on transition \"Throw\", which the protocol \
+                 always sends beside `batch_at_least`",
+            ),
+            (
+                json!({"batch_at_most": 3}),
+                "missing field `batch_at_least` on transition \"Throw\", which the protocol \
+                 always sends beside `batch_at_most`",
+            ),
+            (
+                json!({"batch_at_least": 4, "batch_at_most": 3}),
+                "transition \"Throw\" carries a `batch_at_least` of 4 above a `batch_at_most` \
+                 of 3, which the protocol refuses there",
+            ),
+            (
+                json!({"batch_at_least": 0, "batch_at_most": 3}),
+                "transition \"Throw\" carries a `batch_at_least` of 0, which the protocol \
+                 refuses there: a bound of a batch is 1 or more",
+            ),
+            (
+                json!({"batch_at_least": 2, "batch_at_most": 0}),
+                "transition \"Throw\" carries a `batch_at_most` of 0, which the protocol \
+                 refuses there: a bound of a batch is 1 or more",
+            ),
+            (
+                json!({"batch_at_least": 2, "batch_at_most": "all"}),
+                "a batch's most is a number or \"any\", not \"all\"",
+            ),
+            (
+                json!({"batch_at_least": "2", "batch_at_most": 3}),
+                "invalid type: string \"2\"",
+            ),
+            (
+                json!({"batch_at_least": 2.0, "batch_at_most": 3}),
+                "invalid type: floating point",
+            ),
+        ] {
+            let refused = refusal(of_transitions(json!([throw(bounds.clone())])));
+            assert!(refused.contains(says), "{bounds}: {refused}");
+        }
+    }
+
+    /// A place lists its keys with their kinds, by the four words, and
+    /// none when it declares none.
+    #[test]
+    fn a_place_lists_its_keys_with_their_kinds() {
+        let value = json!({"name": "Tables", "type_name": "Table", "serializable": true,
+                           "keys": [{"name": "room", "kind": "string"},
+                                    {"name": "table", "kind": "whole"},
+                                    {"name": "booked", "kind": "boolean"},
+                                    {"name": "width", "kind": "real"}]});
+        let place: Place = serde_json::from_value(value.clone()).unwrap();
+        let kinds: Vec<KeyKind> = place.keys.iter().map(|key| key.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                KeyKind::String,
+                KeyKind::Whole,
+                KeyKind::Boolean,
+                KeyKind::Real
+            ]
+        );
+        assert_eq!(place.keys[1].name, "table");
+        assert_eq!(to_value(&place), value);
+        let bare = Place {
+            keys: Vec::new(),
+            ..place
+        };
+        assert!(to_value(&bare).get("keys").is_none(), "absent with none");
+        assert!(
+            serde_json::from_value::<Key>(json!({"name": "table", "kind": "int"})).is_err(),
+            "the kind is one of the four words"
         );
     }
 }

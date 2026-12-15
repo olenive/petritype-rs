@@ -3,12 +3,12 @@
 //! One function, [`dot`], turns a net into the source of a `digraph`. Feed
 //! the string to `dot -Tsvg`, or to any Graphviz binding, and you have the
 //! picture: places as ovals holding their tokens, transitions as boxes, and
-//! the kinds of input edge drawn apart, so that a reader can tell a token
-//! being *taken* from one being *read*, and an edge that waits for a token
+//! the kinds of input arc drawn apart, so that a reader can tell a token
+//! being *taken* from one being *read*, and an arc that waits for a token
 //! from one that an empty place satisfies.
 //!
 //! The renderer works over the net's read methods (its places, transitions,
-//! edges, groups, tokens and labels) and nothing else, so it draws a live
+//! arcs, groups, tokens and labels) and nothing else, so it draws a live
 //! [`Net`] or an owned [`Snapshot`] alike ([`DotSource`] is the one trait
 //! the two share here). That is the point of the snapshot: a
 //! render thread owns a consistent copy of the state while the driver keeps
@@ -22,45 +22,42 @@
 //!
 //! # What it draws
 //!
-//! The shapes and colours mirror the Python petritype renderer
-//! (`petritype/plotting/rustworkx_to_graphviz.py`,
-//! `activation_coloured_attr_functions`), so a net ported from Python looks
-//! like the Python one. What the Python renderer does not draw is marked
+//! The shapes and colours mirror the Python petritype renderer, so a net
+//! ported from Python looks like the Python one. What the Python renderer does not draw is marked
 //! *new* below.
 //!
 //! | element | drawn as |
 //! |---|---|
-//! | place | `shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1`; the label is the place name, then one line per token |
-//! | transition | `shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1`; a second label line `[A, B]` lists its [parameter](petritype::Param) types |
+//! | place | `shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1`; the label is the place name; then its limits, each on a line of its own where declared, `capacity 5` for its [capacity](petritype::NetBuilder::capacity) and `keeps 2` for its [minimum](petritype::NetBuilder::minimum); then, for a place with a capacity that has tokens out with a firing or room reserved for tokens coming ([`Net::holding`]), one line `3 here, 1 out, 1 coming`, a part that is 0 left out; then one line per token |
+//! | transition | `shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1`; straight under its name `×3`, its [auto-concurrency](petritype::TransitionBuilder::auto_concurrency), when it is above 1; then its [batch firing](petritype::TransitionBuilder::batch), `batch`, or with a bound `batch 5..any`, `batch 1..10` or `batch 5..10`; then `10 per thread`, how many of its bodies [are counted for each thread](petritype::TransitionBuilder::per_thread) of the capacity, when it is not 1; then its [priority](petritype::priority) in words, `priority 5` for a number other than 0 and `priority urgency` for a function named `urgency`; then its [guard](petritype::Guard) as one bracketed line, as coloured Petri nets draw one, never cut short: `[parcel.zone = van.zone and fits]`, a `same_key` as `arc.key = arc.key`, a designer's guard by its name, `all_of` joined by `and` with an inner one in round brackets; then `reads external state` for a transition that [declares](petritype::TransitionBuilder::reads_external_state) one of its functions reads what the net does not hold, with `: the clock` when it says what and `, rechecked every 1s` when it says how often; then its [timing](petritype::timing) as it writes itself, `after 30s`, `every 5min`, `every 1min from 2027-01-15T00:00:07.000Z`, `daily at 08:00 +01:00`, a designer's function by its name and a parameter in angle brackets, `after <wait>`; then its [net-time deadline](petritype::TransitionBuilder::net_time_deadline) as `lands by` and the same words, `lands by after 5min`, `lands by daily at 17:00 +00:00`, `lands by <name>` for a designer's function; then, for a transition of more than 1 [try](petritype::TransitionBuilder::tries), `tries 3,` and its [wait between tries](petritype::TransitionBuilder::wait_between_tries): `at once` for a wait of 0, `waits 30s`, `waits 1s doubling`, `waits until every 5min`, `waits until daily at 08:00 +01:00`, `waits` and a designer's function by its name; then `switched off when failed` for a transition [so declared](petritype::TransitionBuilder::switched_off_when_failed); then `waits for launch` for a transition whose firings [wait for their launch](petritype::TransitionBuilder::waits_for_launch); a last line `<paused>` or `<lower, upper>` names the net [parameters](petritype::Param) its body is handed, in the body's order, so square brackets mean its guard alone. A `tooltip` has a line for each row the box has, in its order, starting with what the row shows: `Cook: the transition's name`, `×3: auto-concurrency, up to 3 firings in flight at once`, `batch 5..10: batch firing: each firing does the transition as many times as fit, from 5 to 10, as one firing`, `10 per thread: 10 of its bodies are counted for each thread of the capacity, each running on a thread of its own`, `priority 5: holds back transitions of lower priority in this net`, `[open]: guard, which must pass for the transition to be enabled`, `reads external state: the clock: its guard, a filter or its priority reads what the net does not hold, so the net asks again rather than keeping the answer`, `after 30s: timing: due then, counted from the instant it became enabled, and firable no sooner`, `lands by after 5min: net-time deadline: each firing must have landed by then, counted from its launch, or it fails`, `tries 3, waits 1s doubling: tries: a firing's function is started up to 3 times, each try after one that failed or ran out of its real-time limit once the wait is over`, `switched off when failed: a firing that fails, a cancel excepted, switches the transition off`, `waits for launch: a firing chosen is reserved, its tokens taken, and its body runs once it is launched`, `<rush>: parameters the body reads`. A length, a recheck's interval as a timing's, is written by [`Timing::length_words`](petritype::Timing::length_words): `2h`, `5min`, `90s`, `1500ms`, `0.5ms`, `0s` |
 //! | transition, in flight | `fillcolor=gold, color=darkorange, penwidth=2` (this one is *working*) |
-//! | transition, disabled | `fillcolor=lightgray, style="filled,dashed"` (*new*: the Python renderer had no disabled state) |
+//! | transition, a firing reserved and none in flight | `fillcolor=lightgoldenrod1`: it waits for someone to [launch](petritype::Net::launch) it and is not working; a highlight outlines it as any other |
+//! | transition, switched off | `fillcolor=lightgray, style="filled,dashed"` (*new*: the Python renderer had no switched-off state) |
 //! | highlighted node | `color=magenta` (`color=red` for a failure), `penwidth=2` on a place and `3` on a transition; an in-flight transition keeps its gold, as in Python |
-//! | [`TakeEdge`](petritype::TakeEdge) | `color=black, penwidth=1` |
-//! | [`TakeAllEdge`](petritype::TakeAllEdge) | the same, plus `label="*"` (*new*: the arity matters to a reader) |
-//! | [`SnapshotEdge`](petritype::SnapshotEdge) | `style=dashed, color=dimgray, arrowhead=normal, penwidth=1` |
-//! | [`MutateEdge`](petritype::MutateEdge) | `dir=both, arrowhead=dot, arrowtail=dot, color=dimgray, penwidth=2` |
-//! | [`TakeWhereEdge`](petritype::TakeWhereEdge), [`MutateWhereEdge`](petritype::MutateWhereEdge) | as `TakeEdge` and `MutateEdge`, plus the filter as the label, `label="class in {Bird}"`, a parameter clause as `class = $season` and a clause that chooses by another input as `name = Orders.courier` (*new*: a keyed edge chooses its token, and the diagram says by what) |
-//! | [`DrainEdge`](petritype::DrainEdge) | as `TakeAllEdge`, with `arrowhead=empty` (*new*: a hollow arrowhead marks an edge an empty place satisfies) |
-//! | [`SurveyEdge`](petritype::SurveyEdge) | as `SnapshotEdge`, with `arrowhead=empty` and `label="*"` (*new*: every token, and possibly none) |
-//! | [`ReadEdge`](petritype::ReadEdge), [`ReadWhereEdge`](petritype::ReadWhereEdge) | `style=dotted, color=dimgray, arrowhead=normal, penwidth=1`, a read-where with its filter as the label (*new*: a read lends its token to look at, where a snapshot's dashed edge copies it) |
-//! | [`ReadAllEdge`](petritype::ReadAllEdge) | as `ReadEdge`, with `arrowhead=empty` and `label="*"` (every token, and possibly none) |
-//! | an input edge that names the ports it reaches ([`Reaching`](petritype::Reaching)) | as its kind draws it, with a last label line `reaches Orders In, Shots Out` (*new*: where the edge ends inside the nets its tokens carry) |
-//! | an input edge of a kind this version does not know | as a `TakeEdge` |
-//! | output edge | `color=black, penwidth=1`, plus `label="<slot>"` when the transition has more than one output (*new*: positional order is what a positional body returns into) |
-//! | highlighted edge | both its ends highlighted: the kind's shape is kept and its `color` and `penwidth` become `magenta`/`red` and `2` |
-//! | [subnet place](petritype::NetBuilder::subnet_place) | `shape=Mrecord, style=filled, fillcolor=lightskyblue, color=black, penwidth=1`: one box with rounded corners, its label a record with the place's name as the title and a cell per port, in the subnet's order, showing the port's name and count; the cells are named `port0`, `port1`, ... by position, and the ports are not drawn as nodes of their own |
+//! | input arc, the head at the transition: what it does | an arc that takes or reads keeps Graphviz's arrowhead; an [`InhibitorArc`](petritype::InhibitorArc), the literature's small circle, `arrowhead=odot`; an arc of a kind this version does not know, `arrowhead=none, headlabel="?"` |
+//! | input arc, the line: whether tokens stay, and whether there is a filter | `color=black` for an arc that takes; `style=dotted, color=dimgray` for one whose tokens stay, a read and an inhibitor arc; `style=dashed` for an arc with a [filter](petritype::TakeArc::filter), in the same colours (Graphviz has no line of dashes and dots by turns, so a read with a filter is dashed in the read's grey); `penwidth=1` |
+//! | input arc, the tail at the place: how many | nothing for a take or a read arc of one token; `taillabel="<n>"` for one that declares a [list](petritype::TakeArc::list_of), a 1 included, so that a number means the body is handed a list, and for an inhibitor arc's count above 1; `dir=both, arrowtail=obox`, a hollow square, for a [`ResetArc`](petritype::ResetArc) or a [`SurveyArc`](petritype::SurveyArc) with no least; `dir=both, arrowtail=box`, a filled square, for one with a least, and a least above 1 as `taillabel="<n>"` beside the square, since Graphviz cannot write inside it; for an arc that [cancels what is reserved](petritype::TakeArc::cancels_reserved), `cancels reserved` on a line of its own above any number, `taillabel="cancels reserved"` or `taillabel="cancels reserved\n3"` |
+//! | an input arc that names the places it [reaches](petritype::TakeArc::reaching) | drawn as any arc that takes, with no words: what its body changes is drawn as arrows at the place it takes from |
+//! | a place that holds nets, which an arc that reaches takes from | `shape=Mrecord`, its fill, style and outline as a place's: one box with rounded corners, its label a record with the place's label as the title and a cell for each place of the carried nets that a reach of any arc at that place names, in the order first named, showing that place's name; the cells are named `reach0`, `reach1`, ... by position, and for a port of a subnet place that holds nets, inside the port's cell, `port<k>reach0`, ... |
+//! | a reach entry: what the body puts | an arrow from the transition to the entry's cell, `color=black, penwidth=1, headport=reach<k>`, with `headlabel` as an output arc of the same numbers writes it: `passes on <arc>` where it passes on, then its count where it is not the default; a name alone, which puts any number, `0..any`; none for an entry that states a removal alone, which puts none |
+//! | a reach entry: what the body removes | an arrow from the entry's cell to the transition, `color=black, penwidth=1, tailport=reach<k>`, with `taillabel` its number where it is not exactly one, `2`, `0..2`, `1..any`; none for an entry that states no removal |
+//! | output arc | `color=black, penwidth=1`; its name is the inspector's to show |
+//! | output arc, the head at the place: how many, and whose | nothing for an arc of one new token; for an arc that [passes on](petritype::OutputArc::passing_on), `headlabel="passes on <arc>"`; under it, on a line of its own, the [count](petritype::OutputCount) where it is not the default (for an arc that passes on, as many as its input arc took, or 1 where that arc takes 1): `3`, `as many as parcels`, `0..1`, `2..12`, `1..any`, `0..as many as parcels` |
+//! | highlighted arc | both its ends highlighted: the kind's shape is kept and its `color` and `penwidth` become `magenta`/`red` and `2` |
+//! | [subnet place](petritype::NetBuilder::subnet_place) | `shape=Mrecord, style=filled, fillcolor=lightskyblue, color=black, penwidth=1`: one box with rounded corners, its label a record with the place's name as the title and a cell per port, in the subnet's order, showing the port's name, its limits as a place writes them, and its count; the cells are named `port0`, `port1`, ... by position, and the ports are not drawn as nodes of their own |
 //! | highlighted subnet place | when the firing touched one of its ports, `color=magenta` (`red` for a failure) and `penwidth=2`, as a place |
-//! | edge on a port, from outside | as its kind draws it, ending at the port's cell: `tailport=port<k>` for an input edge, `headport=port<k>` for an output edge |
-//! | port place, in the drawing of the net that marks it (a subnet, a net a token carries, or the net drawn) | as a place, with `style="filled,dotted"`: one dotted ring, the border where tokens come in from outside (since 0.4.0, as the Python renderer since 2026-11-28; until then a second ring, `peripheries=2`) |
-//! | place of a net [declared open](petritype::NetBuilder::open), whichever net is drawn | as a place, with `style="filled,dashed"`: a dashed outline, the place still filled, for a net that takes tokens from outside at every place (since 0.4.0, as the Python renderer since 2026-11-28). A port of an open net is dotted, as a port is anywhere, and never dashed as well. A subnet place's box is drawn as before; the subnet's own drawing shows whether the subnet is open |
-//! | [group](petritype::NetBuilder::group) | a Graphviz cluster, `subgraph cluster_<n>` with `n` its position in declared order, `label` the group's name and `style=dotted`: a dotted frame round the group's places, a subnet place with its box, and then its transitions. The clusters follow the nodes in no group, in declared order. The frame is dotted since 0.4.0, as in the Python renderer, where it was dashed, so that it is not taken for an open net's places at a glance: of Graphviz's two patterns an open net's places take the longer dashes, and a frame and a port the dots |
+//! | arc on a port, from outside | as its kind draws it, ending at the port's cell: `tailport=port<k>` for an input arc, `headport=port<k>` for an output arc |
+//! | port place, in the drawing of the net that marks it (a subnet, a net a token carries, or the net drawn) | as a place, with `style="filled,dotted"`: one dotted ring, the border where tokens come in from outside, as the Python renderer draws it |
+//! | place of a net [declared exposed](petritype::NetBuilder::exposed), whichever net is drawn | as a place, with `style="filled,dashed"`: a dashed outline, the place still filled, for a net that takes tokens from outside at every place, as the Python renderer draws it. A port of an exposed net is dotted, as a port is anywhere, and never dashed as well. A subnet place's box is drawn as before; the subnet's own drawing shows whether the subnet is exposed |
+//! | the net, settling a conflict its own way | one caption line under the drawing, the graph's `label` with `labelloc=b`, written last: `selector: prefer_reject` for a net with a [selector](petritype::NetBuilder::selector), whose tie-break is then not used, else `ties: last declared` or `ties: round robin` for its [tie-break](petritype::TieBreak); nothing for first declared with no selector |
+//! | [group](petritype::NetBuilder::group) | a Graphviz cluster, `subgraph cluster_<n>` with `n` its position in declared order, `label` the group's name and `style=dotted`: a dotted frame round the group's places, a subnet place with its box, and then its transitions. The clusters follow the nodes in no group, in declared order. The frame is dotted, as in the Python renderer, so that it is not taken for an exposed net's places at a glance: of Graphviz's two patterns an exposed net's places take the longer dashes, and a frame and a port the dots |
 //!
-//! The marks of a way in are kept light: a port is one dotted ring, an open
+//! The marks of a way in are kept light: a port is one dotted ring, an exposed
 //! net's place a dashed one, a group a dotted frame. With little visual
 //! noise, a firing being outlined and tokens moving stay what catches the
-//! eye. And only a nested net looks nested: a port's second ring, as it was
-//! drawn until 0.4.0, read as a place inside a place. Highlighting composes
-//! with each mark, changing only `color` and `penwidth`.
+//! eye. And only a nested net looks nested: a second ring on a port would
+//! read as a place inside a place. Highlighting composes with each mark,
+//! changing only `color` and `penwidth`.
 //!
 //! The nodes in no group come first, at the top level, so a net with no
 //! groups draws to the text it drew before groups existed. The node ids
@@ -79,16 +76,43 @@
 //! places are cut off after [`Style::max_tokens`] lines with one `… and N
 //! more`.
 //!
+//! # How an arc and a guard are drawn
+//!
+//! One rule for every drawing of a net, the viewer's and the Python
+//! renderer's included. Each part of an input arc says one thing: the head
+//! what the arc does, the line whether its tokens stay and whether it has a
+//! filter, and the tail how many, at most one number and no words. What the
+//! body of an arc that reaches into the nets its tokens carry changes there
+//! is drawn as arrows between its transition and cells of the place it takes
+//! from, one cell for each place it changes, their direction the movement:
+//! to the cell for what the body puts, from it for what it removes, each
+//! with its number as an arc writes one and no sign. A bare
+//! number is exact and a number with a square is a least, and a number is
+//! always in the full colour, so it can be read on a faint line. An output
+//! arc says at its head how many tokens it carries where that is not one,
+//! and the input arc whose tokens it passes on, in the words both libraries
+//! write, so that a token that keeps its identity is told from a new one. An inhibitor arc takes nothing, so its line is a read's: one rule
+//! for every line, over the literature's solid line. What a filter is, an
+//! inspector says. Not taken: the literature's double arrowhead for a reset arc, which
+//! says nothing for an arc that reads all, and puts "how many" on the end
+//! that says what the arc does.
+//!
+//! A guard is one bracketed line under its transition's name, as coloured
+//! Petri nets draw one, never cut short; a designer's guard is shown by its
+//! name, which is why it has one. Square brackets mean the guard alone, so
+//! the parameters a body is handed are named in angle brackets: a name says
+//! more than a type, such as a whole number, which was once written there.
+//!
 //! # Drawing a net
 //!
 //! ```
-//! use petritype::{NetBuilder, TakeEdge};
+//! use petritype::{Lent, NetBuilder, TakeArc};
 //!
 //! let mut b = NetBuilder::new();
 //! let inbox = b.place::<u32>("Inbox");
 //! let out = b.place::<u32>("Out");
 //! b.seed(inbox, [21]);
-//! b.transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,));
+//! b.transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,));
 //! let net = b.build()?;
 //!
 //! let text = petritype_dot::dot(&net);
@@ -109,16 +133,17 @@
 //! shows a firing rather than only its result.
 //!
 //! ```
-//! use petritype::{NetBuilder, TakeEdge};
+//! use petritype::{Launch, Lent, NetBuilder, TakeArc};
 //! use petritype_dot::{Highlight, Style, dot_with};
 //!
 //! # let mut b = NetBuilder::new();
 //! # let inbox = b.place::<u32>("Inbox");
 //! # let out = b.place::<u32>("Out");
 //! # b.seed(inbox, [21]);
-//! # b.transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,));
+//! # b.transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,));
 //! let mut net = b.build()?;
-//! net.step()?;
+//! net.record_events(true);
+//! net.step_with(Launch::WAIT)?;
 //!
 //! let last = net.drain_events().next_back().expect("the firing was logged");
 //! let style = Style {
@@ -139,8 +164,9 @@ use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 
 use petritype::{
-    Clause, EdgeInfo, EdgeKind, Event, Filter, Net, PlaceId, PlaceInfo, Snapshot, TokenId,
-    TransitionId, TransitionInfo,
+    ArcInfo, ArcKind, AtMost, Batch, Count, Does, Event, ExternalState, Filter, GuardInfo, Holding,
+    Net, OutputCount, PlaceId, PlaceInfo, PriorityInfo, Reach, Removal, Snapshot, TieBreak, Timing,
+    TokenId, TransitionId, TransitionInfo,
 };
 
 /// Anything the renderer can draw: a live [`Net`] or an owned [`Snapshot`].
@@ -155,18 +181,15 @@ use petritype::{
 /// drains its events.
 ///
 /// A source of one's own should agree with itself, as [`Net`] and
-/// [`Snapshot`] do: each edge names a place that
+/// [`Snapshot`] do: each arc names a place that
 /// [`places`](DotSource::places) lists and a transition that
 /// [`transitions`](DotSource::transitions) lists, each port's `port_of` a
 /// subnet place it lists, each node's `group` one that
 /// [`groups`](DotSource::groups) lists, and [`label`](DotSource::label)
 /// renders each token [`token_ids`](DotSource::token_ids) yields. A source
-/// that disagrees with itself is drawn as far as it agrees, in these ways
-/// (since 2026-11-28; until then the renderer panicked on an edge whose
-/// ends the source did not list, and left out a node whose group it did not
-/// list):
+/// that disagrees with itself is drawn as far as it agrees, in these ways:
 ///
-/// - an edge on a place or a transition the source does not list, or on a
+/// - an arc on a place or a transition the source does not list, or on a
 ///   port whose subnet place it does not list, is left undrawn;
 /// - a node whose group the source does not list is drawn among the nodes
 ///   in no group;
@@ -180,22 +203,38 @@ pub trait DotSource {
     /// type names, outputs and switches: [`Net::transitions`].
     fn transitions(&self) -> impl Iterator<Item = (TransitionId, TransitionInfo<'_>)>;
 
-    /// Every edge, one at a time, in [`Net::edges`] order: each transition in
-    /// id order, its input edges and then its output edges.
-    fn edges(&self) -> impl Iterator<Item = EdgeInfo>;
+    /// Every arc, one at a time, in [`Net::arcs`] order: each transition in
+    /// id order, its input arcs and then its output arcs.
+    fn arcs(&self) -> impl Iterator<Item = ArcInfo>;
 
     /// The names of the net's groups, in declared order: [`Net::groups`].
     /// Each is drawn as a cluster of the places and transitions whose
     /// `group` it names.
     fn groups(&self) -> impl Iterator<Item = &str>;
 
-    /// Whether the net's definition declared it open: [`Net::is_open`].
-    /// Every place of an open net but a port and a subnet place is drawn
-    /// with a dashed outline (since 0.4.0). The default is false, as a net
-    /// is closed unless its definition says otherwise, so a source of one's
-    /// own that draws an open net says so.
-    fn is_open(&self) -> bool {
+    /// Whether the net's definition declared it exposed: [`Net::is_exposed`].
+    /// Every place of an exposed net but a port and a subnet place is drawn
+    /// with a dashed outline. The default is false, as a net is encapsulated
+    /// unless its definition says otherwise, so a source of one's own that
+    /// draws an exposed net says so.
+    fn is_exposed(&self) -> bool {
         false
+    }
+
+    /// How the net breaks ties: [`Net::tie_break`]. A
+    /// net that departs from the default, first declared, says so in a
+    /// caption under it. The default is first declared, so a source of
+    /// one's own that draws another says so.
+    fn tie_break(&self) -> TieBreak {
+        TieBreak::FirstDeclared
+    }
+
+    /// The name of the net's selector, `None` for a net without one:
+    /// [`Net::selector_name`]. A net with one says so in
+    /// a caption under it, in place of its tie-break, which it does not
+    /// use. The default is none.
+    fn selector_name(&self) -> Option<&str> {
+        None
     }
 
     /// The ids of a place's tokens, oldest first: [`Net::tokens`] without the
@@ -205,6 +244,15 @@ pub trait DotSource {
     /// One token rendered with its type's `Debug`, already truncated:
     /// [`Net::label`].
     fn label(&self, place: PlaceId, token: TokenId) -> Option<String>;
+
+    /// What a place holds against its capacity, the firings in flight
+    /// counted: [`Net::holding`]. A place with a capacity that has tokens
+    /// out or coming says so under its limits. The default is `None`,
+    /// nothing in flight to tell, as for a [`Snapshot`].
+    fn holding(&self, place: PlaceId) -> Option<Holding> {
+        let _ = place;
+        None
+    }
 }
 
 impl DotSource for Net {
@@ -216,16 +264,24 @@ impl DotSource for Net {
         Net::transitions(self)
     }
 
-    fn edges(&self) -> impl Iterator<Item = EdgeInfo> {
-        Net::edges(self)
+    fn arcs(&self) -> impl Iterator<Item = ArcInfo> {
+        Net::arcs(self)
     }
 
     fn groups(&self) -> impl Iterator<Item = &str> {
         Net::groups(self)
     }
 
-    fn is_open(&self) -> bool {
-        Net::is_open(self)
+    fn is_exposed(&self) -> bool {
+        Net::is_exposed(self)
+    }
+
+    fn tie_break(&self) -> TieBreak {
+        Net::tie_break(self)
+    }
+
+    fn selector_name(&self) -> Option<&str> {
+        Net::selector_name(self)
     }
 
     fn token_ids(&self, place: PlaceId) -> impl Iterator<Item = TokenId> {
@@ -234,6 +290,10 @@ impl DotSource for Net {
 
     fn label(&self, place: PlaceId, token: TokenId) -> Option<String> {
         Net::label(self, place, token)
+    }
+
+    fn holding(&self, place: PlaceId) -> Option<Holding> {
+        Some(Net::holding(self, place))
     }
 }
 
@@ -246,16 +306,24 @@ impl DotSource for Snapshot {
         Snapshot::transitions(self)
     }
 
-    fn edges(&self) -> impl Iterator<Item = EdgeInfo> {
-        Snapshot::edges(self)
+    fn arcs(&self) -> impl Iterator<Item = ArcInfo> {
+        Snapshot::arcs(self)
     }
 
     fn groups(&self) -> impl Iterator<Item = &str> {
         Snapshot::groups(self)
     }
 
-    fn is_open(&self) -> bool {
-        Snapshot::is_open(self)
+    fn is_exposed(&self) -> bool {
+        Snapshot::is_exposed(self)
+    }
+
+    fn tie_break(&self) -> TieBreak {
+        Snapshot::tie_break(self)
+    }
+
+    fn selector_name(&self) -> Option<&str> {
+        Snapshot::selector_name(self)
     }
 
     fn token_ids(&self, place: PlaceId) -> impl Iterator<Item = TokenId> {
@@ -300,7 +368,7 @@ impl RankDir {
 pub struct Highlight {
     /// The transition the event was about.
     pub transition: TransitionId,
-    /// The places it consumed from or produced into, in that order, each
+    /// The places its tokens were taken or read from, or placed into, each
     /// named once.
     pub places: Vec<PlaceId>,
     /// Whether the event was an [`Event::Failed`], which is drawn red rather
@@ -312,70 +380,86 @@ impl Highlight {
     /// The highlight one event asks for, or `None` for an event that is not
     /// about a firing.
     ///
-    /// - [`Fired`](Event::Fired): the transition, and the places it consumed
-    ///   from and then produced into.
-    /// - [`Distributed`](Event::Distributed): the transition and the places
-    ///   it produced into. What it consumed was reported by the
+    /// - [`Reserved`](Event::Reserved): the transition and the places it
+    ///   took or read from. The firing waits for its launch.
+    /// - [`Launched`](Event::Launched): the transition and the places it
+    ///   took or read from, none for a firing that was reserved, whose
+    ///   [`Reserved`](Event::Reserved) named them. The firing is in flight,
+    ///   and the transition will also draw itself gold.
+    /// - [`Landed`](Event::Landed): the transition and the places
+    ///   it produced into. What it took was reported by the
     ///   [`Launched`](Event::Launched) that opened the firing, which is not
     ///   this event.
-    /// - [`Launched`](Event::Launched): the transition and the places it
-    ///   consumed from. The firing is airborne, and the transition will also
-    ///   draw itself gold.
-    /// - [`Failed`](Event::Failed): the transition and the places it consumed
-    ///   from, with [`failed`](Highlight::failed) set.
+    /// - [`Failed`](Event::Failed): the transition and the places it put
+    ///   tokens back into, with [`failed`](Highlight::failed) set.
     /// - Everything else ([`Added`](Event::Added), [`Removed`](Event::Removed),
-    ///   [`Mutated`](Event::Mutated), [`Toggled`](Event::Toggled),
+    ///   [`Mutated`](Event::Mutated), [`Switched`](Event::Switched),
     ///   [`ParamChanged`](Event::ParamChanged)) names no firing, so there is
     ///   nothing to outline: `None`.
     ///
     /// ```
-    /// # use petritype::{Event, NetBuilder, TakeEdge};
+    /// # use petritype::{Event, Launch, Lent, NetBuilder, TakeArc};
     /// # use petritype_dot::Highlight;
     /// # let mut b = NetBuilder::new();
     /// # let inbox = b.place::<u32>("Inbox");
     /// # let out = b.place::<u32>("Out");
     /// # b.seed(inbox, [1]);
     /// # let double = b
-    /// #     .transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,))
+    /// #     .transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,))
     /// #     .id();
     /// # let mut net = b.build()?;
-    /// net.step()?;
-    /// let fired = net.drain_events().next_back().expect("one firing");
-    /// let highlight = Highlight::from_event(&fired).expect("a firing is highlightable");
+    /// net.record_events(true);
+    /// net.step_with(Launch::WAIT)?;
+    /// let events: Vec<Event> = net.drain_events().collect();
+    /// let [launched, landed] = &events[..] else { panic!("a firing logs two events") };
+    /// let highlight = Highlight::from_event(launched).expect("a firing is highlightable");
     /// assert_eq!(highlight.transition, double);
-    /// assert_eq!(highlight.places, [inbox.id(), out.id()]);
+    /// assert_eq!(highlight.places, [inbox.id()]);
     /// assert!(!highlight.failed);
+    /// let highlight = Highlight::from_event(landed).expect("a firing is highlightable");
+    /// assert_eq!(highlight.places, [out.id()]);
     ///
     /// // A parameter change is not a firing.
-    /// assert_eq!(Highlight::from_event(&Event::ParamChanged { type_name: "Cfg" }), None);
+    /// assert_eq!(Highlight::from_event(&Event::ParamChanged { name: "cfg".into() }), None);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn from_event(event: &Event) -> Option<Highlight> {
-        let (transition, touched, failed): (_, Vec<&[(PlaceId, TokenId)]>, _) = match event {
-            Event::Fired {
-                transition,
-                consumed,
-                produced,
-            } => (*transition, vec![consumed, produced], false),
+        let (transition, touched, failed): (_, Vec<PlaceId>, _) = match event {
+            // A reservation takes its tokens; a launch of one takes none.
+            Event::Reserved {
+                transition, tokens, ..
+            } => (*transition, tokens.iter().map(|t| t.place).collect(), false),
             Event::Launched {
-                transition,
-                consumed,
-            } => (*transition, vec![consumed], false),
-            Event::Distributed {
+                transition, tokens, ..
+            } => (
+                *transition,
+                tokens.iter().flatten().map(|t| t.place).collect(),
+                false,
+            ),
+            Event::Landed {
                 transition,
                 produced,
-            } => (*transition, vec![produced], false),
+                ..
+            } => (
+                *transition,
+                produced.iter().map(|t| t.place).collect(),
+                false,
+            ),
             Event::Failed {
                 transition,
-                consumed,
+                put_back,
                 ..
-            } => (*transition, vec![consumed], true),
+            } => (
+                *transition,
+                put_back.iter().map(|t| t.place).collect(),
+                true,
+            ),
             _ => return None,
         };
         let mut places: Vec<PlaceId> = Vec::new();
-        for (place, _) in touched.into_iter().flatten() {
-            if !places.contains(place) {
-                places.push(*place);
+        for place in touched {
+            if !places.contains(&place) {
+                places.push(place);
             }
         }
         Some(Highlight {
@@ -470,13 +554,13 @@ pub fn dot(source: &impl DotSource) -> String {
 /// The DOT source of a net or a snapshot, drawn the given way.
 ///
 /// ```
-/// # use petritype::{NetBuilder, TakeEdge};
+/// # use petritype::{Lent, NetBuilder, TakeArc};
 /// # use petritype_dot::{RankDir, Style, dot_with};
 /// # let mut b = NetBuilder::new();
 /// # let inbox = b.place::<u32>("Inbox");
 /// # let out = b.place::<u32>("Out");
 /// # b.seed(inbox, [1, 2, 3]);
-/// # b.transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,));
+/// # b.transition("Double", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n * 2,));
 /// # let net = b.build()?;
 /// let topology_only = Style {
 ///     rankdir: RankDir::LR,
@@ -516,9 +600,9 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
             *position += 1;
         }
     }
-    // Where an edge on a place ends: its node, and the cell for a port.
+    // Where an arc on a place ends: its node, and the cell for a port.
     // `None` for a place the source does not list, or a port whose subnet
-    // place it does not: a source whose ids disagree has that edge left
+    // place it does not: a source whose ids disagree has that arc left
     // undrawn, rather than the drawing refused.
     let end = |place: PlaceId| match cells.get(&place) {
         Some(&(subnet, position)) => places.get(&subnet).map(|&node| (node, Some(position))),
@@ -529,12 +613,7 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
         .enumerate()
         .map(|(index, (id, _))| (id, index))
         .collect();
-    // How many output places each transition declared, which decides whether
-    // an output edge needs its slot number spelled out.
-    let outputs: HashMap<TransitionId, usize> = source
-        .transitions()
-        .map(|(id, info)| (id, info.outputs.len()))
-        .collect();
+    let reached = reach_cells(source);
 
     writeln!(out, "digraph \"{}\" {{", escape(&style.graph_name))?;
     writeln!(out, "  rankdir={};", style.rankdir.as_str())?;
@@ -548,7 +627,11 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
     for (index, (id, info)) in source.places().enumerate() {
         // A port of a subnet place is drawn as a cell of that place's box.
         if info.port_of.is_none() && loose(info.group) {
-            writeln!(out, "  {}", place_node(source, style, index, id, info))?;
+            writeln!(
+                out,
+                "  {}",
+                place_node(source, style, &reached, (index, id, info))
+            )?;
         }
     }
     for (index, (id, info)) in source.transitions().enumerate() {
@@ -559,7 +642,7 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
     // Each group, in declared order, as a cluster holding its places and
     // then its transitions, so that Graphviz draws a dotted frame round
     // them with the group's name as its title, its dots told apart from
-    // the longer dashes of an open net's places. A subnet place in a group
+    // the longer dashes of an exposed net's places. A subnet place in a group
     // is drawn inside it, its ports in its box.
     for (position, &name) in groups.iter().enumerate() {
         writeln!(out, "  subgraph cluster_{position} {{")?;
@@ -567,7 +650,11 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
         writeln!(out, "    style=dotted;")?;
         for (index, (id, info)) in source.places().enumerate() {
             if info.port_of.is_none() && info.group == Some(name) {
-                writeln!(out, "    {}", place_node(source, style, index, id, info))?;
+                writeln!(
+                    out,
+                    "    {}",
+                    place_node(source, style, &reached, (index, id, info))
+                )?;
             }
         }
         for (index, (id, info)) in source.transitions().enumerate() {
@@ -578,34 +665,36 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
         writeln!(out, "  }}")?;
     }
 
-    // A place as a clause that names it writes it: its name, or a port's
-    // as `Subnet/Port`.
-    let own: HashMap<PlaceId, &str> = source.places().map(|(id, info)| (id, info.name)).collect();
-    let spelt: HashMap<PlaceId, String> = source
-        .places()
-        .map(|(id, info)| {
-            let name = match info.port_of.and_then(|subnet| own.get(&subnet)) {
-                Some(subnet) => format!("{subnet}/{}", info.name),
-                None => info.name.to_owned(),
-            };
-            (id, name)
+    // The input arcs that take exactly one token, by transition and name,
+    // with a list of 1 or none: an output count of 1 on an arc that passes
+    // such an arc's token on is its default.
+    let takes_one: Vec<(TransitionId, String)> = source
+        .arcs()
+        .filter_map(|arc| match arc {
+            ArcInfo::Input {
+                name,
+                transition,
+                kind:
+                    ArcKind {
+                        does: Does::Take,
+                        count,
+                    },
+                ..
+            } if count.weight() == Some(1) => Some((transition, name)),
+            _ => None,
         })
         .collect();
-    let place_name = |place: PlaceId| {
-        spelt
-            .get(&place)
-            .cloned()
-            .unwrap_or_else(|| format!("{place:?}"))
-    };
-
-    for edge in source.edges() {
-        let drawn = match edge {
-            EdgeInfo::Input {
+    for arc in source.arcs() {
+        // The arrows of an input arc's reach, drawn after the arc itself.
+        let mut arrows: Vec<(String, String, String)> = Vec::new();
+        let drawn = match arc {
+            ArcInfo::Input {
                 place,
                 transition,
                 kind,
                 filter,
                 reaches,
+                cancels_reserved,
                 ..
             } => {
                 let lit = style.highlights_place(place) && style.highlights_transition(transition);
@@ -613,39 +702,63 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
                 else {
                     continue;
                 };
-                let mut attrs = input_attrs(
-                    kind,
-                    filter.as_ref(),
-                    &reaches,
-                    &place_name,
-                    lit.then(|| style.colour()),
-                );
+                let takes_one = |arc: &str| {
+                    takes_one
+                        .iter()
+                        .any(|(t, name)| *t == transition && name == arc)
+                };
+                let highlight = lit.then(|| style.colour());
+                let mut attrs = input_attrs(kind, (filter.as_ref(), cancels_reserved), highlight);
                 if let Some(cell) = cell {
                     attrs.push_str(&format!(", tailport=port{cell}"));
                 }
+                let names = reached.get(&place).map_or(&[][..], Vec::as_slice);
+                for reach in &reaches {
+                    let Some(at) = names.iter().position(|name| *name == reach.place) else {
+                        continue;
+                    };
+                    let port = reach_port(cell, at);
+                    let (puts, removes) = reach_arrows(reach, &takes_one, highlight);
+                    if let Some(mut attrs) = puts {
+                        attrs.push_str(&format!(", headport={port}"));
+                        arrows.push((format!("t{to}"), format!("p{node}"), attrs));
+                    }
+                    if let Some(mut attrs) = removes {
+                        attrs.push_str(&format!(", tailport={port}"));
+                        arrows.push((format!("p{node}"), format!("t{to}"), attrs));
+                    }
+                }
                 Some((format!("p{node}"), format!("t{to}"), attrs))
             }
-            EdgeInfo::Output {
+            ArcInfo::Output {
                 transition,
                 place,
-                slot,
+                count,
+                passes_on,
+                ..
             } => {
                 let lit = style.highlights_place(place) && style.highlights_transition(transition);
-                let (Some((node, cell)), Some(from), Some(&outputs)) = (
-                    end(place),
-                    transitions.get(&transition),
-                    outputs.get(&transition),
-                ) else {
+                let (Some((node, cell)), Some(from)) = (end(place), transitions.get(&transition))
+                else {
                     continue;
                 };
-                let slot = (outputs > 1).then_some(slot);
-                let mut attrs = output_attrs(slot, lit.then(|| style.colour()));
+                let passes_on_one = passes_on.as_ref().is_some_and(|arc| {
+                    takes_one
+                        .iter()
+                        .any(|(t, name)| *t == transition && name == arc)
+                });
+                let mut attrs = output_attrs(
+                    &count,
+                    passes_on.as_deref(),
+                    passes_on_one,
+                    lit.then(|| style.colour()),
+                );
                 if let Some(cell) = cell {
                     attrs.push_str(&format!(", headport=port{cell}"));
                 }
                 Some((format!("t{from}"), format!("p{node}"), attrs))
             }
-            // `EdgeInfo` is `#[non_exhaustive]`: a kind of edge this renderer
+            // `ArcInfo` is `#[non_exhaustive]`: a kind of arc this renderer
             // has never heard of is left undrawn rather than guessed at.
             _ => None,
         };
@@ -653,27 +766,58 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
             continue;
         };
         writeln!(out, "  {from} -> {to} [{attrs}];")?;
+        for (from, to, attrs) in arrows {
+            writeln!(out, "  {from} -> {to} [{attrs}];")?;
+        }
+    }
+
+    // How the net settles a conflict, under it, where it departs from the
+    // default. Written last, so that no group's frame takes it for its own.
+    if let Some(caption) = caption(source.tie_break(), source.selector_name()) {
+        writeln!(out, "  label=\"{}\";", escape(&caption))?;
+        writeln!(out, "  labelloc=b;")?;
     }
 
     writeln!(out, "}}")
 }
 
+/// The caption under a net, one line, only where it departs from the
+/// default: `selector: <name>` for a net with a selector, whose tie-break
+/// is then not used; `ties: last declared` or `ties: round robin`; and
+/// nothing for first declared with no selector. The Python renderer words
+/// it alike.
+fn caption(tie_break: TieBreak, selector: Option<&str>) -> Option<String> {
+    if let Some(selector) = selector {
+        return Some(format!("selector: {selector}"));
+    }
+    match tie_break {
+        TieBreak::LastDeclared => Some("ties: last declared".to_owned()),
+        TieBreak::RoundRobin => Some("ties: round robin".to_owned()),
+        _ => None,
+    }
+}
+
 /// One place's node statement, `p<index> [...];`: an oval with its name and
-/// tokens, or a subnet place's box with a cell per port.
+/// tokens; a place that holds nets with a cell for each place of theirs
+/// that a reach of its arcs names (`reached`), a box with rounded corners;
+/// or a subnet place's box with a cell per port.
 fn place_node(
     source: &impl DotSource,
     style: &Style,
-    index: usize,
-    id: PlaceId,
-    info: PlaceInfo<'_>,
+    reached: &HashMap<PlaceId, Vec<String>>,
+    (index, id, info): (usize, PlaceId, PlaceInfo<'_>),
 ) -> String {
     if info.subnet {
-        let ports: Vec<(PlaceId, PlaceInfo<'_>)> = source
+        let ports: Vec<(PlaceId, PlaceInfo<'_>, &[String])> = source
             .places()
             .filter(|(_, port)| port.port_of == Some(id))
+            .map(|(port, info)| {
+                let names = reached.get(&port).map_or(&[][..], Vec::as_slice);
+                (port, info, names)
+            })
             .collect();
         // Outlined when the firing touched one of its ports.
-        let (colour, penwidth) = if ports.iter().any(|(port, _)| style.highlights_place(*port)) {
+        let (colour, penwidth) = if ports.iter().any(|(port, ..)| style.highlights_place(*port)) {
             (style.colour(), 2)
         } else {
             ("black", 1)
@@ -691,25 +835,118 @@ fn place_node(
     };
     // A port in the drawing of the net that marks it: one dotted ring, the
     // border where tokens come in (a second ring looked like a place inside
-    // a place). A place of an open net, which takes tokens from outside
-    // anywhere: dashed, filled still. A port of an open net keeps its dots
+    // a place). A place of an exposed net, which takes tokens from outside
+    // anywhere: dashed, filled still. A port of an exposed net keeps its dots
     // alone, so the two marks never combine.
     let node_style = if info.port {
         "\"filled,dotted\""
-    } else if source.is_open() {
+    } else if source.is_exposed() {
         "\"filled,dashed\""
     } else {
         "filled"
     };
+    // A place that holds nets, with a cell for each place of theirs its arcs
+    // reach, at which the arrows of what a body puts and removes end.
+    if let Some(names) = reached.get(&id) {
+        return format!(
+            "p{index} [shape=Mrecord, style={node_style}, fillcolor=deepskyblue, \
+             color={colour}, penwidth={penwidth}, label=\"{{{}|{{{}}}}}\"];",
+            record_text(&place_label(source, style, id, &info)),
+            reach_fields(None, names),
+        );
+    }
     format!(
         "p{index} [shape=oval, style={node_style}, fillcolor=deepskyblue, \
          color={colour}, penwidth={penwidth}, label=\"{}\"];",
-        escape(&place_label(source, style, id, info.name)),
+        escape(&place_label(source, style, id, &info)),
     )
 }
 
+/// Each place of the nets the tokens of a place hold that a reach of an
+/// input arc taking from it names, by that place, in the order first named:
+/// arc by arc as the source lists them, then entry by entry. A port of a
+/// subnet place is keyed by the place the outer net has for it.
+fn reach_cells(source: &impl DotSource) -> HashMap<PlaceId, Vec<String>> {
+    let mut cells: HashMap<PlaceId, Vec<String>> = HashMap::new();
+    for arc in source.arcs() {
+        let ArcInfo::Input { place, reaches, .. } = arc else {
+            continue;
+        };
+        for reach in reaches {
+            let names = cells.entry(place).or_default();
+            if !names.contains(&reach.place) {
+                names.push(reach.place.clone());
+            }
+        }
+    }
+    cells
+}
+
+/// The name of the cell of the place at `at` among those a place's reaches
+/// name: `reach<at>`, or within the cell of a subnet's port at `port`,
+/// `port<port>reach<at>`. A name by position, so that no character of a
+/// place's name reaches the drawing's syntax.
+fn reach_port(port: Option<usize>, at: usize) -> String {
+    match port {
+        Some(port) => format!("port{port}reach{at}"),
+        None => format!("reach{at}"),
+    }
+}
+
+/// The record fields of the cells for `names`, each its place's name.
+fn reach_fields(port: Option<usize>, names: &[String]) -> String {
+    names
+        .iter()
+        .enumerate()
+        .map(|(at, name)| format!("<{}> {}", reach_port(port, at), record_text(name)))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+/// The attributes of the arrows of one reach entry, `(puts, removes)`,
+/// either `None` where the entry draws none. What the body puts is an
+/// arrow from the transition to the cell, written as an output arc of the
+/// same numbers writes them at its head, a name alone as `0..any`, any
+/// number; an entry that states a removal alone puts none, and draws no
+/// such arrow. What it removes is an arrow from the cell to the transition,
+/// its number at its tail where it is not exactly one, as an input arc
+/// writes a number: `2`, `0..2`, `1..any`. Neither has a sign.
+fn reach_arrows(
+    reach: &Reach,
+    takes_one: &dyn Fn(&str) -> bool,
+    highlight: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let line = || vec![String::from("color=black"), String::from("penwidth=1")];
+    let puts = match (&reach.count, &reach.removes) {
+        (None, Some(_)) => None,
+        (count, _) => {
+            let any = OutputCount::Range {
+                at_least: 0,
+                at_most: AtMost::Any,
+            };
+            let count = count.as_ref().unwrap_or(&any);
+            let passes_on = reach.passes_on.as_deref();
+            let passes_on_one = passes_on.is_some_and(takes_one);
+            let mut attrs = line();
+            if let Some(label) = output_label(count, passes_on, passes_on_one) {
+                attrs.push(format!("headlabel=\"{}\"", escape(&label)));
+            }
+            Some(join_attrs(attrs, highlight))
+        }
+    };
+    let removes = reach.removes.map(|removes| {
+        let mut attrs = line();
+        if removes != Removal::Exactly(1) {
+            attrs.push(format!("taillabel=\"{}\"", escape(&removes.to_string())));
+        }
+        join_attrs(attrs, highlight)
+    });
+    (puts, removes)
+}
+
 /// One transition's node statement, `t<index> [...];`: a box, coloured by
-/// its switch, the highlight and whether it is in flight.
+/// its switch, the highlight and whether a firing of it is reserved or in
+/// flight.
 fn transition_node(
     style: &Style,
     index: usize,
@@ -720,13 +957,18 @@ fn transition_node(
     let mut node_style = "filled";
     let mut colour = "black";
     let mut penwidth = 1;
-    if !info.enabled {
+    if !info.switched_on {
         fillcolor = "lightgray";
         node_style = "\"filled,dashed\"";
     }
     if style.highlights_transition(id) {
         colour = style.colour();
         penwidth = 3;
+    }
+    // A firing reserved waits for someone to launch it: the transition is not
+    // working, so its fill alone changes and an outline stays.
+    if info.reserved {
+        fillcolor = "lightgoldenrod1";
     }
     // In flight wins over the outline, as in the Python renderer: what a
     // transition is doing right now beats what it did a moment ago.
@@ -735,20 +977,56 @@ fn transition_node(
         colour = "darkorange";
         penwidth = 2;
     }
+    let rows = transition_rows(
+        info.name,
+        info.auto_concurrency,
+        info.batch,
+        info.per_thread,
+        info.priority,
+        info.guard,
+        info.reads_external_state,
+        info.timing,
+        info.net_time_deadline,
+        Tries {
+            tries: info.tries,
+            wait: info.wait_between_tries,
+            switched_off: info.switched_off_when_failed,
+        },
+        info.waits_for_launch,
+        info.param_names,
+    );
     format!(
         "t{index} [shape=box, style={node_style}, fillcolor={fillcolor}, \
-         color={colour}, penwidth={penwidth}, label=\"{}\"];",
-        escape(&transition_label(info.name, info.params)),
+         color={colour}, penwidth={penwidth}, label=\"{}\", tooltip=\"{}\"];",
+        escape(&transition_label(&rows)),
+        escape(&transition_tooltip(&rows)),
     )
 }
 
-/// A place's label: its name, then one line per token while there is room.
-/// The tokens are read once, in one pass: the first ones labelled and the
-/// rest only counted, with no list of every token made on the way.
-fn place_label(source: &impl DotSource, style: &Style, place: PlaceId, name: &str) -> String {
-    let mut label = String::from(name);
+/// A place's label: its name, its limits, what it holds over the firings in
+/// flight where that is more than its tokens, then one line per token while
+/// there is room. The tokens are read once, in one pass: the first ones
+/// labelled and the rest only counted, with no list of every token made on
+/// the way.
+fn place_label(
+    source: &impl DotSource,
+    style: &Style,
+    place: PlaceId,
+    info: &PlaceInfo<'_>,
+) -> String {
+    let mut label = String::from(info.name);
+    for line in limit_lines(info) {
+        label.push('\n');
+        label.push_str(&line);
+    }
     if !style.show_tokens {
         return label;
+    }
+    if info.capacity.is_some()
+        && let Some(line) = source.holding(place).and_then(holding_line)
+    {
+        label.push('\n');
+        label.push_str(&line);
     }
     let mut tokens = source.token_ids(place);
     for token in tokens.by_ref().take(style.max_tokens) {
@@ -763,24 +1041,71 @@ fn place_label(source: &impl DotSource, style: &Style, place: PlaceId, name: &st
     label
 }
 
+/// A place's limits as the drawing writes them, each a line of its own,
+/// only where declared: `capacity 5`, `keeps 2`.
+fn limit_lines(info: &PlaceInfo<'_>) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(capacity) = info.capacity {
+        lines.push(format!("capacity {capacity}"));
+    }
+    if info.minimum > 0 {
+        lines.push(format!("keeps {}", info.minimum));
+    }
+    lines
+}
+
+/// What a place holds over the firings in flight, `3 here, 1 out, 1
+/// coming`, a part that is 0 left out; `None` with nothing out or coming,
+/// when its tokens say it all.
+fn holding_line(holding: Holding) -> Option<String> {
+    if holding.out == 0 && holding.coming == 0 {
+        return None;
+    }
+    let parts: Vec<String> = [
+        (holding.present, "here"),
+        (holding.out, "out"),
+        (holding.coming, "coming"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, part)| format!("{count} {part}"))
+    .collect();
+    Some(parts.join(", "))
+}
+
 /// A closed subnet place's label, for `shape=Mrecord` (a box with rounded
 /// corners): the place's name as the title, then one cell per port, in the
 /// subnet's order, with the port's name and, unless the style hides tokens,
 /// its count. The cells are named `port0`, `port1`, ... by position, and an
-/// edge on a port ends at its cell through that name. Every field is escaped
+/// arc on a port ends at its cell through that name. Every field is escaped
 /// for a record ([`record_text`]), so the result goes between the quotes as
 /// it is.
-fn subnet_label(style: &Style, name: &str, ports: &[(PlaceId, PlaceInfo<'_>)]) -> String {
+fn subnet_label(
+    style: &Style,
+    name: &str,
+    ports: &[(PlaceId, PlaceInfo<'_>, &[String])],
+) -> String {
     let cells: Vec<String> = ports
         .iter()
         .enumerate()
-        .map(|(position, (_, port))| {
-            let text = if style.show_tokens {
-                format!("{}\n{}", port.name, port.count)
+        .map(|(position, (_, port, reached))| {
+            let mut text = port.name.to_owned();
+            for line in limit_lines(port) {
+                text.push('\n');
+                text.push_str(&line);
+            }
+            if style.show_tokens {
+                text.push('\n');
+                text.push_str(&port.count.to_string());
+            }
+            let cell = format!("<port{position}> {}", record_text(&text));
+            if reached.is_empty() {
+                cell
             } else {
-                port.name.to_owned()
-            };
-            format!("<port{position}> {}", record_text(&text))
+                // A port that holds nets: its cell over the cells of the
+                // places of theirs its arcs reach.
+                format!("{{{cell}|{{{}}}}}", reach_fields(Some(position), reached))
+            }
         })
         .collect();
     if cells.is_empty() {
@@ -811,156 +1136,340 @@ fn record_text(text: &str) -> String {
     out
 }
 
-/// A transition's label: its name, and its parameter types in brackets.
-///
-/// The types are shortened to their last path segment, because a diagram has
-/// no room for `alloc::vec::Vec<my_crate::domain::Cfg>` and a reader loses
-/// nothing by seeing `Vec<Cfg>`.
-fn transition_label(name: &str, params: &[&'static str]) -> String {
-    let mut label = String::from(name);
-    if !params.is_empty() {
-        let names: Vec<String> = params.iter().map(|param| short_type_name(param)).collect();
-        label.push('\n');
-        label.push('[');
-        label.push_str(&names.join(", "));
-        label.push(']');
+/// The rows of a transition's box, each with what it is in words, so that
+/// its label and its tooltip are built from one list and cannot disagree:
+/// its name; its auto-concurrency, `×3`, when it is above 1, as an arc's
+/// weight is drawn only above 1; its [batch firing](petritype::TransitionBuilder::batch),
+/// `batch`, or with a bound `batch 5..any`, `batch 1..10` or `batch 5..10`;
+/// how many of its bodies are counted for each
+/// thread of the capacity, `10 per thread`, when it is not 1; its priority in
+/// words, `priority 5` for a number other than 0, the default, which draws
+/// nothing, and `priority urgency` for a function named `urgency`; its guard
+/// in square brackets;
+/// `reads external state` when it declares that one of its functions reads
+/// what the net does not hold, with `: the clock` when it says what and
+/// `, rechecked every 1s` when it says how often
+/// ([`Timing::length_words`]); its
+/// [timing](petritype::timing) as the timing writes itself, `after 30s`,
+/// `every 5min from <anchor>`, `daily at 08:00 +01:00` or a designer's
+/// function by its name; its
+/// [net-time deadline](petritype::TransitionBuilder::net_time_deadline) as
+/// `lands by` and the timing words of its function, `lands by after 5min`;
+/// `waits for launch` when
+/// its firings are reserved and wait to be launched; and the names of the net
+/// parameters its body is handed in angle brackets, so that square brackets
+/// on a transition mean its guard alone. The Python renderer words the rows
+/// it has alike (`NodeLabel.transition_rows`). It takes one argument for each
+/// thing the box shows, so that a test names each.
+#[allow(clippy::too_many_arguments)]
+fn transition_rows(
+    name: &str,
+    auto_concurrency: u32,
+    batch: Option<Batch>,
+    per_thread: u32,
+    priority: &PriorityInfo,
+    guard: Option<&GuardInfo>,
+    external: Option<&ExternalState>,
+    timing: Option<&Timing>,
+    deadline: Option<&Timing>,
+    tries: Tries<'_>,
+    waits_for_launch: bool,
+    params: &[String],
+) -> Vec<(String, String)> {
+    let mut rows = vec![(name.to_owned(), "the transition's name".to_owned())];
+    if auto_concurrency > 1 {
+        rows.push((
+            format!("×{auto_concurrency}"),
+            format!("auto-concurrency, up to {auto_concurrency} firings in flight at once"),
+        ));
     }
-    label
+    if let Some(batch) = batch {
+        let bounds = match (batch.at_least, batch.at_most) {
+            (1, None) => String::new(),
+            (least, None) => format!(", at least {least}"),
+            (1, Some(most)) => format!(", at most {most}"),
+            (least, Some(most)) => format!(", from {least} to {most}"),
+        };
+        rows.push((
+            batch.to_string(),
+            format!(
+                "batch firing: each firing does the transition as many times as fit{bounds}, as \
+                 one firing"
+            ),
+        ));
+    }
+    if per_thread != 1 {
+        rows.push((
+            format!("{per_thread} per thread"),
+            format!(
+                "{per_thread} of its bodies are counted for each thread of the capacity, each \
+                 running on a thread of its own"
+            ),
+        ));
+    }
+    let drawn = match (priority.function(), priority.number()) {
+        (Some(function), _) => Some(function.name().to_owned()),
+        (None, Some(number)) if number != 0.0 => Some(number.to_string()),
+        _ => None,
+    };
+    if let Some(drawn) = drawn {
+        rows.push((
+            format!("priority {drawn}"),
+            "holds back transitions of lower priority in this net".to_owned(),
+        ));
+    }
+    if let Some(guard) = guard {
+        rows.push((
+            format!("[{}]", guard_label(guard)),
+            "guard, which must pass for the transition to be enabled".to_owned(),
+        ));
+    }
+    if let Some(external) = external {
+        let mut row = String::from("reads external state");
+        if let Some(what) = &external.what {
+            row.push_str(": ");
+            row.push_str(what);
+        }
+        if let Some(interval) = external.recheck_every {
+            row.push_str(", rechecked every ");
+            row.push_str(&Timing::length_words(interval));
+        }
+        rows.push((
+            row,
+            "its guard, a filter or its priority reads what the net does not hold, \
+             so the net asks again rather than keeping the answer"
+                .to_owned(),
+        ));
+    }
+    if let Some(timing) = timing {
+        rows.push((
+            timing.to_string(),
+            "timing: due then, counted from the instant it became enabled, and firable no sooner"
+                .to_owned(),
+        ));
+    }
+    if let Some(deadline) = deadline {
+        rows.push((
+            format!("lands by {deadline}"),
+            "net-time deadline: each firing must have landed by then, counted from its launch, \
+             or it fails"
+                .to_owned(),
+        ));
+    }
+    if tries.tries > 1 {
+        let wait = tries
+            .wait
+            .map_or_else(|| String::from("waits"), Timing::wait_words);
+        rows.push((
+            format!("tries {}, {wait}", tries.tries),
+            format!(
+                "tries: a firing's function is started up to {} times, each try after one that \
+                 failed or ran out of its real-time limit once the wait is over",
+                tries.tries
+            ),
+        ));
+    }
+    if tries.switched_off {
+        rows.push((
+            "switched off when failed".to_owned(),
+            "a firing that fails, a cancel excepted, switches the transition off".to_owned(),
+        ));
+    }
+    if waits_for_launch {
+        rows.push((
+            "waits for launch".to_owned(),
+            "a firing chosen is reserved, its tokens taken, and its body runs once it is launched"
+                .to_owned(),
+        ));
+    }
+    if !params.is_empty() {
+        rows.push((
+            format!("<{}>", params.join(", ")),
+            "parameters the body reads".to_owned(),
+        ));
+    }
+    rows
 }
 
-/// The attributes of a place → transition edge, by the kind of read it is,
-/// with a keyed edge's filter as its label.
+/// What a transition's box draws of its tries: how many, its wait between
+/// them, and whether its failure switches it off.
+#[derive(Clone, Copy)]
+struct Tries<'a> {
+    tries: u32,
+    wait: Option<&'a Timing>,
+    switched_off: bool,
+}
+
+impl Tries<'_> {
+    /// A transition of 1 try, not switched off when it fails: nothing drawn.
+    #[cfg(test)]
+    const NONE: Tries<'static> = Tries {
+        tries: 1,
+        wait: None,
+        switched_off: false,
+    };
+}
+
+/// A transition's label: its [rows](transition_rows), one to a line.
+fn transition_label(rows: &[(String, String)]) -> String {
+    rows.iter()
+        .map(|(row, _)| row.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A transition's `tooltip`: a line for each of its
+/// [rows](transition_rows), in the box's order, starting with what the row
+/// shows and saying what it is, `×3: auto-concurrency, up to 3 firings in
+/// flight at once`.
+fn transition_tooltip(rows: &[(String, String)]) -> String {
+    rows.iter()
+        .map(|(row, what)| format!("{row}: {what}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The attributes of a place → transition arc, as the definition's
+/// drawing has it: no words on the arc; the head says what it does, the
+/// line whether its tokens stay and whether it has a filter, the tail how
+/// many.
 fn input_attrs(
-    kind: EdgeKind,
-    filter: Option<&Filter>,
-    reaches: &[String],
-    place_name: &dyn Fn(PlaceId) -> String,
+    kind: ArcKind,
+    (filter, cancels_reserved): (Option<&Filter>, bool),
     highlight: Option<&str>,
 ) -> String {
-    let mut attrs: Vec<String> = match kind {
-        EdgeKind::Take | EdgeKind::TakeWhere => {
-            vec![String::from("color=black"), String::from("penwidth=1")]
+    let stays = kind.does != Does::Take;
+    let mut attrs: Vec<String> = Vec::new();
+    // The line.
+    if filter.is_some() {
+        attrs.push(String::from("style=dashed"));
+    } else if stays {
+        attrs.push(String::from("style=dotted"));
+    }
+    attrs.push(String::from(if stays {
+        "color=dimgray"
+    } else {
+        "color=black"
+    }));
+    // The head.
+    match kind.does {
+        Does::Take => {}
+        Does::Read => attrs.push(String::from("arrowhead=normal")),
+        Does::Inhibit => attrs.push(String::from("arrowhead=odot")),
+        // `Does` is `#[non_exhaustive]`: what this renderer has never
+        // heard of is drawn as unknown, never as an arc that takes.
+        _ => {
+            attrs.push(String::from("arrowhead=none"));
+            attrs.push(String::from("headlabel=\"?\""));
         }
-        EdgeKind::TakeAll => vec![
-            String::from("color=black"),
-            String::from("penwidth=1"),
-            String::from("label=\"*\""),
-        ],
-        EdgeKind::Snapshot => vec![
-            String::from("style=dashed"),
-            String::from("color=dimgray"),
-            String::from("arrowhead=normal"),
-            String::from("penwidth=1"),
-        ],
-        EdgeKind::Mutate | EdgeKind::MutateWhere => vec![
-            String::from("dir=both"),
-            String::from("arrowhead=dot"),
-            String::from("arrowtail=dot"),
-            String::from("color=dimgray"),
-            String::from("penwidth=2"),
-        ],
-        // The two that read every token there is, nothing included: their
-        // all-at-once counterparts with a hollow arrowhead, which is the
-        // mark of an edge that an empty place does not hold back.
-        EdgeKind::Drain => vec![
-            String::from("color=black"),
-            String::from("arrowhead=empty"),
-            String::from("penwidth=1"),
-            String::from("label=\"*\""),
-        ],
-        EdgeKind::Survey => vec![
-            String::from("style=dashed"),
-            String::from("color=dimgray"),
-            String::from("arrowhead=empty"),
-            String::from("penwidth=1"),
-            String::from("label=\"*\""),
-        ],
-        // The read edges, which lend their tokens to look at: dotted where a
-        // snapshot's copy is dashed, and a read-all with the hollow head and
-        // the `*` of the other edges that take every token, zero or more.
-        EdgeKind::Read | EdgeKind::ReadWhere => vec![
-            String::from("style=dotted"),
-            String::from("color=dimgray"),
-            String::from("arrowhead=normal"),
-            String::from("penwidth=1"),
-        ],
-        EdgeKind::ReadAll => vec![
-            String::from("style=dotted"),
-            String::from("color=dimgray"),
-            String::from("arrowhead=empty"),
-            String::from("penwidth=1"),
-            String::from("label=\"*\""),
-        ],
-        // `EdgeKind` is `#[non_exhaustive]`: a kind this renderer has never
-        // heard of is drawn as a plain take, as a protocol reader would.
-        _ => vec![String::from("color=black"), String::from("penwidth=1")],
+    }
+    attrs.push(String::from("penwidth=1"));
+    // The tail: the number of a take or a read arc's list, 1 included, and
+    // an inhibitor arc's count above 1; above it, on a line of its own,
+    // `cancels reserved` for an arc that declares it.
+    let number = match kind.count {
+        Count::One => None,
+        Count::Number(1) if kind.does == Does::Inhibit => None,
+        Count::Number(count) => Some(count),
+        Count::All { at_least } => {
+            attrs.push(String::from("dir=both"));
+            attrs.push(String::from(if at_least == 0 {
+                "arrowtail=obox"
+            } else {
+                "arrowtail=box"
+            }));
+            (at_least > 1).then_some(at_least)
+        }
     };
-    // The label's lines: the `*` of an edge that takes every token, or a
-    // keyed edge's filter, and then the ports the edge says it reaches.
-    let mut lines: Vec<String> = Vec::new();
-    if let Some(at) = attrs.iter().position(|attr| attr == "label=\"*\"") {
-        attrs.remove(at);
-        lines.push(String::from("*"));
-    }
-    if let Some(filter) = filter {
-        lines.push(escape(&filter_label(filter, place_name)));
-    }
-    if !reaches.is_empty() {
-        lines.push(escape(&format!("reaches {}", reaches.join(", "))));
-    }
-    if !lines.is_empty() {
-        attrs.push(format!("label=\"{}\"", lines.join("\\n")));
+    let tail = match (cancels_reserved, number) {
+        (true, Some(number)) => Some(format!("cancels reserved\n{number}")),
+        (true, None) => Some(String::from("cancels reserved")),
+        (false, number) => number.map(|number| number.to_string()),
+    };
+    if let Some(tail) = tail {
+        attrs.push(format!("taillabel=\"{}\"", escape(&tail)));
     }
     join_attrs(attrs, highlight)
 }
 
-/// A keyed edge's filter as a reader writes one: `class in {Bird, Mammal}
-/// and diet in {Insectivore}`, a parameter clause as `class = $season`, a
-/// clause that chooses by another input as `name = Orders.courier` (the
-/// source's name, `Subnet/Port` for a port, then its key), and `any` for a
-/// filter with no clauses. Its places and prefix are left out: an edge
-/// reads one place, and does not consult them.
-fn filter_label(filter: &Filter, place_name: &dyn Fn(PlaceId) -> String) -> String {
-    if filter.clauses.is_empty() {
-        return String::from("any");
+/// A transition's guard as a reader writes one, never cut short:
+/// `parcel.zone = van.zone` for a `same_key`, a designer's guard by its
+/// name, and `all_of` as its guards joined by `and`, an inner one in
+/// brackets. The label puts it in square
+/// brackets under the transition's name, as coloured Petri nets draw a
+/// guard.
+fn guard_label(guard: &GuardInfo) -> String {
+    match guard {
+        GuardInfo::SameKey { arcs: [a, b] } => {
+            format!("{}.{} = {}.{}", a.arc, a.key, b.arc, b.key)
+        }
+        GuardInfo::AllOf { guards } => guards
+            .iter()
+            .map(|guard| match guard {
+                GuardInfo::AllOf { .. } => format!("({})", guard_label(guard)),
+                _ => guard_label(guard),
+            })
+            .collect::<Vec<_>>()
+            .join(" and "),
+        GuardInfo::Function(function) => function.name().to_owned(),
+        // `GuardInfo` is `#[non_exhaustive]`: a guard this version cannot
+        // spell is still a guard.
+        _ => String::from("?"),
     }
-    filter
-        .clauses
-        .iter()
-        .map(|clause| match clause {
-            Clause::In { key, values } => {
-                let values: Vec<String> = values.iter().map(ToString::to_string).collect();
-                format!("{key} in {{{}}}", values.join(", "))
-            }
-            Clause::IsParam { key, param } => format!("{key} = ${param}"),
-            Clause::IsInput { key, input } => {
-                format!("{key} = {}.{}", place_name(input.place), input.key)
-            }
-            // `Clause` is `#[non_exhaustive]`: a condition this version
-            // cannot spell is still a condition.
-            _ => String::from("?"),
-        })
-        .collect::<Vec<_>>()
-        .join(" and ")
 }
 
-/// The attributes of a transition → place edge, with its slot number when the
-/// transition has more than one output to tell apart.
-fn output_attrs(slot: Option<usize>, highlight: Option<&str>) -> String {
+/// The attributes of a transition → place arc: at the head, by the place,
+/// `passes on <arc>` for an arc that passes on, and under it how many
+/// tokens, where that is not the arc's default (one, or for an arc that
+/// passes on, as many as its input arc took, which is one where
+/// `passes_on_one`, that arc taking exactly one). Which output a body's
+/// result is given for is the arc's name, which an inspector shows.
+fn output_attrs(
+    count: &OutputCount,
+    passes_on: Option<&str>,
+    passes_on_one: bool,
+    highlight: Option<&str>,
+) -> String {
     let mut attrs = vec![String::from("color=black"), String::from("penwidth=1")];
-    if let Some(slot) = slot {
-        attrs.push(format!("label=\"{slot}\""));
+    if let Some(label) = output_label(count, passes_on, passes_on_one) {
+        attrs.push(format!("headlabel=\"{}\"", escape(&label)));
     }
     join_attrs(attrs, highlight)
 }
 
-/// Joins an edge's attributes, recolouring it if it is part of the
+/// The words on an output arc: `passes on <arc>` on a line of its own for
+/// an arc that passes on, and the count where it is not the default, in
+/// [`OutputCount`]'s words: `3`, `as many as parcels`, `0..1`, `1..any`,
+/// `0..as many as parcels`. `None` for an arc of exactly one new token.
+/// The default of an arc that passes on is as many as its input arc took,
+/// and also exactly one where that arc takes exactly one
+/// (`passes_on_one`).
+fn output_label(
+    count: &OutputCount,
+    passes_on: Option<&str>,
+    passes_on_one: bool,
+) -> Option<String> {
+    let default = match passes_on {
+        Some(arc) => {
+            *count == OutputCount::AsManyAs(arc.to_owned())
+                || (passes_on_one && *count == OutputCount::ONE)
+        }
+        None => *count == OutputCount::ONE,
+    };
+    let count = (!default).then(|| count.to_string());
+    match (passes_on, count) {
+        (Some(arc), Some(count)) => Some(format!("passes on {arc}\n{count}")),
+        (Some(arc), None) => Some(format!("passes on {arc}")),
+        (None, count) => count,
+    }
+}
+
+/// Joins an arc's attributes, recolouring it if it is part of the
 /// highlighted firing.
 ///
 /// A highlight replaces `color` and `penwidth` and leaves everything else
-/// alone, so a snapshot stays dashed, a read edge dotted and a mutating edge
-/// keeps its dots: the
-/// outline says *what happened*, the shape says *what kind of edge it is*,
+/// alone, so an arc with a filter stays dashed and a read arc dotted: the
+/// outline says *what happened*, the shape says *what kind of arc it is*,
 /// and neither should hide the other.
 fn join_attrs(attrs: Vec<String>, highlight: Option<&str>) -> String {
     let attrs: Vec<String> = match highlight {
@@ -979,33 +1488,6 @@ fn join_attrs(attrs: Vec<String>, highlight: Option<&str>) -> String {
             .collect(),
     };
     attrs.join(", ")
-}
-
-/// A type name with its module path dropped, generics kept and shortened too:
-/// `alloc::vec::Vec<my::Cfg>` becomes `Vec<Cfg>`.
-///
-/// `std::any::type_name` is fully qualified, which is right for an error
-/// message and far too long for a box in a diagram.
-fn short_type_name(name: &str) -> String {
-    const DELIMITERS: [char; 9] = ['<', '>', ',', ' ', '(', ')', '[', ']', '&'];
-    let mut out = String::with_capacity(name.len());
-    let mut segment = String::new();
-    for ch in name.chars() {
-        if DELIMITERS.contains(&ch) {
-            out.push_str(last_segment(&segment));
-            segment.clear();
-            out.push(ch);
-        } else {
-            segment.push(ch);
-        }
-    }
-    out.push_str(last_segment(&segment));
-    out
-}
-
-/// The part of a path after its last `::`.
-fn last_segment(path: &str) -> &str {
-    path.rsplit("::").next().unwrap_or(path)
 }
 
 /// A string as a DOT double-quoted label.
@@ -1030,12 +1512,12 @@ fn escape(text: &str) -> String {
 }
 
 /// `text` with the characters Graphviz cannot draw as they are made
-/// drawable (since 2026-11-28): a tab becomes four spaces, a carriage
-/// return a line break, a carriage return and a line feed one line break,
-/// and a NUL is left out. Graphviz draws a tab and a carriage return in ways
-/// of its own, and a NUL in its input makes `dot` fail. Only the drawing
-/// changes: a name stays as it is in the net and on the wire. The Python
-/// renderer makes the same choices.
+/// drawable: a tab becomes four spaces, a carriage return a line break, a
+/// carriage return and a line feed one line break, and a NUL is left out.
+/// Graphviz draws a tab and a carriage return in ways of its own, and a NUL
+/// in its input makes `dot` fail. Only the drawing changes: a name stays as
+/// it is in the net and on the wire. The Python renderer makes the same
+/// choices.
 fn drawable(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -1056,8 +1538,540 @@ fn drawable(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        drawable, escape, join_attrs, last_segment, record_text, short_type_name, transition_label,
+        Tries, caption, drawable, escape, join_attrs, output_attrs, output_label, record_text,
+        transition_label, transition_rows, transition_tooltip,
     };
+    use petritype::{AtMost, OutputCount, Priority, PriorityInfo, TieBreak};
+
+    /// The label of a transition with no guard and the default priority.
+    fn transition_label_of(name: &str, auto_concurrency: u32, params: &[String]) -> String {
+        let priority = PriorityInfo::default();
+        transition_label(&transition_rows(
+            name,
+            auto_concurrency,
+            None,
+            1,
+            &priority,
+            None,
+            None,
+            None,
+            None,
+            Tries::NONE,
+            false,
+            params,
+        ))
+    }
+
+    /// The tooltip of a transition with no guard and the default priority.
+    fn tooltip_of(name: &str, auto_concurrency: u32, params: &[String]) -> String {
+        let priority = PriorityInfo::default();
+        transition_tooltip(&transition_rows(
+            name,
+            auto_concurrency,
+            None,
+            1,
+            &priority,
+            None,
+            None,
+            None,
+            None,
+            Tries::NONE,
+            false,
+            params,
+        ))
+    }
+
+    /// A priority other than the default 0 is a row in words after the
+    /// auto-concurrency and before the guard and the parameters, a number
+    /// as itself and a function by its name, its tooltip line saying what
+    /// it does.
+    #[test]
+    fn a_priority_is_a_row_in_words_after_the_auto_concurrency() {
+        let names = [String::from("rush")];
+        let rows = |priority: Priority| {
+            let rows = transition_rows(
+                "Cook",
+                2,
+                None,
+                1,
+                priority.info(),
+                None,
+                None,
+                None,
+                None,
+                Tries::NONE,
+                false,
+                &names,
+            );
+            (transition_label(&rows), transition_tooltip(&rows))
+        };
+        assert_eq!(rows(Priority::number(0.0)).0, "Cook\n×2\n<rush>");
+        let (label, tooltip) = rows(Priority::number(5.0));
+        assert_eq!(label, "Cook\n×2\npriority 5\n<rush>");
+        assert!(
+            tooltip
+                .contains("\npriority 5: holds back transitions of lower priority in this net\n"),
+            "{tooltip}"
+        );
+        assert_eq!(
+            rows(Priority::number(-1.5)).0,
+            "Cook\n×2\npriority -1.5\n<rush>"
+        );
+        let urgency = Priority::function("urgency", ("order",), |_: &u32| 1.0);
+        let (label, tooltip) = rows(urgency);
+        assert_eq!(label, "Cook\n×2\npriority urgency\n<rush>");
+        assert!(
+            tooltip.contains(
+                "\npriority urgency: holds back transitions of lower priority in this net\n"
+            ),
+            "{tooltip}"
+        );
+        // Before the guard.
+        let guard = petritype::Guard::function("open", ("order",), |_: &u32| true);
+        let rows = transition_rows(
+            "Cook",
+            1,
+            None,
+            1,
+            Priority::number(2.0).info(),
+            Some(guard.info()),
+            None,
+            None,
+            None,
+            Tries::NONE,
+            false,
+            &[],
+        );
+        assert_eq!(transition_label(&rows), "Cook\npriority 2\n[open]");
+    }
+
+    /// How many bodies count for each thread is a row when it is not 1,
+    /// after the auto-concurrency and before the priority, its tooltip line
+    /// saying what it means.
+    #[test]
+    fn per_thread_other_than_one_is_a_row_after_the_auto_concurrency() {
+        let names = [String::from("rush")];
+        let rows = |per_thread: u32| {
+            let rows = transition_rows(
+                "Fetch",
+                20,
+                None,
+                per_thread,
+                Priority::number(5.0).info(),
+                None,
+                None,
+                None,
+                None,
+                Tries::NONE,
+                false,
+                &names,
+            );
+            (transition_label(&rows), transition_tooltip(&rows))
+        };
+        assert_eq!(rows(1).0, "Fetch\n×20\npriority 5\n<rush>");
+        let (label, tooltip) = rows(10);
+        assert_eq!(label, "Fetch\n×20\n10 per thread\npriority 5\n<rush>");
+        assert_eq!(
+            tooltip,
+            "Fetch: the transition's name\n\
+             ×20: auto-concurrency, up to 20 firings in flight at once\n\
+             10 per thread: 10 of its bodies are counted for each thread of the capacity, each \
+             running on a thread of its own\n\
+             priority 5: holds back transitions of lower priority in this net\n\
+             <rush>: parameters the body reads"
+        );
+        let rows = transition_rows(
+            "Fetch",
+            1,
+            None,
+            3,
+            &PriorityInfo::default(),
+            None,
+            None,
+            None,
+            None,
+            Tries::NONE,
+            false,
+            &[],
+        );
+        assert_eq!(transition_label(&rows), "Fetch\n3 per thread");
+    }
+
+    /// A transition that declares it reads external state has a row for it,
+    /// after its guard and before its parameters: `reads external state`,
+    /// with `: <what>` when it says what and `, rechecked every <length>`
+    /// when it says how often, and a tooltip line saying what it means. One
+    /// that declares none has no such row.
+    #[test]
+    fn reading_external_state_is_a_row_after_the_guard() {
+        use petritype::ExternalState;
+        use std::time::Duration;
+
+        let guard = petritype::Guard::function("daytime", ("ready",), |_: &u32| true);
+        let names = [String::from("rush")];
+        let rows = |external: Option<&ExternalState>| {
+            let rows = transition_rows(
+                "Tick",
+                1,
+                None,
+                1,
+                &PriorityInfo::default(),
+                Some(guard.info()),
+                external,
+                None,
+                None,
+                Tries::NONE,
+                false,
+                &names,
+            );
+            (transition_label(&rows), transition_tooltip(&rows))
+        };
+        let (label, tooltip) = rows(None);
+        assert_eq!(label, "Tick\n[daytime]\n<rush>");
+        assert!(!tooltip.contains("external"), "{tooltip}");
+
+        let what = "its guard, a filter or its priority reads what the net does not hold, \
+                    so the net asks again rather than keeping the answer";
+        let marked = |external: ExternalState, row: &str| {
+            let (label, tooltip) = rows(Some(&external));
+            assert_eq!(label, format!("Tick\n[daytime]\n{row}\n<rush>"));
+            assert_eq!(
+                tooltip,
+                format!(
+                    "Tick: the transition's name\n\
+                     [daytime]: guard, which must pass for the transition to be enabled\n\
+                     {row}: {what}\n\
+                     <rush>: parameters the body reads"
+                )
+            );
+        };
+        marked(ExternalState::new(), "reads external state");
+        marked(
+            ExternalState::new().what("the clock"),
+            "reads external state: the clock",
+        );
+        marked(
+            ExternalState::new()
+                .what("the clock")
+                .recheck_every(Duration::from_secs(1)),
+            "reads external state: the clock, rechecked every 1s",
+        );
+        marked(
+            ExternalState::new().recheck_every(Duration::from_millis(1500)),
+            "reads external state, rechecked every 1500ms",
+        );
+        marked(
+            ExternalState::new().recheck_every(Duration::from_secs(300)),
+            "reads external state, rechecked every 5min",
+        );
+    }
+
+    /// A transition of more than 1 try has one row for its tries and its
+    /// wait, `at once` for a wait of 0, `waits` and a length, `waits 1s
+    /// doubling`, `waits until` and a schedule, `waits` and a designer's
+    /// function by its name; and one more, `switched off when failed`,
+    /// where declared; both after its net-time deadline and before `waits
+    /// for launch`. A transition of 1 try draws no row for it.
+    #[test]
+    fn tries_are_a_row_and_a_switch_off_another() {
+        use petritype::{Parameter, Timing};
+        use std::time::{Duration, SystemTime};
+
+        let names = [String::from("rush")];
+        let deadline = Timing::after(Duration::from_secs(300));
+        let label = |tries: Tries<'_>| {
+            transition_label(&transition_rows(
+                "Charge",
+                1,
+                None,
+                1,
+                &PriorityInfo::default(),
+                None,
+                None,
+                None,
+                Some(&deadline),
+                tries,
+                true,
+                &names,
+            ))
+        };
+        assert_eq!(
+            label(Tries::NONE),
+            "Charge\nlands by after 5min\nwaits for launch\n<rush>"
+        );
+        let waits = |wait: Timing| {
+            label(Tries {
+                tries: 3,
+                wait: Some(&wait),
+                switched_off: false,
+            })
+        };
+        let row =
+            |row: &str| format!("Charge\nlands by after 5min\n{row}\nwaits for launch\n<rush>");
+        assert_eq!(
+            waits(Timing::after(Duration::ZERO)),
+            row("tries 3, at once")
+        );
+        assert_eq!(
+            waits(Timing::after(Duration::from_secs(30))),
+            row("tries 3, waits 30s")
+        );
+        assert_eq!(
+            waits(Timing::after(Parameter::named("pause"))),
+            row("tries 3, waits <pause>")
+        );
+        assert_eq!(
+            waits(Timing::doubling(Duration::from_secs(1))),
+            row("tries 3, waits 1s doubling")
+        );
+        assert_eq!(
+            waits(Timing::every(Duration::from_secs(300)).into()),
+            row("tries 3, waits until every 5min")
+        );
+        assert_eq!(
+            waits(Timing::daily_at("08:00", "+01:00")),
+            row("tries 3, waits until daily at 08:00 +01:00")
+        );
+        assert_eq!(
+            waits(Timing::wait_function(
+                "backoff",
+                (),
+                |start: SystemTime, _: u32| Some(start)
+            )),
+            row("tries 3, waits backoff")
+        );
+        let wait = Timing::doubling(Duration::from_secs(1));
+        let rows = transition_rows(
+            "Charge",
+            1,
+            None,
+            1,
+            &PriorityInfo::default(),
+            None,
+            None,
+            None,
+            None,
+            Tries {
+                tries: 2,
+                wait: Some(&wait),
+                switched_off: true,
+            },
+            false,
+            &[],
+        );
+        assert_eq!(
+            transition_label(&rows),
+            "Charge\ntries 2, waits 1s doubling\nswitched off when failed"
+        );
+        assert!(
+            transition_tooltip(&rows).contains(
+                "switched off when failed: a firing that fails, a cancel excepted, switches the \
+                 transition off"
+            ),
+            "{}",
+            transition_tooltip(&rows)
+        );
+        assert_eq!(
+            label(Tries {
+                tries: 1,
+                wait: None,
+                switched_off: true,
+            }),
+            "Charge\nlands by after 5min\nswitched off when failed\nwaits for launch\n<rush>"
+        );
+    }
+
+    /// A timed transition has a row for its timing, after the row for
+    /// reading external state and before `waits for launch`, written as the
+    /// timing writes itself, lengths as a recheck's interval is, and a
+    /// tooltip line saying what it means. An untimed one has none.
+    #[test]
+    fn a_timing_is_a_row_after_reading_external_state() {
+        use petritype::{ExternalState, Parameter, Timing};
+        use std::time::{Duration, SystemTime};
+
+        let names = [String::from("rush")];
+        let external = ExternalState::new().what("the clock");
+        let rows = |timing: Option<&Timing>| {
+            let rows = transition_rows(
+                "Tick",
+                1,
+                None,
+                1,
+                &PriorityInfo::default(),
+                None,
+                Some(&external),
+                timing,
+                None,
+                Tries::NONE,
+                true,
+                &names,
+            );
+            (transition_label(&rows), transition_tooltip(&rows))
+        };
+        let (label, _) = rows(None);
+        assert_eq!(
+            label,
+            "Tick\nreads external state: the clock\nwaits for launch\n<rush>"
+        );
+        let anchor = SystemTime::UNIX_EPOCH + Duration::from_secs(7);
+        let later = |row: &str, timing: Timing| {
+            let (label, tooltip) = rows(Some(&timing));
+            assert_eq!(
+                label,
+                format!("Tick\nreads external state: the clock\n{row}\nwaits for launch\n<rush>")
+            );
+            assert!(
+                tooltip.contains(&format!(
+                    "\n{row}: timing: due then, counted from the instant it became enabled, and \
+                     firable no sooner\nwaits for launch"
+                )),
+                "{tooltip}"
+            );
+        };
+        later("after 30s", Timing::after(Duration::from_secs(30)));
+        later("every 5min", Timing::every(Duration::from_secs(300)).into());
+        later(
+            "every 1min from 1970-01-01T00:00:07.000Z",
+            Timing::every(Duration::from_secs(60)).anchor(anchor).into(),
+        );
+        later("daily at 08:00 +01:00", Timing::daily_at("08:00", "+01:00"));
+        later("after <wait>", Timing::after(Parameter::named("wait")));
+        later(
+            "later",
+            Timing::function("later", (), |start: SystemTime| Some(start)),
+        );
+    }
+
+    /// A transition with a net-time deadline has a row for it, after the
+    /// row for its timing and before `waits for launch`: `lands by` and the
+    /// words its timing function writes, with a tooltip line saying what it
+    /// means. One without has none.
+    #[test]
+    fn a_net_time_deadline_is_a_row_after_the_timing() {
+        use petritype::Timing;
+        use std::time::{Duration, SystemTime};
+
+        let names = [String::from("rush")];
+        let timing = Timing::after(Duration::from_secs(30));
+        let rows = |deadline: Option<&Timing>| {
+            let rows = transition_rows(
+                "Glaze",
+                1,
+                None,
+                1,
+                &PriorityInfo::default(),
+                None,
+                None,
+                Some(&timing),
+                deadline,
+                Tries::NONE,
+                true,
+                &names,
+            );
+            (transition_label(&rows), transition_tooltip(&rows))
+        };
+        assert_eq!(rows(None).0, "Glaze\nafter 30s\nwaits for launch\n<rush>");
+        let lands = |row: &str, deadline: Timing| {
+            let (label, tooltip) = rows(Some(&deadline));
+            assert_eq!(
+                label,
+                format!("Glaze\nafter 30s\n{row}\nwaits for launch\n<rush>")
+            );
+            assert!(
+                tooltip.contains(&format!(
+                    "\n{row}: net-time deadline: each firing must have landed by then, counted \
+                     from its launch, or it fails\nwaits for launch"
+                )),
+                "{tooltip}"
+            );
+        };
+        lands(
+            "lands by after 5min",
+            Timing::after(Duration::from_secs(300)),
+        );
+        lands(
+            "lands by daily at 17:00 +00:00",
+            Timing::daily_at("17:00", "+00:00"),
+        );
+        lands(
+            "lands by in time",
+            Timing::function("in time", (), |launch: SystemTime| Some(launch)),
+        );
+    }
+
+    /// A length is drawn in the largest of `d`, `h`, `min`, `s` and `ms` in
+    /// which it is a whole number, and one that is no whole number of
+    /// milliseconds in milliseconds with their fraction, in the words of the
+    /// one writer, `Timing::length_words`: a recheck's interval as a
+    /// timing's lengths.
+    #[test]
+    fn a_length_is_drawn_in_the_largest_unit_it_is_whole_in() {
+        use petritype::{ExternalState, Timing};
+        use std::time::Duration;
+        let cases = [
+            (Duration::from_secs(2 * 86_400), "2d"),
+            (Duration::from_secs(2 * 3_600), "2h"),
+            (Duration::from_secs(25 * 3_600), "25h"),
+            (Duration::from_secs(300), "5min"),
+            (Duration::from_secs(90), "90s"),
+            (Duration::from_secs(1), "1s"),
+            (Duration::from_millis(1_500), "1500ms"),
+            (Duration::from_millis(250), "250ms"),
+            (Duration::from_micros(500), "0.5ms"),
+            (Duration::from_micros(1_500), "1.5ms"),
+            (Duration::from_nanos(1_000_250), "1.00025ms"),
+            (Duration::ZERO, "0s"),
+        ];
+        for (interval, words) in cases {
+            assert_eq!(Timing::length_words(interval), words, "{interval:?}");
+            let rows = transition_rows(
+                "Look",
+                1,
+                None,
+                1,
+                &PriorityInfo::default(),
+                None,
+                Some(&ExternalState::new().recheck_every(interval)),
+                Some(&Timing::after(interval)),
+                None,
+                Tries::NONE,
+                false,
+                &[],
+            );
+            assert_eq!(
+                transition_label(&rows),
+                format!("Look\nreads external state, rechecked every {words}\nafter {words}"),
+                "{interval:?}: a recheck's row and a timing's"
+            );
+        }
+    }
+
+    /// The caption under a net: its selector by name where it has one,
+    /// else its tie-break where it is not first declared, else none.
+    #[test]
+    fn a_caption_says_how_a_net_settles_a_conflict_where_it_departs_from_the_default() {
+        assert_eq!(caption(TieBreak::FirstDeclared, None), None);
+        assert_eq!(
+            caption(TieBreak::LastDeclared, None).as_deref(),
+            Some("ties: last declared")
+        );
+        assert_eq!(
+            caption(TieBreak::RoundRobin, None).as_deref(),
+            Some("ties: round robin")
+        );
+        for tie_break in [
+            TieBreak::FirstDeclared,
+            TieBreak::LastDeclared,
+            TieBreak::RoundRobin,
+        ] {
+            assert_eq!(
+                caption(tie_break, Some("prefer_reject")).as_deref(),
+                Some("selector: prefer_reject"),
+                "the selector alone, since the tie-break is not used"
+            );
+        }
+    }
 
     #[test]
     fn record_text_escapes_what_a_record_or_the_quotes_give_a_meaning() {
@@ -1067,43 +2081,6 @@ mod tests {
             r#"a\{b\}c\|d\<e\>f\"g\\h"#
         );
         assert_eq!(record_text("Lobby\n3"), "Lobby\\n3");
-    }
-
-    #[test]
-    fn short_type_name_keeps_a_plain_name() {
-        assert_eq!(short_type_name("u32"), "u32");
-        assert_eq!(short_type_name("Cfg"), "Cfg");
-    }
-
-    #[test]
-    fn short_type_name_drops_a_path() {
-        assert_eq!(short_type_name("my::domain::Cfg"), "Cfg");
-        assert_eq!(short_type_name("alloc::string::String"), "String");
-    }
-
-    #[test]
-    fn short_type_name_keeps_generics_and_shortens_them_too() {
-        assert_eq!(short_type_name("alloc::vec::Vec<my::Cfg>"), "Vec<Cfg>");
-        assert_eq!(short_type_name("core::option::Option<u32>"), "Option<u32>");
-    }
-
-    #[test]
-    fn short_type_name_handles_nested_generics_and_references() {
-        assert_eq!(
-            short_type_name(
-                "std::collections::HashMap<alloc::string::String, alloc::vec::Vec<my::Cfg>>"
-            ),
-            "HashMap<String, Vec<Cfg>>",
-        );
-        assert_eq!(short_type_name("&core::primitive::str"), "&str");
-        assert_eq!(short_type_name("(my::A, my::B)"), "(A, B)");
-    }
-
-    #[test]
-    fn last_segment_of_a_bare_name_is_itself() {
-        assert_eq!(last_segment(""), "");
-        assert_eq!(last_segment("A"), "A");
-        assert_eq!(last_segment("a::b::C"), "C");
     }
 
     #[test]
@@ -1134,16 +2111,135 @@ mod tests {
     }
 
     #[test]
-    fn a_transition_label_brackets_its_parameter_types() {
-        assert_eq!(transition_label("Fetch", &[]), "Fetch");
+    fn a_transition_label_names_its_parameters_in_angle_brackets() {
+        assert_eq!(transition_label_of("Fetch", 1, &[]), "Fetch");
+        let names = [String::from("api_token"), String::from("cfgs")];
         assert_eq!(
-            transition_label("Fetch", &["my::ApiToken", "alloc::vec::Vec<my::Cfg>"]),
-            "Fetch\n[ApiToken, Vec<Cfg>]",
+            transition_label_of("Fetch", 1, &names),
+            "Fetch\n<api_token, cfgs>",
+        );
+        // Angle brackets need no escaping in a plain label: only a quote,
+        // a backslash and a line break are escaped.
+        assert_eq!(
+            escape(&transition_label_of("Fetch", 1, &names)),
+            "Fetch\\n<api_token, cfgs>",
+        );
+    }
+
+    /// Auto-concurrency above 1 is a line of its own straight after the
+    /// name, before the guard and the parameters; at 1 there is none.
+    #[test]
+    fn auto_concurrency_above_one_is_a_line_after_the_name() {
+        let names = [String::from("rush")];
+        assert_eq!(transition_label_of("Cook", 3, &names), "Cook\n×3\n<rush>");
+        assert_eq!(transition_label_of("Cook", 2, &[]), "Cook\n×2");
+        assert_eq!(transition_label_of("Cook", 1, &[]), "Cook");
+    }
+
+    /// The tooltip has a line for each row the box has, in its order, each
+    /// starting with what the row shows; a plain transition's is its name
+    /// line alone.
+    #[test]
+    fn a_transition_tooltip_says_what_each_row_of_its_box_is() {
+        assert_eq!(tooltip_of("Cook", 1, &[]), "Cook: the transition's name");
+        let names = [String::from("rush"), String::from("heat")];
+        assert_eq!(
+            tooltip_of("Cook", 3, &names),
+            "Cook: the transition's name\n\
+             ×3: auto-concurrency, up to 3 firings in flight at once\n\
+             <rush, heat>: parameters the body reads",
+        );
+        assert_eq!(
+            tooltip_of("Cook", 2, &[]),
+            "Cook: the transition's name\n\
+             ×2: auto-concurrency, up to 2 firings in flight at once",
+        );
+        // Each tooltip line starts with its label line.
+        let rows = transition_rows(
+            "Cook",
+            3,
+            None,
+            1,
+            &PriorityInfo::default(),
+            None,
+            None,
+            None,
+            None,
+            Tries::NONE,
+            false,
+            &names,
+        );
+        let label = transition_label(&rows);
+        let tooltip = transition_tooltip(&rows);
+        assert_eq!(label.lines().count(), tooltip.lines().count());
+        for (row, line) in label.lines().zip(tooltip.lines()) {
+            assert!(line.starts_with(&format!("{row}: ")), "{line}");
+        }
+        // Escaped as a label is, a quote in the name and the line breaks.
+        assert_eq!(
+            escape(&tooltip_of("Say \"hi\"", 2, &[])),
+            "Say \\\"hi\\\": the transition's name\\n\
+             ×2: auto-concurrency, up to 2 firings in flight at once",
+        );
+    }
+
+    /// An output arc's words leave out the count it has by default: one
+    /// for an arc that does not pass on, as many as its input arc took for
+    /// one that does, which is one where that arc takes one. Any other
+    /// count is written, on a line of its own under `passes on <arc>`, one
+    /// included.
+    #[test]
+    fn an_output_arc_writes_its_count_where_it_is_not_the_default() {
+        let as_many_as = |arc: &str| OutputCount::AsManyAs(arc.to_owned());
+        assert_eq!(output_label(&OutputCount::ONE, None, false), None);
+        assert_eq!(
+            output_label(&OutputCount::Exactly(3), None, false).as_deref(),
+            Some("3")
+        );
+        assert_eq!(
+            output_label(&as_many_as("pair"), None, false).as_deref(),
+            Some("as many as pair")
+        );
+        assert_eq!(
+            output_label(&as_many_as("pair"), Some("pair"), false).as_deref(),
+            Some("passes on pair")
+        );
+        assert_eq!(
+            output_label(&OutputCount::ONE, Some("pair"), false).as_deref(),
+            Some("passes on pair\n1"),
+            "one is not the default of an arc that passes on more than one"
+        );
+        assert_eq!(
+            output_label(&OutputCount::ONE, Some("parcel"), true).as_deref(),
+            Some("passes on parcel"),
+            "one is the default of an arc that passes on an arc of one"
+        );
+        assert_eq!(
+            output_label(&OutputCount::Exactly(3), Some("parcel"), true).as_deref(),
+            Some("passes on parcel\n3")
+        );
+        let some = OutputCount::Range {
+            at_least: 0,
+            at_most: AtMost::AsManyAs(String::from("pair")),
+        };
+        assert_eq!(
+            output_label(&some, Some("pair"), false).as_deref(),
+            Some("passes on pair\n0..as many as pair")
+        );
+        // Escaped as any label is: the line break as `\n`, and a quote and
+        // a backslash in an arc's name with a backslash before each.
+        assert_eq!(
+            output_attrs(&some, Some("pair"), false, None),
+            r#"color=black, penwidth=1, headlabel="passes on pair\n0..as many as pair""#
+        );
+        assert_eq!(
+            output_attrs(&OutputCount::ONE, Some(r#"a "b"\c"#), false, Some("red")),
+            r#"color=red, penwidth=2, headlabel="passes on a \"b\"\\c\n1""#
         );
     }
 
     #[test]
-    fn a_highlight_recolours_an_edge_without_reshaping_it() {
+    fn a_highlight_recolours_an_arc_without_reshaping_it() {
         let dashed = vec![
             String::from("style=dashed"),
             String::from("color=dimgray"),

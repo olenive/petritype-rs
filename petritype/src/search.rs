@@ -1,0 +1,981 @@
+//! The search for a binding: the tokens one firing of a transition takes,
+//! reads or changes (the literature's binding).
+//!
+//! A transition is enabled exactly when a binding exists: a choice of
+//! tokens for every input arc that the arcs' filters and the guard accept.
+//! The inhibitor arcs are checked first and hand nothing. Then the arcs are
+//! tried in declaration order, each arc's candidates oldest first, and the
+//! first whole choice that passes is the binding, so that runs repeat:
+//!
+//! - an arc of one token: the tokens its filter accepts, oldest first;
+//! - an arc with a weight n: its sets of n such tokens in order of age,
+//!   the n oldest first, then the next set in lexicographic order of
+//!   arrival;
+//! - an arc of all: one candidate, every token its filter keeps (or what
+//!   its filter over all returns), which must meet its least; one that
+//!   takes, the oldest of them a place's limits let it take
+//!   ([`limits`](crate::limits)).
+//!
+//! A transition with a place's limit to look at
+//! ([`TransitionSlot::limited`]) has a binding only where every place an
+//! arc of a number takes from keeps its minimum, checked before any arc
+//! chooses, and where every place with a capacity it produces into has room
+//! for its arc's most, checked once a whole choice is found: neither
+//! depends on which tokens are chosen, only on how many. An arc whose reach
+//! declares a most passes over a token whose nets have not the room for it,
+//! as over one its filter refuses; an arc of every token that such a most
+//! follows chooses after the arc that reaches, and takes no more than the
+//! room in the nets of the token it chose, and the least that entry
+//! removes. Limits looked at or not, an arc whose reach removes passes over
+//! a token whose nets hold too few tokens the body may remove there, as
+//! over one its filter refuses.
+//!
+//! Arcs that share a place (only arcs that take a number may) never choose
+//! one token twice: a token an earlier arc chose is not a candidate for a
+//! later one, and when a later arc finds none the search goes back and
+//! tries the earlier arc's next candidate. Of a `same_key`, the arc
+//! declared later is looked up through the key index by the value of the
+//! earlier arc's token. There is no cap on the search.
+//!
+//! What a designer's guard names decides when it is asked, and the binding
+//! found is the one a search of every whole choice would find first: a
+//! guard that names parameters alone is asked once, before any arc
+//! chooses; any other is asked as soon as the last arc it names has
+//! chosen. Arcs that no shared place, no `same_key` and no one guard tie
+//! together choose apart, and an arc tied to none, with no guard asking
+//! of it, takes its first candidate, through the index where it can be
+//! asked.
+//!
+//! Busy tokens ([`Busy`]) are passed over, as if they were not in their
+//! place, and a reset arc waits while one of the tokens it would take is
+//! busy. Only when the search asks whether the transition can launch now
+//! is anything busy: a token being read, for an arc that takes, so that a
+//! taker passes over it for the oldest free token; a token whose nets
+//! have a firing in flight, for an arc that takes or reads; and one whose
+//! nets have a firing reserved, for an arc that takes and does not pass on
+//! every token it takes. For whether the transition is enabled every token
+//! is in its place.
+//!
+//! The check whether a transition can launch and the launch itself both
+//! ask [`search_setting_aside`] the same question of the same marking, so
+//! a launch fires the binding the check found.
+//!
+//! The enabling degree asks it again and again ([`search_setting_aside`]),
+//! each time with the tokens the bindings found before it would take set
+//! aside, as if already taken: what further launches would find.
+//!
+//! A transition that fires in batches ([`TransitionSlot::batch`]) asks it
+//! again and again for one firing: each time with the tokens the times
+//! before it take set aside and the room they need reserved, its read arcs
+//! held to the tokens the first time read and its inhibitor arcs judged by
+//! the first time alone, until it finds none or reaches its most. The
+//! firing's binding is every time's together ([`batch_binding`]), and it
+//! has one only where its least fit.
+
+use std::any::Any;
+
+use crate::arc::Count;
+use crate::deep::Busy;
+use crate::filter::resolve;
+use crate::guard::{Asked, AskedInput};
+use crate::ids::{PlaceId, TokenId};
+use crate::index::{KeyIndex, all_resolved, busy_match, first_free_resolved, free_matches};
+use crate::keys::keys_or_none;
+use crate::net::slot_of;
+use crate::param::{ParamSlot, param_slot};
+use crate::place::PlaceSlot;
+use crate::sealed::GuardInput;
+use crate::transition::TransitionSlot;
+
+/// What one input arc chose, by position in its place's queue (its port's,
+/// for a window) as the marking stands before anything moves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Chosen {
+    /// An inhibitor arc, which chooses nothing.
+    Nothing,
+    /// One token.
+    One(usize, TokenId),
+    /// A list of tokens, oldest first: an arc with a weight, or of all.
+    Many(Vec<(usize, TokenId)>),
+}
+
+impl Chosen {
+    /// The positions chosen, oldest first.
+    pub(crate) fn positions(&self) -> Vec<usize> {
+        match self {
+            Chosen::Nothing => Vec::new(),
+            Chosen::One(at, _) => vec![*at],
+            Chosen::Many(list) => list.iter().map(|&(at, _)| at).collect(),
+        }
+    }
+
+    fn holds(&self, position: usize) -> bool {
+        match self {
+            Chosen::Nothing => false,
+            Chosen::One(at, _) => *at == position,
+            Chosen::Many(list) => list.iter().any(|&(at, _)| at == position),
+        }
+    }
+}
+
+/// A binding: what each input arc chose, in arc order, an inhibitor arc's
+/// [`Chosen::Nothing`] included.
+pub(crate) type Found = Vec<Chosen>;
+
+/// One `same_key` as the search uses it, its arcs found by name when the
+/// net was built: the later arc `arc` is looked up by the value the earlier
+/// arc `from` has for `from_key`, which its own `key` must equal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pin {
+    /// The later arc of the pair, by its index among the input arcs.
+    pub(crate) arc: usize,
+    /// Its key.
+    pub(crate) key: String,
+    /// The earlier arc.
+    pub(crate) from: usize,
+    /// Its key.
+    pub(crate) from_key: String,
+}
+
+/// [`search_setting_aside`] with nothing set aside and no place's limits
+/// looked at: whether a shortage of tokens alone holds the transition
+/// back.
+///
+/// For a transition that fires in batches, a batch firing of its least
+/// times, none fewer.
+pub(crate) fn search_without_limits(
+    places: &[PlaceSlot],
+    params: &[ParamSlot],
+    index: &KeyIndex,
+    transition: &TransitionSlot,
+    busy: Busy,
+) -> Option<Found> {
+    match transition.batch {
+        None => Search::new(places, params, index, transition, busy, (&[], &[]), false).run(),
+        Some(batch) => batch_binding(
+            places,
+            transition,
+            (&[], &[]),
+            (false, batch.at_least),
+            |aside, first| {
+                Search::new(places, params, index, transition, busy, aside, false)
+                    .held_to(first)
+                    .run()
+            },
+        )
+        .filter(|&(_, times)| times >= batch.at_least)
+        .map(|(found, _)| found),
+    }
+}
+
+/// The binding the transition fires with, or `None` when it has none (see
+/// the module docs), with the tokens at `aside.0`, each a place and a
+/// position in it, passed over as if they had left their places, and the
+/// room at `aside.1`, by place, as if reserved: the binding a launch would
+/// find once the firings that chose those tokens had taken them and
+/// reserved that room, or, with nothing set aside, the binding it fires
+/// with now. An inhibitor arc does not count the tokens either.
+///
+/// Nothing here is asked about the switch or a firing in flight: the
+/// caller asks those first.
+///
+/// For a transition that fires in batches, the binding of a batch firing,
+/// every time's together ([`batch_binding`]), where its least fit.
+pub(crate) fn search_setting_aside(
+    places: &[PlaceSlot],
+    params: &[ParamSlot],
+    index: &KeyIndex,
+    transition: &TransitionSlot,
+    busy: Busy,
+    aside: Aside<'_>,
+) -> Option<Found> {
+    match transition.batch {
+        None => Search::new(places, params, index, transition, busy, aside, true).run(),
+        Some(batch) => batch_binding(
+            places,
+            transition,
+            aside,
+            (true, batch.most()),
+            |aside, first| {
+                Search::new(places, params, index, transition, busy, aside, true)
+                    .held_to(first)
+                    .run()
+            },
+        )
+        .filter(|&(_, times)| times >= batch.at_least)
+        .map(|(found, _)| found),
+    }
+}
+
+/// The binding of a batch firing of `transition`, and its `times`: the
+/// search made again and again, `search` handed what is set aside and, for
+/// a later time, the first time's binding: each time with the tokens the
+/// times before it take set aside and, where `limits`, the room they need
+/// reserved, beside what `aside` sets aside already, up to `most` times.
+/// Each arc that takes a number takes the tokens of every time, the first
+/// time's first; a read arc reads the first time's tokens, which every
+/// later time is held to; an inhibitor arc is judged by the first time
+/// alone. `None` where not even one time fits.
+fn batch_binding(
+    places: &[PlaceSlot],
+    transition: &TransitionSlot,
+    (aside, reserved): Aside<'_>,
+    (limits, most): (bool, u32),
+    search: impl Fn(Aside<'_>, Option<&Found>) -> Option<Found>,
+) -> Option<(Found, u32)> {
+    let first = search((aside, reserved), None)?;
+    let mut aside = aside.to_vec();
+    let mut reserved = reserved.to_vec();
+    let mut whole = first.clone();
+    let mut last = first.clone();
+    let mut times = 1;
+    while times < most {
+        for (&(place, kind), chosen) in transition.inputs.iter().zip(&last) {
+            if kind.consumes() {
+                aside.extend(chosen.positions().into_iter().map(|at| (place, at)));
+            }
+        }
+        if limits && transition.limited {
+            let counts: Vec<u32> = last.iter().map(crate::limits::chosen_count).collect();
+            match crate::limits::reservation(places, transition, &counts, &reserved, 1) {
+                Ok(reserving) => reserved.extend(reserving),
+                Err(_) => break,
+            }
+        }
+        let Some(next) = search((&aside, &reserved), Some(&first)) else {
+            break;
+        };
+        for ((&(_, kind), into), chosen) in transition.inputs.iter().zip(&mut whole).zip(&next) {
+            if kind.consumes() {
+                let mut list = match std::mem::replace(into, Chosen::Nothing) {
+                    Chosen::One(at, token) => vec![(at, token)],
+                    Chosen::Many(list) => list,
+                    Chosen::Nothing => Vec::new(),
+                };
+                match chosen {
+                    Chosen::One(at, token) => list.push((*at, *token)),
+                    Chosen::Many(more) => list.extend_from_slice(more),
+                    Chosen::Nothing => {}
+                }
+                *into = Chosen::Many(list);
+            }
+        }
+        last = next;
+        times += 1;
+    }
+    // An arc that takes a list hands it whatever the times: one of a list
+    // of 1 too.
+    for ((_, kind), chosen) in transition.inputs.iter().zip(&mut whole) {
+        if kind.consumes()
+            && let Chosen::One(at, token) = *chosen
+        {
+            *chosen = Chosen::Many(vec![(at, token)]);
+        }
+    }
+    Some((whole, times))
+}
+
+/// How many times the firing whose binding is `found` does `transition`:
+/// its `times` for a transition that fires in batches, read off the first
+/// arc that takes a number, and 1 for any other.
+pub(crate) fn times_of(transition: &TransitionSlot, found: &[Chosen]) -> u32 {
+    if transition.batch.is_none() {
+        return 1;
+    }
+    transition
+        .inputs
+        .iter()
+        .zip(found)
+        .find_map(|(&(_, kind), chosen)| match (kind.does, kind.count) {
+            (crate::arc::Does::Take, Count::Number(n)) if n > 0 => {
+                Some(crate::limits::chosen_count(chosen) / n)
+            }
+            _ => None,
+        })
+        .unwrap_or(1)
+}
+
+/// The binding of the first time of the batch firing whose binding is
+/// `found`, as a firing of one time would have it: each arc that takes a
+/// number its first tokens; every other arc as it is. What a priority is
+/// asked of. `found` itself for a transition that does not fire in
+/// batches.
+pub(crate) fn first_time(transition: &TransitionSlot, found: &[Chosen]) -> Found {
+    if transition.batch.is_none() {
+        return found.to_vec();
+    }
+    transition
+        .inputs
+        .iter()
+        .zip(found)
+        .map(
+            |(&(_, kind), chosen)| match (kind.consumes(), kind.count, chosen) {
+                (true, Count::Number(n), Chosen::Many(list)) => {
+                    Chosen::Many(list.iter().take(n as usize).copied().collect())
+                }
+                _ => chosen.clone(),
+            },
+        )
+        .collect()
+}
+
+/// What a search passes over as if gone: tokens, each a place and a
+/// position in it, as if taken, and room, by place, as if reserved.
+pub(crate) type Aside<'a> = (&'a [(PlaceId, usize)], &'a [(PlaceId, u32)]);
+
+/// Whether the reach of the arc at `arc` of `transition` removes a least of
+/// 1 or more somewhere.
+fn removal_matters(transition: &TransitionSlot, arc: usize) -> bool {
+    transition.reach_removes
+        && transition.reaches[arc]
+            .iter()
+            .any(|reach| reach.removes_least() > 0)
+}
+
+/// Whether the token `at` in `slot`, which the arc at `arc` of `transition`
+/// would take, has in each net it carries the tokens the arc's reach
+/// removes and, where `limited`, the room the reach needs. A token that
+/// does not is passed over as one its filter refuses.
+pub(crate) fn reach_fits(
+    transition: &TransitionSlot,
+    arc: usize,
+    slot: &PlaceSlot,
+    at: usize,
+    limited: bool,
+) -> bool {
+    let (Some(nested), Some((_, value))) = (slot.meta.nested, slot.tokens.get(at)) else {
+        return true;
+    };
+    if removal_matters(transition, arc)
+        && crate::limits::carried_lacking(transition, arc, nested, &**value)
+    {
+        return false;
+    }
+    !(limited
+        && transition.reach_room
+        && crate::limits::carried_unfit(transition, arc, nested, &**value).is_some())
+}
+
+/// The search's inputs, together.
+struct Search<'s> {
+    places: &'s [PlaceSlot],
+    params: &'s [ParamSlot],
+    index: &'s KeyIndex,
+    transition: &'s TransitionSlot,
+    busy: Busy,
+    /// Tokens passed over as if taken: see [`search_setting_aside`].
+    aside: &'s [(PlaceId, usize)],
+    /// Room passed over as if reserved, by place.
+    reserved: &'s [(PlaceId, u32)],
+    /// Whether the places' limits are looked at: for a transition that has
+    /// any ([`TransitionSlot::limited`]), unless the search asks what holds
+    /// it back.
+    limited: bool,
+    /// Per input arc, for an arc of every token that takes, the most a
+    /// place's limit lets it take; `None` for every other arc.
+    take_all: Vec<Option<u32>>,
+    /// Per input arc, whether it is an arc of every token whose number an
+    /// entry of another arc's reach follows, which chooses after that arc
+    /// and takes no more than the room in its token's nets; empty where no
+    /// arc is.
+    follows: Vec<bool>,
+    /// For a later time of a batch firing, the first time's binding: each
+    /// read arc is held to the tokens it chose, and no inhibitor arc is
+    /// judged again. `None` for every other search.
+    first: Option<&'s Found>,
+}
+
+impl<'s> Search<'s> {
+    fn new(
+        places: &'s [PlaceSlot],
+        params: &'s [ParamSlot],
+        index: &'s KeyIndex,
+        transition: &'s TransitionSlot,
+        busy: Busy,
+        (aside, reserved): Aside<'s>,
+        limits: bool,
+    ) -> Search<'s> {
+        let mut search = Search {
+            places,
+            params,
+            index,
+            transition,
+            busy,
+            aside,
+            reserved,
+            limited: limits && transition.limited,
+            take_all: Vec::new(),
+            follows: Vec::new(),
+            first: None,
+        };
+        if search.limited {
+            search.take_all = transition
+                .inputs
+                .iter()
+                .enumerate()
+                .map(|(arc, &(place, kind))| {
+                    kind.takes_every()
+                        .then(|| {
+                            crate::limits::take_all_limit(
+                                places,
+                                transition,
+                                arc,
+                                search.aside_in(place).len(),
+                                reserved,
+                            )
+                        })
+                        .flatten()
+                        .map(|(most, _, _)| most)
+                })
+                .collect();
+            if transition.reach_room {
+                search.follows = (0..transition.inputs.len())
+                    .map(|arc| crate::limits::follows_reach(transition, arc))
+                    .collect();
+            }
+        }
+        search
+    }
+
+    /// The search for a later time of a batch firing, whose first time's
+    /// binding is `first`: or this search, for `None`.
+    fn held_to(mut self, first: Option<&'s Found>) -> Search<'s> {
+        self.first = first;
+        self
+    }
+
+    /// Whether the arc at `arc` is an arc of every token that a reach's
+    /// number follows.
+    fn follows(&self, arc: usize) -> bool {
+        self.follows.get(arc).copied().unwrap_or(false)
+    }
+
+    /// Whether a token `at` in `slot`, which the arc at `arc` would take,
+    /// has in each net it carries the room the arc's reach needs, where
+    /// limits are looked at, and the tokens it removes.
+    fn fits(&self, arc: usize, slot: &PlaceSlot, at: usize) -> bool {
+        reach_fits(self.transition, arc, slot, at, self.limited)
+    }
+
+    /// Whether which token the arc at `arc` takes depends on that token's
+    /// nets: its reach declares a most for what it puts, where limits are
+    /// looked at, or a least it removes.
+    fn nets_matter(&self, arc: usize) -> bool {
+        self.removal_matters(arc)
+            || (self.limited
+                && self.transition.reach_room
+                && self.transition.reach_rules[arc]
+                    .iter()
+                    .any(crate::transition::OutputRule::reserves_room))
+    }
+
+    /// Whether the reach of the arc at `arc` removes a least of 1 or more
+    /// somewhere.
+    fn removal_matters(&self, arc: usize) -> bool {
+        removal_matters(self.transition, arc)
+    }
+
+    /// The most a place's limit lets the arc at `arc` take, for an arc of
+    /// every token that takes; `None` for no such limit.
+    fn take_all_limit(&self, arc: usize) -> Option<u32> {
+        self.take_all.get(arc).copied().flatten()
+    }
+
+    fn run(&self) -> Option<Found> {
+        let transition = self.transition;
+        let arcs = transition.inputs.len();
+        // A place an arc takes a number from keeps its minimum.
+        if self.limited
+            && crate::limits::minimum_kept(
+                self.places,
+                transition,
+                |place| self.aside_in(place).len(),
+                1,
+            )
+            .is_err()
+        {
+            return None;
+        }
+        // The inhibitor arcs first: each counts every token there is that
+        // its filter accepts, busy or not, and needs fewer than its count.
+        // A batch firing's are judged by its first time alone.
+        for (arc, &(place, kind)) in transition.inputs.iter().enumerate() {
+            if !kind.inhibits() || self.first.is_some() {
+                continue;
+            }
+            let needed = match kind.count {
+                Count::One => 1,
+                Count::Number(count) => count as usize,
+                Count::All { at_least } => at_least as usize,
+            };
+            let filter = transition.filters[arc].as_ref();
+            let found = free_matches(
+                self.places,
+                self.params,
+                self.index,
+                place,
+                filter,
+                None,
+                &self.aside_in(place),
+                needed,
+            );
+            if found.len() >= needed {
+                return None;
+            }
+        }
+        // A reset arc takes every token its filter accepts, so it waits
+        // while one of them is busy; one a limit bounds, while one of those
+        // it takes is, as it chooses them.
+        for (arc, &(place, kind)) in transition.inputs.iter().enumerate() {
+            if kind.takes_every()
+                && self.take_all_limit(arc).is_none()
+                && !self.follows(arc)
+                && busy_match(
+                    self.places,
+                    self.params,
+                    self.index,
+                    place,
+                    transition.filters[arc].as_ref(),
+                    self.busy
+                        .for_arc(transition, arc, slot_of(self.places, place)),
+                )
+            {
+                return None;
+            }
+        }
+
+        let mut chosen: Vec<Option<Chosen>> = vec![None; arcs];
+        for (arc, &(_, kind)) in transition.inputs.iter().enumerate() {
+            if kind.inhibits() {
+                chosen[arc] = Some(Chosen::Nothing);
+            }
+        }
+        // A guard that names parameters alone is asked once, before any
+        // arc chooses.
+        for asked in &transition.asked {
+            if asked.arcs().next().is_none() && !self.passes(asked, &chosen) {
+                return None;
+            }
+        }
+        for group in self.groups() {
+            // Each guard that names an arc of the group, by the place in
+            // the group of the last arc it names: it is asked as soon as
+            // that arc has chosen.
+            let mut asked_at: Vec<Vec<&Asked>> = vec![Vec::new(); group.len()];
+            for asked in &transition.asked {
+                let at = asked
+                    .arcs()
+                    .filter_map(|arc| group.iter().position(|&member| member == arc))
+                    .max();
+                if let Some(at) = at {
+                    asked_at[at].push(asked);
+                }
+            }
+            // An arc that nothing ties to another and no guard asks of has
+            // the same candidates whatever the others chose: its first is
+            // its choice, through the index where it can be asked.
+            if let [arc] = group[..]
+                && asked_at[0].is_empty()
+            {
+                chosen[arc] = Some(self.candidates(arc, &chosen, true).next()?);
+                continue;
+            }
+            if !self.dfs(&group, 0, &mut chosen, &asked_at) {
+                return None;
+            }
+        }
+        let found: Found = chosen
+            .into_iter()
+            .map(|chosen| chosen.expect("the search chose for every arc"))
+            .collect();
+        // Each place with a capacity it produces into has room for its
+        // arc's most: the same for every binding, since each arc's count is.
+        if self.limited {
+            let counts: Vec<u32> = found.iter().map(crate::limits::chosen_count).collect();
+            crate::limits::reservation(self.places, transition, &counts, self.reserved, 1).ok()?;
+        }
+        Some(found)
+    }
+
+    /// The arcs that choose tokens, in groups whose choices bear on no
+    /// other group's: two arcs on one place, two arcs a `same_key` pairs
+    /// and the arcs one designer's guard names are in one group. The groups
+    /// in the order of their first arcs, each in declaration order, which
+    /// puts the earlier arc of every `same_key` before the later one its
+    /// token decides. Every other arc is a group of its own.
+    fn groups(&self) -> Vec<Vec<usize>> {
+        let transition = self.transition;
+        let order: Vec<usize> = (0..transition.inputs.len())
+            .filter(|&arc| !transition.inputs[arc].1.inhibits())
+            .collect();
+        // Each arc's group, by the first arc of it found; merged as ties
+        // are read.
+        let mut group: Vec<usize> = (0..transition.inputs.len()).collect();
+        fn root(group: &mut [usize], mut arc: usize) -> usize {
+            while group[arc] != arc {
+                group[arc] = group[group[arc]];
+                arc = group[arc];
+            }
+            arc
+        }
+        let mut join = |a: usize, b: usize| {
+            let (a, b) = (root(&mut group, a), root(&mut group, b));
+            group[a.max(b)] = a.min(b);
+        };
+        for &a in &transition.shared {
+            for &b in &transition.shared {
+                if a < b && transition.inputs[a].0 == transition.inputs[b].0 {
+                    join(a, b);
+                }
+            }
+        }
+        for pin in &transition.pins {
+            join(pin.arc, pin.from);
+        }
+        for asked in &transition.asked {
+            let mut arcs = asked.arcs();
+            if let Some(first) = arcs.next() {
+                arcs.for_each(|arc| join(first, arc));
+            }
+        }
+        let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+        for &arc in &order {
+            let at = root(&mut group, arc);
+            match groups.iter_mut().find(|(root, _)| *root == at) {
+                Some((_, members)) => members.push(arc),
+                None => groups.push((at, vec![arc])),
+            }
+        }
+        let mut groups: Vec<Vec<usize>> = groups.into_iter().map(|(_, members)| members).collect();
+        // An arc of every token that a reach's number follows chooses after
+        // the arc that reaches: last in its group, and its group after the
+        // others. It has one candidate, so the choices of the rest come in
+        // the same order.
+        if self.follows.iter().any(|&follows| follows) {
+            for members in &mut groups {
+                members.sort_by_key(|&arc| self.follows(arc));
+            }
+            groups.sort_by_key(|members| members.iter().any(|&arc| self.follows(arc)));
+        }
+        groups
+    }
+
+    /// Tries `group[depth..]` in turn, each arc's candidates oldest first,
+    /// and asks each guard of `asked_at` at the depth of the last arc it
+    /// names once that arc has chosen: true with the first choice every
+    /// guard passes in `chosen`.
+    fn dfs(
+        &self,
+        group: &[usize],
+        depth: usize,
+        chosen: &mut [Option<Chosen>],
+        asked_at: &[Vec<&Asked>],
+    ) -> bool {
+        let Some(&arc) = group.get(depth) else {
+            return true;
+        };
+        for candidate in self.candidates(arc, chosen, false) {
+            chosen[arc] = Some(candidate);
+            if asked_at[depth]
+                .iter()
+                .all(|asked| self.passes(asked, chosen))
+                && self.dfs(group, depth + 1, chosen, asked_at)
+            {
+                return true;
+            }
+        }
+        chosen[arc] = None;
+        false
+    }
+
+    /// The candidates of one arc, given what the arcs before it chose:
+    /// the first alone with `first`, else every one in the search's order.
+    fn candidates(&self, arc: usize, chosen: &[Option<Chosen>], first: bool) -> Candidates {
+        let transition = self.transition;
+        let (place, kind) = transition.inputs[arc];
+        let filter = transition.filters[arc].as_ref();
+        let Some(slot) = slot_of(self.places, place) else {
+            return Candidates::none();
+        };
+        let busy = self.busy.for_arc(transition, arc, Some(slot));
+        let aside = self.aside_in(place);
+        let nets_matter = self.nets_matter(arc);
+        // A later time of a batch firing reads what its first time read.
+        let held = self
+            .first
+            .filter(|_| kind.does == crate::arc::Does::Read)
+            .map(|first| &first[arc]);
+        if let (Some(held), Count::All { .. }) = (held, kind.count) {
+            return Candidates::list(vec![held.clone()]);
+        }
+        let n = match kind.count {
+            Count::All { at_least } => {
+                // The room in the nets of the token an arc that reaches
+                // chose, where its reach puts as many as this arc takes.
+                let reach = self
+                    .follows(arc)
+                    .then(|| {
+                        crate::limits::reach_take_all_limit(self.places, transition, arc, |other| {
+                            match chosen.get(other) {
+                                Some(Some(Chosen::One(at, _))) => Some(*at),
+                                _ => None,
+                            }
+                        })
+                    })
+                    .flatten()
+                    .map(|(most, ..)| most);
+                let limit = match (self.take_all_limit(arc), reach) {
+                    (Some(own), Some(reach)) => Some(own.min(reach)),
+                    (own, reach) => own.or(reach),
+                };
+                if let Some(limit) = limit {
+                    // The oldest it may take, busy or not: it waits while
+                    // one of them is busy.
+                    let mut some = free_matches(
+                        self.places,
+                        self.params,
+                        self.index,
+                        place,
+                        filter,
+                        None,
+                        &aside,
+                        if nets_matter {
+                            usize::MAX
+                        } else {
+                            limit as usize
+                        },
+                    );
+                    if nets_matter {
+                        some.retain(|&(at, _)| self.fits(arc, slot, at));
+                        some.truncate(limit as usize);
+                    }
+                    if some.len() < at_least as usize
+                        || busy.is_some_and(|busy| some.iter().any(|&(at, _)| busy.holds(slot, at)))
+                    {
+                        return Candidates::none();
+                    }
+                    return Candidates::list(vec![Chosen::Many(some)]);
+                }
+                // A reset arc waited above for busy tokens; a survey arc
+                // passes them over here.
+                let mut all = free_matches(
+                    self.places,
+                    self.params,
+                    self.index,
+                    place,
+                    filter,
+                    busy,
+                    &aside,
+                    usize::MAX,
+                );
+                if nets_matter {
+                    all.retain(|&(at, _)| self.fits(arc, slot, at));
+                }
+                if all.len() < at_least as usize {
+                    return Candidates::none();
+                }
+                return Candidates::list(vec![Chosen::Many(all)]);
+            }
+            Count::One => 1,
+            Count::Number(n) => n as usize,
+        };
+        let mut resolved = resolve(filter, self.params);
+        // The later arc of a `same_key` equals the earlier arc's value.
+        for pin in transition.pins.iter().filter(|pin| pin.arc == arc) {
+            let Some(Some(Chosen::One(at, _))) = chosen.get(pin.from) else {
+                return Candidates::none();
+            };
+            let Some(from) = slot_of(self.places, transition.inputs[pin.from].0) else {
+                return Candidates::none();
+            };
+            let value = keys_or_none(from, &*from.tokens[*at].1)
+                .get(&pin.from_key)
+                .cloned();
+            resolved.pin(&pin.key, value);
+        }
+        // The positions arcs before it chose on the same place.
+        let taken: Vec<&Chosen> = chosen
+            .iter()
+            .enumerate()
+            .filter(|&(other, _)| other != arc && transition.inputs[other].0 == place)
+            .filter_map(|(_, chosen)| chosen.as_ref())
+            .collect();
+        if first && n == 1 && taken.is_empty() && aside.is_empty() && !nets_matter && held.is_none()
+        {
+            return Candidates::list(
+                first_free_resolved(self.places, self.index, place, &resolved, busy)
+                    .map(|(at, token)| Chosen::One(at, token))
+                    .into_iter()
+                    .collect(),
+            );
+        }
+        let free = all_resolved(self.places, self.index, place, &resolved).filter(|&(at, _)| {
+            !taken.iter().any(|chosen| chosen.holds(at))
+                && !aside.contains(&at)
+                && busy.is_none_or(|busy| !busy.holds(slot, at))
+                && (!nets_matter || self.fits(arc, slot, at))
+                && held.is_none_or(|held| held.holds(at))
+        });
+        if n == 1 {
+            let free = free.map(|(at, token)| Chosen::One(at, token));
+            return Candidates::list(if first {
+                free.take(1).collect()
+            } else {
+                free.collect()
+            });
+        }
+        let free: Vec<(usize, TokenId)> = if first {
+            free.take(n).collect()
+        } else {
+            free.collect()
+        };
+        Candidates::sets(free, n)
+    }
+
+    /// The positions set aside in `place`.
+    fn aside_in(&self, place: PlaceId) -> Vec<usize> {
+        self.aside
+            .iter()
+            .filter(|&&(at_place, _)| at_place == place)
+            .map(|&(_, at)| at)
+            .collect()
+    }
+
+    /// Whether a designer's guard passes what the arcs it names chose and
+    /// the parameters it names as they stand.
+    fn passes(&self, asked: &Asked, chosen: &[Option<Chosen>]) -> bool {
+        let inputs = handed(
+            self.places,
+            self.params,
+            self.transition,
+            &asked.inputs,
+            |arc| chosen[arc].as_ref(),
+        );
+        asked.function.passes(&inputs)
+    }
+}
+
+/// What a designer's function of a transition's inputs is handed, one per
+/// name it asks for, `asked`: each arc's tokens as `chosen` says the arc
+/// chose them, and each parameter's value as it stands. A guard's, asked
+/// as the search goes, and a priority's, asked of a binding found.
+pub(crate) fn handed<'a, 'c>(
+    places: &'a [PlaceSlot],
+    params: &'a [ParamSlot],
+    transition: &TransitionSlot,
+    asked: &[AskedInput],
+    chosen: impl Fn(usize) -> Option<&'c Chosen>,
+) -> Vec<GuardInput<'a>> {
+    let token = |arc: usize, at: usize| -> &'a dyn Any {
+        let slot = slot_of(places, transition.inputs[arc].0)
+            .expect("a chosen token's place is in the net");
+        &*slot.tokens[at].1
+    };
+    asked
+        .iter()
+        .map(|input| match input {
+            AskedInput::Arc(arc) => match chosen(*arc) {
+                // An arc of one token hands it as it is, and an arc that
+                // declares a list of 1 hands it in a list, as each hands the
+                // body.
+                Some(Chosen::One(at, _)) if transition.inputs[*arc].1.gives_one() => {
+                    GuardInput::One(token(*arc, *at))
+                }
+                Some(Chosen::One(at, _)) => GuardInput::Many(vec![token(*arc, *at)]),
+                Some(Chosen::Many(list)) => {
+                    GuardInput::Many(list.iter().map(|&(at, _)| token(*arc, at)).collect())
+                }
+                _ => unreachable!("a function is asked once every arc it names chose"),
+            },
+            AskedInput::Param(name) => GuardInput::One(
+                &*param_slot(params, name)
+                    .expect("the build checked the net has the parameter")
+                    .value,
+            ),
+        })
+        .collect()
+}
+
+/// The candidates of one arc, in the search's order: a list, or the sets
+/// of `n` of a list of tokens in lexicographic order of arrival, made one
+/// at a time, since there may be very many.
+struct Candidates {
+    list: std::vec::IntoIter<Chosen>,
+    sets: Option<Sets>,
+}
+
+/// The sets of `n` positions of `tokens`, in lexicographic order.
+struct Sets {
+    tokens: Vec<(usize, TokenId)>,
+    /// The next set, by index into `tokens`; `None` once every set was
+    /// made.
+    next: Option<Vec<usize>>,
+}
+
+impl Candidates {
+    fn none() -> Candidates {
+        Candidates::list(Vec::new())
+    }
+
+    fn list(list: Vec<Chosen>) -> Candidates {
+        Candidates {
+            list: list.into_iter(),
+            sets: None,
+        }
+    }
+
+    fn sets(tokens: Vec<(usize, TokenId)>, n: usize) -> Candidates {
+        let next = (tokens.len() >= n).then(|| (0..n).collect());
+        Candidates {
+            list: Vec::new().into_iter(),
+            sets: Some(Sets { tokens, next }),
+        }
+    }
+}
+
+impl Iterator for Candidates {
+    type Item = Chosen;
+
+    fn next(&mut self) -> Option<Chosen> {
+        let Some(sets) = &mut self.sets else {
+            return self.list.next();
+        };
+        let set = sets.next.take()?;
+        let chosen = Chosen::Many(set.iter().map(|&at| sets.tokens[at]).collect());
+        // The next set: the last index that can move on does, and those
+        // after it follow it.
+        let (len, n) = (sets.tokens.len(), set.len());
+        let mut next = set;
+        if let Some(i) = (0..n).rev().find(|&i| next[i] < len - n + i) {
+            next[i] += 1;
+            for j in i + 1..n {
+                next[j] = next[j - 1] + 1;
+            }
+            sets.next = Some(next);
+        }
+        Some(chosen)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn token(n: u64) -> (usize, TokenId) {
+        (n as usize, TokenId(n))
+    }
+
+    #[test]
+    fn the_sets_of_a_weight_come_in_lexicographic_order_of_arrival() {
+        let sets: Vec<Vec<usize>> = Candidates::sets((0..4).map(token).collect(), 2)
+            .map(|chosen| chosen.positions())
+            .collect();
+        assert_eq!(
+            sets,
+            [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]],
+            "the two oldest first"
+        );
+        assert_eq!(Candidates::sets((0..1).map(token).collect(), 2).count(), 0);
+        assert_eq!(Candidates::sets((0..3).map(token).collect(), 3).count(), 1);
+    }
+}

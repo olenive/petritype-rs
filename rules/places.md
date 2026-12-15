@@ -1,0 +1,101 @@
+# Places
+
+## Capacity and minimum
+
+1. A place may declare a capacity, the most tokens it may hold, 1 or
+   more, and a minimum, 0 unless declared. Both are fixed in its
+   definition.
+2. No firing takes a token from a place unless at least the minimum
+   remain, and no write leaves fewer tokens than before and fewer than
+   the minimum. A place may start below its minimum, or be left below it
+   by a load; until it fills, nothing leaves it but by a load or by a
+   write that does not lower its count.
+3. Refused when the net is built: a capacity of 0, a minimum above the
+   capacity, an initial marking above the capacity, and a limit on a
+   subnet place. A port declares its limits in the net that owns it.
+
+Drawn: under the place's name, each on a line of its own where declared,
+`capacity 5` and `keeps 2`.
+
+## What a place holds
+
+4. Against its capacity a place holds the tokens present, the tokens out
+   with a firing reserved or in flight, and the tokens coming: room a
+   firing reserved for its output arcs into the place, or for its reach
+   into a net a token carries, beyond its own tokens out of it. So a
+   firing that takes from a place and may produce into it holds the
+   larger of the two there, not the sum.
+5. A token being read is present and counts once. A port is one place,
+   counted once for both nets.
+6. The room in a place is its capacity less what it holds, so a place may
+   refuse a token while it looks empty.
+7. Against its minimum a place counts only the tokens present, every one
+   of them, whatever any filter accepts.
+
+Drawn: in a drawing of a living net that shows its tokens, a place with
+a capacity where tokens are out or coming has a line
+`3 here, 1 out, 1 coming`, any part that is 0 left out.
+
+## A transition is enabled only if its firing fits
+
+8. Each output arc into a place with a capacity needs room there for the
+   arc's most less what the firing takes from that place, "as many as X"
+   read as what X takes in this firing.
+9. After everything the firing takes from a place has left, at least the
+   minimum must remain there. From a place at or below its minimum, an
+   arc that takes all with no `at least` takes none, and does not hold
+   its transition back.
+10. An arc that takes a number waits while too few tokens may leave its
+    place or the room is too small.
+11. An arc that takes all takes the oldest tokens its filter accepts that
+    may leave: no more than the tokens present less the minimum. It takes
+    no more than the room in a place fed by an output arc whose number
+    follows it, plus what the firing's arcs of a number take from that
+    place, nor than the room in a carried net's place that a reach entry
+    whose number follows it names, plus the least that entry removes
+    there. An output arc back into its own place sets no bound. With
+    `at least` n its transition waits until n can be taken.
+12. A firing whose arc of all a minimum or a room held to fewer tokens
+    than its filter accepted tells it at its first moment: the arc, how
+    many it left behind, the place whose limit held it, and which limit.
+13. A transition held back by a limit is not enabled, in every sense: it
+    cannot be fired, its delay does not run, and it holds back nothing of
+    lower priority. Its enabling degree counts room and the minimum as it
+    counts tokens, and a refusal to fire it names the place and the
+    limit.
+14. Room is reserved, and the minimum judged, at the firing's first
+    moment: its reservation, or else its launch. The room is held until
+    the firing lands or fails, and what the landing does not use is free
+    at once. So landing never waits, a failed firing's tokens always fit
+    back, and no place goes over its capacity.
+15. Refused when the net is built, since no firing could ever fit: an
+    output arc into a place with a capacity whose most is any, or whose
+    exact count or most is above the capacity, a fixed number or as many
+    as an arc that takes a fixed number, or whose number follows an arc
+    that takes all with `at least` above the capacity; the arcs of one
+    transition that take fixed numbers from a place, n in all, or an arc
+    that takes all with `at least` n, where n plus the minimum is above
+    the capacity; and an arc that reads n tokens, or all with `at least`
+    n, where n is above the capacity. An inhibitor arc is not judged.
+
+## Writes from outside a firing
+
+16. A caller's write that would take a place over its capacity, counted
+    as rule 4 counts, is refused whole, with nothing changed.
+17. A caller's write that would leave fewer tokens present than before,
+    and fewer than the minimum, is refused whole, with nothing changed.
+18. A load restores what was saved, below a minimum or not, but never
+    over a capacity.
+19. A body's write into a net its token carries that would take a place
+    over its capacity, counting the body's earlier writes, is refused as it
+    is made and fails the firing. Where all the body's writes into a place
+    would leave fewer tokens than before and fewer than the minimum, the
+    firing fails as it lands.
+
+## Batch firings
+
+20. For a batch firing (`firing.md` 27), rules 8, 9 and 14 judge the
+    whole firing: what its arcs that take and its output arcs carry,
+    multiplied by its `times`. Rule 15 judges a batch transition with
+    those numbers multiplied by its least. A read arc reads once and is
+    judged as on any other transition.

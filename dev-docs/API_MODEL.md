@@ -1,7 +1,9 @@
 # The Petritype API model: decisions so far
 
 Oleg's decisions of 2026-12-01, in the order they build on each other, each
-with its reason. Nothing here is built yet. Open questions are at the end.
+with its reason. The names, the arcs and firing, stages 1 to 3 of
+`API_BUILD_PLAN.md`, are built; the rest is not, and that file says
+what comes when. Open questions are at the end.
 Later additions he wants are in `FUTURE.md`; the format of a net's
 definition as data is in `API_DEFINITION.md` and the operations and events
 in `API_OPERATIONS.md`.
@@ -49,13 +51,31 @@ in `API_OPERATIONS.md`.
   launch, its landing or failure, tokens it changes, its log entry, the
   answer to the step that caused it. A produced token is a new token,
   linked to what was consumed by the firing's id.
+- **A transition may declare that its firings wait to be launched**
+  (`waits_for_launch`). Its firing then has three moments: reserved when
+  chosen, with its id and its tokens held from rivals (the reserved
+  tokens of the literature's T-timed nets); launched when a control, the
+  program or a request asks, which may hand its function a value; then
+  landed. Reason: a firing that waits for someone is declared and drawn
+  in one transition, its tokens kept from rivals. A reservation is a
+  state of rest: no limit runs, it holds nothing lower back until its
+  launch, and a run with only reservations left returns. It is not
+  withdrawn on its own: a launch's value can make the function hand the
+  tokens back along a drawn arc. For every other transition the
+  reservation and the launch are one moment. Four counts follow the
+  moments: reserved, launched, landed and failed.
+- **Every firing has a real-time limit**, its transition's or its net's,
+  five minutes unless declared, counted from its launch. One that runs
+  out fails, and its net launches nothing while the function it let go
+  of still runs. A body runs on another thread, so that its time can be
+  watched, unless its transition declares it inline, and a run launches
+  a firing only when its body can start at once.
 - **A binding** is the choice of tokens for one firing (the code's "plan").
 - **`fire` fires one transition**: the one named, or the selector's choice
-  when none is named (today's `step` and fire-by-name, merged). **`step`
-  launches a maximal step**: every firing that can start now, within each
-  transition's auto-concurrency, conflicts settled by the selector. So the
-  wire can advance a net concurrently, which it cannot today. What each
-  answers, and when, is for the design of the operations.
+  when none is named. **`step` launches a maximal step**: every firing
+  that can start now, within each transition's auto-concurrency,
+  conflicts settled by the selector, so the wire can advance a net
+  concurrently. Both answer at launch (`API_OPERATIONS.md`).
 - **A place is a multiset** (a bag): the order of its tokens has no say in
   whether a transition can fire. The libraries keep arrival order only to
   choose deterministically.
@@ -64,11 +84,16 @@ in `API_OPERATIONS.md`.
   present unless an inhibitor arc or a limit says so. When several
   bindings would do, the engine takes the one with the oldest tokens, arcs
   in declaration order: a fixed choice, so that runs repeat and nothing
-  waits forever behind newer tokens. Without a guard this is the greedy
-  choice decided on 2026-11-28.
+  waits forever behind newer tokens. The engine searches whether or not
+  there is a guard (Oleg, 2026-12-03, in place of the greedy choice of
+  2026-11-28, which could leave a transition waiting though a binding
+  existed, where two filtered arcs share a place).
 - **Auto-concurrency** is declared per transition: the most of its firings
-  that may be in flight at once. 1 by default, n, or no limit. It is part
-  of the definition and is drawn. Above 1, no order is promised between
+  that may be in flight at once: a number, 1 by default. There is no
+  "no limit" (Oleg, 2026-12-06): a transition that takes no token could
+  then start firings without end, and one that does would start a body
+  for every token; it can be added later without breaking a net. It is
+  part of the definition and is drawn. Above 1, no order is promised between
   firings of the transition.
 - **Enabled** means the transition's conditions hold: switched on, its
   arcs satisfied, its guard passing, and fewer firings in flight than its
@@ -78,8 +103,23 @@ in `API_OPERATIONS.md`.
   and no priorities the two are one. The **enabling degree** is how many more it could
   start. The manual switch is **switched on / switched off**.
 - **Readers share, takers are alone.** Any number of firings may read one
-  token at once; a firing that takes a token needs it alone; a waiting
-  taker is not overtaken indefinitely by new readers.
+  token at once; a firing that takes a token needs it alone. A taker
+  passes over a token that is being read and takes the oldest free one
+  (Oleg, 2026-12-02), as a bag requires. A token being read is still in
+  its place, so a taker that fits only such tokens stays enabled and
+  firable and launches when one is free; a taker that must not be
+  overtaken by readers is given a higher priority, which holds them
+  back (Oleg, 2026-12-05). A token whose own net has a firing in flight
+  is in use too, and a firable transition that waits for it holds that
+  net still, which launches nothing new until the transition has been
+  offered to the selector, so that a net which never rests cannot keep
+  its token for good (Oleg, 2026-12-07). A reset arc waits while any token its filter
+  accepts is being read, so that once it fires its place holds none of
+  them, as the literature's reset arc means. Not taken: waiting for the
+  oldest, which lets one long read of the front token stop every taker;
+  and barring new readers from a token a taker waits for, which overrode
+  the selector, made a concurrent run differ from one firing at a time,
+  and had no clear meaning beside a guard.
 - **An input arc declares three things**, in place of a list of kinds:
   what it does with tokens (take them or read them), how many (a number,
   the literature's arc weight, 1 unless declared; or all of them, with "at
@@ -108,16 +148,27 @@ in `API_OPERATIONS.md`.
   landing, a failed firing always has its tokens to put back, a save in
   mid-flight has them to write, and a taken token keeps its room because
   it is still there. The body cannot change what it was lent: to hand on
-  a changed token it builds a new one, and it may pass a token it took on to an output
-  arc as it is, which is how a token that carries a net moves between
-  places with its net's id kept. Python cannot prevent a change, so
+  a changed token it builds a new one, and it may pass a token it took on
+  to an output arc as it is. Passing on is said outright, and the engine
+  moves the token it kept, so the token keeps its id (Oleg, 2026-12-02)
+  and, passed on to the place it came from, the position it had there
+  (Oleg, 2026-12-04); in any other place it is the newest. A token keeps
+  its id for as long as its value is the same, and a changed token is a
+  new token. This is how a token that carries a
+  net moves between places. Python cannot prevent a change, so
   it copies a token at launch unless its type is frozen. In Rust every
-  token type must be safe to share between threads, checked at build. The
-  exception is a token that carries a net, which the body must be able to
-  fire and write: what a failed body did to that net stays, and a save
-  waits for such a firing to land. Not taken: giving the body the token
-  and keeping a copy made at launch, a copy on every firing; and losing
-  tokens whose type cannot be copied.
+  token type must be safe to share between threads, checked at build;
+  Rust cannot refuse a type that holds a lock or an atomic, which a body
+  could change through a loan, so for those the rule is stated, as in
+  Python. A token that carries a net is no exception (Oleg, 2026-12-04,
+  where a body could fire the net and what a failed body did to it
+  stayed): the body reads the net and writes at the ports its arc
+  reaches, its writes land with its firing, and the net fires on its
+  own turn, so a failed body leaves the net as it was. So in Rust a
+  carrier is lent like any token and stays in its place, and a save in
+  mid-flight writes it where it stood. Not taken: giving the body the
+  token and keeping a copy made at launch, a copy on every firing; and
+  losing tokens whose type cannot be copied.
 - **One kind of arc leaves a token and looks at it: the read arc.** The
   token is held, shared, until the firing lands, so what a firing read is
   still true when it lands. Whether the body gets the token on loan or a
@@ -131,10 +182,11 @@ in `API_OPERATIONS.md`.
   reading body holds a share of the token while in flight and a taker
   waits until the shares are back; every token type must be safe to share
   between threads, as lending requires (above). With no arc changing a
-  token in place, Rust then has
-  no body that runs inside one call, so the runner is never silent for the
-  length of a body. To design with care: a token that carries a net, whose
-  net must not run while a reader holds it.
+  token in place, no body of a net's own runs inside a launch, so the
+  Rust runner is not silent for the length of such a body. It still is
+  for a firing inside a net within the net, which a deep step runs
+  within the call; that goes with nets inside nets (stage 6). A net a
+  token carries does not run while a reader holds the token.
 - **A priority holds lower transitions back**, the literature's meaning
   (Oleg, 2026-12-01): a transition may fire only while no transition of
   higher priority in its net could fire now or is in flight. So "apply changes before
@@ -215,7 +267,11 @@ in `API_OPERATIONS.md`.
 - **Functions that decide are pure; a body acts, and only outside the
   net** (Oleg, 2026-12-01). A guard, filter, key, priority, selector or
   timing function gives the same answer for the same inputs, and the
-  engine may call it any number of times. A body is where a net touches
+  engine may call it any number of times, or keep its answer between
+  calls until what it reads changes. A transition whose guard, filter or
+  priority reads what the net does not hold, a clock for one, is marked
+  `reads_external_state`, drawn, and asked again each time its net
+  chooses. A body is where a net touches
   the world (it pings a host, sends a message), so it is not pure, but
   towards the net it is: all it knows of the net arrives by its arcs, all
   it changes in the net leaves by its arcs, and it runs once per firing.
@@ -266,7 +322,17 @@ in `API_OPERATIONS.md`.
   for the same inputs.
 - **The library ships standard filter functions that take their arguments
   from the definition**: equal, not equal, less than, at most, greater
-  than, at least, over a key and a fixed value or a net parameter. Every
+  than, at least, over a key and a fixed value or a net parameter; `one_of`
+  for a set of values; and `all_of`, which joins several filters or
+  several guards (the last two added on 2026-12-02, so that a caller
+  with no registered code can still say all that the declared clauses
+  did; "any of" and "not" were not added, since nothing in use needs
+  them); and `absent` and `present`, for a key that may be absent. A key
+  may be absent only where its declaration says so, and a missing key is
+  equal to nothing and has no order (Oleg, 2026-12-02): "not equal"
+  accepts the token, every other comparison rejects it, and "same key"
+  never pairs it. Not taken: a stand-in value, which shows as if it
+  were real. Every
   runner has them, so a caller who sends a definition, a caller's query
   and a viewer need no registered code for the common cases, and the
   engine may recognise them and look tokens up directly, which changes no
@@ -331,13 +397,27 @@ in `API_OPERATIONS.md`.
   firing with two moments. So landing never waits, no firing is reversed
   and no place goes over its capacity. A caller's inject into a full place
   is refused.
-- **Every output arc has a most**: the most tokens one firing may produce
-  along it, 1 unless declared. That is what a launch reserves; what is
-  unused is given back at landing; a body that produces more fails the
-  firing. An arc that produces a batch of any size may declare its most
-  ("at most 12"), which is drawn, and without one it may not point at a
-  place with a capacity (refused at build). This is not the literature's
-  arc weight, which is an exact count, and is not called one.
+- **Every output arc has a count**: how many tokens one firing produces
+  along it, the literature's arc weight, exact as on an input arc and
+  drawn as the number (Oleg, 2026-12-12). Where the body decides the
+  number the arc declares a range, also drawn. A launch reserves the
+  count or the range's most; what is unused is given back at landing; a
+  firing that produces a number the arc does not allow fails. A range
+  with no most may not point at a place with a capacity (refused at
+  build). An arc that declares nothing carries exactly 1, so a
+  transition that answers along one of two arcs declares 0 to 1 on each.
+  An output arc may take its number from a named input arc, which is
+  what every list output in the nets does; its room is then reserved
+  from what was taken.
+- **A minimum limits withdrawing** (Oleg, 2026-12-12): a token leaves a
+  place only if at least the minimum remain, whoever takes it. A place
+  may start below its minimum and fill.
+- **"All" on an arc takes every token that may leave and that its firing
+  has room for** (Oleg, 2026-12-12): all above the place's minimum, and
+  no more than the output arcs that follow it have room for.
+- **A token is passed on only along an output arc that declares it**,
+  naming the input arc (Oleg, 2026-12-12), so the drawing tells a token
+  that keeps its identity from a new one.
 - **A taken token keeps its room until its firing lands.** So a failed
   firing's tokens always fit back, and firing again retries with them. One
   rule: a capacity bounds a place's tokens in every outcome of the firings
@@ -400,8 +480,9 @@ in `API_OPERATIONS.md`.
 
 ## Timed transitions
 
-Decided 2026-12-01; part of the coming release (`API_BUILD_PLAN.md`, P9).
-The wire and the definition's fields are specified with the stage.
+Decided 2026-12-01 and built in both libraries and the viewer
+(`TIMED_TRANSITIONS.md`); the rules of a net's clock, with what is decided
+and what building settled, are in `clockrules.md`.
 
 - **Time lives on the transition**, which declares how long it must have
   been enabled before it fires. Reasons: stochastic nets define their
@@ -412,11 +493,13 @@ The wire and the definition's fields are specified with the stage.
   output arc.
 - **Each net has one clock, real or simulated**, chosen when the net is
   created and not part of its definition, so one definition serves
-  production, tests and simulation; the time is one of a net's inputs. A
-  simulated clock stands still until a caller advances it to a given time
-  or lets it jump to the next time anything is due. The clock tells a
-  date and time, and a simulated one starts at an instant the caller
-  gives. A net and the nets inside it share one clock.
+  production, tests and simulation; the time is one of a net's inputs,
+  and nothing inside a net moves it. A simulated clock starts at an
+  instant the caller gives and has a rate: at 0 it stands still, at 1 it
+  runs at the speed of real time. A caller may advance it to a given time
+  or to the next time anything is due, and it never goes back (Oleg,
+  2026-12-11; `clockrules.md`). Every instant a net tells is on
+  its clock. A net and the nets inside it share one clock.
 - **A net with something enabled, nothing firable and nothing in flight is
   waiting**, in plain words. It is not at a dead marking, so it is not
   quiescent and does not stop; a running net sleeps until the next time
@@ -438,11 +521,25 @@ The wire and the definition's fields are specified with the stage.
   next point on a fixed grid, so a cadence does not drift by the length
   of each firing) and `daily_at` (a time of day). It never reads the
   clock itself, so it follows the guard's rule; it may read the net's
-  parameters, so a cadence can be changed on a running net; and a time
-  zone is always named, never taken from the machine. Not taken: a field
-  per kind of timing. A random delay is later a timing function that
+  parameters, so a cadence can be changed on a running net; and
+  `daily_at` is given its offset from UTC, never the machine's zone: the
+  libraries carry no time zone data, and a named zone is a designer's
+  function. Not taken: a field per kind of timing. A random delay is later a timing function that
   draws from the engine's seeded randomness.
-- **A save keeps the instant each waiting transition became enabled**,
+- **A firing may have a deadline on the net's clock**, declared with the
+  same timing functions and handed the instant of its launch, beside the
+  real-time limit every firing has; the limit the net first finds passed
+  ends the firing. One definition so runs to a deadline in production
+  and in a test on a simulated clock.
+- **A clock that stands still keeps ideal time; a clock that moves keeps
+  real time.** Standing still, nothing is late: `advance` goes no
+  further than the next due time, and a net's history depends on the net
+  alone. Moving, a thing may be found late; it then happens once, tells
+  both when it was due and when it happened, and its next wait starts
+  from when it happened, so nothing piles up (Oleg, 2026-12-12).
+- **A save keeps the instant each waiting transition became enabled**
+  (to be built with saves, stage 8; until then a restored net starts
+  every wait over),
   and the clock's reading if the clock is simulated. A save holds facts,
   and "enabled since 10:00" is one where "180 seconds left" is true only
   for a moment. On the real clock time has passed, so whatever came due
@@ -469,10 +566,12 @@ repository's `AGENTS.md`).
 | mutate, mutate-where edges | removed | An arc out and an output arc back; a token at rest never changes |
 | closed / open net | encapsulated / exposed net | "Open net" in the literature is a net with interface places |
 | enabled (the switch) | switched on / off | "Enabled" is the literature's word for can-fire |
-| fireable | enabled; firable for a timed transition whose delay has passed | As above |
+| fireable | enabled; firable for an enabled transition whose delay has passed and which no higher priority holds back | As above |
 | distributed | landed | "Distributed" will be read as spread over machines |
 | a token's `color` | `fill` | In coloured Petri nets a token's colour is its value |
 | plan | binding | The literature's word |
+| binding (Rust: a struct's fields tied to arcs) | wiring | "Binding" keeps the literature's sense alone |
+| Python's `FunctionTransitionNode`, `ListPlaceNode`, `SubnetPlaceNode`, `ExecutableGraph` | `Transition`, `Place`, `SubnetPlace`, `Net` | The Petri net's words, shared with Rust, in place of the graph library's |
 | fork | duplicate | A fork in the literature is a split into parallel branches |
 | step (fire one transition) | fire | In the literature a step is a set of firings that happen together |
 | the concurrent sweep (unnamed) | step | A maximal step: every firing that can start now |
@@ -502,5 +601,5 @@ invocation transition, is a third, wanted later (`FUTURE.md`).
 
 ## Open
 
-- The full specification: what each operation takes and answers field by
-  field, and the shared list of refusals (`API_OPERATIONS.md`).
+- What each operation stage 8 builds takes and answers, field by field
+  (`API_OPERATIONS.md`); `PROTOCOL.md` specifies the ones built.

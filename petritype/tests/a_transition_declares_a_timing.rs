@@ -1,0 +1,826 @@
+//! A transition may declare a timing: a function handed the instant the
+//! transition became enabled, its start, that answers the instant it is due.
+//! The standard three, `after`, `every` and `daily_at`, carry their
+//! arguments, each a fixed value or a net parameter; a designer's own is
+//! named and asks for parameters as a guard does. A bad fixed argument is
+//! refused as the net is built, and a parameter's value is checked as it is
+//! read. A due instant is a whole millisecond, never before the start. A
+//! timing that fails leaves its transition not firable, as a priority
+//! function that fails does.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
+
+use petritype::drivers::{self, DriverError, Limits, Mode};
+use petritype::{
+    BuildError, Clock, Filter, Guard, Lent, Net, NetBuilder, NetError, Offered, Parameter,
+    Priority, SelectionFault, Selector, TakeArc, Timing, TimingRefusal, TransitionId,
+};
+
+/// 2027-01-15T09:00:00Z.
+fn nine() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_799_971_200 + 9 * 3_600)
+}
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+/// A builder whose clock stands still at nine.
+fn still() -> NetBuilder {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    b
+}
+
+/// `name`, with no input, timed by `timing`, in `b`.
+fn timed(b: &mut NetBuilder, name: &str, timing: impl Into<Timing>) -> TransitionId {
+    b.transition(name, (), (), || ())
+        .inline()
+        .timing(timing)
+        .id()
+}
+
+/// The timing of `transition`, as the net tells it.
+fn timing_of(net: &Net, transition: TransitionId) -> Option<Timing> {
+    net.transitions()
+        .find(|(id, _)| *id == transition)
+        .and_then(|(_, info)| info.timing.cloned())
+}
+
+/// The refusal of a build of `b`, which must be a refused timing.
+fn refused(b: NetBuilder) -> (String, TimingRefusal) {
+    match b.build() {
+        Err(BuildError::TimingRefused {
+            transition,
+            refusal,
+        }) => (transition, *refusal),
+        other => panic!("a timing refused, not {other:?}"),
+    }
+}
+
+// ----- declared -------------------------------------------------------------
+
+/// A timed transition tells its timing; an untimed one has none, and
+/// nothing changes for it: it is firable at once and its firing tells no
+/// due instant.
+#[test]
+fn a_transition_declares_its_timing_or_none() {
+    let mut b = still();
+    let send = timed(&mut b, "Send", Timing::after(secs(30)));
+    let post = b.transition("Post", (), (), || ()).inline().id();
+    let mut net = b.build().unwrap();
+    assert_eq!(timing_of(&net, send), Some(Timing::after(secs(30))));
+    assert_eq!(timing_of(&net, send).unwrap().to_string(), "after 30s");
+    assert_eq!(timing_of(&net, post), None);
+    assert_eq!(net.firable().unwrap(), [post], "Send is not due");
+    let firing = net.fire(post).unwrap().unwrap();
+    assert_eq!(firing.due_at(), None);
+    assert_eq!(firing.launched_at(), Some(nine()));
+}
+
+/// A copy of a net is made from its definition, and keeps the timing.
+#[cfg(feature = "serde")]
+#[test]
+fn a_copy_keeps_the_timing() {
+    use petritype::{Params, Templates};
+    let mut templates = Templates::new();
+    templates.register("Post", |_: &Params| {
+        let mut b = still();
+        let mail = b.place::<u32>("Mail");
+        b.serializable(mail);
+        b.seed(mail, [1]);
+        b.transition(
+            "Send",
+            (TakeArc::new(mail).named("mail"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .timing(Timing::every(secs(300)).anchor(nine() + secs(7)));
+        b.build()
+    });
+    let net = templates.build("Post", &Params::new()).unwrap();
+    let send = net.transition_named("Send").unwrap();
+    let declared = Timing::from(Timing::every(secs(300)).anchor(nine() + secs(7)));
+    let copies = [
+        net.duplicate().unwrap(),
+        templates.restore(net.to_json().unwrap()).unwrap(),
+    ];
+    for copy in copies {
+        assert_eq!(timing_of(&copy, send).as_ref(), Some(&declared));
+        assert_eq!(copy.due(send), Some(nine() + secs(7)));
+    }
+}
+
+// ----- arguments and parameters -----------------------------------------------
+
+/// A standard timing's argument may be a net parameter, of the argument's
+/// type, read when the due instant is worked out; a designer's timing asks
+/// for parameters by name, as a guard does. The drawing shows a parameter in
+/// angle brackets and a designer's function by its name.
+#[test]
+fn a_timing_reads_parameters_as_its_arguments() {
+    let mut b = still();
+    b.param("wait", secs(5));
+    b.param("period", secs(60));
+    b.param("from", nine() + secs(7));
+    b.param("time", String::from("08:00"));
+    b.param("offset", String::from("+01:00"));
+    let after = timed(&mut b, "After", Timing::after(Parameter::named("wait")));
+    let every = timed(
+        &mut b,
+        "Every",
+        Timing::every(Parameter::named("period")).anchor(Parameter::named("from")),
+    );
+    let daily = timed(
+        &mut b,
+        "Daily",
+        Timing::daily_at(Parameter::named("time"), Parameter::named("offset")),
+    );
+    let twice = timed(
+        &mut b,
+        "Twice",
+        Timing::function(
+            "twice the wait",
+            ("wait",),
+            |start: SystemTime, wait: &Duration| start.checked_add(*wait * 2),
+        ),
+    );
+    let net = b.build().unwrap();
+    assert_eq!(net.due(after), Some(nine() + secs(5)));
+    assert_eq!(net.due(every), Some(nine() + secs(7)));
+    assert_eq!(
+        net.due(daily),
+        Some(nine() + secs(22 * 3_600)),
+        "08:00 at +01:00 is 07:00 UTC, tomorrow"
+    );
+    assert_eq!(net.due(twice), Some(nine() + secs(10)));
+    let drawn: Vec<String> = [after, every, daily, twice]
+        .into_iter()
+        .map(|transition| timing_of(&net, transition).unwrap().to_string())
+        .collect();
+    assert_eq!(
+        drawn,
+        [
+            "after <wait>",
+            "every <period> from <from>",
+            "daily at <time> <offset>",
+            "twice the wait"
+        ]
+    );
+    let function = timing_of(&net, twice).unwrap();
+    let function = function.function_info().unwrap();
+    assert_eq!(
+        (function.name(), function.asks()),
+        ("twice the wait", &["wait".to_owned()][..])
+    );
+}
+
+/// A timing is handed the start and parameters and nothing else: a
+/// designer's timing that asks for an arc's token, or a place, is refused as
+/// the net is built.
+#[test]
+fn a_timing_reads_no_tokens_and_no_places() {
+    let mut b = still();
+    let mail = b.place::<u32>("Mail");
+    b.transition(
+        "Send",
+        (TakeArc::new(mail).named("mail"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .timing(Timing::function(
+        "by the mail",
+        ("mail",),
+        |start: SystemTime, _: &u32| Some(start),
+    ));
+    let (transition, refusal) = refused(b);
+    assert_eq!(transition, "Send");
+    assert!(matches!(refusal, TimingRefusal::Function(_)), "{refusal:?}");
+    assert!(refusal.to_string().contains("mail"), "{refusal}");
+
+    let mut b = still();
+    b.place::<u32>("Mail");
+    timed(
+        &mut b,
+        "Send",
+        Timing::function("by the place", ("Mail",), |start: SystemTime, _: &u32| {
+            Some(start)
+        }),
+    );
+    assert!(matches!(refused(b).1, TimingRefusal::Function(_)));
+}
+
+// ----- the standard three -------------------------------------------------------
+
+/// `after` is due the length after the start, 0 included; `every` at the
+/// first point strictly after the start on the grid from its anchor, the
+/// epoch unless given, before the anchor as after it; `daily_at` at the
+/// first instant strictly after the start with that time of day at that
+/// offset.
+#[test]
+fn the_standard_three_are_due_as_their_arguments_say() {
+    let mut b = still();
+    let now = timed(&mut b, "Now", Timing::after(Duration::ZERO));
+    let later = timed(&mut b, "Later", Timing::after(Duration::from_millis(1_500)));
+    let every = timed(&mut b, "Every", Timing::every(secs(10)));
+    let ahead = timed(
+        &mut b,
+        "Ahead",
+        Timing::every(secs(60)).anchor(nine() + secs(3_607)),
+    );
+    let morning = timed(&mut b, "Morning", Timing::daily_at("08:00", "+01:00"));
+    let lunch = timed(&mut b, "Lunch", Timing::daily_at("08:00:30", "-05:00"));
+    let mut net = b.build().unwrap();
+    let due = |transition| net.due(transition).unwrap();
+    assert_eq!(due(now), nine(), "a length of 0 is due at the start");
+    assert_eq!(due(later), nine() + Duration::from_millis(1_500));
+    assert_eq!(due(every), nine() + secs(10), "strictly after the start");
+    assert_eq!(
+        due(ahead),
+        nine() + secs(7),
+        "a grid laid before its anchor too"
+    );
+    assert_eq!(due(morning), nine() + secs(22 * 3_600));
+    assert_eq!(due(lunch), nine() + secs(4 * 3_600 + 30), "13:00:30 UTC");
+    assert_eq!(net.firable().unwrap(), [now]);
+    assert_eq!(net.fire(None).unwrap().unwrap().transition(), now);
+}
+
+/// A fixed argument a timing cannot have is refused as the net is built,
+/// naming the transition and what is wrong; so is a parameter the net lacks
+/// or has at another type, for a standard timing and a designer's alike.
+#[test]
+fn a_bad_argument_is_refused_as_the_net_is_built() {
+    let one = |timing: Timing, param: Option<u32>| {
+        let mut b = still();
+        if let Some(value) = param {
+            b.param("wait", value);
+        }
+        timed(&mut b, "Ping", timing);
+        refused(b)
+    };
+    assert_eq!(
+        one(Timing::every(Duration::ZERO).into(), None),
+        ("Ping".to_owned(), TimingRefusal::ZeroLength)
+    );
+    assert_eq!(
+        one(Timing::daily_at("8am", "+00:00"), None).1,
+        TimingRefusal::TimeOfDay { text: "8am".into() }
+    );
+    assert_eq!(
+        one(Timing::daily_at("08:00", "CET"), None).1,
+        TimingRefusal::UtcOffset { text: "CET".into() }
+    );
+    assert_eq!(
+        one(Timing::after(Parameter::named("wait")), None).1,
+        TimingRefusal::NoSuchParameter {
+            name: "wait".into()
+        }
+    );
+    match one(Timing::after(Parameter::named("wait")), Some(5)).1 {
+        TimingRefusal::ParameterType { name, wants, has } => {
+            assert_eq!(name, "wait");
+            assert!(wants.contains("Duration"), "{wants}");
+            assert_eq!(has, "u32");
+        }
+        other => panic!("a parameter of another type, not {other:?}"),
+    }
+    let designer = || {
+        Timing::function("later", ("wait",), |start: SystemTime, wait: &Duration| {
+            start.checked_add(*wait)
+        })
+    };
+    assert!(matches!(
+        one(designer(), None).1,
+        TimingRefusal::Function(_)
+    ));
+    assert!(matches!(
+        one(designer(), Some(5)).1,
+        TimingRefusal::Function(_)
+    ));
+
+    // The first such transition in declaration order is named.
+    let mut b = still();
+    timed(&mut b, "Fine", Timing::after(secs(1)));
+    timed(&mut b, "First", Timing::every(Duration::ZERO));
+    timed(&mut b, "Second", Timing::daily_at("25:00", "+00:00"));
+    assert_eq!(refused(b), ("First".to_owned(), TimingRefusal::ZeroLength));
+}
+
+/// A parameter's value is checked when it is read: one the timing cannot
+/// use fails it, and a value it can use works it out again.
+#[test]
+fn a_parameter_value_is_checked_as_it_is_read() {
+    let mut b = still();
+    b.param("period", Duration::ZERO);
+    b.param("time", String::from("8am"));
+    let every = timed(&mut b, "Every", Timing::every(Parameter::named("period")));
+    let daily = timed(
+        &mut b,
+        "Daily",
+        Timing::daily_at(Parameter::named("time"), "+00:00"),
+    );
+    let mut net = b
+        .build()
+        .expect("a parameter's value is not checked at the build");
+    assert!(net.timing_failed(every));
+    assert!(net.timing_failed(daily));
+    net.set_param("period", secs(10)).unwrap();
+    net.set_param("time", String::from("10:00")).unwrap();
+    assert!(!net.timing_failed(every));
+    assert_eq!(net.due(every), Some(nine() + secs(10)));
+    assert_eq!(net.due(daily), Some(nine() + secs(3_600)));
+}
+
+// ----- whole milliseconds ----------------------------------------------------------
+
+/// A due instant is a whole millisecond: an answer between two is taken up
+/// to the later, one on a millisecond is kept, and an answer before the
+/// start is due at the start, firable at once.
+#[test]
+fn a_due_instant_is_a_whole_millisecond_never_before_the_start() {
+    let answer = |name: &'static str, offset: i64| {
+        Timing::function(name, (), move |start: SystemTime| {
+            if offset < 0 {
+                start.checked_sub(Duration::from_micros(offset.unsigned_abs()))
+            } else {
+                start.checked_add(Duration::from_micros(offset.unsigned_abs()))
+            }
+        })
+    };
+    let mut b = still();
+    let nano = timed(&mut b, "Nano", Timing::after(Duration::from_nanos(1)));
+    let micro = timed(&mut b, "Micro", answer("a microsecond on", 1));
+    let half = timed(&mut b, "Half", answer("a millisecond and a half on", 1_500));
+    let exact = timed(&mut b, "Exact", answer("a millisecond on", 1_000));
+    let early = timed(&mut b, "Early", answer("five seconds before", -5_000_000));
+    let mut net = b.build().unwrap();
+    let ms = |n: u64| nine() + Duration::from_millis(n);
+    assert_eq!(net.due(nano), Some(ms(1)));
+    assert_eq!(net.due(micro), Some(ms(1)));
+    assert_eq!(net.due(half), Some(ms(2)));
+    assert_eq!(
+        net.due(exact),
+        Some(ms(1)),
+        "never down, and never up past it"
+    );
+    assert_eq!(
+        net.due(early),
+        Some(nine()),
+        "before the start is the start"
+    );
+    assert_eq!(net.firable().unwrap(), [early]);
+    let firing = net.fire(None).unwrap().unwrap();
+    assert_eq!(
+        (firing.transition(), firing.due_at()),
+        (early, Some(nine()))
+    );
+}
+
+// ----- one name, one function ---------------------------------------------------------
+
+/// One name names one function in a net across filters, guards,
+/// priorities, the selector and timings; a timing used twice is one
+/// function, and a standard function's name is no timing's.
+#[test]
+fn one_name_names_one_function_timings_included() {
+    let later = || {
+        Timing::function("later", (), |start: SystemTime| {
+            start.checked_add(Duration::from_secs(1))
+        })
+    };
+    let other = || {
+        Timing::function("later", (), |start: SystemTime| {
+            start.checked_add(Duration::from_secs(2))
+        })
+    };
+    let duplicate = |b: NetBuilder| match b.build() {
+        Err(BuildError::DuplicateFunctionName { name }) => name,
+        other => panic!("a duplicate name, not {other:?}"),
+    };
+
+    // One timing on two transitions, or one closure made twice: one
+    // function.
+    let mut b = still();
+    let shared = later();
+    timed(&mut b, "Ping", shared.clone());
+    timed(&mut b, "Pong", shared);
+    timed(&mut b, "Pang", later());
+    b.build().expect("one function under one name");
+
+    // Two closures under one name are two functions.
+    let mut b = still();
+    timed(&mut b, "Ping", later());
+    timed(&mut b, "Pong", other());
+    assert_eq!(duplicate(b), "later");
+
+    let mut b = still();
+    b.param("open", true);
+    timed(&mut b, "Ping", later());
+    b.transition("Pong", (), (), || ()).guard(Guard::function(
+        "later",
+        ("open",),
+        |open: &bool| *open,
+    ));
+    assert_eq!(duplicate(b), "later", "a guard");
+
+    let mut b = still();
+    b.param("weight", 1.0_f64);
+    timed(&mut b, "Ping", later());
+    b.transition("Pong", (), (), || ())
+        .priority(Priority::function("later", ("weight",), |weight: &f64| {
+            *weight
+        }));
+    assert_eq!(duplicate(b), "later", "a priority");
+
+    let mut b = still();
+    timed(&mut b, "Ping", later());
+    b.selector(Selector::function("later", (), |offered: &[Offered]| {
+        offered.first().map(|o| o.transition)
+    }));
+    assert_eq!(duplicate(b), "later", "the selector");
+
+    let mut b = still();
+    timed(&mut b, "Ping", later());
+    let mail = b.place::<u32>("Mail");
+    b.transition(
+        "Pong",
+        (TakeArc::new(mail)
+            .filter(Filter::function("later", |n: &u32| *n > 1))
+            .named("mail"),),
+        (),
+        |_: Lent<u32>| {},
+    );
+    assert_eq!(duplicate(b), "later", "a filter");
+
+    let mut b = still();
+    timed(
+        &mut b,
+        "Ping",
+        Timing::function("one_of", (), |start: SystemTime| Some(start)),
+    );
+    assert!(matches!(
+        b.build(),
+        Err(BuildError::StandardFunctionName { name }) if name == "one_of"
+    ));
+}
+
+/// A designer's timing may not take the name of a standard timing, `after`,
+/// `every`, `daily_at` or `doubling`, which a drawing writes its row with;
+/// a designer's function of another kind may.
+#[test]
+fn the_standard_timings_names_are_theirs() {
+    for name in ["after", "every", "daily_at", "doubling"] {
+        let mut b = still();
+        timed(
+            &mut b,
+            "Ping",
+            Timing::function(name, (), |start: SystemTime| Some(start)),
+        );
+        assert!(
+            matches!(
+                b.build(),
+                Err(BuildError::StandardFunctionName { name: said }) if said == name
+            ),
+            "{name}"
+        );
+
+        let mut b = still();
+        let mail = b.place::<u32>("Mail");
+        b.transition(
+            "Post",
+            (TakeArc::new(mail)
+                .filter(Filter::function(name, |n: &u32| *n > 1))
+                .named("mail"),),
+            (),
+            |_: Lent<u32>| {},
+        );
+        b.build()
+            .unwrap_or_else(|error| panic!("{name}: a filter may: {error}"));
+
+        let mut b = still();
+        b.param("weight", 1.0_f64);
+        b.transition("Pong", (), (), || ()).guard(Guard::function(
+            name,
+            ("weight",),
+            |weight: &f64| *weight > 0.0,
+        ));
+        b.build()
+            .unwrap_or_else(|error| panic!("{name}: a guard may: {error}"));
+
+        let mut b = still();
+        b.param("weight", 1.0_f64);
+        b.transition("Pong", (), (), || ())
+            .priority(Priority::function(name, ("weight",), |weight: &f64| {
+                *weight
+            }));
+        b.build()
+            .unwrap_or_else(|error| panic!("{name}: a priority may: {error}"));
+    }
+}
+
+/// A changed parameter works the due instant out again, from the same
+/// start; a parameter the timing does not read asks it nothing.
+#[test]
+fn a_changed_parameter_works_the_due_instant_out_again_from_the_same_start() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let mut b = still();
+    b.param("wait", secs(10));
+    b.param("other", 1_u32);
+    let after = timed(&mut b, "After", Timing::after(Parameter::named("wait")));
+    let later = timed(
+        &mut b,
+        "Later",
+        Timing::function(
+            "later",
+            ("wait",),
+            move |start: SystemTime, wait: &Duration| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                start.checked_add(*wait * 3)
+            },
+        ),
+    );
+    let mut net = b.build().unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(net.advance_to(nine() + secs(3)).unwrap(), nine() + secs(3));
+    net.set_param("other", 2_u32).unwrap();
+    assert_eq!(net.due(later), Some(nine() + secs(30)));
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "not asked again");
+    net.set_param("wait", secs(20)).unwrap();
+    for transition in [after, later] {
+        assert_eq!(
+            net.enabled_since(transition),
+            Some(nine()),
+            "the same start"
+        );
+    }
+    assert_eq!(net.due(after), Some(nine() + secs(20)));
+    assert_eq!(net.due(later), Some(nine() + secs(60)));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    // Earlier than the reading: due now, and firable.
+    net.set_param("wait", secs(1)).unwrap();
+    assert_eq!(net.due(after), Some(nine() + secs(1)));
+    assert_eq!(net.firable().unwrap(), [after, later]);
+}
+
+/// A parameter that may cross a wire and holds a length crosses as a
+/// number of seconds, and one that holds an instant as its text, as the
+/// protocol writes them, both ways: a JSON command sets it so and is
+/// written so, and anything else is refused, the parameter unchanged.
+#[cfg(feature = "serde")]
+#[test]
+fn a_length_crosses_as_seconds_and_an_instant_as_its_text() {
+    use petritype::serde_json::{Value, json};
+    use petritype::{Command, CommandError, JsonCommand};
+
+    let mut b = still();
+    b.serializable_param("wait", secs(10));
+    b.serializable_param("from", nine());
+    let every = timed(
+        &mut b,
+        "Every",
+        Timing::every(Parameter::named("wait")).anchor(Parameter::named("from")),
+    );
+    let mut net = b.build().unwrap();
+    let set = |param: &str, value: Value| JsonCommand::SetParam {
+        param: param.into(),
+        value,
+    };
+    net.apply_json(set("wait", json!(2.5))).unwrap();
+    net.apply_json(set("from", json!("2027-01-15T09:00:01.000Z")))
+        .unwrap();
+    assert_eq!(
+        net.param::<Duration>("wait"),
+        Some(&Duration::from_millis(2_500))
+    );
+    assert_eq!(net.due(every), Some(nine() + secs(1)));
+    net.apply_json(set("wait", json!(4))).unwrap();
+    net.apply_json(set("from", json!("2027-01-15T09:00:03Z")))
+        .unwrap();
+    assert_eq!(net.due(every), Some(nine() + secs(3)));
+    for (param, value) in [
+        ("wait", json!(-1)),
+        ("wait", json!("4")),
+        ("wait", json!({"secs": 4, "nanos": 0})),
+        ("from", json!("2027-01-15")),
+        ("from", json!(1_799_971_200)),
+        ("from", json!("1969-12-31T23:59:59.000Z")),
+    ] {
+        assert!(
+            matches!(
+                net.apply_json(set(param, value.clone())),
+                Err(CommandError::InvalidParam { .. })
+            ),
+            "{param}: {value}"
+        );
+    }
+    assert_eq!(net.param::<Duration>("wait"), Some(&secs(4)));
+    let written = |command: Command| -> Value {
+        match command.to_json(&net).unwrap() {
+            JsonCommand::SetParam { value, .. } => value,
+            other => panic!("a parameter, not {other:?}"),
+        }
+    };
+    assert_eq!(
+        written(Command::set_param("wait", Duration::from_millis(1_500))),
+        json!(1.5)
+    );
+    assert_eq!(
+        written(Command::set_param(
+            "from",
+            nine() + Duration::from_millis(250)
+        )),
+        json!("2027-01-15T09:00:00.250Z")
+    );
+}
+
+// ----- a timing that fails ----------------------------------------------------------
+
+/// The last instant a `SystemTime` holds here, found by halving.
+fn the_last_instant() -> SystemTime {
+    let fits = |secs: u64, nanos: u32| {
+        SystemTime::UNIX_EPOCH
+            .checked_add(Duration::new(secs, nanos))
+            .is_some()
+    };
+    let (mut low, mut high) = (0_u64, u64::MAX);
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        if fits(mid, 0) {
+            low = mid
+        } else {
+            high = mid - 1
+        }
+    }
+    let (mut nanos, mut most) = (0_u32, 999_999_999_u32);
+    while nanos < most {
+        let mid = nanos + (most - nanos).div_ceil(2);
+        if fits(low, mid) {
+            nanos = mid
+        } else {
+            most = mid - 1
+        }
+    }
+    SystemTime::UNIX_EPOCH + Duration::new(low, nanos)
+}
+
+/// A designer's timing that answers an instant the clock cannot keep, one
+/// it cannot take up to a whole millisecond, has failed, as one that
+/// answers none.
+#[test]
+fn a_timing_that_answers_an_instant_the_clock_cannot_keep_fails() {
+    let last = the_last_instant();
+    assert_ne!(
+        last.duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos()
+            % 1_000_000,
+        0,
+        "the last instant is no whole millisecond"
+    );
+    let mut b = still();
+    let failing = timed(
+        &mut b,
+        "Last",
+        Timing::function("last", (), move |_: SystemTime| Some(last)),
+    );
+    let net = b.build().unwrap();
+    assert!(net.timing_failed(failing));
+    assert_eq!(net.due(failing), None);
+}
+
+/// The last instant a net's clock keeps is 9999-12-31T23:59:59.999Z: a
+/// timing that answers a later one has failed, a designer's that answers
+/// it or a standard one that works it out, also one that answers a
+/// fraction of a millisecond after it, which is taken up, and it is never
+/// due: `advance` has nothing to go to. One that answers the last instant
+/// itself is due then.
+#[test]
+fn a_timing_past_the_last_instant_a_clock_keeps_fails() {
+    let last = SystemTime::UNIX_EPOCH + Duration::from_millis(253_402_300_799_999);
+    let answers = |instant: SystemTime| move |_: SystemTime| Some(instant);
+    let mut b = still();
+    let at_last = timed(
+        &mut b,
+        "AtLast",
+        Timing::function("at last", (), answers(last)),
+    );
+    let past = timed(
+        &mut b,
+        "Past",
+        Timing::function("past", (), answers(last + Duration::from_millis(1))),
+    );
+    let just_past = timed(
+        &mut b,
+        "JustPast",
+        Timing::function("just past", (), answers(last + Duration::from_nanos(1))),
+    );
+    let to_last = last.duration_since(nine()).unwrap();
+    let after_to_last = timed(&mut b, "AfterToLast", Timing::after(to_last));
+    let after_past = timed(
+        &mut b,
+        "AfterPast",
+        Timing::after(to_last + Duration::from_millis(1)),
+    );
+    let net = b.build().unwrap();
+    for (transition, fails) in [
+        (at_last, false),
+        (past, true),
+        (just_past, true),
+        (after_to_last, false),
+        (after_past, true),
+    ] {
+        assert_eq!(net.timing_failed(transition), fails, "{transition:?}");
+        assert_eq!(
+            net.due(transition),
+            (!fails).then_some(last),
+            "{transition:?}"
+        );
+    }
+    let mut b = still();
+    timed(
+        &mut b,
+        "Past",
+        Timing::function("past", (), answers(last + Duration::from_millis(1))),
+    );
+    let mut net = b.build().unwrap();
+    assert_eq!(net.next_due(), None, "never due");
+    assert!(matches!(net.advance(), Err(NetError::NothingDue)));
+}
+
+/// A timing that fails, whether its function answers none, panics, or a
+/// parameter it reads holds a value it cannot use, is treated as a failing
+/// priority function is: its transition is not firable, its standing says
+/// so, and a choice or a run that meets it fails, naming it.
+#[test]
+fn a_timing_that_fails_is_treated_as_a_failing_priority() {
+    let never = Timing::function("never", (), |_: SystemTime| None);
+    let panics = Timing::function("panics", (), |_: SystemTime| -> Option<SystemTime> {
+        panic!("a timing that panics")
+    });
+    for (name, timing) in [("Never", never), ("Panics", panics)] {
+        let mut b = still();
+        let failing = timed(&mut b, name, timing);
+        let post = b.transition("Post", (), (), || ()).inline().id();
+        let mut net = b.build().unwrap();
+        assert!(net.timing_failed(failing), "{name}");
+        assert_eq!(net.enabled_since(failing), Some(nine()), "{name}: enabled");
+        assert_eq!(net.due(failing), None, "{name}");
+        assert!(!net.timing_failed(post));
+        let standing = net.standing();
+        let stood = standing[failing.index() as usize];
+        assert!(stood.timing_failed, "{name}");
+        assert!(!stood.firable && !stood.priority_failed, "{name}");
+        assert_eq!((stood.priority, stood.due), (None, None), "{name}");
+        assert_eq!(stood.enabled_since, Some(nine()), "{name}");
+        let is_timing_failed = |why: &SelectionFault| {
+            matches!(why, SelectionFault::TimingFailed { transition, name: said }
+                if *transition == failing && said == name)
+        };
+        match net.is_firable(failing) {
+            Err(failed) => assert!(is_timing_failed(&failed.why), "{name}: {failed}"),
+            other => panic!("{name}: the choice cannot be made, not {other:?}"),
+        }
+        match net.fire(None) {
+            Err(NetError::SelectionFailed(failed)) => {
+                assert!(is_timing_failed(&failed.why), "{name}: {failed}");
+                assert!(failed.to_string().contains("timing"), "{failed}");
+            }
+            other => panic!("{name}: the choice cannot be made, not {other:?}"),
+        }
+        assert!(matches!(
+            net.fire(failing),
+            Err(NetError::SelectionFailed(failed)) if is_timing_failed(&failed.why)
+        ));
+        match drivers::run(&mut net, Mode::Sequential, Limits::default()) {
+            Err(DriverError::SelectionFailed { error, summary }) => {
+                assert!(is_timing_failed(&error.why), "{name}: {error}");
+                assert_eq!(summary.counts.launched, 0);
+            }
+            other => panic!("{name}: the run stops on the choice, not {other:?}"),
+        }
+        assert_eq!(net.counts().launched, 0, "{name}: nothing fired");
+    }
+
+    // A parameter that holds what the timing cannot use: fixed, it fires.
+    let mut b = still();
+    b.param("period", Duration::ZERO);
+    let every = timed(&mut b, "Every", Timing::every(Parameter::named("period")));
+    let mut net = b.build().unwrap();
+    assert!(matches!(
+        net.fire(None),
+        Err(NetError::SelectionFailed(failed))
+            if matches!(failed.why, SelectionFault::TimingFailed { transition, .. } if transition == every)
+    ));
+    net.set_param("period", secs(10)).unwrap();
+    assert!(!net.timing_failed(every));
+    assert_eq!(net.fire(None).unwrap(), None, "not due yet");
+    assert_eq!(net.advance().unwrap(), nine() + secs(10));
+    assert_eq!(
+        net.fire(None).unwrap().unwrap().due_at(),
+        Some(nine() + secs(10))
+    );
+}

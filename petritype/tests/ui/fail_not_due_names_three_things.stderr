@@ -1,0 +1,11 @@
+error[E0616]: field `name` of struct `petritype::NotDue` is private
+ --> tests/ui/fail_not_due_names_three_things.rs:9:22
+  |
+9 |     let _ = &not_due.name;
+  |                      ^^^^ private field
+
+error[E0616]: field `now` of struct `petritype::NotDue` is private
+  --> tests/ui/fail_not_due_names_three_things.rs:10:21
+   |
+10 |     let _ = not_due.now;
+   |                     ^^^ private field

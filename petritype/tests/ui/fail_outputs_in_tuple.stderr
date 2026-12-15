@@ -1,15 +1,15 @@
-error[E0277]: a transition's outputs must be a tuple of place handles
+error[E0277]: a transition's outputs must be a tuple of output arcs
   --> tests/ui/fail_outputs_in_tuple.rs:31:9
    |
 28 |     b.transition(
    |       ---------- required by a bound introduced by this call
 ...
-31 |         (PricedEdges { order: priced, note: notes }, log),
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a tuple of place handles
+31 |         (PricedArcs { order: priced, note: notes }, log.named("log")),
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a tuple of output arcs
    |
-   = help: the trait `OutputPlaces` is not implemented for `(PricedEdges<PlaceRef<Order>, PlaceRef<Note>>, PlaceRef<Log>)`
-   = note: write `(heavy, light, count)`, or `()` for a transition that produces nothing; a single output needs the trailing comma: `(count,)`
-   = note: or bind them by name: derive `Outputs` on the struct the body returns and pass the `...Edges` struct it generates, whole, as the outputs
+   = help: the trait `OutputPlaces` is not implemented for `(PricedArcs<PlaceRef<Order>, PlaceRef<Note>>, OutputArc<Log>)`
+   = note: write `(heavy.named("heavy"), light.named("light"))`, or `()` for a transition that produces nothing; a single output needs the trailing comma: `(count.named("count"),)`
+   = note: or wire them by name: derive `Outputs` on the struct the body returns and pass the `...Arcs` struct it generates, whole, as the outputs
    = help: the following other types implement trait `OutputPlaces`:
              (T₁, T₂, …, Tₙ) up to tuples of arity 16
 note: required by a bound in `NetBuilder::transition`
@@ -17,7 +17,7 @@ note: required by a bound in `NetBuilder::transition`
    |
    | impl NetBuilder {
 ...
-   |     pub fn transition<Edges, Outputs, Body, Marker>(
+   |     pub fn transition<Arcs, Outputs, Body, Marker>(
 ...
    |         Outputs: OutputPlaces,
    |                  ^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`
@@ -28,12 +28,12 @@ error[E0277]: a transition body must return its outputs, or a `Result` of them
 28 |     b.transition(
    |       ---------- required by a bound introduced by this call
 ...
-32 |         |order: Order| (Priced { order, note: None }, Log(String::from("priced"))),
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `(Priced, Log)` is not a transition outcome
+32 |         |order: Lent<Order>| (Priced { order: order.pass_on(), note: None }, Log(String::from("priced"))),
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `(Priced, Log)` is not a transition outcome
    |
-   = help: the trait `IntoOutcome<(PricedEdges<PlaceRef<Order>, PlaceRef<Note>>, PlaceRef<Log>), _>` is not implemented for `(Priced, Log)`
-   = note: positional: outputs `(PricedEdges<PlaceRef<Order>, PlaceRef<Note>>, PlaceRef<Log>)` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the type of output place i, and `()` for no outputs at all
-   = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Edges` struct, each field going to the output of the same name
+   = help: the trait `IntoOutcome<(PricedArcs<PlaceRef<Order>, PlaceRef<Note>>, OutputArc<Log>), _>` is not implemented for `(Priced, Log)`
+   = note: positional: outputs `(PricedArcs<PlaceRef<Order>, PlaceRef<Note>>, OutputArc<Log>)` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the type of output place i, and `()` for no outputs at all
+   = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` struct, each field going to the output of the same name
    = note: routed: a value that is not a tuple, whose every payload goes to the output place that holds its type. Derive `Routed` on the enum or struct you return
    = note: distribution: a `Distribution` of (place, token) pairs, built with `Distribution::new().to(place, token)`, for choosing between output places of the same type
    = note: any of these may be wrapped in `Result<_, E>` where `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, never routing
@@ -49,14 +49,14 @@ help: the following other types implement trait `IntoOutcome<Outputs, Marker>`
   ::: src/distribution.rs
    |
    |   impl<Outputs: OutputPlaces> IntoOutcome<Outputs, marker::Distributed> for Distribution {}
-   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `petritype::Distribution` implements `IntoOutcome<Outputs, petritype::marker::Distributed>`
-   = note: required for `{closure@$DIR/tests/ui/fail_outputs_in_tuple.rs:32:9: 32:23}` to implement `TransitionBody<(TakeEdge<Order>,), (PricedEdges<PlaceRef<Order>, PlaceRef<Note>>, PlaceRef<Log>), (_, (Priced, Log))>`
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `petritype::Distribution` implements `IntoOutcome<Outputs, Distributed>`
+   = note: required for `{closure@$DIR/tests/ui/fail_outputs_in_tuple.rs:32:9: 32:29}` to implement `TransitionBody<(NamedArc<TakeArc<Order>>,), (PricedArcs<PlaceRef<Order>, PlaceRef<Note>>, OutputArc<Log>), (_, (Priced, Log))>`
 note: required by a bound in `NetBuilder::transition`
   --> src/builder/mod.rs
    |
    | impl NetBuilder {
 ...
-   |     pub fn transition<Edges, Outputs, Body, Marker>(
+   |     pub fn transition<Arcs, Outputs, Body, Marker>(
 ...
-   |         Body: TransitionBody<Edges, Outputs, Marker>,
-   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`
+   |         Body: TransitionBody<Arcs, Outputs, Marker>,
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`

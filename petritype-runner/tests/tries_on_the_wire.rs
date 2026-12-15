@@ -1,0 +1,600 @@
+//! Declared tries on the wire (PROTOCOL.md §5.1, §5.2, §6.3, §7.1): every
+//! transition's topology carries its tries and whether its failure switches
+//! it off, and one of more than 1 try its wait; a try that fails is told
+//! `try_failed`, the firing listed under its transition's `between_tries`;
+//! its next is told `try_launched` once a call finds it due; a failure that
+//! switches its transition off stops no started net; and `start` is refused
+//! for a function the engine abandoned only where its transition is not
+//! switched off when its firing fails.
+//!
+//! The clock is simulated and stands still, so that every instant is
+//! exact; a body that must run past its limit waits at a gate.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use petritype::{Clock, Lent, Net, NetBuilder, TakeArc};
+use petritype_runner::protocol::Request;
+use petritype_runner::{Hosting, Input, LoadError, NetEntry, Outgoing, Owner};
+use serde_json::{Value, json};
+
+#[path = "common/gate.rs"]
+#[allow(dead_code)]
+mod gate;
+
+use gate::{Gate, Wakes, settle};
+
+/// 2027-01-15T08:00:00Z.
+fn nine() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
+}
+
+/// What a declined charge fails with.
+#[derive(Debug)]
+struct Declined;
+
+impl std::fmt::Display for Declined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("declined")
+    }
+}
+
+impl std::error::Error for Declined {}
+
+/// `Till`: `Orders -Charge-> Paid`, `Charge` declining the calls `plan`
+/// says, in order, then charging, of `tries` tries and switched off when
+/// its firing fails where `switched_off`; and `Refunds -Refund-> Paid`, a
+/// refund waiting, of priority below `Charge`'s.
+fn till(plan: &[bool], tries: u32, switched_off: bool) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let orders = b.place::<u32>("Orders");
+    let refunds = b.place::<u32>("Refunds");
+    let paid = b.place::<u32>("Paid");
+    for place in [orders, refunds, paid] {
+        b.serializable(place);
+    }
+    b.port(orders);
+    b.seed(orders, [1]);
+    b.seed(refunds, [2]);
+    let plan = Arc::new(Mutex::new(plan.iter().copied().collect::<VecDeque<bool>>()));
+    b.transition(
+        "Charge",
+        (TakeArc::new(orders).named("order"),),
+        (paid.named("paid"),),
+        move |order: Lent<u32>| {
+            if plan.lock().unwrap().pop_front().unwrap_or(true) {
+                Ok((*order,))
+            } else {
+                Err(Declined)
+            }
+        },
+    )
+    .tries(tries)
+    .switched_off_when_failed(switched_off)
+    .priority(1.0);
+    b.transition(
+        "Refund",
+        (TakeArc::new(refunds).named("refund"),),
+        (paid.named("paid"),),
+        |refund: Lent<u32>| (*refund,),
+    );
+    Ok(b.build()?)
+}
+
+/// `Rack -Dry-> Shelf`, whose body waits at `gate`, with a real-time limit
+/// of 10 ms, switched off when its firing fails where `switched_off`; and
+/// `Clay -Pour-> Shelf`.
+fn kiln(gate: &Gate, switched_off: bool) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    let rack = b.place::<String>("Rack");
+    let clay = b.place::<String>("Clay");
+    let shelf = b.place::<String>("Shelf");
+    for place in [rack, clay, shelf] {
+        b.serializable(place);
+    }
+    b.seed(rack, ["Teapot".to_owned()]);
+    b.seed(clay, ["Jug".to_owned()]);
+    let gate = gate.clone();
+    b.transition(
+        "Dry",
+        (TakeArc::new(rack).named("pot"),),
+        (shelf.named("pot").passing_on("pot"),),
+        move |pot: Lent<String>| {
+            gate.pass();
+            (pot.pass_on(),)
+        },
+    )
+    .real_time_limit(Duration::from_millis(10))
+    .switched_off_when_failed(switched_off);
+    b.transition(
+        "Pour",
+        (TakeArc::new(clay).named("pot"),),
+        (shelf.named("pot").passing_on("pot"),),
+        |pot: Lent<String>| (pot.pass_on(),),
+    );
+    Ok(b.build()?)
+}
+
+/// An owner over the nets of this file, loaded with `net`.
+struct H {
+    owner: Owner,
+    wakes: Wakes,
+    gate: Gate,
+    next: u64,
+    follow: bool,
+}
+
+impl H {
+    fn loading(net: &str) -> H {
+        let gate = Gate::new();
+        let (held, declared) = (gate.clone(), gate.clone());
+        let mut owner = Owner::new(
+            vec![
+                NetEntry::new("till", |_| till(&[false, true], 3, false)),
+                NetEntry::new("closing-till", |_| till(&[false], 1, true)),
+                NetEntry::new("kiln", move |_| kiln(&held, false)),
+                NetEntry::new("switching-kiln", move |_| kiln(&declared, true)),
+                NetEntry::new("polishing", |_| polishing()).hosting(Hosting::Continuous),
+            ],
+            Default::default(),
+            Duration::from_secs(30),
+        );
+        let wakes = Wakes::of(&mut owner);
+        let mut h = H {
+            owner,
+            wakes,
+            gate,
+            next: 0,
+            follow: true,
+        };
+        let lines = h.send(
+            "load",
+            json!({"net": net, "threads": 4,
+                   "clock": {"kind": "simulated", "start": "2027-01-15T08:00:00.000Z"}}),
+        );
+        assert_eq!(lines.last().unwrap()["result"]["status"], "loaded");
+        h
+    }
+
+    fn send(&mut self, method: &str, params: Value) -> Vec<Value> {
+        self.next += 1;
+        let input = Input::Request(Request {
+            id: self.next.to_string(),
+            method: method.into(),
+            params,
+        });
+        lines(settle(&mut self.owner, &self.wakes, input, self.follow))
+    }
+
+    fn state(&mut self) -> Value {
+        self.send("get_state", json!({}))[0]["result"].clone()
+    }
+
+    /// The line of `lines` told as `method`.
+    fn told<'a>(lines: &'a [Value], method: &str) -> &'a Value {
+        lines
+            .iter()
+            .find(|line| line["method"] == method)
+            .unwrap_or_else(|| panic!("no {method} in {lines:#?}"))
+    }
+
+    fn methods(lines: &[Value]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|line| match line.get("method") {
+                Some(method) => method.as_str().unwrap().to_owned(),
+                None if line.get("error").is_some() => {
+                    line["error"]["code"].as_str().unwrap().to_owned()
+                }
+                None => "result".to_owned(),
+            })
+            .collect()
+    }
+}
+
+fn lines(outgoing: Vec<Outgoing>) -> Vec<Value> {
+    outgoing
+        .into_iter()
+        .filter_map(|outgoing| match outgoing {
+            Outgoing::Line(line) => Some(serde_json::from_str(&line).unwrap()),
+            Outgoing::Exit => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_topology_tells_tries_and_each_try_is_told() {
+    let mut h = H::loading("till");
+    let state = h.state();
+    let transitions = &state["topology"]["transitions"];
+    assert_eq!(transitions[0]["name"], "Charge");
+    assert_eq!(
+        (
+            &transitions[0]["tries"],
+            &transitions[0]["switched_off_when_failed"],
+            &transitions[0]["wait_between_tries"]
+        ),
+        (
+            &json!(3),
+            &json!(false),
+            &json!({"function": "doubling", "length": 1.0})
+        )
+    );
+    assert_eq!(
+        (
+            &transitions[1]["tries"],
+            &transitions[1]["switched_off_when_failed"]
+        ),
+        (&json!(1), &json!(false))
+    );
+    assert!(transitions[1].get("wait_between_tries").is_none());
+
+    // The fire waits for the end; on a clock that stands still it answers
+    // with the firing between tries.
+    let lines = h.send("fire", json!({"transition": "Charge", "wait": true}));
+    let methods = H::methods(&lines);
+    let launched = methods
+        .iter()
+        .position(|method| method == "launched")
+        .unwrap();
+    let tried = methods
+        .iter()
+        .position(|method| method == "try_failed")
+        .unwrap();
+    assert!(launched < tried, "{methods:?}");
+    assert!(!methods.contains(&"failed".to_owned()), "{methods:?}");
+    let try_failed = &H::told(&lines, "try_failed")["params"];
+    assert_eq!(
+        (
+            &try_failed["firing"],
+            &try_failed["transition"],
+            &try_failed["try_number"],
+            &try_failed["kind"],
+            &try_failed["next_try_at"]
+        ),
+        (
+            &json!(1),
+            &json!("Charge"),
+            &json!(1),
+            &json!("body"),
+            &json!("2027-01-15T08:00:01.000Z")
+        )
+    );
+    assert!(try_failed.get("abandoned").is_none());
+    let answer = lines.last().unwrap();
+    assert_eq!(
+        answer["result"]["firings"],
+        json!([{"firing": 1, "transition": "Charge"}]),
+        "{answer}"
+    );
+
+    let state = h.state();
+    let charge = &state["transitions"]["Charge"];
+    assert_eq!(charge["in_flight"], json!([]));
+    let between = &charge["between_tries"];
+    assert_eq!(between.as_array().unwrap().len(), 1, "{charge}");
+    assert_eq!(
+        (
+            &between[0]["firing"],
+            &between[0]["try_number"],
+            &between[0]["next_try_at"]
+        ),
+        (&json!(1), &json!(1), &json!("2027-01-15T08:00:01.000Z"))
+    );
+    assert_eq!(between[0]["tokens"][0]["arc"], "order");
+    assert_eq!(state["clock"]["next_due"], "2027-01-15T08:00:01.000Z");
+    // A launch naming it is refused: it launches when its try is due.
+    let refused = h.send("launch", json!({"firing": 1}));
+    let error = &refused.last().unwrap()["error"];
+    assert_eq!(error["code"], "not_reserved", "{refused:#?}");
+    assert!(
+        error["message"].as_str().unwrap().ends_with(
+            "firing 1 of net \"till\" is between tries, its next try due at \
+             2027-01-15T08:00:01.000Z; it launches then, not on request"
+        ),
+        "{error}"
+    );
+
+    // Once due, a call that lands and fails firings launches the try.
+    h.send("advance", json!({}));
+    let lines = h.send("step", json!({}));
+    let try_launched = &H::told(&lines, "try_launched")["params"];
+    assert_eq!(
+        (
+            &try_launched["firing"],
+            &try_launched["try_number"],
+            &try_launched["launched_at"]
+        ),
+        (&json!(1), &json!(2), &json!("2027-01-15T08:00:01.000Z"))
+    );
+    let methods = H::methods(&lines);
+    assert!(methods.contains(&"landed".to_owned()), "{methods:?}");
+    let charge = &h.state()["transitions"]["Charge"];
+    assert_eq!(charge["between_tries"], json!([]));
+    assert_eq!(
+        charge["counts"],
+        json!({"reserved": 1, "launched": 1, "landed": 1, "failed": 0})
+    );
+}
+
+#[test]
+fn a_started_net_carries_on_past_a_failure_that_switches_off() {
+    let mut h = H::loading("closing-till");
+    let lines = h.send("start", json!({}));
+    let methods = H::methods(&lines);
+    let failed = methods
+        .iter()
+        .position(|method| method == "failed")
+        .unwrap();
+    assert_eq!(methods[failed + 1], "switched", "{methods:?}");
+    assert_eq!(
+        H::told(&lines, "switched")["params"]["switched_on"],
+        json!(false)
+    );
+    let stopped = &H::told(&lines, "execution_stopped")["params"];
+    assert_eq!(stopped["reason"], "no_enabled_transitions", "{methods:?}");
+    let state = h.state();
+    assert_eq!(state["transitions"]["Refund"]["counts"]["landed"], 1);
+    assert_eq!(state["transitions"]["Charge"]["switched_on"], false);
+}
+
+/// A function the engine abandoned refuses `start` where its transition is
+/// not switched off when its firing fails; where it is, the run starts,
+/// waits for its return and carries on.
+#[test]
+fn start_follows_the_declaration_of_an_abandoned_function() {
+    for (net, declared) in [("kiln", false), ("switching-kiln", true)] {
+        let mut h = H::loading(net);
+        let lines = h.send("fire", json!({"transition": "Dry"}));
+        assert_eq!(
+            H::told(&lines, "failed")["params"]["kind"],
+            "timed_out",
+            "{net}"
+        );
+        h.follow = false;
+        let lines = h.send("start", json!({}));
+        if declared {
+            assert_eq!(
+                lines.last().unwrap()["result"]["status"],
+                "started",
+                "{net}"
+            );
+            assert!(
+                !H::methods(&lines).contains(&"launched".to_owned()),
+                "{net}: nothing launches while the function runs"
+            );
+            h.follow = true;
+            h.wakes.forget();
+            h.gate.open();
+            h.wakes.take(1);
+            let lines = lines_of(&mut h);
+            let methods = H::methods(&lines);
+            let returned = methods
+                .iter()
+                .position(|method| method == "function_returned")
+                .unwrap_or_else(|| panic!("{net}: {methods:?}"));
+            let launched = methods
+                .iter()
+                .position(|method| method == "launched")
+                .unwrap();
+            assert!(returned < launched, "{net}: {methods:?}");
+            assert_eq!(
+                H::told(&lines, "execution_stopped")["params"]["reason"],
+                "no_enabled_transitions",
+                "{net}"
+            );
+        } else {
+            assert_eq!(
+                lines.last().unwrap()["error"]["code"],
+                "function_still_running",
+                "{net}"
+            );
+            h.gate.open();
+        }
+    }
+}
+
+/// The lines the return of a body held at the gate causes, and those that
+/// follow.
+fn lines_of(h: &mut H) -> Vec<Value> {
+    lines(settle(&mut h.owner, &h.wakes, Input::Returned, h.follow))
+}
+
+/// `Rough -Polish-> Shelf -Pack-> Crate`: `Polish` inline, of 2 tries and
+/// switched off when its firing fails, failing the first coat of every pot
+/// and every coat of a cracked one; `Pack` inline and waiting for its
+/// launch. The pieces of the workshop that show tries (PROTOCOL.md §11).
+fn polishing() -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    let rough = b.place::<String>("Rough");
+    let shelf = b.place::<String>("Shelf");
+    let crated = b.place::<String>("Crate");
+    for place in [rough, shelf, crated] {
+        b.serializable(place);
+    }
+    b.exposed();
+    let coated: Arc<Mutex<Vec<String>>> = Arc::default();
+    b.transition(
+        "Pack",
+        (TakeArc::new(shelf).named("pot"),),
+        (crated.named("pot").passing_on("pot"),),
+        |pot: Lent<String>| (pot.pass_on(),),
+    )
+    .inline()
+    .waits_for_launch();
+    b.transition(
+        "Polish",
+        (TakeArc::new(rough).named("pot"),),
+        (shelf.named("pot").passing_on("pot"),),
+        move |pot: Lent<String>| {
+            let mut coated = coated.lock().unwrap();
+            if pot.starts_with("Cracked") || !coated.contains(&*pot) {
+                coated.push((*pot).clone());
+                return Err(Declined);
+            }
+            Ok((pot.pass_on(),))
+        },
+    )
+    .inline()
+    .tries(2)
+    .switched_off_when_failed(true);
+    Ok(b.build()?)
+}
+
+/// The workshop's tries as its recording shows them (PROTOCOL.md §11,
+/// `12_failures`): a first coat fails and the fire answers with the firing
+/// between tries; `advance` brings the try due and launches nothing; a step
+/// launches it before anything new; a running net launches a try once the
+/// clock reads it, and carries on, idle, past a last try that switches its
+/// transition off.
+#[test]
+fn a_running_net_tries_again_and_carries_on() {
+    let mut h = H::loading("polishing");
+    let lines = h.send("inject", json!({"place": "Rough", "token": "Bowl"}));
+    assert_eq!(H::methods(&lines), ["added", "enabled", "result"]);
+    let lines = h.send("fire", json!({"transition": "Polish"}));
+    assert_eq!(
+        H::methods(&lines),
+        ["launched", "try_failed", "enabled", "result"]
+    );
+    assert_eq!(
+        lines[3]["result"]["firings"],
+        json!([{"firing": 1, "transition": "Polish"}])
+    );
+    assert_eq!(
+        h.send("advance", json!({"by": 2})).last().unwrap()["error"]["code"],
+        "due_first"
+    );
+    assert_eq!(
+        H::methods(&h.send("advance", json!({}))),
+        ["clock", "result"]
+    );
+    let lines = h.send("step", json!({}));
+    assert_eq!(
+        H::methods(&lines),
+        ["try_launched", "landed", "reserved", "result"]
+    );
+    assert_eq!(
+        lines[3]["result"],
+        json!({"firings": [], "reserved": [{"firing": 2, "transition": "Pack"}],
+               "marking_version": lines[3]["result"]["marking_version"], "running": false})
+    );
+    assert_eq!(H::methods(&h.send("start", json!({}))), ["result", "idle"]);
+    let lines = h.send("inject", json!({"place": "Rough", "token": "Cracked bowl"}));
+    assert_eq!(
+        H::methods(&lines),
+        [
+            "added",
+            "enabled",
+            "result",
+            "launched",
+            "try_failed",
+            "enabled",
+            "idle"
+        ]
+    );
+    assert_eq!(
+        lines[6]["params"]["next_due"],
+        json!("2027-01-15T08:00:02.000Z")
+    );
+    let lines = h.send("advance", json!({}));
+    assert_eq!(
+        H::methods(&lines),
+        [
+            "clock",
+            "result",
+            "try_launched",
+            "failed",
+            "switched",
+            "idle"
+        ]
+    );
+    assert!(lines[5]["params"].get("next_due").is_none());
+    let state = h.state();
+    assert_eq!(state["running"], true);
+    assert_eq!(state["transitions"]["Polish"]["switched_on"], false);
+}
+
+/// The methods of the `nested` lines of `lines`, as their events name them.
+fn nested_methods(lines: &[Value]) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|line| line["method"] == "nested")
+        .map(|line| {
+            line["params"]["event"]["method"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// A firing between tries in a net inside the loaded one wakes the runner
+/// when its next try is due, on a clock that moves, whether or not the net
+/// is started, and the wake launches the try there, as it lands what has
+/// returned in every net with a firing in flight or between tries.
+#[test]
+fn a_try_inside_the_loaded_net_launches_at_the_runners_wake() {
+    let hand = petritype::ManualTime::new(nine());
+    let source = hand.clone();
+    let mut owner = Owner::new(
+        vec![NetEntry::new("tills", move |_| {
+            let mut b = NetBuilder::new();
+            b.clock(Clock::real().source(source.clone()));
+            let tills = b.place_nested::<Net>("Tills");
+            b.seed(tills, [till(&[false, true], 2, false)?]);
+            Ok(b.build()?)
+        })],
+        Default::default(),
+        Duration::from_secs(30),
+    );
+    let wakes = Wakes::of(&mut owner);
+    let send = |owner: &mut Owner, id: &str, method: &str, params: Value| {
+        lines(settle(
+            owner,
+            &wakes,
+            Input::Request(Request {
+                id: id.into(),
+                method: method.into(),
+                params,
+            }),
+            false,
+        ))
+    };
+    let loaded = send(
+        &mut owner,
+        "1",
+        "load",
+        json!({"net": "tills", "threads": 4}),
+    );
+    assert_eq!(loaded.last().unwrap()["result"]["status"], "loaded");
+    let fired = send(&mut owner, "2", "fire", json!({}));
+    assert!(
+        nested_methods(&fired).contains(&"try_failed".to_owned()),
+        "{fired:#?}"
+    );
+    assert_eq!(
+        owner.wake_in(),
+        Some(Duration::from_secs(1)),
+        "woken at the next try, not started"
+    );
+    // The first try's return was heard and landed within the fire.
+    wakes.forget();
+    hand.move_on(Duration::from_secs(1));
+    let woken = lines(owner.handle(Input::Tick));
+    assert_eq!(
+        nested_methods(&woken).first().map(String::as_str),
+        Some("try_launched"),
+        "{woken:#?}"
+    );
+    // The try's body runs on a thread of its own; its return wakes the
+    // runner, which lands it in the net inside.
+    wakes.take(1);
+    let landed = lines(owner.handle(Input::Returned));
+    assert!(
+        nested_methods(&landed).contains(&"landed".to_owned()),
+        "{landed:#?}"
+    );
+}

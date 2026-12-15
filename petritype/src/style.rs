@@ -7,15 +7,15 @@
 //! [`NetBuilder::styled`](crate::NetBuilder::styled) is the one line that
 //! opts a place in when its token type implements [`TokenStyle`].
 //! [`Net::style`](crate::Net::style) reads one token's [`Style`]. In this
-//! round a style is a colour; a glyph and an image join it later, which is
+//! round a style is a fill; a glyph and an image join it later, which is
 //! why [`Style`] is `#[non_exhaustive]`.
 //!
 //! A **place style** is a rule the viewer evaluates:
 //! [`PlaceStyle::fill_token`] asks for the place to be filled with the
-//! colour of the one token it holds, while it holds exactly one that has a
-//! colour. The net only carries the rule, on
+//! fill of the one token it holds, while it holds exactly one that has a
+//! fill. The net only carries the rule, on
 //! [`PlaceInfo::style`](crate::PlaceInfo::style) and the
-//! [`Topology`](crate::Topology); the colour is the token's own.
+//! [`Topology`](crate::Topology); the fill is the token's own.
 //!
 //! ```
 //! use petritype::NetBuilder;
@@ -26,7 +26,7 @@
 //!
 //! impl TokenStyle for Lamp {
 //!     fn style(&self) -> Style {
-//!         Style::default().with_colour(match self {
+//!         Style::default().with_fill(match self {
 //!             Lamp::Red => Rgb(0xff, 0x63, 0x47),
 //!             Lamp::Green => Rgb(0x32, 0xcd, 0x32),
 //!         })
@@ -43,8 +43,8 @@
 //! let net = b.build()?;
 //!
 //! let (green, _) = net.tokens(lamp.id()).next().unwrap();
-//! let colour = net.style(lamp.id(), green).and_then(|style| style.colour);
-//! assert_eq!(colour.map(|rgb| rgb.to_string()), Some("#32cd32".to_owned()));
+//! let fill = net.style(lamp.id(), green).and_then(|style| style.fill);
+//! assert_eq!(fill.map(|rgb| rgb.to_string()), Some("#32cd32".to_owned()));
 //!
 //! let (seven, _) = net.tokens(plain.id()).next().unwrap();
 //! assert_eq!(net.style(plain.id(), seven), None, "a place with no style");
@@ -59,7 +59,7 @@ use std::sync::Arc;
 /// A colour, red, green and blue, one byte each.
 ///
 /// [`Display`](fmt::Display) writes it as CSS does, `#rrggbb` in lower
-/// case, which is the protocol's `color` (PROTOCOL.md §5.3), and
+/// case, which is the protocol's `fill` (PROTOCOL.md §5.3), and
 /// [`hex`](Rgb::hex) reads that form back.
 ///
 /// ```
@@ -92,24 +92,24 @@ impl fmt::Display for Rgb {
     }
 }
 
-/// What one token looks like: its colour, if it has one.
+/// What one token looks like: its fill, if it has one.
 ///
-/// `#[non_exhaustive]`, because a glyph and an image join the colour in a
+/// `#[non_exhaustive]`, because a glyph and an image join the fill in a
 /// later round: build one from [`Style::default`] and
-/// [`with_colour`](Style::with_colour). The default is no style at all,
+/// [`with_fill`](Style::with_fill). The default is no style at all,
 /// which a viewer draws as it always has.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Style {
-    /// The token's colour, which the protocol carries as `color`
+    /// The token's fill, which the protocol carries as `fill`
     /// (PROTOCOL.md §5.3).
-    pub colour: Option<Rgb>,
+    pub fill: Option<Rgb>,
 }
 
 impl Style {
-    /// This style with its colour set.
-    pub fn with_colour(mut self, colour: Rgb) -> Style {
-        self.colour = Some(colour);
+    /// This style with its fill set.
+    pub fn with_fill(mut self, fill: Rgb) -> Style {
+        self.fill = Some(fill);
         self
     }
 }
@@ -143,7 +143,7 @@ pub struct PlaceStyle {
 }
 
 impl PlaceStyle {
-    /// The place filled with its token's colour: [`Fill::Token`].
+    /// The place filled with its token's fill: [`Fill::Token`].
     pub fn fill_token() -> PlaceStyle {
         PlaceStyle { fill: Fill::Token }
     }
@@ -156,7 +156,7 @@ impl PlaceStyle {
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[non_exhaustive]
 pub enum Fill {
-    /// While the place holds exactly one token and that token has a colour,
+    /// While the place holds exactly one token and that token has a fill,
     /// the place is filled with it; otherwise the viewer's own fill. A
     /// firing's highlight wins while it lasts.
     Token,
@@ -167,7 +167,7 @@ pub enum Fill {
 ///
 /// A closure the author wrote, so not a plain `fn` pointer: boxed, in an
 /// `Arc` so that [`PlaceMeta`](crate::place::PlaceMeta) stays `Clone` and a
-/// [`Snapshot`](crate::Snapshot) shares it, as the keys' extractor is.
+/// [`Snapshot`](crate::Snapshot) shares it, as the key functions are.
 pub(crate) type StyleFn = Arc<dyn Fn(&dyn Any) -> Style + Send + Sync>;
 
 /// The style function for a place of `T`: `f`, wrapped so that it takes an
@@ -200,10 +200,10 @@ mod tests {
     }
 
     #[test]
-    fn the_default_style_has_no_colour() {
-        assert_eq!(Style::default().colour, None);
+    fn the_default_style_has_no_fill() {
+        assert_eq!(Style::default().fill, None);
         assert_eq!(
-            Style::default().with_colour(Rgb(1, 2, 3)).colour,
+            Style::default().with_fill(Rgb(1, 2, 3)).fill,
             Some(Rgb(1, 2, 3))
         );
     }

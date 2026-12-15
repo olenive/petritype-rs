@@ -1,0 +1,541 @@
+//! A firing that tries again ([`TransitionBuilder::tries`]): a try whose
+//! function fails, or runs past its real-time limit, is followed by the
+//! next while tries remain. Between tries the firing is kept as a
+//! reservation is, its tokens and its room held, no thread taken; its next
+//! try launches in a call that lands and fails firings once it is due.
+//!
+//! [`TransitionBuilder::tries`]: crate::TransitionBuilder::tries
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Weak};
+
+use crate::clock::SystemTime;
+use crate::encapsulated::Hold;
+use crate::error::{BodyPanicked, FiringFailed, WaitFailed};
+use crate::event::{Event, FailureKind, InputToken};
+use crate::ids::{FiringId, TransitionId};
+use crate::limits::{LeftBehind, RoomReserved};
+use crate::net::Net;
+use crate::observe::resume;
+use crate::transition::{BetweenTries, Flight, FlightMark, Stage};
+
+use super::hand_over::BoxedError;
+use super::{Arg, BodyWatch, Firing, Holding, Launched, Seats};
+
+/// When a firing's next try is due: the instant its last try was found
+/// failed, the start its wait counts from, and the instant its wait
+/// answers.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NextTry {
+    pub(crate) failed_at: SystemTime,
+    pub(crate) at: SystemTime,
+}
+
+/// A try that failed and is followed by another: how it failed, whether its
+/// function runs on, abandoned, its watch, the firing's hold on the nets it
+/// took, and when the next try is due.
+pub(crate) struct Tried {
+    pub(crate) kind: FailureKind,
+    pub(crate) error: BoxedError,
+    pub(crate) abandoned: bool,
+    pub(crate) watch: Arc<BodyWatch>,
+    pub(crate) hold: Option<Arc<Hold>>,
+    pub(crate) next_try: NextTry,
+}
+
+/// A firing between tries, as a reader is told it: shaped as a firing in
+/// flight ([`FiringInFlight`](crate::FiringInFlight)), with the tries made
+/// so far and when the next is due
+/// ([`Net::firings_between_tries`]).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct FiringBetweenTries {
+    /// The firing's id.
+    pub firing: FiringId,
+    /// Its transition.
+    pub transition: TransitionId,
+    /// When its first try was launched, on the net's clock.
+    pub launched_at: SystemTime,
+    /// For a timed transition, the due instant it was chosen for.
+    pub due_at: Option<SystemTime>,
+    /// Its net-time deadline, worked out at its first launch, where its
+    /// transition declares one: it covers its tries and its waits.
+    pub deadline_at: Option<SystemTime>,
+    /// Every token it took or reads, as a firing in flight's.
+    pub tokens: Vec<InputToken>,
+    /// The room it holds, as a firing in flight's.
+    pub room_reserved: Vec<RoomReserved>,
+    /// What its limits left behind, as a firing in flight's.
+    pub left_behind: Vec<LeftBehind>,
+    /// For a batch firing, its times, as a firing in flight's; `None` for
+    /// any other.
+    pub times: Option<u32>,
+    /// How many tries have been launched: 1 after the first failed.
+    pub try_number: u32,
+    /// When its next try is due, on the net's clock.
+    pub next_try_at: SystemTime,
+}
+
+impl Net {
+    /// When the next try of firing `firing` of `transition` is due, its try
+    /// `try_number` found failed now: what its wait answers, worked out
+    /// from the parameters as they are, or why the wait failed.
+    pub(crate) fn next_try_due(
+        &self,
+        transition: TransitionId,
+        firing: FiringId,
+        try_number: u32,
+    ) -> Result<NextTry, WaitFailed> {
+        let failed_at = self.now();
+        let at = self.wait_from(transition, firing, try_number, failed_at)?;
+        Ok(NextTry { failed_at, at })
+    }
+
+    /// What the wait of `transition` answers for try `try_number` of
+    /// `firing`, found failed at `failed_at`.
+    fn wait_from(
+        &self,
+        transition: TransitionId,
+        firing: FiringId,
+        try_number: u32,
+        failed_at: SystemTime,
+    ) -> Result<SystemTime, WaitFailed> {
+        let slot = &self.transitions[transition.0 as usize];
+        let failed = |panic| WaitFailed {
+            firing,
+            transition,
+            name: slot.name.clone(),
+            panic,
+        };
+        let Some(wait) = slot.wait_between_tries.as_ref() else {
+            return Err(failed(None));
+        };
+        let answer = catch_unwind(AssertUnwindSafe(|| {
+            wait.next_try_due(failed_at, try_number, &self.params)
+        }));
+        match answer {
+            Ok(Some(at)) => Ok(at),
+            Ok(None) => Err(failed(None)),
+            Err(payload) => Err(failed(Some(BodyPanicked::from_payload(payload).message))),
+        }
+    }
+
+    /// Keeps `flight`, of `transition`, whose try failed as `tried` says,
+    /// between tries: back among its transition's firings, its room held
+    /// again, its function listed as abandoned if it runs on, and the
+    /// firing as its next try takes it up kept, with its tokens as their
+    /// places keep them, a mark of its own and a watch for the next try.
+    /// Its [`TryFailed`](Event::TryFailed) is told.
+    pub(crate) fn go_between_tries(
+        &mut self,
+        transition: TransitionId,
+        mut flight: Flight,
+        tried: Tried,
+    ) {
+        let Tried {
+            kind,
+            error,
+            abandoned,
+            watch,
+            hold,
+            next_try,
+        } = tried;
+        let index = transition.0 as usize;
+        let id = flight.id;
+        let try_number = flight.try_number;
+        // Its room, given back as the try ended, is held again.
+        self.reserve_room(&flight.room);
+        if let Some(hold) = &hold {
+            hold.resumed();
+        }
+        let launched_at = flight
+            .launched_at()
+            .expect("a firing whose try failed was launched");
+        // A function that runs on keeps what the firing read in use until
+        // it returns, beside the firing's own hold on it.
+        if abandoned {
+            let shares = flight.shares.iter().map(Arc::clone).collect();
+            self.abandon(
+                (
+                    id,
+                    transition,
+                    kind,
+                    watch.launched_at().unwrap_or(launched_at),
+                ),
+                Arc::clone(&watch),
+                (flight.reading.clone(), shares),
+            );
+        }
+        // The firing as its next try takes it up: each token it took as its
+        // place keeps it, each it reads by the net's own share.
+        let taken: Vec<Holding> = flight
+            .consumed
+            .iter()
+            .map(|&(place, token)| {
+                let carried = crate::net::slot_of(&self.places, place)
+                    .is_some_and(|slot| slot.meta.nested.is_some());
+                Holding {
+                    value: Arc::clone(&self.kept(place, token).value),
+                    carried,
+                }
+            })
+            .collect();
+        let reads = flight.shares.iter().map(Arc::clone).collect();
+        let next = Arc::new(BodyWatch::for_try(&watch, try_number + 1));
+        let mark = Arc::new(FlightMark);
+        flight.mark = Arc::downgrade(&mark);
+        flight.watch = Arc::clone(&next);
+        flight.hold = hold.as_ref().map_or_else(Weak::new, Arc::downgrade);
+        let launched = Launched {
+            net: self.id,
+            transition,
+            id,
+            hold,
+            taken,
+            reads,
+            body: Arc::clone(&self.transitions[index].body),
+            args: Arg::shape_of(&flight.shape),
+            seat: None,
+            watch: next,
+            end: Arc::clone(&flight.end),
+            mark,
+        };
+        flight.stage = Stage::BetweenTries(Box::new(BetweenTries {
+            launched,
+            launched_at,
+            failed_at: next_try.failed_at,
+            next_try_at: next_try.at,
+            wait_failed: None,
+            launch_value: watch.launch_value().clone(),
+        }));
+        flight.end.between_tries(try_number + 1);
+        // Back among its transition's firings, which are kept in the order
+        // of their ids.
+        let slot = &mut self.transitions[index];
+        let at = slot.flights.partition_point(|each| each.id.0 < id.0);
+        slot.flights.insert(at, flight);
+        self.mark_transition(transition);
+        let told = TransitionId::of(self.id, index);
+        self.emit(|| Event::TryFailed {
+            firing: id,
+            transition: told,
+            try_number,
+            kind,
+            error: error.to_string(),
+            next_try_at: next_try.at,
+            abandoned,
+        });
+    }
+
+    /// Whether a firing of this net's own is between tries.
+    pub(crate) fn has_between_tries(&self) -> bool {
+        self.transitions.iter().any(|slot| slot.has_between_tries())
+    }
+
+    /// Each firing of this net's own between tries whose next try is due
+    /// and may launch, by the order they launch in: the earliest due
+    /// first, then the lower firing id. One whose transition is switched
+    /// off waits, as one whose wait failed does, for the sweep to fail it.
+    fn due_tries(&self) -> Vec<(SystemTime, FiringId, TransitionId)> {
+        let now = self.now();
+        let mut due: Vec<(SystemTime, FiringId, TransitionId)> = self
+            .transitions
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| slot.switched_on)
+            .flat_map(|(index, slot)| {
+                slot.flights
+                    .iter()
+                    .filter_map(move |flight| match &flight.stage {
+                        Stage::BetweenTries(between)
+                            if between.wait_failed.is_none() && between.next_try_at <= now =>
+                        {
+                            Some((
+                                between.next_try_at,
+                                flight.id,
+                                TransitionId::new(index as u32),
+                            ))
+                        }
+                        _ => None,
+                    })
+            })
+            .collect();
+        due.sort_unstable_by_key(|&(at, id, _)| (at, id.0));
+        due
+    }
+
+    /// Launches the next try of each firing of this net's own between tries
+    /// that is due, the earliest due first, then the lower firing id: what
+    /// every call that lands and fails firings does once it has, before
+    /// anything new is chosen. Each needs a seat within the capacity
+    /// `seats` keeps, and waits, due, while none is free, while its
+    /// transition is switched off, and while a function the engine
+    /// abandoned runs in its net or a net around holds it still. An inline
+    /// try runs here; the caller lands it. Each try launched is handed to
+    /// `seats` ([`Seats::tried`]); returns how many.
+    pub(crate) fn launch_due_tries(&mut self, seats: &mut dyn Seats) -> usize {
+        if !self.has_between_tries() {
+            return 0;
+        }
+        let due = self.due_tries();
+        if due.is_empty()
+            || self.refuse_while_abandoned().is_err()
+            || self.refuse_while_held().is_err()
+        {
+            return 0;
+        }
+        let mut launched = 0;
+        for (_, id, transition) in due {
+            if !seats.more() {
+                break;
+            }
+            if !seats.can_start(self, transition) {
+                continue;
+            }
+            let Ok(Some(seat)) = seats.seat(self, transition) else {
+                continue;
+            };
+            let wake = seats.wake().cloned();
+            // An observer that panics at the launch does so once the try is
+            // handed on.
+            let (firing, told) = self.keeping_panics(|net| {
+                let launched = net.launch_try(transition, id, seat);
+                launched.wake_if_none(wake.as_ref());
+                net.start(launched)
+            });
+            seats.tried(self, firing);
+            launched += 1;
+            resume(told);
+        }
+        launched
+    }
+
+    /// The firings of this net's own between tries, in the order they were
+    /// first launched: each with what a firing in flight is told with, the
+    /// tries made so far and when its next try is due.
+    pub fn firings_between_tries(&self) -> Vec<FiringBetweenTries> {
+        let mut between: Vec<FiringBetweenTries> = self
+            .transitions
+            .iter()
+            .enumerate()
+            .flat_map(|(index, slot)| {
+                slot.flights.iter().filter_map(move |flight| {
+                    let Stage::BetweenTries(between) = &flight.stage else {
+                        return None;
+                    };
+                    Some(FiringBetweenTries {
+                        firing: flight.id,
+                        transition: TransitionId::of(self.id, index),
+                        launched_at: between.launched_at,
+                        due_at: flight.due_at,
+                        deadline_at: flight.watch.deadline_at(),
+                        tokens: super::in_flight::tokens_of(flight),
+                        room_reserved: flight.room_reserved.clone(),
+                        left_behind: flight.left_behind.clone(),
+                        times: flight.times,
+                        try_number: flight.try_number,
+                        next_try_at: between.next_try_at,
+                    })
+                })
+            })
+            .collect();
+        between.sort_by_key(|each| (each.launched_at, each.firing.0));
+        between
+    }
+
+    /// Works the due instant of each firing's next try out again from the
+    /// same start, a parameter having changed: one whose wait fails now is
+    /// due at once, and failed at the next call that lands (a setting fails
+    /// nothing).
+    pub(crate) fn rework_waits(&mut self) {
+        if !self.has_between_tries() {
+            return;
+        }
+        let now = self.now();
+        let mut answers = Vec::new();
+        for (index, slot) in self.transitions.iter().enumerate() {
+            for flight in &slot.flights {
+                if let Stage::BetweenTries(between) = &flight.stage {
+                    let transition = TransitionId::new(index as u32);
+                    let answer =
+                        self.wait_from(transition, flight.id, flight.try_number, between.failed_at);
+                    answers.push((index, flight.id, answer));
+                }
+            }
+        }
+        for (index, id, answer) in answers {
+            let slot = &mut self.transitions[index];
+            let Some(flight) = slot.flights.iter_mut().find(|flight| flight.id == id) else {
+                continue;
+            };
+            if let Stage::BetweenTries(between) = &mut flight.stage {
+                match answer {
+                    Ok(at) => {
+                        between.next_try_at = at;
+                        between.wait_failed = None;
+                    }
+                    Err(failed) => {
+                        between.next_try_at = now;
+                        between.wait_failed = Some(failed);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The failure `failed` of a firing of `transition` as it ends: marked
+    /// as switching its transition off where its transition says so and
+    /// the failure is not a cancel. Asked before the failure is kept and
+    /// told.
+    pub(crate) fn marks_switch(&self, transition: TransitionId, failed: &mut FiringFailed) {
+        failed.switched_off = failed.kind != FailureKind::Cancelled
+            && self.transitions[transition.0 as usize].switches_off_when_failed();
+    }
+
+    /// Switches `transition` off for a failure that says so, once that
+    /// failure is told, telling the switch as any switch is told.
+    pub(crate) fn switch_off_for(&mut self, transition: TransitionId, failed: &FiringFailed) {
+        if failed.switched_off && self.transitions[transition.0 as usize].switched_on {
+            let _ = self.switch_off(transition);
+        }
+    }
+
+    /// The firing between tries `firing`, of this net, as its handle.
+    pub(crate) fn firing_between_tries(&self, firing: FiringId) -> Option<Firing> {
+        self.transitions
+            .iter()
+            .enumerate()
+            .find_map(|(index, slot)| {
+                slot.flight(firing)
+                    .filter(|flight| flight.is_between_tries())
+                    .map(|flight| {
+                        Firing::own(
+                            self.id,
+                            firing,
+                            TransitionId::of(self.id, index),
+                            Arc::clone(&flight.end),
+                        )
+                    })
+            })
+    }
+}
+
+impl Net {
+    /// What [`waiting`](Net::waiting) says of the first firing of this
+    /// net's own between tries, in the order of ids, whose transition is
+    /// switched off, which no clock launches: `None` where none is.
+    pub(crate) fn switched_off_between_tries(&self) -> Option<String> {
+        if !self.has_between_tries() {
+            return None;
+        }
+        self.transitions
+            .iter()
+            .filter(|slot| !slot.switched_on)
+            .flat_map(|slot| {
+                slot.flights
+                    .iter()
+                    .filter(|flight| flight.is_between_tries())
+                    .map(move |flight| (flight.id, &slot.name))
+            })
+            .min_by_key(|(id, _)| id.0)
+            .map(|(id, name)| {
+                format!(
+                    "firing {id} of transition '{name}' waits between tries for its transition to \
+                     be switched on"
+                )
+            })
+    }
+}
+
+impl Net {
+    /// [`catch_up`](Net::catch_up) in this net and in every net inside it,
+    /// at any depth, that has a firing in flight or between tries: each
+    /// lands what has returned, fails what is out of time and launches the
+    /// tries due there. What a program that drives a tree from outside does
+    /// at its wake, a protocol runner among them, so that a try of a net
+    /// inside launches without a call on that net. Hands back every firing
+    /// it ended, each net's in the order of their ids and a net's before
+    /// those inside it, those of a net inside with the way down to it
+    /// ([`Firing::path`]).
+    pub fn catch_up_deep(&mut self) -> Vec<Firing> {
+        let mut ended = Vec::new();
+        let wake = self.wake.clone();
+        self.catch_up_from(&[], &mut ended, wake.as_ref());
+        ended
+    }
+
+    /// [`catch_up_deep`](Net::catch_up_deep) of this net, `way` the way
+    /// down to it from the net asked, into `ended`, each try it launches
+    /// calling `wake`, the net asked's, when its body returns.
+    fn catch_up_from(
+        &mut self,
+        way: &[crate::deep::Level],
+        ended: &mut Vec<Firing>,
+        wake: Option<&super::Wake>,
+    ) {
+        let mut own = self.land_and_fail();
+        own.extend(
+            self.launch_tries_waking(wake)
+                .into_iter()
+                .filter(|firing| firing.outcome().is_some()),
+        );
+        own.sort_by_key(|firing| firing.id.0);
+        own.dedup();
+        ended.extend(own.into_iter().map(|mut firing| {
+            firing.path = way.iter().map(|level| level.step.clone()).collect();
+            firing.nested_ids = way.iter().map(|level| level.id).collect();
+            firing
+        }));
+        let mut inside = Vec::new();
+        self.each_net_within(&mut |step, inner| {
+            let summary = inner.summary();
+            if summary.flights > 0 || summary.between_tries > 0 {
+                inside.push(crate::deep::Level { step, id: inner.id });
+            }
+        });
+        for level in inside {
+            let deeper: crate::deep::Way = way.iter().cloned().chain([level.clone()]).collect();
+            // A net no longer where it was listed, or one a firing reads, is
+            // passed over.
+            let _ = self.within_way(std::slice::from_ref(&level), |inner: &mut Net, _: &[_]| {
+                inner.catch_up_from(&deeper, ended, wake);
+            });
+        }
+    }
+
+    /// The earliest instant after the clock's reading at which a firing
+    /// between tries, in this net or in a net inside it at any depth, has
+    /// its next try due, or reaches its net-time deadline: when a program
+    /// that drives the tree from outside wakes to launch the try or fail
+    /// the firing ([`catch_up_deep`](Net::catch_up_deep)). A try whose
+    /// transition is switched off, or that is due already, wakes nothing.
+    /// `None` when there is none.
+    pub fn next_try_wake(&self) -> Option<SystemTime> {
+        let now = self.now();
+        let mut earliest: Option<SystemTime> = None;
+        self.try_wakes(now, &mut earliest);
+        earliest
+    }
+
+    /// [`next_try_wake`](Net::next_try_wake) of this net and those inside
+    /// it, into `earliest`.
+    fn try_wakes(&self, now: SystemTime, earliest: &mut Option<SystemTime>) {
+        if self.summary().between_tries == 0 {
+            return;
+        }
+        for slot in &self.transitions {
+            for flight in &slot.flights {
+                let Stage::BetweenTries(between) = &flight.stage else {
+                    continue;
+                };
+                let next = slot.switched_on.then_some(between.next_try_at);
+                for at in next.into_iter().chain(flight.watch.deadline_at()) {
+                    if at > now && earliest.is_none_or(|earliest| at < earliest) {
+                        *earliest = Some(at);
+                    }
+                }
+            }
+        }
+        self.each_net_within(&mut |_, inner| inner.try_wakes(now, earliest));
+    }
+}

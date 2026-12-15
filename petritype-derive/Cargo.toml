@@ -1,7 +1,7 @@
 [package]
 name = "petritype-derive"
 version.workspace = true
-description = "The derives of petritype: #[derive(Routed)] routes a returned value by type, #[derive(Inputs)] and #[derive(Outputs)] bind a body's inputs and outputs by field name."
+description = "The derives of petritype: #[derive(Routed)] routes a returned value by type, #[derive(Inputs)] and #[derive(Outputs)] wire a body's inputs and outputs by field name."
 readme = "../README.md"
 keywords = ["petri-net", "derive", "macro"]
 categories = ["development-tools::procedural-macro-helpers"]

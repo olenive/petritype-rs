@@ -1,0 +1,5 @@
+# Every build inside this workspace, and none outside it, sets `petritype_workspace`:
+# it reveals what the library keeps for its own tests, `Net::set_thread_starter`, to
+# the tests of every crate here. A `RUSTFLAGS` in the environment replaces this.
+[build]
+rustflags = ["--cfg", "petritype_workspace"]

@@ -1,4 +1,4 @@
-//! Whether a value has a JSON form (since 2026-11-28).
+//! Whether a value has a JSON form.
 //!
 //! `serde_json` writes a `NaN` or an infinity as `null`, which reads back as
 //! a value that is missing, or fails to read back at all. JSON has no

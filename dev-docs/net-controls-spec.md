@@ -13,10 +13,10 @@ decisions with their reasons, and what is still open.
 
 A net declares, as data, the buttons it wants and how its tokens look. A
 viewer renders that data with widgets it already has and never names a net.
-A press sends one request, `press`, and the runtime that owns the net runs
-it with code written beside the net. So bespoke code lives with the net, in
-the net's language, and the libraries (protocol, both runners, the viewer)
-gain one vocabulary and no net-specific code.
+A press sends one request, `press`, and the runtime that owns the net asks
+code written beside the net for one command. So bespoke code lives with the
+net, in the net's language, and the libraries (protocol, both runners, the
+viewer) gain one vocabulary and no net-specific code.
 
 Decided in discussion: controls run by the runtime, each with a declared
 kind and node; a value typed in the viewer travels with the press; a
@@ -30,9 +30,11 @@ opted in where the place is declared.
 ## Decisions and their reasons
 
 - **A viewer never executes a control.** A control's `action` (`fire`,
-  `enable`, `inject`) is for the viewer's lighting rule alone: a `fire` row
-  is lit while its node is fireable, an `enable` toggle shows its node's
-  switch, every other row is lit.
+  `switch`, `launch`, `cancel`, `inject`) is for the viewer's lighting rule
+  alone: a `fire` row is lit while its node is enabled, a `switch` toggle
+  shows its node's switch, a `launch` row is lit while its node has a
+  firing reserved and is switched on, a `cancel` row while its node has a
+  firing reserved, every other row is lit.
 - **Controls belong to the outer net** in this round: `press` takes no
   `path`.
 - **A shared transcript carries `color`** only where both runtimes give the
@@ -47,11 +49,14 @@ opted in where the place is declared.
   place in to its token type's `TokenStyle`, since places have no trait
   bound and Rust has no specialization to give one a default.
 - **The Rust `Net` carries its controls** (`Net::controls`, `Net::press`),
-  where Python keeps its control map off the net: the `Net` is the object
-  both the runner's factory and the viewer's `NetRes` hand over, so it is
-  the carrier, and no side table is needed in both. The core stores and runs
-  controls and interprets neither kind nor action. A handler changes the net
-  through its public API, so every effect is an ordinary event.
+  where Python keeps its control map off the net: the `Net` is what both the
+  runner's factory and the viewer's `NetRes` hand over, so no side table is
+  needed in both.
+- **A control's function reads the net and gives one command or none**
+  (2026-12-13, both libraries, the same nine commands): the net applies it
+  whole or refuses it whole, by the refusal's own code, so a press never
+  leaves half its writes behind and is refused as the same write from the
+  program is. The built-in controls are functions giving their command.
 - **Rust's `Control::inject` gives its `make` the press's value and the
   net**, where the spec gave it the value alone, so that the car's name
   counts the cars in the net; Python's takes `make(value)` or

@@ -1,0 +1,128 @@
+# Time
+
+## The clock
+
+1. A net and every net inside it go by one clock, real or simulated, the
+   outermost net's: the real clock unless said. The outermost net may be
+   given another clock while no firing in its tree is reserved or in
+   flight, and every wait then starts over.
+2. A simulated clock has a starting instant and a rate: at 0 it stands
+   still, at 1 it runs at the speed of real time. Its rate may be changed
+   while the net lives, keeping its reading.
+3. A simulated clock may be advanced to an instant, by a length, or to the
+   next instant anything is due; advancing never moves it back. The real
+   clock is neither advanced nor given a rate.
+4. Nothing inside a net moves its clock: no transition, body or guard. A
+   clock is moved at its outermost net.
+5. Every instant a net tells is on its clock, a whole millisecond: a
+   reading is taken down to the millisecond, and a due instant, deadline
+   or recheck that falls between two is taken as the later. A clock's
+   reading never goes back, even when the machine's time of day is set
+   back.
+6. A firing's real-time limit is counted in real time, whatever the net's
+   clock, and a body may be told how much of it is left.
+7. A net that enters a tree with another clock goes by that clock, and its
+   waits start over; a net moved within its tree keeps them. A net with a
+   firing reserved or in flight is refused where it would enter another
+   tree. A net carried by a token taken out of its tree is a tree of its
+   own, with every net inside it: it goes by a copy of the clock it had,
+   at the same reading, rate and source, and keeps its waits.
+
+## Timed transitions
+
+8. A transition may declare a timing: a function handed the instant the
+   transition became enabled, its start, which answers the instant it is
+   due. It is firable no sooner than that.
+9. The standard timings are: after a length of 0 or more; every length
+   above 0, due at the first point after the start on a grid laid from an
+   anchor, 1970-01-01T00:00:00Z unless given; and daily at a time of day,
+   at an offset from UTC that is always stated. A designer's timing is a
+   named function. A timing may take its arguments from net parameters.
+10. The start is set when the transition becomes enabled, set again each
+    time it is chosen to fire while it stays enabled, and cleared when it
+    stops being enabled. So a delay counts only while its transition stays
+    enabled, and starts over after each of its firings. Being outranked,
+    or enabled with degree 0, waiting for a free token (`enabling.md` 8),
+    does not stop it.
+11. Whether a transition is enabled is noted once each change is whole,
+    so a token taken and put back within one change does not start its
+    wait over.
+12. A changed parameter works the due instant out again from the same
+    start.
+13. A fire by name before the due instant is refused, saying when it is
+    due. A transition waiting out its delay holds nothing back.
+14. Once due, a thing stays due until it has happened or a change undoes
+    it: its transition stops being enabled, or a changed parameter moves
+    its due instant later. Changing the clock's rate or advancing it does
+    not lose it.
+
+Drawn: a row in the transition's box, `after 30s`, `every 5min`,
+`every 5min from 2026-12-12T09:00:00.000Z` for an anchor,
+`daily at 08:00 +01:00`, or a designer's timing by its name; a length in
+the largest unit it is whole in, as `90s` or `1500ms`.
+
+## Late
+
+15. On a clock that stands still, advancing it by more than nothing is
+    refused while anything due has not happened, and past the next due
+    instant; advancing fires nothing.
+16. On a clock that moves, advancing may pass a due instant, and a thing
+    found after its due instant is late. It happens once, the earliest
+    due first among those of one priority; its firing tells both when it
+    was due and when it was launched; and its next wait starts afresh as
+    rule 10 says, so times missed are not made up.
+
+## Deadlines and rechecks
+
+17. A transition may declare a deadline on the net's clock for its
+    firings, with the same timing functions handed the instant of the
+    first launch, so that one deadline covers every try and the waits
+    between them (`firing.md` 22). A firing whose body has not returned
+    by then, or that waits between tries, fails as past its deadline,
+    and its body is abandoned as for the real-time limit (`firing.md`
+    16, 17); one whose deadline the clock already reads at the launch
+    fails at once, its body never started.
+18. A firing has both its deadline and its real-time limit. The one the
+    net first finds passed fails it, or only its try where another
+    follows (`firing.md` 23), and the real-time limit where one look
+    finds both.
+19. How often a transition that reads external state is asked again is
+    counted on the net's clock. On a clock that stands still, an advance
+    and a run given an instant stop at a recheck as at a due instant. A
+    recheck makes no net waiting (rule 20).
+
+Drawn: a row in the transition's box, `lands by after 5min`.
+
+## Waiting
+
+20. A net with a timed transition enabled and not yet due, or a firing
+    whose next try is not yet due, and with nothing firable, nothing
+    reserved and nothing in flight, is waiting. On a clock that stands
+    still it is at rest, and a run not meant to go on until stopped ends
+    there. A run given an instant to run until moves the clock to each
+    due instant on the way and ends at that instant, or at the first
+    instant due in a net the run does not fire in
+    (`nets-inside-nets.md` 22).
+21. On a clock that moves, a waiting net is not at rest: a run sleeps
+    until the next instant due in a net it fires in, or a sooner recheck
+    there.
+22. A save holds no clock. A restored or duplicated net starts every wait
+    over at its clock's reading then. A load is one change: a transition
+    enabled before it and after it keeps its wait (rule 11).
+
+## Waits between tries
+
+23. A transition's wait between tries (`firing.md` 22) is a timing
+    handed, as its start, the instant a try was found failed, and the
+    number of that try, 1 for the first; it answers the instant the next
+    try is due. Any standard timing may be a wait, and ignores the
+    number. One more serves only as a wait: doubling from a length above
+    0, which after try n waits the length times 2 to the power n - 1, so
+    1s, 2s, 4s and on, without bound. A designer's wait is a named
+    function handed the start and the number. Refused when the net is
+    built: doubling or a designer's wait as a transition's timing or
+    deadline, and a designer's timing as a wait. A wait that fails, or
+    answers no instant the clock keeps, fails the firing with its error.
+24. A next try is due at its instant as a timed transition is (rules 3,
+    14, 15, 20, 21). One whose transition is switched off is due nowhere
+    until it is switched on.

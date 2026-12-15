@@ -5,11 +5,12 @@
 //!
 //! ```json
 //! {
-//!   "net": "parcel-fleet",
-//!   "params": {"trucks": 2},
+//!   "net": "parcel-distribution",
+//!   "params": {},
 //!   "exchanges": [
-//!     {"send": {"method": "step", "params": {}},
-//!      "expect": [{"method": "fired", "params": {...}}, {"id": "2", "result": {...}}]}
+//!     {"send": {"method": "fire", "params": {"wait": true}},
+//!      "expect": [{"method": "launched", "params": {...}}, {"method": "landed", "params": {...}},
+//!                 {"id": "2", "result": {...}}]}
 //!   ]
 //! }
 //! ```
@@ -18,142 +19,67 @@
 //!   exchanges load it themselves, so that `load` is tested too.
 //! - Each `send` is a request without its `id`: the harness numbers them
 //!   `"1"`, `"2"`, ... in order, and a missing `params` is `{}`.
-//! - `expect` is every line the request causes, in order: its notifications,
-//!   then its response. A body that is launched is run at once and fed back,
-//!   and a run that asks for a tick gets one, so the lines of the whole
-//!   firing belong to the exchange that caused it.
+//! - `expect` is every line the request causes, in order: its notifications
+//!   and its response, and the lines that follow it while a firing it
+//!   launched is in flight. A body's return is told by the owner's wake and
+//!   fed back, or, once the earliest limit is up, a tick lets the owner fail
+//!   the firing, and a run that asks for a tick gets one, so the lines of
+//!   the whole firing belong to the exchange that caused it. An abandoned
+//!   function's return comes after what the request that ended its firing
+//!   caused: an exchange whose lines are fewer than it expects awaits it
+//!   (PROTOCOL.md §11).
 //! - Masks may stand for any value in any position: `"<label>"`, `"<time>"`
 //!   and `"<id>"` match any string, `"<ms>"` and `"<version>"` any number (a
-//!   boolean is not a number), `"<any>"` any value at all.
-//!   `{"<unordered>": [...]}` (an object with that one key) matches an array
-//!   holding the same elements in some order, each matched by a distinct
-//!   element; an element `{"<in_order>": [...]}` of it stands for its
-//!   elements, which must stand in the array in that order, though not side
-//!   by side (since 2026-11-28, for a transition's consuming edges, whose
-//!   order PROTOCOL.md §5.1 promises). `"<id:NAME>"` matches any string and
-//!   binds it to `NAME` for the rest of the transcript: a later
-//!   `"<id:NAME>"` in an `expect` must be that string, and one anywhere in a
-//!   `send`'s params is replaced by it whole,
-//!   a token id in a step of a path included
-//!   (`{"place": "Depot", "token": "<id:bus>", "net": "cabin"}`). A line that
-//!   fails to match binds nothing, and neither does an exchange that fails.
+//!   boolean is not a number), `"<any>"` any value at all. `"<id:NAME>"`
+//!   matches any string and binds it to `NAME` for the rest of the
+//!   transcript: a later `"<id:NAME>"` in an `expect` must be that string,
+//!   and one anywhere in a `send`'s params is replaced by it whole, a token
+//!   id in a step of a path included
+//!   (`{"place": "Depot", "token": "<id:bus>", "net": "cabin"}`); one no
+//!   line has bound yet is a mismatch naming the transcript, the exchange
+//!   and the capture, and that exchange is not sent. A line that fails to
+//!   match binds nothing, and neither does an exchange that fails.
 //!   (Until protocol version 2 a path was text, masked whole as `"<path>"`,
 //!   and a capture was substituted inside a longer string to spell one.)
 //!   Numbers compare by value (`0` matches `0.0`); objects must have exactly
-//!   the expected keys; arrays the expected length, element by element.
-//!   These are PROTOCOL.md §11's rules, and the Python harness's
-//!   (`petritype/tests/test_protocol_transcripts.py`): both search for an
-//!   `<unordered>` pairing, backtracking. A shared transcript masks a
-//!   failure's `error`, in a `failed` and in a log entry, as `"<label>"`,
-//!   since each runtime words it its own way (§11, since 2026-11-22); the
-//!   string masks match it, so both harnesses compare it with the rules
-//!   above and nothing more.
-//! - A `launched` immediately followed by its `distributed` is folded into one
-//!   `fired {transition, consumed, produced, duration_ms}` (stamped with the
-//!   `distributed`'s `marking_version` and `running`) before comparing, so
-//!   that a transcript reads the same for a runtime that reports a firing in
-//!   one piece. The `marking_version`s still count both pieces. Two more
-//!   folds came with nested nets (PROTOCOL.md §12.4): a `nested` wrapping a
-//!   `launched` followed at once by a `nested` wrapping its `distributed`,
-//!   for the same path and nested id, becomes one `nested` wrapping a
-//!   `fired`; and a `launched` and its `distributed` with nothing between
-//!   them but the firing's own `nested` and `mutated` lines become those
-//!   lines, then the `fired`, where the `distributed` was. The last is what
-//!   this runner's inline (mutate-edge) firings need, which it reports as
-//!   one `fired` after their `mutated`s where the Python runner reports
-//!   `launched` first. Under a connection's filter (PROTOCOL.md §13.4) a
-//!   mutation may be told as `hidden`, `added` or `removed`, and those may
-//!   stand between the pieces too. The folds are applied to the expected
-//!   lines as well as to the actual ones, so a transcript recorded either
-//!   way reads the same. This is PROTOCOL.md §11's fold rule as written on
-//!   2026-10-12 (decision A1 of that phase), which the Python harness's
-//!   `fold()` follows too, and it says outright: "A firing that failed is
-//!   not folded: its `launched` stays, and its `failed` follows the lines
-//!   between." Since 2026-11-21 the `fired` carries the versions across the
-//!   port places either piece changed (§12.7), as `fired` documents.
-//! - Type names are the example's: the harness rewrites this test crate's
-//!   module path to `parcel_runner::nets::`, as the example binary spells it.
+//!   the expected keys; arrays the expected length, element by element, a
+//!   topology's `arcs` among them, which stand in the order PROTOCOL.md §5.1
+//!   states. These are PROTOCOL.md §11's rules, and the Python harness's
+//!   (`petritype/tests/test_protocol_transcripts.py`). A shared transcript
+//!   masks a failure's `error`, in a `failed` and in a log entry, as
+//!   `"<label>"`, since each runtime words it its own way (§11); the string
+//!   masks match it, so both harnesses compare it with the rules above and
+//!   nothing more. Every firing is compared as it is told, `launched` and
+//!   then `landed` or `failed`, each line on its own: nothing is folded. A
+//!   firing's id is a number compared as it is, never masked, since both
+//!   runtimes count a net's firings from 1.
 //!
-//! Our own transcripts, over the example's demo nets, are in
-//! `tests/protocol/`, with verbatim copies of the shared
-//! `05_nested_nets.json` over `transit` (recorded again on 2026-10-10, for
-//! the net that runs its journey with nothing held back, and again the same
-//! day for its doors as two places, `Doors Open` and `Doors Closed`, which
-//! replays with no runner change; and again on 2026-10-12, when an `inject`
-//! into an inner net came to answer with its `path` and `nested_id` and
-//! `transit`'s `destination` became a load parameter, as DESIGN §19.3.13
-//! has it) and `06_keys_query_filter.json` over
-//! `wildlife` (recorded again on 2026-10-13 for the net's second edition,
-//! which replays with no runner change), `07_empty_place_edges.json`
-//! over `shop` (2026-10-14, the `drain` and `survey` edge kinds; recorded
-//! again on 2026-10-16 for the shop that only surveys) and
-//! `08_traffic_light.json` over `traffic-light` (2026-10-16, the drain's own
-//! net; recorded again the same day for the light as one place, and again
-//! for its two transitions, `Go` and `Change`, each replaying with no runner
-//! change; and again for its controls and its colours, with six `press`
-//! exchanges at the end, which replays once the runner knew `press`). All
-//! four were recorded again on 2026-11-21 for protocol version 2: each pins
-//! `protocol_version` 2, and `05_nested_nets.json` spells its paths as lists
-//! of steps, and was recorded once more the same day with the `stepping` of
-//! `transit`'s places. `10_stepping_rules.json` over `stepping-rules`
-//! (2026-11-21, a place of nets under each stepping rule),
-//! `09_subnet_places.json` over `levels` (2026-11-21, subnet places and
-//! their ports), `11_groups.json` over `groups` (2026-11-21, the groups
-//! of a net and of its subnet in their topologies), `12_failures.json` over
-//! `workshop` (2026-11-22, failed firings that lose their token and that
-//! give it back, from a place and from a port), `13_ports_from_outside.json`
-//! over `cellar` (2026-11-22, a subnet's port read, changed and filtered by
-//! the net around it), `14_subnet_in_a_token.json` over `harbour`
-//! (2026-11-22, a subnet inside a net that a token carries) and
-//! `15_odd_names.json` over `odd-names` (2026-11-22, names that hold a
-//! slash, a hash, a space and a double quote), `16_keyed_by_input.json`
-//! over `couriers` (2026-11-23, keyed edges that choose their token by
-//! another input of the firing), `17_read_edges.json` over `roll-call`
-//! (2026-11-23, the three read edges over a place of net-carrying tokens),
-//! `18_ports_on_a_token.json` over `trays` (2026-11-23, a token's net
-//! with ports, reached by edges that name them) and `19_closed_nets.json`
-//! over `post-office` (2026-11-23, a closed net and an open one: a body's
-//! write and an `inject` at a port landing, an `inject` at another place
-//! of the closed net answered `closed_net` and landing in the open one,
-//! and a body's write there failing its firing), `20_edge_order.json`
-//! over `ballroom` (2026-11-28, the order of each transition's consuming
-//! edges, and the tokens its firings name in it) and
-//! `21_edge_order_running.json` over `ballroom` (2026-11-29, the same order
-//! in a running net) are verbatim copies too.
-//! All the shared ones but `10`, `11` and `14` were copied again on
-//! 2026-11-28, as the Python repository recorded them for every net being
-//! closed unless it declares itself open; `05` and `09` hold here only once
-//! a closed net shields the nets inside it, which this runner does not do
-//! yet. Our own `01` and `04` were edited by hand the same day for the
-//! ports of `parcel-fleet` and `parcel-intake`, there being no recorder
-//! here.
-//! The shared set of §11, over the conformance nets `parcel-distribution`,
-//! `transit`, `wildlife`, `shop`, `traffic-light`, `stepping-rules`,
-//! `levels`, `groups`, `workshop`, `cellar`, `harbour`, `odd-names`,
-//! `couriers`, `roll-call`, `trays`, `post-office` and `ballroom`,
-//! lives in the Python repository and is replayed here from a sibling
-//! checkout by `the_shared_transcripts_hold`.
-//! A transcript over a conformance net is replayed against a runner carrying
-//! that net alone (§11), whichever directory it is in, so that it may pin
-//! `describe` in full; any other against everything the example carries.
-//! `the_shared_transcripts_hold_over_real_pipes` replays the shared ones in
-//! `tests/protocol/` over real pipes too, against the example binary started
-//! with `--net`, which carries the transcript's net alone, with the same
-//! rules: a host replaying the shared set against this binary gets the same
-//! answers.
+//! `tests/protocol/` holds verbatim copies of the shared transcripts of
+//! PROTOCOL.md §11, which the Python repository records over the
+//! conformance nets `parcel-distribution`, `transit`, `wildlife`, `shop`,
+//! `traffic-light`, `stepping-rules`, `levels`, `groups`, `workshop`,
+//! `cellar`, `harbour`, `odd-names`, `couriers`, `roll-call`, `trays`,
+//! `post-office`, `ballroom`, `kitchen`, `depot`, `crew`, `bakery` and `kiln`; they are copied
+//! again whenever Python records them. `the_shared_transcripts_hold` replays the Python
+//! repository's own set from a sibling checkout too.
+//! Each transcript is replayed against a runner carrying its net alone
+//! (§11), so that it may pin `describe` in full; one over any other net is a
+//! mismatch. `the_shared_transcripts_hold_over_real_pipes` replays them over
+//! real pipes too, against the example binary started with `--net`, with
+//! the same rules: a host replaying the shared set against this binary gets
+//! the same answers.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, Outgoing, Owner};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 #[path = "../examples/parcel_runner/nets.rs"]
 #[allow(dead_code)]
@@ -161,133 +87,67 @@ mod nets;
 
 mod common;
 
-/// Every line one input causes, firings fed back and ticks given.
-fn run(owner: &mut Owner, input: Input) -> Vec<Value> {
-    let now = UNIX_EPOCH + Duration::from_millis(1_791_020_102_413);
-    let mut lines = Vec::new();
-    let mut pending = vec![input];
-    while let Some(input) = pending.pop() {
-        for outgoing in owner.handle(input, now) {
-            match outgoing {
-                Outgoing::Line(line) => {
+/// An owner replayed against with no process, and the channel the returns
+/// of its bodies are told on.
+struct Replayer {
+    owner: Owner,
+    returns: Receiver<()>,
+}
+
+/// How long past the earliest real-time limit the owner is ticked to fail
+/// a firing out of time: so that a body returning at the edge of its time
+/// comes home, for the core to judge, rather than racing the tick.
+const GRACE: Duration = Duration::from_millis(20);
+
+/// How long a replay waits for an abandoned function to return.
+const RETURN_WAIT: Duration = Duration::from_secs(10);
+
+impl Replayer {
+    fn new(mut owner: Owner) -> Replayer {
+        let (tell, returns) = mpsc::channel();
+        owner.wake_on_return(move || {
+            let _ = tell.send(());
+        });
+        Replayer { owner, returns }
+    }
+
+    /// Every line one input causes, and those of what follows while a
+    /// firing of the loaded net is in flight: each body's return as it is
+    /// told, the earliest limit when its time comes first, and the ticks a
+    /// running net asks for.
+    fn run(&mut self, input: Input) -> Vec<Value> {
+        let mut lines = Vec::new();
+        let mut next = Some(input);
+        while let Some(input) = next.take() {
+            for outgoing in self.owner.handle(input) {
+                if let Outgoing::Line(line) = outgoing {
                     lines.push(serde_json::from_str(&line).expect("every line is JSON"));
                 }
-                Outgoing::Launch(firing) => pending.push(Input::Completed(firing.run())),
-                Outgoing::Exit => {}
+            }
+            if self.owner.wants_tick() {
+                next = Some(Input::Tick);
+            } else if let Some(left) = self.owner.wake_in() {
+                next = Some(match self.returns.recv_timeout(left + GRACE) {
+                    Ok(()) => Input::Returned,
+                    Err(_) => Input::Tick,
+                });
             }
         }
-        if pending.is_empty() && owner.wants_tick() {
-            pending.push(Input::Tick);
-        }
+        lines
     }
-    lines
-}
 
-/// The `fired` that a `launched` (its params `l`) and its `distributed` (`d`)
-/// tell in two pieces.
-///
-/// The versions across the port places either piece changed (PROTOCOL.md
-/// §11, §12.7) come from both: `subnet_marking_versions` holds the subnet
-/// places either names, the `distributed`'s value for one both name, and
-/// `outer_marking_version` is the `distributed`'s when it has one, else the
-/// `launched`'s; each is on the `fired` when a piece has it.
-fn fired(l: &Value, d: &Value) -> Value {
-    let mut params = json!({
-        "transition": d["transition"],
-        "consumed": l["consumed"],
-        "produced": d["produced"],
-        "duration_ms": d["duration_ms"],
-        "marking_version": d["marking_version"],
-        "running": d["running"],
-    });
-    let mut subnets = Map::new();
-    for piece in [l, d] {
-        if let Some(versions) = piece["subnet_marking_versions"].as_object() {
-            subnets.extend(versions.clone());
-        }
-    }
-    if !subnets.is_empty() {
-        params["subnet_marking_versions"] = Value::Object(subnets);
-    }
-    if let Some(outer) = [d, l]
-        .into_iter()
-        .find_map(|piece| piece.get("outer_marking_version"))
-    {
-        params["outer_marking_version"] = outer.clone();
-    }
-    json!({"method": "fired", "params": params})
-}
-
-/// The lines a firing's own body causes, which may stand between its
-/// `launched` and its `distributed`: what it did inside the tokens it holds
-/// (`nested`), and its mutations, which a connection's filter may tell as
-/// `hidden`, or as an `added` or a `removed` when they carry a token across
-/// the filter's boundary.
-const BETWEEN_PIECES: [&str; 5] = ["nested", "mutated", "hidden", "added", "removed"];
-
-/// A firing told in two pieces as one `fired`; see the module's
-/// documentation for the three shapes it folds.
-fn fold(lines: Vec<Value>) -> Vec<Value> {
-    let mut folded: Vec<Value> = Vec::with_capacity(lines.len());
-    for line in lines {
-        if line["method"] == "distributed" {
-            // The firing's own inner effects and mutations may stand between
-            // its two pieces (PROTOCOL.md §12.4), and under a connection's
-            // filter a mutation is told as `hidden`, `added` or `removed`
-            // (§13.4); nothing else may.
-            let between = folded
-                .iter()
-                .rev()
-                .take_while(|l| BETWEEN_PIECES.contains(&l["method"].as_str().unwrap_or("")))
-                .count();
-            let at = folded.len() - between;
-            if at > 0
-                && folded[at - 1]["method"] == "launched"
-                && folded[at - 1]["params"]["transition"] == line["params"]["transition"]
-            {
-                let launched = folded.remove(at - 1);
-                folded.push(fired(&launched["params"], &line["params"]));
-                continue;
+    /// The lines of one request, and, while they are fewer than `expected`
+    /// and a function the engine abandoned still runs, those of its return
+    /// (PROTOCOL.md §11).
+    fn exchange(&mut self, request: Request, expected: usize) -> Vec<Value> {
+        let mut lines = self.run(Input::Request(request));
+        while lines.len() < expected && self.owner.bodies_running() {
+            match self.returns.recv_timeout(RETURN_WAIT) {
+                Ok(()) => lines.extend(self.run(Input::Returned)),
+                Err(_) => break,
             }
         }
-        if line["method"] == "nested"
-            && line["params"]["event"]["method"] == "distributed"
-            && let Some(previous) = folded.last()
-            && previous["method"] == "nested"
-            && previous["params"]["path"] == line["params"]["path"]
-            && previous["params"]["nested_id"] == line["params"]["nested_id"]
-            && previous["params"]["event"]["method"] == "launched"
-            && previous["params"]["event"]["params"]["transition"]
-                == line["params"]["event"]["params"]["transition"]
-        {
-            let launched = folded.pop().unwrap();
-            let mut wrapper = line.clone();
-            wrapper["params"]["event"] = fired(
-                &launched["params"]["event"]["params"],
-                &line["params"]["event"]["params"],
-            );
-            folded.push(wrapper);
-            continue;
-        }
-        folded.push(line);
-    }
-    folded
-}
-
-/// This crate's spelling of the example's types, rewritten to the
-/// example binary's.
-fn normalise(value: Value) -> Value {
-    match value {
-        Value::String(s) => {
-            Value::String(s.replace("transcripts::nets::", "parcel_runner::nets::"))
-        }
-        Value::Array(items) => Value::Array(items.into_iter().map(normalise).collect()),
-        Value::Object(map) => Value::Object(
-            map.into_iter()
-                .map(|(k, v)| (k, normalise(v)))
-                .collect::<Map<_, _>>(),
-        ),
-        other => other,
+        lines
     }
 }
 
@@ -297,8 +157,6 @@ type Bindings = BTreeMap<String, String>;
 const STRING_MASKS: [&str; 3] = ["<label>", "<time>", "<id>"];
 const NUMBER_MASKS: [&str; 2] = ["<ms>", "<version>"];
 const ANY: &str = "<any>";
-const UNORDERED: &str = "<unordered>";
-const IN_ORDER: &str = "<in_order>";
 
 /// The `NAME` of a `"<id:NAME>"` mask, if `value` is one.
 fn capture_name(value: &str) -> Option<&str> {
@@ -339,9 +197,6 @@ fn match_value(expected: &Value, actual: &Value, bindings: &mut Bindings) -> boo
         Value::Array(e) => actual.as_array().is_some_and(|a| {
             a.len() == e.len() && e.iter().zip(a).all(|(e, a)| match_value(e, a, bindings))
         }),
-        Value::Object(e) if e.len() == 1 && e.contains_key(UNORDERED) => {
-            match_unordered(&e[UNORDERED], actual, bindings)
-        }
         Value::Object(e) => actual.as_object().is_some_and(|a| {
             a.len() == e.len()
                 && e.iter()
@@ -351,99 +206,32 @@ fn match_value(expected: &Value, actual: &Value, bindings: &mut Bindings) -> boo
     }
 }
 
-/// `{"<unordered>": [...]}`: an array holding the same elements in any
-/// order, each expected element matched by a distinct actual one, and the
-/// elements of an `{"<in_order>": [...]}` group each by one further on than
-/// the one before it.
-///
-/// It searches for such a pairing, backtracking, rather than giving each
-/// expected element the first unused actual one it matches: with masks the
-/// first fit can take an element a later expectation needed (`["<id>", "a"]`
-/// against `["a", "b"]`), and PROTOCOL.md §11 asks only that the elements be
-/// the same in some order. The Python harness backtracks in the same way.
-fn match_unordered(expected: &Value, actual: &Value, bindings: &mut Bindings) -> bool {
-    let (Some(expected), Some(actual)) = (expected.as_array(), actual.as_array()) else {
-        return false;
-    };
-    // Each expected element, and whether it follows the one before it in a
-    // group.
-    let atoms: Vec<(&Value, bool)> = expected
-        .iter()
-        .flat_map(|element| {
-            let group = element
-                .as_object()
-                .filter(|e| e.len() == 1)
-                .and_then(|e| e.get(IN_ORDER))
-                .and_then(Value::as_array);
-            match group {
-                Some(items) => items
-                    .iter()
-                    .enumerate()
-                    .map(|(n, item)| (item, n > 0))
-                    .collect(),
-                None => vec![(element, false)],
-            }
-        })
-        .collect();
-    let mut used = vec![false; actual.len()];
-    atoms.len() == actual.len() && pair_up(&atoms, actual, &mut used, 0, bindings)
-}
-
-/// Pairs `atoms` with unused elements of `actual`, an atom that follows the
-/// one before it only with an element after `previous`, where that one went.
-fn pair_up(
-    atoms: &[(&Value, bool)],
-    actual: &[Value],
-    used: &mut [bool],
-    previous: usize,
-    bindings: &mut Bindings,
-) -> bool {
-    let Some((&(first, follows), rest)) = atoms.split_first() else {
-        return true;
-    };
-    for index in 0..actual.len() {
-        if used[index] || (follows && index < previous) {
-            continue;
-        }
-        let mut trial = bindings.clone();
-        if !match_value(first, &actual[index], &mut trial) {
-            continue;
-        }
-        used[index] = true;
-        if pair_up(rest, actual, used, index, &mut trial) {
-            *bindings = trial;
-            return true;
-        }
-        used[index] = false;
-    }
-    false
-}
-
 /// `value` with every string that is an `"<id:NAME>"` replaced by its
 /// binding. A capture is substituted whole: text around one is left as it
-/// is (PROTOCOL.md §11).
-fn substitute(value: &Value, bindings: &Bindings, where_: &str) -> Value {
-    match value {
+/// is (PROTOCOL.md §11). A capture no line has bound is a mismatch that
+/// names `where_` and the capture.
+fn substitute(value: &Value, bindings: &Bindings, where_: &str) -> Result<Value, Mismatch> {
+    Ok(match value {
         Value::String(mask) if capture_name(mask).is_some() => {
             let name = capture_name(mask).unwrap();
-            let bound = bindings
-                .get(name)
-                .unwrap_or_else(|| panic!("{where_}: {mask} is sent before any line bound it"));
+            let bound = bindings.get(name).ok_or_else(|| Mismatch {
+                message: format!("{where_}: sends the capture {mask}, which no line has bound"),
+            })?;
             Value::String(bound.clone())
         }
         Value::Array(items) => Value::Array(
             items
                 .iter()
                 .map(|item| substitute(item, bindings, where_))
-                .collect(),
+                .collect::<Result<_, _>>()?,
         ),
         Value::Object(map) => Value::Object(
             map.iter()
-                .map(|(k, v)| (k.clone(), substitute(v, bindings, where_)))
-                .collect(),
+                .map(|(k, v)| Ok((k.clone(), substitute(v, bindings, where_)?)))
+                .collect::<Result<_, _>>()?,
         ),
         other => other.clone(),
-    }
+    })
 }
 
 /// One way a replay went wrong, with the file and exchange in the message.
@@ -456,7 +244,7 @@ struct Mismatch {
 /// net.
 fn conformance_registry(net: &str) -> Option<Vec<petritype_runner::NetEntry>> {
     Some(match net {
-        "parcel-distribution" => nets::conformance_registry(),
+        "parcel-distribution" => nets::parcel_distribution_registry(),
         "transit" => nets::transit_registry(),
         "wildlife" => nets::wildlife_registry(),
         "shop" => nets::shop_registry(),
@@ -473,18 +261,17 @@ fn conformance_registry(net: &str) -> Option<Vec<petritype_runner::NetEntry>> {
         "trays" => nets::trays_registry(),
         "post-office" => nets::post_office_registry(),
         "ballroom" => nets::ballroom_registry(),
+        "kitchen" => nets::kitchen_registry(),
+        "depot" => nets::depot_registry(),
+        "crew" => nets::crew_registry(),
+        "bakery" => nets::bakery_registry(),
+        "kiln" => nets::kiln_registry(),
         _ => return None,
     })
 }
 
-/// What a transcript over `net` is replayed against: a conformance net
-/// alone ([`conformance_registry`]), and everything the example carries for
-/// any other net.
-fn registry_for(net: &str) -> Vec<petritype_runner::NetEntry> {
-    conformance_registry(net).unwrap_or_else(nets::registry)
-}
-
-/// One transcript file, read and checked to load its own net.
+/// One transcript file, read and checked to be over a conformance net and
+/// to load it.
 struct Transcript {
     file: String,
     net: String,
@@ -510,6 +297,11 @@ impl Transcript {
         {
             return Err(whole(format!("{file}: never loads its own net {net:?}")));
         }
+        if conformance_registry(&net).is_none() {
+            return Err(whole(format!(
+                "{file}: {net:?} is no conformance net of PROTOCOL.md §11"
+            )));
+        }
         Ok(Transcript {
             file,
             net,
@@ -518,25 +310,36 @@ impl Transcript {
     }
 }
 
-/// Replays one transcript through a fresh `Owner` over the registry its net
-/// calls for ([`registry_for`]) and returns every mismatch ([`compare`]).
+/// Replays one transcript through a fresh `Owner` carrying its net alone
+/// ([`conformance_registry`]) and returns every mismatch ([`compare`]).
 fn replay(path: &Path) -> Vec<Mismatch> {
+    replay_carrying(path, |net| {
+        conformance_registry(net).expect("checked when read")
+    })
+}
+
+/// Replays one transcript as [`replay`] does, through an `Owner` carrying
+/// what `registry` gives for the transcript's net.
+fn replay_carrying(
+    path: &Path,
+    registry: impl FnOnce(&str) -> Vec<petritype_runner::NetEntry>,
+) -> Vec<Mismatch> {
     let transcript = match Transcript::read(path) {
         Ok(transcript) => transcript,
         Err(mismatch) => return vec![mismatch],
     };
-    let mut owner = Owner::new(
-        registry_for(&transcript.net),
-        Arc::new(Mutex::new(None)),
+    let mut replayer = Replayer::new(Owner::new(
+        registry(&transcript.net),
+        Default::default(),
         Duration::from_secs(30),
-    );
-    compare(&transcript, |request, _| {
-        run(&mut owner, Input::Request(request))
+    ));
+    compare(&transcript, |request, expected| {
+        replayer.exchange(request, expected)
     })
 }
 
 /// Sends each exchange's request through `deliver`, which returns every
-/// line it causes and is told how many lines the exchange expects once folded,
+/// line it causes and is told how many lines the exchange expects,
 /// and returns every mismatch: the first line that differs in each
 /// exchange, or the line count. An exchange that goes wrong binds nothing,
 /// and the replay goes on to the next, so that one difference does not
@@ -553,16 +356,20 @@ fn compare(
         let method = send["method"].as_str().expect("a method").to_owned();
         let where_ = format!("{file}, exchange {index} ({method})");
         let params = send.get("params").cloned().unwrap_or_else(|| json!({}));
+        let params = match substitute(&params, &bindings, &where_) {
+            Ok(params) => params,
+            Err(mismatch) => {
+                mismatches.push(mismatch);
+                continue;
+            }
+        };
         let request = Request {
             id: (index + 1).to_string(),
             method,
-            params: substitute(&params, &bindings, &where_),
+            params,
         };
-        let expected = fold(exchange["expect"].as_array().expect("expect").clone());
-        let actual: Vec<Value> = fold(deliver(request, expected.len()))
-            .into_iter()
-            .map(normalise)
-            .collect();
+        let expected = exchange["expect"].as_array().expect("expect").clone();
+        let actual = deliver(request, expected.len());
         let mut trial = bindings.clone();
         let differs = expected
             .iter()
@@ -619,6 +426,38 @@ fn every_transcript_holds() {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n\n"));
 }
 
+/// Starts a body's thread, which waits four of `Dry`'s real-time limits
+/// before it takes its body: a machine slow to begin one.
+fn a_late_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    thread::Builder::new()
+        .spawn(move || {
+            thread::sleep(4 * nets::workshop::DRY_LIMIT);
+            work();
+        })
+        .map(drop)
+}
+
+/// Recording 12 holds however late a body begins: the workshop's real time
+/// stands still until `Dry`'s body moves it, so `Dry`'s firing runs out of
+/// time while its body runs, and the body is abandoned, as on a quick
+/// machine. Each body's thread here waits four of `Dry`'s limits before it
+/// begins.
+#[test]
+fn the_failures_transcript_holds_however_late_a_body_begins() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/protocol/12_failures.json");
+    let mismatches: Vec<String> = replay_carrying(&path, |_| {
+        nets::workshop_registry_built_by(|params| {
+            let mut net = nets::workshop::workshop(params)?;
+            net.set_thread_starter(a_late_thread);
+            Ok(net)
+        })
+    })
+    .into_iter()
+    .map(|m| m.message)
+    .collect();
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n\n"));
+}
+
 /// Where the shared transcripts are: `PETRITYPE_PROTOCOL_TRANSCRIPTS`, or the
 /// Python repository checked out beside this one.
 fn shared_dir() -> PathBuf {
@@ -628,21 +467,12 @@ fn shared_dir() -> PathBuf {
     )
 }
 
-/// The shared transcripts of PROTOCOL.md §11, over the conformance nets
-/// `parcel-distribution`, `transit`, `wildlife`, `shop`, `traffic-light`,
-/// `stepping-rules`, `levels`, `groups`, `workshop`, `cellar`, `harbour`,
-/// `odd-names`, `couriers`, `roll-call`, `trays` and `post-office`, replayed
-/// exactly as ours are, each against a registry
-/// carrying its own net alone, which §11 makes the rule so that a shared
-/// transcript may pin `describe` in full. A shared transcript over a net
-/// this runner does not carry fails at its `load`.
-///
-/// They live in the Python repository (§11 makes it the home of the shared
-/// set), not here, so this test reads them from a sibling checkout, or from
+/// The shared transcripts of PROTOCOL.md §11 where the Python repository
+/// keeps them (§11 makes it their home), replayed exactly as the copies in
+/// `tests/protocol/` are: from a sibling checkout, or from
 /// `PETRITYPE_PROTOCOL_TRANSCRIPTS`. Where neither is there (a crates.io
-/// build, a CI job with one repository) it says so and passes: the shared set
-/// is the Python repository's to carry, and our own transcripts above still
-/// run.
+/// build, a CI job with one repository) it says so and passes, and the
+/// copies still run.
 #[test]
 fn the_shared_transcripts_hold() {
     let dir = shared_dir();
@@ -708,9 +538,11 @@ impl Pipes {
 
     /// Sends `request` and gathers the lines it causes: every line up to its
     /// response, and after it, while fewer than `expected` lines have come
-    /// once folded or the last is a `launched` whose other piece is still
-    /// to come, whatever follows within a short wait, as the firings of a
-    /// running net follow the answer to `start`.
+    /// or the last is a `launched` whose landing is still to come, what
+    /// follows, as the landings of bodies follow a `fire` answered at launch
+    /// and the firings of a running net the answer to `start`. Each line is
+    /// waited for as long as a loaded machine may need, so that only a line
+    /// that never comes ends the wait.
     fn exchange(&mut self, request: Request, expected: usize) -> Vec<Value> {
         let line = json!({"id": request.id, "method": request.method, "params": request.params});
         let stdin = self.stdin.as_mut().expect("stdin is open");
@@ -724,10 +556,10 @@ impl Pipes {
                     || (line["method"] == "nested"
                         && line["params"]["event"]["method"] == "launched")
             });
-            if answered && !half_told && fold(lines.clone()).len() >= expected {
+            if answered && !half_told && lines.len() >= expected {
                 break;
             }
-            let wait = Duration::from_secs(if answered { 2 } else { 20 });
+            let wait = Duration::from_secs(30);
             let Ok(text) = self.lines.recv_timeout(wait) else {
                 break;
             };
@@ -750,8 +582,8 @@ impl Pipes {
     }
 }
 
-/// The shared transcripts in `tests/protocol/`, those over a conformance
-/// net, replayed over real pipes against the example binary started with
+/// The shared transcripts in `tests/protocol/`, replayed over real pipes
+/// against the example binary started with
 /// `--net <net>`, so that it carries the transcript's net alone and its
 /// `describe` is the one the transcript pins in full (PROTOCOL.md §11). The
 /// rules are those of the replay without a process; only the lines come
@@ -770,9 +602,6 @@ fn the_shared_transcripts_hold_over_real_pipes() {
                 continue;
             }
         };
-        if conformance_registry(&transcript.net).is_none() {
-            continue;
-        }
         let mut pipes = Pipes::spawn(&binary, &transcript.net);
         mismatches.extend(
             compare(&transcript, |request, expected| {
@@ -823,8 +652,8 @@ fn the_masks() {
     assert!(matches(&json!({"d": "<any>"}), &json!({"d": null}), b));
     assert!(
         matches(
-            &json!({"error": "<label>", "restored": false}),
-            &json!({"error": "Cracked bowl broke", "restored": false}),
+            &json!({"error": "<label>", "transition": "Glaze"}),
+            &json!({"error": "Cracked bowl broke", "transition": "Glaze"}),
             b
         ) && !matches(
             &json!({"error": "<label>"}),
@@ -833,63 +662,14 @@ fn the_masks() {
         ),
         "a failure's error text is masked as a string; an error object is no string"
     );
-    assert!(matches(
-        &json!({"<unordered>": [1, 2, 2]}),
-        &json!([2, 1, 2]),
-        b
-    ));
-    assert!(!matches(
-        &json!({"<unordered>": [1, 2, 2]}),
-        &json!([2, 1, 1]),
-        b
-    ));
-    assert!(!matches(&json!({"<unordered>": [1]}), &json!([1, 1]), b));
     assert!(
-        matches(
-            &json!({"<unordered>": ["<id>", "a"]}),
-            &json!(["a", "b"]),
-            b
-        ),
-        "a mask does not take what a later element needs"
+        !matches(&json!([1, 2]), &json!([2, 1]), b),
+        "an array in order, a topology's arcs included"
     );
     assert!(
-        matches(
-            &json!({"<unordered>": [["<id:p>", 1], ["<id:p>", 2], ["<id>", 1]]}),
-            &json!([["q", 1], ["r", 1], ["r", 2]]),
-            b
-        ) && b.get("p").map(String::as_str) == Some("r"),
-        "a capture binds through the pairing that matched"
+        !matches(&json!({"<unordered>": [1, 2]}), &json!([2, 1]), b),
+        "no mask matches an array in any order"
     );
-    assert!(
-        !matches(&json!({"<unordered>": [1], "x": 2}), &json!([1]), b),
-        "only a lone <unordered> key is the mask"
-    );
-    assert!(
-        matches(
-            &json!({"<unordered>": [{"<in_order>": [1, 2]}, 3]}),
-            &json!([1, 3, 2]),
-            b
-        ),
-        "in order, not side by side"
-    );
-    assert!(!matches(
-        &json!({"<unordered>": [{"<in_order>": [1, 2]}, 3]}),
-        &json!([2, 3, 1]),
-        b
-    ));
-    assert!(
-        matches(
-            &json!({"<unordered>": [{"<in_order>": ["<any>", 1]}, 2]}),
-            &json!([2, 1, 1]),
-            b
-        ),
-        "a mask takes what lets the rest follow"
-    );
-    assert!(!matches(
-        &json!({"<unordered>": [{"<in_order>": [1, 1]}]}),
-        &json!([1]),
-        b
-    ));
 }
 
 #[test]
@@ -907,12 +687,12 @@ fn captures() {
         "a failed match binds nothing"
     );
     assert_eq!(
-        substitute(&json!({"id": "<id:x>", "n": ["<id:x>"]}), b, "here"),
-        json!({"id": "7", "n": ["7"]})
+        substitute(&json!({"id": "<id:x>", "n": ["<id:x>"]}), b, "here").ok(),
+        Some(json!({"id": "7", "n": ["7"]}))
     );
     assert_eq!(
-        substitute(&json!("<id:>"), b, "here"),
-        json!("<id:>"),
+        substitute(&json!("<id:>"), b, "here").ok(),
+        Some(json!("<id:>")),
         "an empty name is no capture"
     );
     assert_eq!(
@@ -920,173 +700,324 @@ fn captures() {
             &json!({"path": [{"place": "Depot", "token": "<id:x>", "net": "cabin"}]}),
             b,
             "here"
-        ),
-        json!({"path": [{"place": "Depot", "token": "7", "net": "cabin"}]}),
+        )
+        .ok(),
+        Some(json!({"path": [{"place": "Depot", "token": "7", "net": "cabin"}]})),
         "a token id in a step of a path"
     );
     assert_eq!(
-        substitute(&json!("#<id:x>/cabin"), b, "here"),
-        json!("#<id:x>/cabin"),
+        substitute(&json!("#<id:x>/cabin"), b, "here").ok(),
+        Some(json!("#<id:x>/cabin")),
         "a capture is substituted whole, never inside a longer string"
     );
 }
 
+/// A capture sent before any line bound it is a mismatch naming the
+/// recording, the exchange and the capture, and the replay goes on.
 #[test]
-fn the_fold() {
-    let folded = fold(vec![
-        json!({"method": "launched", "params": {"transition": "T", "consumed": [["A", "1"]], "marking_version": 1, "running": false}}),
-        json!({"method": "distributed", "params": {"transition": "T", "produced": [], "duration_ms": 2.0, "marking_version": 2, "running": false}}),
-        json!({"method": "launched", "params": {"transition": "T", "consumed": [], "marking_version": 3, "running": false}}),
-    ]);
-    assert_eq!(folded.len(), 2);
-    assert_eq!(
-        folded[0],
-        json!({"method": "fired", "params": {"transition": "T", "consumed": [["A", "1"]],
-               "produced": [], "duration_ms": 2.0, "marking_version": 2, "running": false}})
+fn a_capture_never_bound_is_a_mismatch() {
+    let b = &Bindings::new();
+    let mismatch = substitute(
+        &json!({"path": [{"place": "Rack", "token": "<id:bottle>"}]}),
+        b,
+        "13_ports_from_outside.json, exchange 4 (get_state)",
+    )
+    .expect_err("an unbound capture is a mismatch");
+    assert!(
+        mismatch.message.contains("13_ports_from_outside.json")
+            && mismatch.message.contains("exchange 4")
+            && mismatch.message.contains("<id:bottle>"),
+        "{}",
+        mismatch.message
     );
-    assert_eq!(folded[1]["method"], "launched", "no distributed follows it");
-
-    // A firing that failed is not folded (PROTOCOL.md §11): its `launched`
-    // stays, and its `failed` follows the lines between.
-    let folded = fold(vec![
-        json!({"method": "launched", "params": {"transition": "T", "consumed": [["A", "1"]], "marking_version": 1, "running": false}}),
-        json!({"method": "mutated", "params": {"place": "B", "id": "2", "label": "x", "marking_version": 2, "running": false}}),
-        json!({"method": "failed", "params": {"transition": "T", "error": "no", "restored": false, "consumed": [["A", "1"]], "marking_version": 3, "running": false}}),
-    ]);
-    let methods: Vec<&Value> = folded.iter().map(|line| &line["method"]).collect();
-    assert_eq!(methods, ["launched", "mutated", "failed"]);
+    let transcript = Transcript {
+        file: "made_up.json".to_owned(),
+        net: "traffic-light".to_owned(),
+        exchanges: vec![
+            json!({"send": {"method": "get_token", "params": {"id": "<id:note>"}}, "expect": []}),
+            json!({"send": {"method": "describe"}, "expect": []}),
+        ],
+    };
+    let mut sent = Vec::new();
+    let mismatches = compare(&transcript, |request, _| {
+        sent.push(request.method);
+        Vec::new()
+    });
+    assert_eq!(
+        sent,
+        ["describe"],
+        "the exchange that cannot be sent is not sent"
+    );
+    assert_eq!(mismatches.len(), 1);
+    assert!(
+        mismatches[0]
+            .message
+            .contains("made_up.json, exchange 0 (get_token)")
+            && mismatches[0].message.contains("<id:note>"),
+        "{}",
+        mismatches[0].message
+    );
 }
 
+/// What `transition`'s output arc `arc` of `net` declares: its count, in
+/// the drawing's words, and the input arc it passes on.
+fn declared(net: &petritype::Net, transition: &str, arc: &str) -> (String, Option<String>) {
+    let id = net.transition_named(transition).expect("the transition");
+    net.arcs()
+        .find_map(|info| match info {
+            petritype::ArcInfo::Output {
+                name,
+                transition,
+                count,
+                passes_on,
+                ..
+            } if transition == id && name == arc => Some((count.to_string(), passes_on)),
+            _ => None,
+        })
+        .expect("the output arc")
+}
+
+/// One reach entry as [`reached`] reads it: its place, its count, the arc
+/// it passes on and what it removes.
+type Entry = (String, Option<String>, Option<String>, Option<String>);
+
+/// What the reach of `transition`'s input arc `arc` of `net` declares:
+/// each entry's place, its count in the drawing's words, `None` for none,
+/// the input arc it passes on, and what it removes in the drawing's words,
+/// `None` for none.
+fn reached(net: &petritype::Net, transition: &str, arc: &str) -> Vec<Entry> {
+    let id = net.transition_named(transition).expect("the transition");
+    net.arcs()
+        .find_map(|info| match info {
+            petritype::ArcInfo::Input {
+                name,
+                transition,
+                reaches,
+                ..
+            } if transition == id && name == arc => Some(
+                reaches
+                    .into_iter()
+                    .map(|entry| {
+                        (
+                            entry.place.clone(),
+                            entry.count.as_ref().map(ToString::to_string),
+                            entry.passes_on.clone(),
+                            entry.removes.as_ref().map(ToString::to_string),
+                        )
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .expect("the input arc")
+}
+
+/// A conformance net's arcs declare what its Python twin's do. `trays`'
+/// `Collect` collects at least one shot, which its guard makes sure of,
+/// removing every shot from the tray, at least one, and putting none there;
+/// `Hand Over` moves the order it took into the unit, and `Change Order`
+/// removes the one order there and moves the change it took in. `workshop`'s `Mould` declares nothing, its firing
+/// failing for the place it names, which is no output. `post-office`'s
+/// `Deliver` moves the letter it took into the post. In `transit`, each
+/// `Board` moves the passenger it took in at the door, each `Alight` lets
+/// exactly one passenger out, whom its guard makes sure of, removing them
+/// from the door and putting none there, and `Arrive` removes every closed
+/// door, any number, and puts none back among the closed ones. `kiln`'s
+/// places declare their limits, a crate's `Slots` its own, every body but
+/// `Throw`'s passes its pots on, `Pack` moves the pot it took into the
+/// crate, `Throw` fires in batches of 2 to 3, a new pot a time, and its one
+/// control is a button with code of its own on `Shelf`, with no action.
 #[test]
-fn the_nested_folds() {
-    let wrap = |event: Value, nested_id: &str| {
-        json!({"method": "nested", "params": {"path": [{"place": "P", "token": "1", "net": "n"}],
-               "nested_id": nested_id, "event": event, "marking_version": 5, "running": false}})
+fn the_conformance_nets_declare_as_their_twins_do() {
+    let none = petritype_runner::Params::new();
+    let entry = |place: &str, count: Option<&str>, passes_on: Option<&str>| {
+        (
+            place.to_owned(),
+            count.map(str::to_owned),
+            passes_on.map(str::to_owned),
+            None,
+        )
     };
-    let launched = json!({"method": "launched", "params": {"transition": "Sit",
-                          "consumed": [["Door", "1"]], "marking_version": 1, "running": false}});
-    let distributed = json!({"method": "distributed", "params": {"transition": "Sit",
-                             "produced": [["Seats", "2", "x"]], "duration_ms": 0.0,
-                             "marking_version": 2, "running": false}});
-    let folded = fold(vec![
-        wrap(launched.clone(), "3"),
-        wrap(distributed.clone(), "3"),
-    ]);
+    let removes =
+        |place: &str, removes: &str| (place.to_owned(), None, None, Some(removes.to_owned()));
+    let trays = nets::trays::trays(&none).expect("trays builds");
     assert_eq!(
-        folded,
-        [wrap(
-            json!({"method": "fired", "params": {"transition": "Sit",
-                   "consumed": [["Door", "1"]], "produced": [["Seats", "2", "x"]],
-                   "duration_ms": 0.0, "marking_version": 2, "running": false}}),
-            "3"
+        declared(&trays, "Collect", "shots"),
+        ("1..any".to_owned(), None)
+    );
+    assert_eq!(
+        reached(&trays, "Collect", "unit"),
+        [removes("Shots Out", "1..any")]
+    );
+    assert_eq!(
+        reached(&trays, "Hand Over", "unit"),
+        [entry("Orders In", Some("as many as order"), Some("order"))]
+    );
+    assert_eq!(
+        reached(&trays, "Change Order", "unit"),
+        [(
+            "Orders In".to_owned(),
+            Some("as many as change".to_owned()),
+            Some("change".to_owned()),
+            Some("1".to_owned()),
         )]
     );
+    let workshop = nets::workshop::workshop(&none).expect("workshop builds");
     assert_eq!(
-        fold(vec![wrap(launched, "3"), wrap(distributed, "4")]).len(),
-        2,
-        "another inner net's distributed"
+        declared(&workshop, "Mould", "pot"),
+        (petritype::OutputCount::ONE.to_string(), None)
     );
-
-    // A firing whose body reached inside a token and mutated it: its own
-    // `nested` and `mutated` lines between its pieces stay, before `fired`.
-    let between = json!({"method": "mutated", "params": {"place": "Depot", "id": "0",
-                         "marking_version": 3, "running": false}});
-    let inside = wrap(json!({"method": "added", "params": {}}), "3");
-    let folded = fold(vec![
-        json!({"method": "launched", "params": {"transition": "Board",
-               "consumed": [["Platform", "4"]], "marking_version": 2, "running": false}}),
-        inside.clone(),
-        between.clone(),
-        json!({"method": "distributed", "params": {"transition": "Board", "produced": [],
-               "duration_ms": 1.0, "marking_version": 4, "running": false}}),
-        json!({"method": "fireable", "params": {}}),
-    ]);
+    let post = nets::post_office::post_office(&none).expect("post-office builds");
     assert_eq!(
-        folded,
-        [
-            inside,
-            between,
-            json!({"method": "fired", "params": {"transition": "Board",
-                   "consumed": [["Platform", "4"]], "produced": [], "duration_ms": 1.0,
-                   "marking_version": 4, "running": false}}),
-            json!({"method": "fireable", "params": {}}),
-        ]
+        reached(&post, "Deliver", "post"),
+        [entry("Inbox", Some("as many as letter"), Some("letter"))]
     );
-    let interrupted = vec![
-        json!({"method": "launched", "params": {"transition": "T"}}),
-        json!({"method": "toggled", "params": {}}),
-        json!({"method": "distributed", "params": {"transition": "T"}}),
-    ];
-    assert_eq!(
-        fold(interrupted.clone()),
-        interrupted,
-        "only the firing's own lines may stand between its pieces"
-    );
-}
-
-#[test]
-fn the_fold_carries_the_versions_across_a_port_from_both_pieces() {
-    // PROTOCOL.md §11, §12.7: `subnet_marking_versions` holds the subnet
-    // places either piece names, the `distributed`'s value for one both
-    // name; `outer_marking_version` is the `distributed`'s, else the
-    // `launched`'s.
-    let folded = fold(vec![
-        json!({"method": "launched", "params": {"transition": "Climb", "consumed": [],
-               "subnet_marking_versions": {"Level 1": 4, "Level 2": 2},
-               "outer_marking_version": 7, "marking_version": 1, "running": false}}),
-        json!({"method": "distributed", "params": {"transition": "Climb", "produced": [],
-               "duration_ms": 0.0, "subnet_marking_versions": {"Level 2": 3},
-               "marking_version": 2, "running": false}}),
-    ]);
-    assert_eq!(
-        folded,
-        [
-            json!({"method": "fired", "params": {"transition": "Climb", "consumed": [],
-                "produced": [], "duration_ms": 0.0,
-                "subnet_marking_versions": {"Level 1": 4, "Level 2": 3},
-                "outer_marking_version": 7, "marking_version": 2, "running": false}})
-        ]
-    );
-    let plain = fold(vec![
-        json!({"method": "launched", "params": {"transition": "T", "consumed": [],
-               "marking_version": 1, "running": false}}),
-        json!({"method": "distributed", "params": {"transition": "T", "produced": [],
-               "duration_ms": 0.0, "marking_version": 2, "running": false}}),
-    ]);
-    let params = plain[0]["params"].as_object().unwrap();
-    assert!(
-        !params.contains_key("subnet_marking_versions")
-            && !params.contains_key("outer_marking_version"),
-        "on the fired only when a piece has them"
-    );
-}
-
-#[test]
-fn the_fold_lets_a_projected_mutation_stand_between_the_pieces() {
-    // Under a connection's filter (PROTOCOL.md §13.4) a firing's mutation is
-    // told as `hidden`, or as `added` or `removed` when it carries a token
-    // across the filter: the firing's own lines all the same, as
-    // `06_keys_query_filter.json`'s `Decline Forest` has it.
-    for between in [
-        json!({"method": "hidden", "params": {"kind": "mutated", "place": "Savanna"}}),
-        json!({"method": "removed", "params": {"place": "Savanna", "id": "4"}}),
-        json!({"method": "added", "params": {"place": "Savanna", "id": "4"}}),
-    ] {
-        let folded = fold(vec![
-            json!({"method": "launched", "params": {"transition": "Spread", "consumed": [],
-                   "marking_version": 5, "running": false}}),
-            between.clone(),
-            json!({"method": "distributed", "params": {"transition": "Spread", "produced": [],
-                   "duration_ms": 0.0, "marking_version": 7, "running": false}}),
-        ]);
+    let city = nets::transit(serde_json::from_value(serde_json::json!({})).unwrap())
+        .expect("transit builds");
+    for stop in ["Depot", "Central", "Harbour", "Airport"] {
+        let alight = format!("Alight {stop}");
         assert_eq!(
-            folded,
-            [
-                between,
-                json!({"method": "fired", "params": {"transition": "Spread", "consumed": [],
-                       "produced": [], "duration_ms": 0.0, "marking_version": 7,
-                       "running": false}}),
-            ]
+            declared(&city, &alight, "arrived"),
+            (petritype::OutputCount::ONE.to_string(), None),
+            "{alight}"
+        );
+        assert_eq!(
+            reached(&city, &alight, "vehicle"),
+            [removes("Door", "1")],
+            "{alight}"
+        );
+        let board = format!("Board {stop}");
+        assert_eq!(
+            reached(&city, &board, "vehicle"),
+            [entry(
+                "Door",
+                Some("as many as passenger"),
+                Some("passenger")
+            )],
+            "{board}"
         );
     }
+    assert_eq!(
+        reached(&city, "Arrive", "vehicle"),
+        [
+            removes("Doors Closed", "0..any"),
+            entry("Doors Open", None, None),
+            entry("Announcements", None, None),
+        ]
+    );
+    let kiln = nets::kiln::kiln(&none).expect("kiln builds");
+    let limits = |net: &petritype::Net| -> Vec<(String, Option<u32>, u32, bool)> {
+        net.places()
+            .map(|(_, place)| {
+                (
+                    place.name.to_owned(),
+                    place.capacity,
+                    place.minimum,
+                    place.port,
+                )
+            })
+            .collect()
+    };
+    let place = |name: &str, capacity: Option<u32>, minimum: u32, port: bool| {
+        (name.to_owned(), capacity, minimum, port)
+    };
+    assert_eq!(
+        limits(&kiln),
+        [
+            place("Greenware", Some(6), 0, true),
+            place("Kiln", Some(3), 0, false),
+            place("Shelf", None, 2, false),
+            place("Crates", None, 0, false),
+            place("Sold", None, 0, false),
+            place("Clay", None, 0, true),
+            place("Wheel", None, 0, false),
+        ]
+    );
+    let a_crate = nets::kiln::templates()
+        .build("crate", &petritype::Params::new())
+        .expect("a crate builds");
+    assert_eq!(limits(&a_crate), [place("Slots", Some(2), 0, false)]);
+    assert!(a_crate.is_exposed());
+    for (transition, arc, input) in [
+        ("Load", "loaded", "pots"),
+        ("Fire", "fired", "pots"),
+        ("Pack", "packed", "crate"),
+        ("Sell", "sold", "pots"),
+    ] {
+        assert_eq!(
+            declared(&kiln, transition, arc),
+            (format!("as many as {input}"), Some(input.to_owned())),
+            "{transition}"
+        );
+    }
+    assert_eq!(
+        reached(&kiln, "Pack", "crate"),
+        [entry("Slots", Some("as many as pot"), Some("pot"))]
+    );
+    // `Throw` fires in batches of 2 to 3, a new pot a time.
+    assert_eq!(
+        declared(&kiln, "Throw", "thrown"),
+        (petritype::OutputCount::ONE.to_string(), None)
+    );
+    let throw = kiln.transition_named("Throw").expect("Throw");
+    assert_eq!(
+        kiln.transitions()
+            .find(|(id, _)| *id == throw)
+            .and_then(|(_, info)| info.batch),
+        Some(petritype::Batch {
+            at_least: 2,
+            at_most: Some(3)
+        })
+    );
+    let controls: Vec<_> = kiln
+        .controls()
+        .iter()
+        .map(|control| {
+            (
+                control.name(),
+                control.label(),
+                control.node(),
+                control.action(),
+            )
+        })
+        .collect();
+    let shelf = kiln.place_named("Shelf").expect("the shelf");
+    let load = Some(petritype::control::Node::Transition(
+        kiln.transition_named("Load").expect("Load"),
+    ));
+    assert_eq!(
+        controls,
+        [
+            (
+                "break_one",
+                "Break One",
+                Some(petritype::control::Node::Place(shelf)),
+                None
+            ),
+            (
+                "glaze_one",
+                "Glaze One",
+                Some(petritype::control::Node::Place(shelf)),
+                None
+            ),
+            (
+                "load_switch",
+                "Load On",
+                load,
+                Some(petritype::control::Action::Switch)
+            ),
+            (
+                "launch_load",
+                "Launch Load",
+                load,
+                Some(petritype::control::Action::Launch)
+            ),
+            (
+                "cancel_load",
+                "Cancel Load",
+                load,
+                Some(petritype::control::Action::Cancel)
+            ),
+        ]
+    );
 }

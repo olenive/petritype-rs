@@ -1,0 +1,7667 @@
+{
+ "net": "kiln",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "describe",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "1",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "runtime_version": "<label>",
+      "nets": [
+       {
+        "name": "kiln",
+        "description": "Pots are loaded, fired, shelved and packed within their places' limits",
+        "mode": "manual",
+        "params": []
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "kiln",
+     "threads": 4
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "2",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "3",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "kiln",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Greenware",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "capacity": 6
+        },
+        {
+         "name": "Kiln",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 3
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "minimum": 2
+        },
+        {
+         "name": "Crates",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "stepping": "inner_first"
+        },
+        {
+         "name": "Sold",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Clay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Wheel",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Load",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 2,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Fire",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Pack",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Sell",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Throw",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false,
+         "batch_at_least": 2,
+         "batch_at_most": 3
+        }
+       ],
+       "arcs": [
+        {
+         "name": "pots",
+         "place": "Greenware",
+         "transition": "Load",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "loaded",
+         "place": "Kiln",
+         "transition": "Load",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pots",
+         "place": "Kiln",
+         "transition": "Fire",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "fired",
+         "place": "Shelf",
+         "transition": "Fire",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "list_of": 1
+        },
+        {
+         "name": "crate",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "reaches": [
+          {
+           "place": "Slots",
+           "count": {
+            "as_many_as": "pot"
+           },
+           "passes_on": "pot"
+          }
+         ]
+        },
+        {
+         "name": "packed",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "out",
+         "count": {
+          "as_many_as": "crate"
+         },
+         "passes_on": "crate"
+        },
+        {
+         "name": "pots",
+         "place": "Shelf",
+         "transition": "Sell",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "sold",
+         "place": "Sold",
+         "transition": "Sell",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "lumps",
+         "place": "Clay",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "wheel",
+         "place": "Wheel",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "thrown",
+         "place": "Greenware",
+         "transition": "Throw",
+         "direction": "out",
+         "count": 1
+        }
+       ],
+       "tie_break": "first_declared",
+       "controls": [
+        {
+         "name": "break_one",
+         "label": "Break One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "glaze_one",
+         "label": "Glaze One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "load_switch",
+         "label": "Load On",
+         "kind": "toggle",
+         "node": "Load",
+         "action": "switch",
+         "config": {
+          "value": true
+         }
+        },
+        {
+         "name": "launch_load",
+         "label": "Launch Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "launch"
+        },
+        {
+         "name": "cancel_load",
+         "label": "Cancel Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "cancel"
+        }
+       ]
+      },
+      "transitions": {
+       "Load": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Fire": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Pack": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Sell": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Throw": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Greenware": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Kiln": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Shelf": {
+         "count": 0,
+         "tokens": []
+        },
+        "Crates": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:crate>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_2>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "count": 2
+            }
+           ]
+          },
+          {
+           "id": "<id:crate_crates>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_3>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate_crates>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "count": 0
+            }
+           ]
+          }
+         ]
+        },
+        "Sold": {
+         "count": 0,
+         "tokens": []
+        },
+        "Clay": {
+         "count": 0,
+         "tokens": []
+        },
+        "Wheel": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:wheel>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 0,
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {
+     "path": [
+      {
+       "place": "Crates",
+       "token": "<id:crate>",
+       "net": ""
+      }
+     ]
+    }
+   },
+   "expect": [
+    {
+     "id": "4",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Slots",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 2
+        }
+       ],
+       "transitions": [],
+       "arcs": [],
+       "exposed": true,
+       "tie_break": "first_declared"
+      },
+      "transitions": {},
+      "marking": {
+       "places": {
+        "Slots": {
+         "count": 2,
+         "out": 0,
+         "coming": 0,
+         "tokens": [
+          {
+           "id": "<id:crate_s1>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:crate_s2>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 0,
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "path": [
+       {
+        "place": "Crates",
+        "token": "<id:crate>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:crate_2>",
+      "template": "crate"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {
+     "path": [
+      {
+       "place": "Crates",
+       "token": "<id:crate_crates>",
+       "net": ""
+      }
+     ]
+    }
+   },
+   "expect": [
+    {
+     "id": "5",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Slots",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 2
+        }
+       ],
+       "transitions": [],
+       "arcs": [],
+       "exposed": true,
+       "tie_break": "first_declared"
+      },
+      "transitions": {},
+      "marking": {
+       "places": {
+        "Slots": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 0,
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "path": [
+       {
+        "place": "Crates",
+        "token": "<id:crate_crates>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:crate_3>",
+      "template": "crate"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "press",
+    "params": {
+     "control": "break_one"
+    }
+   },
+   "expect": [
+    {
+     "id": "6",
+     "result": {
+      "status": "nothing",
+      "reason": "break_one has nothing to do",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Greenware",
+     "token": {
+      "id": "g1"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Greenware",
+      "id": "<id:g1>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "status": "injected",
+      "id": "<id:g1>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Greenware",
+     "token": {
+      "id": "g2"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Greenware",
+      "id": "<id:g2>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "8",
+     "result": {
+      "status": "injected",
+      "id": "<id:g2>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Greenware",
+     "token": {
+      "id": "g3"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Greenware",
+      "id": "<id:g3>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "9",
+     "result": {
+      "status": "injected",
+      "id": "<id:g3>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Greenware",
+     "token": {
+      "id": "g4"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Greenware",
+      "id": "<id:g4>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "10",
+     "result": {
+      "status": "injected",
+      "id": "<id:g4>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Greenware",
+     "token": {
+      "id": "g5"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Greenware",
+      "id": "<id:g5>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "11",
+     "result": {
+      "status": "injected",
+      "id": "<id:g5>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Greenware",
+     "token": {
+      "id": "g6"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Greenware",
+      "id": "<id:g6>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "12",
+     "result": {
+      "status": "injected",
+      "id": "<id:g6>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Greenware",
+     "token": {
+      "id": "g7"
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "13",
+     "error": {
+      "message": "<label>",
+      "code": "place_full"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Load"
+    }
+   },
+   "expect": [
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 1,
+      "transition": "Load",
+      "reserved_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g1>",
+        "does": "take"
+       },
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g2>",
+        "does": "take"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Kiln",
+        "room": 2
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "held_back": {
+         "limit": "room",
+         "arc": "loaded",
+         "place": "Kiln"
+        }
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "14",
+     "result": {
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 1,
+        "transition": "Load"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "15",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "kiln",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Greenware",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "capacity": 6
+        },
+        {
+         "name": "Kiln",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 3
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "minimum": 2
+        },
+        {
+         "name": "Crates",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "stepping": "inner_first"
+        },
+        {
+         "name": "Sold",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Clay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Wheel",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Load",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 2,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Fire",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Pack",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Sell",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Throw",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false,
+         "batch_at_least": 2,
+         "batch_at_most": 3
+        }
+       ],
+       "arcs": [
+        {
+         "name": "pots",
+         "place": "Greenware",
+         "transition": "Load",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "loaded",
+         "place": "Kiln",
+         "transition": "Load",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pots",
+         "place": "Kiln",
+         "transition": "Fire",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "fired",
+         "place": "Shelf",
+         "transition": "Fire",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "list_of": 1
+        },
+        {
+         "name": "crate",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "reaches": [
+          {
+           "place": "Slots",
+           "count": {
+            "as_many_as": "pot"
+           },
+           "passes_on": "pot"
+          }
+         ]
+        },
+        {
+         "name": "packed",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "out",
+         "count": {
+          "as_many_as": "crate"
+         },
+         "passes_on": "crate"
+        },
+        {
+         "name": "pots",
+         "place": "Shelf",
+         "transition": "Sell",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "sold",
+         "place": "Sold",
+         "transition": "Sell",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "lumps",
+         "place": "Clay",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "wheel",
+         "place": "Wheel",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "thrown",
+         "place": "Greenware",
+         "transition": "Throw",
+         "direction": "out",
+         "count": 1
+        }
+       ],
+       "tie_break": "first_declared",
+       "controls": [
+        {
+         "name": "break_one",
+         "label": "Break One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "glaze_one",
+         "label": "Glaze One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "load_switch",
+         "label": "Load On",
+         "kind": "toggle",
+         "node": "Load",
+         "action": "switch",
+         "config": {
+          "value": true
+         }
+        },
+        {
+         "name": "launch_load",
+         "label": "Launch Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "launch"
+        },
+        {
+         "name": "cancel_load",
+         "label": "Cancel Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "cancel"
+        }
+       ]
+      },
+      "transitions": {
+       "Load": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [
+         {
+          "firing": 1,
+          "reserved_at": "<time>",
+          "tokens": [
+           {
+            "arc": "pots",
+            "place": "Greenware",
+            "does": "take",
+            "id": "<id:g1>",
+            "label": "<label>"
+           },
+           {
+            "arc": "pots",
+            "place": "Greenware",
+            "does": "take",
+            "id": "<id:g2>",
+            "label": "<label>"
+           }
+          ],
+          "room_reserved": [
+           {
+            "place": "Kiln",
+            "room": 2
+           }
+          ]
+         }
+        ],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 1,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "held_back": {
+         "limit": "room",
+         "arc": "loaded",
+         "place": "Kiln"
+        }
+       },
+       "Fire": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Pack": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Sell": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Throw": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Greenware": {
+         "count": 4,
+         "out": 2,
+         "coming": 0,
+         "tokens": [
+          {
+           "id": "<id:g3>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g4>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g5>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g6>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Kiln": {
+         "count": 0,
+         "out": 0,
+         "coming": 2,
+         "tokens": []
+        },
+        "Shelf": {
+         "count": 0,
+         "tokens": []
+        },
+        "Crates": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:crate>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_2>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "count": 2
+            }
+           ]
+          },
+          {
+           "id": "<id:crate_crates>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_3>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate_crates>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "count": 0
+            }
+           ]
+          }
+         ]
+        },
+        "Sold": {
+         "count": 0,
+         "tokens": []
+        },
+        "Clay": {
+         "count": 0,
+         "tokens": []
+        },
+        "Wheel": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:wheel>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 1,
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Load"
+    }
+   },
+   "expect": [
+    {
+     "id": "16",
+     "error": {
+      "message": "<label>",
+      "code": "not_enabled"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Greenware",
+     "token": {
+      "id": "g7"
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "17",
+     "error": {
+      "message": "<label>",
+      "code": "place_full"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "transition": "Load",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "Load",
+      "launched_at": "<time>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Load",
+      "produced": [
+       {
+        "arc": "loaded",
+        "place": "Kiln",
+        "id": "<id:g1>",
+        "label": "<label>"
+       },
+       {
+        "arc": "loaded",
+        "place": "Kiln",
+        "id": "<id:g2>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Fire": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "18",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Load",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "loaded",
+          "place": "Kiln",
+          "id": "<id:g1>",
+          "label": "<label>"
+         },
+         {
+          "arc": "loaded",
+          "place": "Kiln",
+          "id": "<id:g2>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "19",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "kiln",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Greenware",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "capacity": 6
+        },
+        {
+         "name": "Kiln",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 3
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "minimum": 2
+        },
+        {
+         "name": "Crates",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "stepping": "inner_first"
+        },
+        {
+         "name": "Sold",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Clay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Wheel",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Load",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 2,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Fire",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Pack",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Sell",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Throw",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false,
+         "batch_at_least": 2,
+         "batch_at_most": 3
+        }
+       ],
+       "arcs": [
+        {
+         "name": "pots",
+         "place": "Greenware",
+         "transition": "Load",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "loaded",
+         "place": "Kiln",
+         "transition": "Load",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pots",
+         "place": "Kiln",
+         "transition": "Fire",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "fired",
+         "place": "Shelf",
+         "transition": "Fire",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "list_of": 1
+        },
+        {
+         "name": "crate",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "reaches": [
+          {
+           "place": "Slots",
+           "count": {
+            "as_many_as": "pot"
+           },
+           "passes_on": "pot"
+          }
+         ]
+        },
+        {
+         "name": "packed",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "out",
+         "count": {
+          "as_many_as": "crate"
+         },
+         "passes_on": "crate"
+        },
+        {
+         "name": "pots",
+         "place": "Shelf",
+         "transition": "Sell",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "sold",
+         "place": "Sold",
+         "transition": "Sell",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "lumps",
+         "place": "Clay",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "wheel",
+         "place": "Wheel",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "thrown",
+         "place": "Greenware",
+         "transition": "Throw",
+         "direction": "out",
+         "count": 1
+        }
+       ],
+       "tie_break": "first_declared",
+       "controls": [
+        {
+         "name": "break_one",
+         "label": "Break One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "glaze_one",
+         "label": "Glaze One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "load_switch",
+         "label": "Load On",
+         "kind": "toggle",
+         "node": "Load",
+         "action": "switch",
+         "config": {
+          "value": true
+         }
+        },
+        {
+         "name": "launch_load",
+         "label": "Launch Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "launch"
+        },
+        {
+         "name": "cancel_load",
+         "label": "Cancel Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "cancel"
+        }
+       ]
+      },
+      "transitions": {
+       "Load": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 1,
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        },
+        "held_back": {
+         "limit": "room",
+         "arc": "loaded",
+         "place": "Kiln"
+        }
+       },
+       "Fire": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Pack": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Sell": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Throw": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Greenware": {
+         "count": 4,
+         "out": 0,
+         "coming": 0,
+         "tokens": [
+          {
+           "id": "<id:g3>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g4>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g5>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g6>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Kiln": {
+         "count": 2,
+         "out": 0,
+         "coming": 0,
+         "tokens": [
+          {
+           "id": "<id:g1>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g2>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Shelf": {
+         "count": 0,
+         "tokens": []
+        },
+        "Crates": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:crate>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_2>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "count": 2
+            }
+           ]
+          },
+          {
+           "id": "<id:crate_crates>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_3>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate_crates>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "count": 0
+            }
+           ]
+          }
+         ]
+        },
+        "Sold": {
+         "count": 0,
+         "tokens": []
+        },
+        "Clay": {
+         "count": 0,
+         "tokens": []
+        },
+        "Wheel": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:wheel>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 1,
+        "launched": 1,
+        "landed": 1,
+        "failed": 0
+       },
+       "last_landed": "Load",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Fire",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "Fire",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pots",
+        "place": "Kiln",
+        "id": "<id:g1>",
+        "does": "take"
+       },
+       {
+        "arc": "pots",
+        "place": "Kiln",
+        "id": "<id:g2>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Fire": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "Fire",
+      "produced": [
+       {
+        "arc": "fired",
+        "place": "Shelf",
+        "id": "<id:g1>",
+        "label": "<label>"
+       },
+       {
+        "arc": "fired",
+        "place": "Shelf",
+        "id": "<id:g2>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Pack": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "held_back": {
+         "limit": "minimum",
+         "arc": "pot",
+         "place": "Shelf"
+        }
+       },
+       "Sell": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "held_back": {
+         "limit": "minimum",
+         "arc": "pots",
+         "place": "Shelf"
+        }
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "20",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Fire",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "fired",
+          "place": "Shelf",
+          "id": "<id:g1>",
+          "label": "<label>"
+         },
+         {
+          "arc": "fired",
+          "place": "Shelf",
+          "id": "<id:g2>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "21",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "kiln",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Greenware",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "capacity": 6
+        },
+        {
+         "name": "Kiln",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 3
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "minimum": 2
+        },
+        {
+         "name": "Crates",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "stepping": "inner_first"
+        },
+        {
+         "name": "Sold",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Clay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Wheel",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Load",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 2,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Fire",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Pack",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Sell",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Throw",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false,
+         "batch_at_least": 2,
+         "batch_at_most": 3
+        }
+       ],
+       "arcs": [
+        {
+         "name": "pots",
+         "place": "Greenware",
+         "transition": "Load",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "loaded",
+         "place": "Kiln",
+         "transition": "Load",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pots",
+         "place": "Kiln",
+         "transition": "Fire",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "fired",
+         "place": "Shelf",
+         "transition": "Fire",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "list_of": 1
+        },
+        {
+         "name": "crate",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "reaches": [
+          {
+           "place": "Slots",
+           "count": {
+            "as_many_as": "pot"
+           },
+           "passes_on": "pot"
+          }
+         ]
+        },
+        {
+         "name": "packed",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "out",
+         "count": {
+          "as_many_as": "crate"
+         },
+         "passes_on": "crate"
+        },
+        {
+         "name": "pots",
+         "place": "Shelf",
+         "transition": "Sell",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "sold",
+         "place": "Sold",
+         "transition": "Sell",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "lumps",
+         "place": "Clay",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "wheel",
+         "place": "Wheel",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "thrown",
+         "place": "Greenware",
+         "transition": "Throw",
+         "direction": "out",
+         "count": 1
+        }
+       ],
+       "tie_break": "first_declared",
+       "controls": [
+        {
+         "name": "break_one",
+         "label": "Break One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "glaze_one",
+         "label": "Glaze One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "load_switch",
+         "label": "Load On",
+         "kind": "toggle",
+         "node": "Load",
+         "action": "switch",
+         "config": {
+          "value": true
+         }
+        },
+        {
+         "name": "launch_load",
+         "label": "Launch Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "launch"
+        },
+        {
+         "name": "cancel_load",
+         "label": "Cancel Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "cancel"
+        }
+       ]
+      },
+      "transitions": {
+       "Load": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 1,
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Fire": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 1,
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "Pack": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "held_back": {
+         "limit": "minimum",
+         "arc": "pot",
+         "place": "Shelf"
+        }
+       },
+       "Sell": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "held_back": {
+         "limit": "minimum",
+         "arc": "pots",
+         "place": "Shelf"
+        }
+       },
+       "Throw": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Greenware": {
+         "count": 4,
+         "out": 0,
+         "coming": 0,
+         "tokens": [
+          {
+           "id": "<id:g3>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g4>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g5>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g6>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Kiln": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Shelf": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:g1>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g2>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Crates": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:crate>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_2>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "count": 2
+            }
+           ]
+          },
+          {
+           "id": "<id:crate_crates>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_3>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate_crates>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "count": 0
+            }
+           ]
+          }
+         ]
+        },
+        "Sold": {
+         "count": 0,
+         "tokens": []
+        },
+        "Clay": {
+         "count": 0,
+         "tokens": []
+        },
+        "Wheel": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:wheel>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 2,
+        "launched": 2,
+        "landed": 2,
+        "failed": 0
+       },
+       "last_landed": "Fire",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Pack"
+    }
+   },
+   "expect": [
+    {
+     "id": "22",
+     "error": {
+      "message": "<label>",
+      "code": "not_enabled"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Sell"
+    }
+   },
+   "expect": [
+    {
+     "id": "23",
+     "error": {
+      "message": "<label>",
+      "code": "not_enabled"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Load"
+    }
+   },
+   "expect": [
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 3,
+      "transition": "Load",
+      "reserved_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g3>",
+        "does": "take"
+       },
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g4>",
+        "does": "take"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Kiln",
+        "room": 2
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "held_back": {
+         "limit": "room",
+         "arc": "loaded",
+         "place": "Kiln"
+        }
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "24",
+     "result": {
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 3,
+        "transition": "Load"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "transition": "Load",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 3,
+      "transition": "Load",
+      "launched_at": "<time>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 3,
+      "transition": "Load",
+      "produced": [
+       {
+        "arc": "loaded",
+        "place": "Kiln",
+        "id": "<id:g3>",
+        "label": "<label>"
+       },
+       {
+        "arc": "loaded",
+        "place": "Kiln",
+        "id": "<id:g4>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Fire": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "25",
+     "result": {
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Load",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "loaded",
+          "place": "Kiln",
+          "id": "<id:g3>",
+          "label": "<label>"
+         },
+         {
+          "arc": "loaded",
+          "place": "Kiln",
+          "id": "<id:g4>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Fire",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 4,
+      "transition": "Fire",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pots",
+        "place": "Kiln",
+        "id": "<id:g3>",
+        "does": "take"
+       },
+       {
+        "arc": "pots",
+        "place": "Kiln",
+        "id": "<id:g4>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Fire": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 4,
+      "transition": "Fire",
+      "produced": [
+       {
+        "arc": "fired",
+        "place": "Shelf",
+        "id": "<id:g3>",
+        "label": "<label>"
+       },
+       {
+        "arc": "fired",
+        "place": "Shelf",
+        "id": "<id:g4>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Pack": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Sell": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "26",
+     "result": {
+      "firings": [
+       {
+        "firing": 4,
+        "transition": "Fire",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "fired",
+          "place": "Shelf",
+          "id": "<id:g3>",
+          "label": "<label>"
+         },
+         {
+          "arc": "fired",
+          "place": "Shelf",
+          "id": "<id:g4>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Load"
+    }
+   },
+   "expect": [
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 5,
+      "transition": "Load",
+      "reserved_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g5>",
+        "does": "take"
+       },
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g6>",
+        "does": "take"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Kiln",
+        "room": 2
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "27",
+     "result": {
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 5,
+        "transition": "Load"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Greenware",
+     "token": {
+      "id": "g7"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Greenware",
+      "id": "<id:g7>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "28",
+     "result": {
+      "status": "injected",
+      "id": "<id:g7>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Greenware",
+     "token": {
+      "id": "g8"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Greenware",
+      "id": "<id:g8>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "held_back": {
+         "limit": "room",
+         "arc": "loaded",
+         "place": "Kiln"
+        }
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "29",
+     "result": {
+      "status": "injected",
+      "id": "<id:g8>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "transition": "Load",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 5,
+      "transition": "Load",
+      "launched_at": "<time>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 5,
+      "transition": "Load",
+      "produced": [
+       {
+        "arc": "loaded",
+        "place": "Kiln",
+        "id": "<id:g5>",
+        "label": "<label>"
+       },
+       {
+        "arc": "loaded",
+        "place": "Kiln",
+        "id": "<id:g6>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Fire": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "30",
+     "result": {
+      "firings": [
+       {
+        "firing": 5,
+        "transition": "Load",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "loaded",
+          "place": "Kiln",
+          "id": "<id:g5>",
+          "label": "<label>"
+         },
+         {
+          "arc": "loaded",
+          "place": "Kiln",
+          "id": "<id:g6>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Fire",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 6,
+      "transition": "Fire",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pots",
+        "place": "Kiln",
+        "id": "<id:g5>",
+        "does": "take"
+       },
+       {
+        "arc": "pots",
+        "place": "Kiln",
+        "id": "<id:g6>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Fire": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 6,
+      "transition": "Fire",
+      "produced": [
+       {
+        "arc": "fired",
+        "place": "Shelf",
+        "id": "<id:g5>",
+        "label": "<label>"
+       },
+       {
+        "arc": "fired",
+        "place": "Shelf",
+        "id": "<id:g6>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "31",
+     "result": {
+      "firings": [
+       {
+        "firing": 6,
+        "transition": "Fire",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "fired",
+          "place": "Shelf",
+          "id": "<id:g5>",
+          "label": "<label>"
+         },
+         {
+          "arc": "fired",
+          "place": "Shelf",
+          "id": "<id:g6>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Load"
+    }
+   },
+   "expect": [
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 7,
+      "transition": "Load",
+      "reserved_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g7>",
+        "does": "take"
+       },
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g8>",
+        "does": "take"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Kiln",
+        "room": 2
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "32",
+     "result": {
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 7,
+        "transition": "Load"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "transition": "Load",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 7,
+      "transition": "Load",
+      "launched_at": "<time>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 7,
+      "transition": "Load",
+      "produced": [
+       {
+        "arc": "loaded",
+        "place": "Kiln",
+        "id": "<id:g7>",
+        "label": "<label>"
+       },
+       {
+        "arc": "loaded",
+        "place": "Kiln",
+        "id": "<id:g8>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Fire": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "33",
+     "result": {
+      "firings": [
+       {
+        "firing": 7,
+        "transition": "Load",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "loaded",
+          "place": "Kiln",
+          "id": "<id:g7>",
+          "label": "<label>"
+         },
+         {
+          "arc": "loaded",
+          "place": "Kiln",
+          "id": "<id:g8>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Fire",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 8,
+      "transition": "Fire",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pots",
+        "place": "Kiln",
+        "id": "<id:g7>",
+        "does": "take"
+       },
+       {
+        "arc": "pots",
+        "place": "Kiln",
+        "id": "<id:g8>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Fire": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 8,
+      "transition": "Fire",
+      "produced": [
+       {
+        "arc": "fired",
+        "place": "Shelf",
+        "id": "<id:g7>",
+        "label": "<label>"
+       },
+       {
+        "arc": "fired",
+        "place": "Shelf",
+        "id": "<id:g8>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "34",
+     "result": {
+      "firings": [
+       {
+        "firing": 8,
+        "transition": "Fire",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "fired",
+          "place": "Shelf",
+          "id": "<id:g7>",
+          "label": "<label>"
+         },
+         {
+          "arc": "fired",
+          "place": "Shelf",
+          "id": "<id:g8>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Pack",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 9,
+      "transition": "Pack",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pot",
+        "place": "Shelf",
+        "id": "<id:g1>",
+        "does": "take"
+       },
+       {
+        "arc": "crate",
+        "place": "Crates",
+        "id": "<id:crate_crates>",
+        "does": "take"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Slots",
+        "nested_id": "<id:crate_3>",
+        "room": 1
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Crates",
+        "token": "<id:crate_crates>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:crate_3>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [
+         {
+          "firing": 9,
+          "transition": "Pack"
+         }
+        ],
+        "places": [
+         {
+          "place": "Slots",
+          "coming": 1
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Pack": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Crates",
+        "token": "<id:crate_crates>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:crate_3>",
+      "event": {
+       "method": "added",
+       "params": {
+        "place": "Slots",
+        "id": "<id:crate_g1>",
+        "label": "<label>",
+        "firing": 9,
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 9,
+      "transition": "Pack",
+      "produced": [
+       {
+        "arc": "packed",
+        "place": "Crates",
+        "id": "<id:crate_crates>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Crates",
+        "token": "<id:crate_crates>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:crate_3>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [],
+        "places": [
+         {
+          "place": "Slots",
+          "coming": 0
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Pack": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "35",
+     "result": {
+      "firings": [
+       {
+        "firing": 9,
+        "transition": "Pack",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "packed",
+          "place": "Crates",
+          "id": "<id:crate_crates>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Pack",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 10,
+      "transition": "Pack",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pot",
+        "place": "Shelf",
+        "id": "<id:g2>",
+        "does": "take"
+       },
+       {
+        "arc": "crate",
+        "place": "Crates",
+        "id": "<id:crate_crates>",
+        "does": "take"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Slots",
+        "nested_id": "<id:crate_3>",
+        "room": 1
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Crates",
+        "token": "<id:crate_crates>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:crate_3>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [
+         {
+          "firing": 10,
+          "transition": "Pack"
+         }
+        ],
+        "places": [
+         {
+          "place": "Slots",
+          "coming": 1
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Pack": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Crates",
+        "token": "<id:crate_crates>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:crate_3>",
+      "event": {
+       "method": "added",
+       "params": {
+        "place": "Slots",
+        "id": "<id:crate_g2>",
+        "label": "<label>",
+        "firing": 10,
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 10,
+      "transition": "Pack",
+      "produced": [
+       {
+        "arc": "packed",
+        "place": "Crates",
+        "id": "<id:crate_crates>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Crates",
+        "token": "<id:crate_crates>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:crate_3>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [],
+        "places": [
+         {
+          "place": "Slots",
+          "coming": 0
+         }
+        ],
+        "marking_version": "<version>",
+        "running": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Pack": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "held_back": {
+         "limit": "room",
+         "arc": "crate",
+         "place": "Slots",
+         "nested_id": "<id:crate_2>"
+        }
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "36",
+     "result": {
+      "firings": [
+       {
+        "firing": 10,
+        "transition": "Pack",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "packed",
+          "place": "Crates",
+          "id": "<id:crate_crates>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "37",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "kiln",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Greenware",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "capacity": 6
+        },
+        {
+         "name": "Kiln",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 3
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "minimum": 2
+        },
+        {
+         "name": "Crates",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "stepping": "inner_first"
+        },
+        {
+         "name": "Sold",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Clay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Wheel",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Load",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 2,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Fire",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Pack",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Sell",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Throw",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false,
+         "batch_at_least": 2,
+         "batch_at_most": 3
+        }
+       ],
+       "arcs": [
+        {
+         "name": "pots",
+         "place": "Greenware",
+         "transition": "Load",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "loaded",
+         "place": "Kiln",
+         "transition": "Load",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pots",
+         "place": "Kiln",
+         "transition": "Fire",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "fired",
+         "place": "Shelf",
+         "transition": "Fire",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "list_of": 1
+        },
+        {
+         "name": "crate",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "reaches": [
+          {
+           "place": "Slots",
+           "count": {
+            "as_many_as": "pot"
+           },
+           "passes_on": "pot"
+          }
+         ]
+        },
+        {
+         "name": "packed",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "out",
+         "count": {
+          "as_many_as": "crate"
+         },
+         "passes_on": "crate"
+        },
+        {
+         "name": "pots",
+         "place": "Shelf",
+         "transition": "Sell",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "sold",
+         "place": "Sold",
+         "transition": "Sell",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "lumps",
+         "place": "Clay",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "wheel",
+         "place": "Wheel",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "thrown",
+         "place": "Greenware",
+         "transition": "Throw",
+         "direction": "out",
+         "count": 1
+        }
+       ],
+       "tie_break": "first_declared",
+       "controls": [
+        {
+         "name": "break_one",
+         "label": "Break One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "glaze_one",
+         "label": "Glaze One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "load_switch",
+         "label": "Load On",
+         "kind": "toggle",
+         "node": "Load",
+         "action": "switch",
+         "config": {
+          "value": true
+         }
+        },
+        {
+         "name": "launch_load",
+         "label": "Launch Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "launch"
+        },
+        {
+         "name": "cancel_load",
+         "label": "Cancel Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "cancel"
+        }
+       ]
+      },
+      "transitions": {
+       "Load": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 4,
+         "launched": 4,
+         "landed": 4,
+         "failed": 0
+        }
+       },
+       "Fire": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 4,
+         "launched": 4,
+         "landed": 4,
+         "failed": 0
+        }
+       },
+       "Pack": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 2,
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        },
+        "held_back": {
+         "limit": "room",
+         "arc": "crate",
+         "place": "Slots",
+         "nested_id": "<id:crate_2>"
+        }
+       },
+       "Sell": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Throw": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Greenware": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Kiln": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Shelf": {
+         "count": 6,
+         "tokens": [
+          {
+           "id": "<id:g3>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g4>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g5>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g6>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g7>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g8>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Crates": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:crate>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_2>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "count": 2
+            }
+           ]
+          },
+          {
+           "id": "<id:crate_crates>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_3>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate_crates>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "count": 2
+            }
+           ]
+          }
+         ]
+        },
+        "Sold": {
+         "count": 0,
+         "tokens": []
+        },
+        "Clay": {
+         "count": 0,
+         "tokens": []
+        },
+        "Wheel": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:wheel>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 10,
+        "launched": 10,
+        "landed": 10,
+        "failed": 0
+       },
+       "last_landed": "Pack",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Pack"
+    }
+   },
+   "expect": [
+    {
+     "id": "38",
+     "error": {
+      "message": "<label>",
+      "code": "not_enabled"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {
+     "path": [
+      {
+       "place": "Crates",
+       "token": "<id:crate_crates>",
+       "net": ""
+      }
+     ]
+    }
+   },
+   "expect": [
+    {
+     "id": "39",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Slots",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 2
+        }
+       ],
+       "transitions": [],
+       "arcs": [],
+       "exposed": true,
+       "tie_break": "first_declared"
+      },
+      "transitions": {},
+      "marking": {
+       "places": {
+        "Slots": {
+         "count": 2,
+         "out": 0,
+         "coming": 0,
+         "tokens": [
+          {
+           "id": "<id:crate_g1>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:crate_g2>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 0,
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "path": [
+       {
+        "place": "Crates",
+        "token": "<id:crate_crates>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:crate_3>",
+      "template": "crate"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "press",
+    "params": {
+     "control": "break_one"
+    }
+   },
+   "expect": [
+    {
+     "method": "removed",
+     "params": {
+      "place": "Shelf",
+      "id": "<id:g3>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "40",
+     "result": {
+      "status": "pressed",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Sell",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 11,
+      "transition": "Sell",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pots",
+        "place": "Shelf",
+        "id": "<id:g4>",
+        "does": "take"
+       },
+       {
+        "arc": "pots",
+        "place": "Shelf",
+        "id": "<id:g5>",
+        "does": "take"
+       },
+       {
+        "arc": "pots",
+        "place": "Shelf",
+        "id": "<id:g6>",
+        "does": "take"
+       }
+      ],
+      "left_behind": [
+       {
+        "arc": "pots",
+        "left": 2,
+        "place": "Shelf",
+        "limit": "minimum"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Pack": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "held_back": {
+         "limit": "minimum",
+         "arc": "pot",
+         "place": "Shelf"
+        }
+       },
+       "Sell": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 11,
+      "transition": "Sell",
+      "produced": [
+       {
+        "arc": "sold",
+        "place": "Sold",
+        "id": "<id:g4>",
+        "label": "<label>"
+       },
+       {
+        "arc": "sold",
+        "place": "Sold",
+        "id": "<id:g5>",
+        "label": "<label>"
+       },
+       {
+        "arc": "sold",
+        "place": "Sold",
+        "id": "<id:g6>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sell": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "held_back": {
+         "limit": "minimum",
+         "arc": "pots",
+         "place": "Shelf"
+        }
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "41",
+     "result": {
+      "firings": [
+       {
+        "firing": 11,
+        "transition": "Sell",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "sold",
+          "place": "Sold",
+          "id": "<id:g4>",
+          "label": "<label>"
+         },
+         {
+          "arc": "sold",
+          "place": "Sold",
+          "id": "<id:g5>",
+          "label": "<label>"
+         },
+         {
+          "arc": "sold",
+          "place": "Sold",
+          "id": "<id:g6>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "42",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "kiln",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Greenware",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "capacity": 6
+        },
+        {
+         "name": "Kiln",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 3
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "minimum": 2
+        },
+        {
+         "name": "Crates",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "stepping": "inner_first"
+        },
+        {
+         "name": "Sold",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Clay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Wheel",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Load",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 2,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Fire",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Pack",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Sell",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Throw",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false,
+         "batch_at_least": 2,
+         "batch_at_most": 3
+        }
+       ],
+       "arcs": [
+        {
+         "name": "pots",
+         "place": "Greenware",
+         "transition": "Load",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "loaded",
+         "place": "Kiln",
+         "transition": "Load",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pots",
+         "place": "Kiln",
+         "transition": "Fire",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "fired",
+         "place": "Shelf",
+         "transition": "Fire",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "list_of": 1
+        },
+        {
+         "name": "crate",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "reaches": [
+          {
+           "place": "Slots",
+           "count": {
+            "as_many_as": "pot"
+           },
+           "passes_on": "pot"
+          }
+         ]
+        },
+        {
+         "name": "packed",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "out",
+         "count": {
+          "as_many_as": "crate"
+         },
+         "passes_on": "crate"
+        },
+        {
+         "name": "pots",
+         "place": "Shelf",
+         "transition": "Sell",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "sold",
+         "place": "Sold",
+         "transition": "Sell",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "lumps",
+         "place": "Clay",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "wheel",
+         "place": "Wheel",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "thrown",
+         "place": "Greenware",
+         "transition": "Throw",
+         "direction": "out",
+         "count": 1
+        }
+       ],
+       "tie_break": "first_declared",
+       "controls": [
+        {
+         "name": "break_one",
+         "label": "Break One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "glaze_one",
+         "label": "Glaze One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "load_switch",
+         "label": "Load On",
+         "kind": "toggle",
+         "node": "Load",
+         "action": "switch",
+         "config": {
+          "value": true
+         }
+        },
+        {
+         "name": "launch_load",
+         "label": "Launch Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "launch"
+        },
+        {
+         "name": "cancel_load",
+         "label": "Cancel Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "cancel"
+        }
+       ]
+      },
+      "transitions": {
+       "Load": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 4,
+         "launched": 4,
+         "landed": 4,
+         "failed": 0
+        }
+       },
+       "Fire": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 4,
+         "launched": 4,
+         "landed": 4,
+         "failed": 0
+        }
+       },
+       "Pack": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 2,
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        },
+        "held_back": {
+         "limit": "minimum",
+         "arc": "pot",
+         "place": "Shelf"
+        }
+       },
+       "Sell": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 1,
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        },
+        "held_back": {
+         "limit": "minimum",
+         "arc": "pots",
+         "place": "Shelf"
+        }
+       },
+       "Throw": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Greenware": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Kiln": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Shelf": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:g7>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g8>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Crates": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:crate>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_2>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "count": 2
+            }
+           ]
+          },
+          {
+           "id": "<id:crate_crates>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_3>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate_crates>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "count": 2
+            }
+           ]
+          }
+         ]
+        },
+        "Sold": {
+         "count": 3,
+         "tokens": [
+          {
+           "id": "<id:g4>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g5>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g6>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Clay": {
+         "count": 0,
+         "tokens": []
+        },
+        "Wheel": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:wheel>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 11,
+        "launched": 11,
+        "landed": 11,
+        "failed": 0
+       },
+       "last_landed": "Sell",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "press",
+    "params": {
+     "control": "break_one"
+    }
+   },
+   "expect": [
+    {
+     "id": "43",
+     "error": {
+      "message": "<label>",
+      "code": "below_minimum"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "press",
+    "params": {
+     "control": "glaze_one"
+    }
+   },
+   "expect": [
+    {
+     "method": "mutated",
+     "params": {
+      "place": "Shelf",
+      "id": "<id:g7>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "44",
+     "result": {
+      "status": "pressed",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "press",
+    "params": {
+     "control": "glaze_one"
+    }
+   },
+   "expect": [
+    {
+     "method": "mutated",
+     "params": {
+      "place": "Shelf",
+      "id": "<id:g8>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "45",
+     "result": {
+      "status": "pressed",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "press",
+    "params": {
+     "control": "glaze_one"
+    }
+   },
+   "expect": [
+    {
+     "id": "46",
+     "result": {
+      "status": "nothing",
+      "reason": "glaze_one has nothing to do",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Greenware",
+     "token": {
+      "id": "g9"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Greenware",
+      "id": "<id:g9>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "47",
+     "result": {
+      "status": "injected",
+      "id": "<id:g9>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Greenware",
+     "token": {
+      "id": "g10"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Greenware",
+      "id": "<id:g10>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "48",
+     "result": {
+      "status": "injected",
+      "id": "<id:g10>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Load"
+    }
+   },
+   "expect": [
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 12,
+      "transition": "Load",
+      "reserved_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g9>",
+        "does": "take"
+       },
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g10>",
+        "does": "take"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Kiln",
+        "room": 2
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "49",
+     "result": {
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 12,
+        "transition": "Load"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "press",
+    "params": {
+     "control": "load_switch",
+     "value": false
+    }
+   },
+   "expect": [
+    {
+     "method": "switched",
+     "params": {
+      "transition": "Load",
+      "switched_on": false,
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "50",
+     "result": {
+      "status": "pressed",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "transition": "Load"
+    }
+   },
+   "expect": [
+    {
+     "id": "51",
+     "error": {
+      "message": "<label>",
+      "code": "not_enabled"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "firing": 12
+    }
+   },
+   "expect": [
+    {
+     "id": "52",
+     "error": {
+      "message": "<label>",
+      "code": "not_enabled"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "press",
+    "params": {
+     "control": "launch_load"
+    }
+   },
+   "expect": [
+    {
+     "id": "53",
+     "error": {
+      "message": "<label>",
+      "code": "not_enabled"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "54",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "kiln",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Greenware",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "capacity": 6
+        },
+        {
+         "name": "Kiln",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 3
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "minimum": 2
+        },
+        {
+         "name": "Crates",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "stepping": "inner_first"
+        },
+        {
+         "name": "Sold",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Clay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Wheel",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Load",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 2,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Fire",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Pack",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Sell",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Throw",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false,
+         "batch_at_least": 2,
+         "batch_at_most": 3
+        }
+       ],
+       "arcs": [
+        {
+         "name": "pots",
+         "place": "Greenware",
+         "transition": "Load",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "loaded",
+         "place": "Kiln",
+         "transition": "Load",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pots",
+         "place": "Kiln",
+         "transition": "Fire",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "fired",
+         "place": "Shelf",
+         "transition": "Fire",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "list_of": 1
+        },
+        {
+         "name": "crate",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "reaches": [
+          {
+           "place": "Slots",
+           "count": {
+            "as_many_as": "pot"
+           },
+           "passes_on": "pot"
+          }
+         ]
+        },
+        {
+         "name": "packed",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "out",
+         "count": {
+          "as_many_as": "crate"
+         },
+         "passes_on": "crate"
+        },
+        {
+         "name": "pots",
+         "place": "Shelf",
+         "transition": "Sell",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "sold",
+         "place": "Sold",
+         "transition": "Sell",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "lumps",
+         "place": "Clay",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "wheel",
+         "place": "Wheel",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "thrown",
+         "place": "Greenware",
+         "transition": "Throw",
+         "direction": "out",
+         "count": 1
+        }
+       ],
+       "tie_break": "first_declared",
+       "controls": [
+        {
+         "name": "break_one",
+         "label": "Break One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "glaze_one",
+         "label": "Glaze One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "load_switch",
+         "label": "Load On",
+         "kind": "toggle",
+         "node": "Load",
+         "action": "switch",
+         "config": {
+          "value": true
+         }
+        },
+        {
+         "name": "launch_load",
+         "label": "Launch Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "launch"
+        },
+        {
+         "name": "cancel_load",
+         "label": "Cancel Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "cancel"
+        }
+       ]
+      },
+      "transitions": {
+       "Load": {
+        "switched_on": false,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [
+         {
+          "firing": 12,
+          "reserved_at": "<time>",
+          "tokens": [
+           {
+            "arc": "pots",
+            "place": "Greenware",
+            "does": "take",
+            "id": "<id:g9>",
+            "label": "<label>"
+           },
+           {
+            "arc": "pots",
+            "place": "Greenware",
+            "does": "take",
+            "id": "<id:g10>",
+            "label": "<label>"
+           }
+          ],
+          "room_reserved": [
+           {
+            "place": "Kiln",
+            "room": 2
+           }
+          ]
+         }
+        ],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 5,
+         "launched": 4,
+         "landed": 4,
+         "failed": 0
+        }
+       },
+       "Fire": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 4,
+         "launched": 4,
+         "landed": 4,
+         "failed": 0
+        }
+       },
+       "Pack": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 2,
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        },
+        "held_back": {
+         "limit": "minimum",
+         "arc": "pot",
+         "place": "Shelf"
+        }
+       },
+       "Sell": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 1,
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        },
+        "held_back": {
+         "limit": "minimum",
+         "arc": "pots",
+         "place": "Shelf"
+        }
+       },
+       "Throw": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Greenware": {
+         "count": 0,
+         "out": 2,
+         "coming": 0,
+         "tokens": []
+        },
+        "Kiln": {
+         "count": 0,
+         "out": 0,
+         "coming": 2,
+         "tokens": []
+        },
+        "Shelf": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:g7>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g8>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Crates": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:crate>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_2>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "count": 2
+            }
+           ]
+          },
+          {
+           "id": "<id:crate_crates>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_3>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate_crates>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "count": 2
+            }
+           ]
+          }
+         ]
+        },
+        "Sold": {
+         "count": 3,
+         "tokens": [
+          {
+           "id": "<id:g4>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g5>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g6>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Clay": {
+         "count": 0,
+         "tokens": []
+        },
+        "Wheel": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:wheel>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 12,
+        "launched": 11,
+        "landed": 11,
+        "failed": 0
+       },
+       "last_landed": "Sell",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "switch_on",
+    "params": {
+     "transition": "Load"
+    }
+   },
+   "expect": [
+    {
+     "method": "switched",
+     "params": {
+      "transition": "Load",
+      "switched_on": true,
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "55",
+     "result": {
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "transition": "Load",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 12,
+      "transition": "Load",
+      "launched_at": "<time>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 12,
+      "transition": "Load",
+      "produced": [
+       {
+        "arc": "loaded",
+        "place": "Kiln",
+        "id": "<id:g9>",
+        "label": "<label>"
+       },
+       {
+        "arc": "loaded",
+        "place": "Kiln",
+        "id": "<id:g10>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Fire": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "56",
+     "result": {
+      "firings": [
+       {
+        "firing": 12,
+        "transition": "Load",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "loaded",
+          "place": "Kiln",
+          "id": "<id:g9>",
+          "label": "<label>"
+         },
+         {
+          "arc": "loaded",
+          "place": "Kiln",
+          "id": "<id:g10>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Fire",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 13,
+      "transition": "Fire",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pots",
+        "place": "Kiln",
+        "id": "<id:g9>",
+        "does": "take"
+       },
+       {
+        "arc": "pots",
+        "place": "Kiln",
+        "id": "<id:g10>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Fire": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 13,
+      "transition": "Fire",
+      "produced": [
+       {
+        "arc": "fired",
+        "place": "Shelf",
+        "id": "<id:g9>",
+        "label": "<label>"
+       },
+       {
+        "arc": "fired",
+        "place": "Shelf",
+        "id": "<id:g10>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Pack": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "held_back": {
+         "limit": "room",
+         "arc": "crate",
+         "place": "Slots",
+         "nested_id": "<id:crate_2>"
+        }
+       },
+       "Sell": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "57",
+     "result": {
+      "firings": [
+       {
+        "firing": 13,
+        "transition": "Fire",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "fired",
+          "place": "Shelf",
+          "id": "<id:g9>",
+          "label": "<label>"
+         },
+         {
+          "arc": "fired",
+          "place": "Shelf",
+          "id": "<id:g10>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Greenware",
+     "token": {
+      "id": "g11"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Greenware",
+      "id": "<id:g11>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "58",
+     "result": {
+      "status": "injected",
+      "id": "<id:g11>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Greenware",
+     "token": {
+      "id": "g12"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Greenware",
+      "id": "<id:g12>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "59",
+     "result": {
+      "status": "injected",
+      "id": "<id:g12>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Load"
+    }
+   },
+   "expect": [
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 14,
+      "transition": "Load",
+      "reserved_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g11>",
+        "does": "take"
+       },
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g12>",
+        "does": "take"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Kiln",
+        "room": 2
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "60",
+     "result": {
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 14,
+        "transition": "Load"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "switch_off",
+    "params": {
+     "transition": "Load"
+    }
+   },
+   "expect": [
+    {
+     "method": "switched",
+     "params": {
+      "transition": "Load",
+      "switched_on": false,
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "61",
+     "result": {
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "cancel",
+    "params": {
+     "firing": 14
+    }
+   },
+   "expect": [
+    {
+     "method": "failed",
+     "params": {
+      "firing": 14,
+      "transition": "Load",
+      "kind": "cancelled",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g11>"
+       },
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g12>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "62",
+     "result": {
+      "firings": [
+       {
+        "firing": 14,
+        "transition": "Load",
+        "status": "failed",
+        "kind": "cancelled",
+        "error": "<label>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "63",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "kiln",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Greenware",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "capacity": 6
+        },
+        {
+         "name": "Kiln",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 3
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "minimum": 2
+        },
+        {
+         "name": "Crates",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "stepping": "inner_first"
+        },
+        {
+         "name": "Sold",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Clay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Wheel",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Load",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 2,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Fire",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Pack",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Sell",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Throw",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false,
+         "batch_at_least": 2,
+         "batch_at_most": 3
+        }
+       ],
+       "arcs": [
+        {
+         "name": "pots",
+         "place": "Greenware",
+         "transition": "Load",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "loaded",
+         "place": "Kiln",
+         "transition": "Load",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pots",
+         "place": "Kiln",
+         "transition": "Fire",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "fired",
+         "place": "Shelf",
+         "transition": "Fire",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "list_of": 1
+        },
+        {
+         "name": "crate",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "reaches": [
+          {
+           "place": "Slots",
+           "count": {
+            "as_many_as": "pot"
+           },
+           "passes_on": "pot"
+          }
+         ]
+        },
+        {
+         "name": "packed",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "out",
+         "count": {
+          "as_many_as": "crate"
+         },
+         "passes_on": "crate"
+        },
+        {
+         "name": "pots",
+         "place": "Shelf",
+         "transition": "Sell",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "sold",
+         "place": "Sold",
+         "transition": "Sell",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "lumps",
+         "place": "Clay",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "wheel",
+         "place": "Wheel",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "thrown",
+         "place": "Greenware",
+         "transition": "Throw",
+         "direction": "out",
+         "count": 1
+        }
+       ],
+       "tie_break": "first_declared",
+       "controls": [
+        {
+         "name": "break_one",
+         "label": "Break One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "glaze_one",
+         "label": "Glaze One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "load_switch",
+         "label": "Load On",
+         "kind": "toggle",
+         "node": "Load",
+         "action": "switch",
+         "config": {
+          "value": true
+         }
+        },
+        {
+         "name": "launch_load",
+         "label": "Launch Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "launch"
+        },
+        {
+         "name": "cancel_load",
+         "label": "Cancel Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "cancel"
+        }
+       ]
+      },
+      "transitions": {
+       "Load": {
+        "switched_on": false,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 6,
+         "launched": 5,
+         "landed": 5,
+         "failed": 1
+        }
+       },
+       "Fire": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 5,
+         "launched": 5,
+         "landed": 5,
+         "failed": 0
+        }
+       },
+       "Pack": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 2,
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        },
+        "held_back": {
+         "limit": "room",
+         "arc": "crate",
+         "place": "Slots",
+         "nested_id": "<id:crate_2>"
+        }
+       },
+       "Sell": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 1,
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Throw": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Greenware": {
+         "count": 2,
+         "out": 0,
+         "coming": 0,
+         "tokens": [
+          {
+           "id": "<id:g11>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g12>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Kiln": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Shelf": {
+         "count": 4,
+         "tokens": [
+          {
+           "id": "<id:g7>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g8>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g9>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g10>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Crates": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:crate>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_2>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "count": 2
+            }
+           ]
+          },
+          {
+           "id": "<id:crate_crates>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_3>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate_crates>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "count": 2
+            }
+           ]
+          }
+         ]
+        },
+        "Sold": {
+         "count": 3,
+         "tokens": [
+          {
+           "id": "<id:g4>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g5>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g6>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Clay": {
+         "count": 0,
+         "tokens": []
+        },
+        "Wheel": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:wheel>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 14,
+        "launched": 13,
+        "landed": 13,
+        "failed": 1
+       },
+       "last_landed": "Fire",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "press",
+    "params": {
+     "control": "load_switch",
+     "value": true
+    }
+   },
+   "expect": [
+    {
+     "method": "switched",
+     "params": {
+      "transition": "Load",
+      "switched_on": true,
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "64",
+     "result": {
+      "status": "pressed",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Load"
+    }
+   },
+   "expect": [
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 15,
+      "transition": "Load",
+      "reserved_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g11>",
+        "does": "take"
+       },
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g12>",
+        "does": "take"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Kiln",
+        "room": 2
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "65",
+     "result": {
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 15,
+        "transition": "Load"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "press",
+    "params": {
+     "control": "cancel_load"
+    }
+   },
+   "expect": [
+    {
+     "method": "failed",
+     "params": {
+      "firing": 15,
+      "transition": "Load",
+      "kind": "cancelled",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g11>"
+       },
+       {
+        "arc": "pots",
+        "place": "Greenware",
+        "id": "<id:g12>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Load": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "66",
+     "result": {
+      "status": "pressed",
+      "firings": [
+       {
+        "firing": 15,
+        "transition": "Load",
+        "status": "failed",
+        "kind": "cancelled",
+        "error": "<label>"
+       }
+      ],
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "cancel",
+    "params": {
+     "transition": "Load"
+    }
+   },
+   "expect": [
+    {
+     "id": "67",
+     "error": {
+      "message": "<label>",
+      "code": "not_reserved"
+     }
+    }
+   ]
+  }
+ ]
+}

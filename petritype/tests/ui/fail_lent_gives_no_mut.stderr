@@ -1,0 +1,23 @@
+error[E0594]: cannot assign to data in dereference of `Lent<'_, u32>`
+  --> tests/ui/fail_lent_gives_no_mut.rs:18:13
+   |
+18 |             *n += 1;
+   |             ^^^^^^^ cannot assign
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `Lent<'_, u32>`
+
+error[E0596]: cannot borrow data in dereference of `Lent<'_, u32>` as mutable
+  --> tests/ui/fail_lent_gives_no_mut.rs:19:37
+   |
+19 |             let changed: &mut u32 = &mut n;
+   |                                     ^^^^^^ cannot borrow as mutable
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `Lent<'_, u32>`
+
+error[E0596]: cannot borrow data in dereference of `Lent<'_, u32>` as mutable
+  --> tests/ui/fail_lent_gives_no_mut.rs:22:32
+   |
+22 |                 std::mem::swap(&mut *n, &mut 2);
+   |                                ^^^^^^^ cannot borrow as mutable
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `Lent<'_, u32>`

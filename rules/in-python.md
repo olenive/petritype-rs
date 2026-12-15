@@ -1,0 +1,147 @@
+# In Python
+
+Python settles at run time what a list, a `None` or an annotation means,
+so the same value could be read two ways. These rules say which way the
+library reads each, and when it checks; `in-rust.md` is its twin.
+
+## What a body is handed
+
+1. A body is handed the tokens of each input arc that takes or reads,
+   under the arc's name: one token for an arc that declares no `list_of`,
+   and a list, oldest first, for one that declares it, a 1 included. The
+   arc decides, never the annotation.
+2. An arc that declares `list_of` needs its argument annotated `list[T]`,
+   for its place's `T`, or `list[Any]`, when the net is built. An arc
+   that declares none needs no annotation; if given, it is the place's
+   type or `Any`. Annotations are compared as written, with `Annotated`
+   and a type alias looked through and `Any` agreeing with anything:
+   `Optional[int]` or `float` for a place of `int`, or a base class for a
+   place of its subclass, is refused, and so is `list[...]` with no
+   `list_of` at a place of `Any`.
+3. A `functools.partial` or a callable object has no annotation the
+   library reads. Under `from __future__ import annotations`, a class
+   defined inside a function leaves all its body's annotations text,
+   refused where they are checked.
+4. At a place of lists (rule 7) one token is one list, possibly `[]`, and
+   an arc that declares `list_of` hands a list of lists.
+5. A token of a frozen type is handed as itself, any other as a deep
+   copy, so nothing a body does changes a token in its place, but what a
+   `Shared` in it holds. Frozen: exactly `None`, `bool`, `int`, `float`,
+   `complex`, `str`, `bytes`, `Decimal`, `Fraction`, `UUID` or a
+   `datetime` type, not a subclass; an enum member; a `Shared`; a tuple
+   or frozenset of frozen values; and a frozen dataclass, or a frozen
+   pydantic model with no extra fields or private attributes, whose
+   fields are annotated frozen. Carried nets are not copied.
+
+## What a body returns
+
+6. A body returns `Results(arc=value, ...)`, by output arc name, or any
+   other value, given by type to the one output place it lands in. A
+   `Results` is never a token. Where the transition has an output
+   distribution function, what the body returns is handed to it as its
+   one argument, and the `Results` it answers is the result. One that
+   names any other argument, a default or not, or that is async, is
+   refused when the net is built. A reading of a net is refused it with `NotCarriedError` and
+   a change with `ReadOnlyError`, and its firing then fails as its body
+   failing, even where it caught the refusal.
+7. A place of lists is one whose declared type is `list` or `list[T]`
+   once a type alias, `Annotated` and `Optional` around it are looked
+   through; a place of `Any`, of any other union (`list[int] | list[str]`
+   too), of `Sequence[T]` or of a tuple is not. A list given at a place
+   of lists is one token, `[]` included, along an arc of exactly 1 or 0
+   to 1 (rule 9); otherwise it is a token per element, and `[]` none. Any
+   other value, a tuple or a set included, is one token.
+8. By type, `[]` lands along the one output arc where a list is one
+   token, nowhere where there is none, and fails the firing where there
+   are two; `[100]` fits a place of `int` and an arc of exactly 1 into
+   one of `list[int]`, and fails.
+9. Into a place of lists, an arc of exactly 1 or 0 to 1 whatever a
+   firing takes (a number that follows an input arc is the fixed number
+   it takes) reads a list as the token. One of any other number reads it
+   as a list of tokens, each a list, `[]` none: `[[1], []]` is two. There
+   a value that is not such a list fails the firing as it lands; for a
+   place of `list[T]` the annotation is `list[list[T]]`, and `list[T]` is
+   refused when the net is built unless `T` admits a list.
+10. A place admits `None` when its type does, as Python reads types:
+    `None`, any union with an arm that admits it, a `Literal` with
+    `None`, `Any` and `object`, looked through a type alias and
+    `Annotated`.
+11. A bare `None` a body gives along an output arc, by name or by type,
+    is no token along an arc that may carry none. Along an arc that must
+    carry a token it is that token where the place admits `None`, and
+    fails the firing where it does not. A body none of whose arcs must
+    carry a token may return `None` for no token at all.
+12. A list keeps its meaning (rules 7 and 9) along any arc: where it is a
+    token per element and the place admits `None`, `[None]` is one `None`
+    token and `[]` none. At a place of lists that admits `None`, a bare
+    `None` is a `None` token along an arc that must carry a token.
+13. A transition with no output distribution function and an output arc
+    that must carry a token into a place that admits `None` is refused
+    when the net is built unless its body has a return annotation, since
+    a forgotten `return` gives `None` too. A `None` the body returns
+    lands as the token where the annotation admits `None`, and fails the
+    firing where it excludes it; `Results(arc=None)` is taken as written.
+14. One object given along two arcs lands as itself along the first and
+    as a copy along each other, unless it is frozen. A token passed on,
+    or one that carries a net, is never copied: along two arcs it fails.
+15. `PassOn(token)`, of what the body was handed for a token it took,
+    passes on the token the engine kept; a copy that no longer equals it
+    fails the firing as it lands, as does any copy of a class with no
+    `==` of its own.
+
+## Values and types
+
+16. A token is checked against its place's type wherever it enters. A
+    `NewType`, a `TypedDict`, a `Protocol` not marked
+    `@runtime_checkable` and a type alias with type parameters cannot be
+    checked against, and a place's type is refused wherever a token's
+    check would meet one in it.
+17. A value fits a type strictly: `True` is no `int`, `1` no `float` and
+    `1.0` no `int` (a place of `int | float` takes both); a `dict` is no
+    pydantic model and is never made one. A subclass's instance fits its
+    base class, and every value fits `Any`. A token is checked wherever
+    it enters a place, and a put is one whole token. Seeding and writes
+    from outside take `None` wherever the place admits it. Lists, sets,
+    tuples and mappings are checked element by element; a `Callable`, an
+    iterator, a generic class of your own and a pydantic model by their
+    class alone.
+18. A return annotation is checked when the net is built, each arm of a
+    union alone: each output place must be one an arm but `None` lands
+    in, and an arm but `Any` landing at two is refused. Where the arms
+    land along one arc and name a class but `object`, `T` needs an arc of
+    exactly 1; `Optional[T]` one of 0 to 1, or of exactly 1 into a place
+    that admits `None`; `list[T]` one that declares how many, into a place
+    of lists other than 1 or 0 to 1; `PassOn[T]` an arc that passes on,
+    and a new token one that does not. `None` alone needs each arc to
+    allow no token or its place to admit `None`. It is compared as
+    written: `Dog` for a place of `Animal`, `float` for `int`, or a bare
+    `list` at a place not of lists, is refused. With no annotation (but
+    rule 13), `Any` or an output distribution function the result is
+    checked as the firing lands. With `Results` among the arms, the build
+    refuses only an arm, but `Any`, that lands at two output places; the
+    rest is checked as the firing lands.
+19. On a batch transition (`firing.md` 27) a body gives a list along
+    every output arc. Where a return annotation is checked (rule 18), `T`
+    and `Optional[T]` along an arc are refused and `list[T]` or
+    `list[PassOn[T]]` asked for, an arc that declares no number
+    included. A value that is not a list fails the firing as it lands,
+    and into a place of lists a list is read as a list of tokens, each a
+    list (rule 9). `batch_at_most=None` is any. The firing a body asks
+    for has `times`, `None` on any other transition.
+
+## A body's signature
+
+20. A body's arguments agree with its transition's input arcs and
+    constants when the net is built. A body is handed everything by
+    keyword: the tokens of each arc that takes or reads, under the arc's
+    name, the transition's constants, the net's parameters it names, and
+    its firing as `firing`. Refused: an argument with no default that
+    none of these supplies, and none supplies a positional-only one; an
+    arc that takes or reads, or a constant, under a name no argument
+    receives by keyword, unless the body accepts any keyword
+    (`**kwargs`). The signature is read as `inspect.signature` reads it,
+    a `functools.partial`'s, a callable object's and an async function's
+    too; one it cannot read, a builtin such as `max`, is not checked, and
+    a mismatch fails the firing. Whatever the signature, no two of a
+    transition's input arcs, its constants and the net's parameters share
+    a name.

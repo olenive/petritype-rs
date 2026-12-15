@@ -62,6 +62,7 @@ impl Thumbnail {
 mod tests {
     use std::time::Duration;
 
+    use petritype::{Launch, Outcome};
     use petritype_layout::Layout;
 
     use crate::traffic_light::build_traffic_light;
@@ -73,12 +74,18 @@ mod tests {
     #[test]
     fn the_traffic_light_draws_to_the_golden_svg() {
         let mut light = build_traffic_light().expect("the traffic light builds");
+        light.net.record_events(true);
         let mut layout = Layout::default();
         layout.compute(&light.net);
         let grid = Grid::from_layout(&layout, &light.net.topology());
         let mut activity = Activity::from_net(&light.net, ActivitySettings::default());
 
-        light.net.step().expect("Change fires");
+        let firing = light
+            .net
+            .fire_with(None, Launch::WAIT)
+            .expect("the light can change")
+            .expect("Change fires");
+        assert!(firing.outcome().is_some_and(Outcome::landed));
         let events: Vec<_> = light.net.drain_events().collect();
         events.iter().for_each(|e| activity.apply(e));
         activity.tick(Duration::from_millis(100));
@@ -93,7 +100,7 @@ mod tests {
 
     /// The largest cell a `u32` gives draws to its exact size and
     /// coordinates, whatever the target's `usize`: on a 32-bit target the
-    /// two columns' width alone passed it.
+    /// width of two columns alone passed it.
     #[test]
     fn the_largest_cells_draw_to_their_exact_size() {
         let light = build_traffic_light().expect("the traffic light builds");
@@ -103,7 +110,7 @@ mod tests {
         let svg = Thumbnail::icon(&grid, &Palette::DARK).svg(u32::MAX);
         let px = u128::from(u32::MAX);
         assert!(
-            svg.contains(&format!("width=\"{}\" height=\"{}\"", 2 * px, 3 * px)),
+            svg.contains(&format!("width=\"{}\" height=\"{}\"", 3 * px, 3 * px)),
             "{svg}"
         );
         assert!(
@@ -112,20 +119,24 @@ mod tests {
         );
     }
 
-    /// `Waiting` and `Light` on the first row, `Go` and `Change` on the
-    /// second, `Passed` and an empty position on the third. `Waiting` is
-    /// brightest, its car 200 ms old; `Light`, touched 300 ms ago and
-    /// holding one token, and `Change` are at half; `Go` and the empty
-    /// `Passed` are at rest.
+    /// `Waiting` and `Light` on the first row and an empty position, `Go`,
+    /// `Change` and `Hold` on the second, `Passed` and `Holds` on the
+    /// third and an empty position. `Waiting` is brightest, its car 200 ms
+    /// old; `Light`, touched 300 ms ago and holding one token, and `Change`
+    /// are at half; `Go`, `Hold`, and the empty `Passed` and `Holds` are at
+    /// rest.
     const GOLDEN: &str = concat!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"12\" ",
-        "viewBox=\"0 0 8 12\" shape-rendering=\"crispEdges\">\n",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"12\" height=\"12\" ",
+        "viewBox=\"0 0 12 12\" shape-rendering=\"crispEdges\">\n",
         "<rect x=\"0\" y=\"0\" width=\"4\" height=\"4\" fill=\"#4986b5\"/>\n",
         "<rect x=\"4\" y=\"0\" width=\"4\" height=\"4\" fill=\"#4177a2\"/>\n",
+        "<rect x=\"8\" y=\"0\" width=\"4\" height=\"4\" fill=\"#1a1b1f\"/>\n",
         "<rect x=\"0\" y=\"4\" width=\"4\" height=\"4\" fill=\"#276749\"/>\n",
         "<rect x=\"4\" y=\"4\" width=\"4\" height=\"4\" fill=\"#61a77f\"/>\n",
+        "<rect x=\"8\" y=\"4\" width=\"4\" height=\"4\" fill=\"#276749\"/>\n",
         "<rect x=\"0\" y=\"8\" width=\"4\" height=\"4\" fill=\"#1e3a56\"/>\n",
-        "<rect x=\"4\" y=\"8\" width=\"4\" height=\"4\" fill=\"#1a1b1f\"/>\n",
+        "<rect x=\"4\" y=\"8\" width=\"4\" height=\"4\" fill=\"#1e3a56\"/>\n",
+        "<rect x=\"8\" y=\"8\" width=\"4\" height=\"4\" fill=\"#1a1b1f\"/>\n",
         "</svg>\n",
     );
 }

@@ -1,0 +1,5 @@
+error[E0599]: no method named `set_thread_starter` found for struct `petritype::Net` in the current scope
+  --> tests/ui/fail_thread_starter_outside_the_workspace.rs:19:9
+   |
+19 |     net.set_thread_starter(|_work| Err(std::io::Error::other("no threads here")));
+   |         ^^^^^^^^^^^^^^^^^^ method not found in `petritype::Net`

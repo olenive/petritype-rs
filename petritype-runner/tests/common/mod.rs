@@ -1,10 +1,9 @@
 //! What the tests that start an example binary share: building it.
 //!
 //! The examples are built once per test binary, by the first test that
-//! asks for one, and every test then runs the binaries that one build made
-//! (since 2026-11-28). Until then each test ran a build of its own, and one
-//! test's build could replace a binary while another test was running it,
-//! which killed that test with a signal now and then.
+//! asks for one, and every test then runs the binaries that one build made,
+//! so that no test's build replaces a binary while another test runs it,
+//! which would kill that test with a signal.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

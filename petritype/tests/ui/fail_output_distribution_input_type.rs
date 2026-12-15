@@ -10,7 +10,7 @@
 //! path, which it does differently once the `serde` feature brings more
 //! paths into scope.
 
-use petritype::{Distribution, NetBuilder, OutputDistribution, TakeEdge};
+use petritype::{Distribution, Lent, NetBuilder, OutputDistribution, TakeArc};
 
 #[derive(Debug, Clone)]
 struct Paint(u8);
@@ -18,7 +18,7 @@ struct Paint(u8);
 #[derive(Debug, Clone)]
 struct Ball(u8);
 
-fn make_a_ball(paint: Paint) -> Ball {
+fn make_a_ball(paint: Lent<'_, Paint>) -> Ball {
     Ball(paint.0)
 }
 
@@ -32,8 +32,8 @@ fn main() {
     // a `Ball`, not a `Paint`.
     b.transition(
         "Make a Ball",
-        (TakeEdge(paint),),
-        (red, blue),
+        (TakeArc::new(paint).named("paint"),),
+        (red.named("red"), blue.named("blue")),
         make_a_ball.output_distribution(move |paint: Paint| {
             Distribution::new().to(red, Ball(paint.0))
         }),

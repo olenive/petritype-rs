@@ -1,0 +1,71 @@
+error[E0277]: `TakeArc<u32>` is not an input arc
+  --> tests/ui/fail_input_unnamed.rs:11:29
+   |
+11 |     b.transition("Double", (TakeArc::new(inbox),), (out.named("doubled"),), |n: Lent<u32>| (*n * 2,));
+   |       ----------            ^^^^^^^^^^^^^^^^^^^ not an input arc
+   |       |
+   |       required by a bound introduced by this call
+   |
+   = help: the trait `InputArc` is not implemented for `TakeArc<u32>`
+   = note: an input in a tuple is an arc with its name, the last of its chain: `TakeArc::new(p).named("order")`, and so for `ResetArc`, `ReadArc` and `SurveyArc`; `Param::<T>::named(..)` and `AskFiring` are the inputs that read no place
+   = note: a struct of such inputs, bound to a body's struct by field name, is the `...Arcs` struct that `#[derive(Inputs)]` generates for it
+help: the following other types implement trait `InputArc`
+  --> src/arc.rs
+   |
+   | impl<A: ArcSealed> InputArc for NamedArc<A> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `NamedArc<A>`
+   |
+  ::: src/firing_info.rs
+   |
+   | impl InputArc for AskFiring {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `AskFiring`
+   |
+  ::: src/param.rs
+   |
+   | impl<T: Clone + Send + Sync + 'static> InputArc for Param<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Param<T>`
+   = note: required for `(TakeArc<u32>,)` to implement `InputArcs`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, Body, Marker>(
+...
+   |         Arcs: InputArcs,
+   |               ^^^^^^^^^ required by this bound in `NetBuilder::transition`
+
+error[E0277]: `TakeArc<u32>` is not an input arc
+  --> tests/ui/fail_input_unnamed.rs:11:77
+   |
+11 |     b.transition("Double", (TakeArc::new(inbox),), (out.named("doubled"),), |n: Lent<u32>| (*n * 2,));
+   |       ---------- required by a bound introduced by this call                ^^^^^^^^^^^^^^^^^^^^^^^^ not an input arc
+   |
+   = help: the trait `InputArc` is not implemented for `TakeArc<u32>`
+   = note: an input in a tuple is an arc with its name, the last of its chain: `TakeArc::new(p).named("order")`, and so for `ResetArc`, `ReadArc` and `SurveyArc`; `Param::<T>::named(..)` and `AskFiring` are the inputs that read no place
+   = note: a struct of such inputs, bound to a body's struct by field name, is the `...Arcs` struct that `#[derive(Inputs)]` generates for it
+help: the following other types implement trait `InputArc`
+  --> src/arc.rs
+   |
+   | impl<A: ArcSealed> InputArc for NamedArc<A> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `NamedArc<A>`
+   |
+  ::: src/firing_info.rs
+   |
+   | impl InputArc for AskFiring {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `AskFiring`
+   |
+  ::: src/param.rs
+   |
+   | impl<T: Clone + Send + Sync + 'static> InputArc for Param<T> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Param<T>`
+   = note: required for `{closure@$DIR/tests/ui/fail_input_unnamed.rs:11:77: 11:91}` to implement `TransitionBody<(TakeArc<u32>,), (OutputArc<u32>,), (Positional, (u32,))>`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, Body, Marker>(
+...
+   |         Body: TransitionBody<Arcs, Outputs, Marker>,
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`

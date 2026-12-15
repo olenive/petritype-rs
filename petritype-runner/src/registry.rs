@@ -80,7 +80,7 @@ pub enum Hosting {
     /// Run when someone asks: `"manual"`.
     #[default]
     Manual,
-    /// Keep running, idling when nothing is fireable: `"24/7"`.
+    /// Keep running, idling when nothing is enabled: `"24/7"`.
     Continuous,
     /// Run to completion and stop: `"batch"`.
     Batch,
@@ -264,7 +264,7 @@ impl NetEntry {
         NetDescription {
             name: self.name.to_owned(),
             description: self.description.map(str::to_owned),
-            mode: self.hosting.mode().to_owned(),
+            mode: Some(self.hosting.mode().to_owned()),
             schedule: self.hosting.schedule().map(str::to_owned),
             params: self.params.iter().map(ParamSpec::describe).collect(),
         }
@@ -340,24 +340,26 @@ mod tests {
             .hosting(Hosting::Cron("0 * * * *"))
             .describe();
         assert_eq!(
-            (d.mode.as_str(), d.schedule.as_deref()),
-            ("cron", Some("0 * * * *"))
+            (d.mode.as_deref(), d.schedule.as_deref()),
+            (Some("cron"), Some("0 * * * *"))
         );
         let d = NetEntry::new("x", empty).describe();
-        assert_eq!((d.mode.as_str(), d.schedule), ("manual", None));
+        assert_eq!((d.mode.as_deref(), d.schedule), (Some("manual"), None));
         assert_eq!(
             NetEntry::new("x", empty)
                 .hosting(Hosting::Continuous)
                 .describe()
-                .mode,
-            "24/7"
+                .mode
+                .as_deref(),
+            Some("24/7")
         );
         assert_eq!(
             NetEntry::new("x", empty)
                 .hosting(Hosting::Batch)
                 .describe()
-                .mode,
-            "batch"
+                .mode
+                .as_deref(),
+            Some("batch")
         );
     }
 

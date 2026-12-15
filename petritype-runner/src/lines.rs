@@ -1,5 +1,5 @@
-//! Request lines, read with a cap on their length (since 2026-11-28), for
-//! the net process on stdin ([`main`](crate::main)) and for a viewer of a
+//! Request lines, read with a cap on their length, for the net process on
+//! stdin ([`main`](crate::main)) and for a viewer of a
 //! [`HostServer`](crate::HostServer) on TCP alike.
 //!
 //! A line is at most [`DEFAULT_MAX_LINE_BYTES`] long without its newline,

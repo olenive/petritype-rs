@@ -1,0 +1,532 @@
+//! The answer about a transition that reads external state with
+//! `recheck_every` holds until an instant on the net's clock: the reading
+//! when it was given, plus the interval. That instant is what is due. On a
+//! clock that moves, a run that goes on wakes for it, after the interval
+//! left divided by the rate; on one that stands still nothing wakes for it,
+//! and it holds `advance` back until the transition is asked again. A run
+//! that ends does not wait for it.
+
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, SystemTime};
+
+use petritype::drivers::{self, Limits, Mode, RunSignal};
+use petritype::{
+    Clock, ExternalState, Guard, Lent, ManualTime, Net, NetBuilder, NetError, Stepping, TakeArc,
+};
+
+mod support;
+use support::gate::{Deadline, PATIENCE};
+
+fn start() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
+}
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+/// A net going by `clock` whose one transition, `Look`, reads external
+/// state and is asked again every `every`, its guard false and telling
+/// each ask on `asked`.
+fn lookout<T: Send + Default + 'static>(
+    clock: Clock,
+    every: Duration,
+    asked: mpsc::Sender<T>,
+) -> Net {
+    let mut b = NetBuilder::new();
+    b.clock(clock);
+    lookout_into(&mut b, every, asked);
+    b.build().unwrap()
+}
+
+fn lookout_into<T: Send + Default + 'static>(
+    b: &mut NetBuilder,
+    every: Duration,
+    asked: mpsc::Sender<T>,
+) {
+    watch(b, "Look", every, asked);
+}
+
+/// `{name}`, which takes from its own lamp, reads external state and is
+/// asked again every `every`, its guard false and telling each ask on
+/// `asked`.
+fn watch<T: Send + Default + 'static>(
+    b: &mut NetBuilder,
+    name: &str,
+    every: Duration,
+    asked: mpsc::Sender<T>,
+) {
+    let asked = std::sync::Mutex::new(asked);
+    let lamp = b.place::<u32>(format!("{name} lamp"));
+    b.seed(lamp, [1]);
+    b.transition(
+        name,
+        (TakeArc::new(lamp).named("lamp"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .guard(Guard::function(
+        format!("dark to {name}"),
+        ("lamp",),
+        move |_: &u32| {
+            let _ = asked.lock().unwrap().send(T::default());
+            false
+        },
+    ))
+    .reads_external_state(ExternalState::new().recheck_every(every));
+}
+
+/// A net with no clock of its own whose `Look` is asked again every ten
+/// seconds.
+fn tower() -> Net {
+    let (asked, _) = mpsc::channel::<()>();
+    let mut b = NetBuilder::new();
+    lookout_into(&mut b, secs(10), asked);
+    b.build().unwrap()
+}
+
+/// On a clock that stands still, the recheck is due the interval after the
+/// answer: `advance` goes there and no further, and is refused while it
+/// has not happened; asked again, the next is due an interval on.
+#[test]
+fn a_recheck_on_a_still_clock_is_what_advance_goes_to() {
+    let (asked, _) = mpsc::channel::<()>();
+    let mut net = lookout(Clock::simulated(start()), secs(10), asked);
+    assert!(
+        matches!(net.advance(), Err(NetError::NothingDue)),
+        "never asked"
+    );
+    assert!(net.fire(None).unwrap().is_none(), "asked, and dark");
+    assert!(matches!(
+        net.advance_to(start() + secs(11)),
+        Err(NetError::DueFirst(due)) if due.due == start() + secs(10)
+    ));
+    assert_eq!(net.advance().unwrap(), start() + secs(10));
+    let look = net.transition_named("Look").unwrap();
+    match net.advance_by(Duration::from_millis(1)) {
+        Err(NetError::DueFirst(due)) => {
+            assert_eq!(
+                (due.transition, due.net, due.due),
+                (look, net.id(), start() + secs(10))
+            );
+            let said = due.to_string();
+            assert!(
+                said.contains("\"Look\" is due")
+                    && said.contains("2027-01-15T08:00:10.000Z, the clock's reading"),
+                "{said}"
+            );
+        }
+        other => panic!("due first, not {other:?}"),
+    }
+    assert!(matches!(net.advance(), Err(NetError::DueFirst(_))));
+    assert_eq!(net.now(), start() + secs(10), "nothing moved");
+    assert!(net.fire(None).unwrap().is_none(), "asked again");
+    assert_eq!(
+        net.advance_to(start() + secs(20)).unwrap(),
+        start() + secs(20)
+    );
+}
+
+/// A recheck is counted from the clock's reading as the answer is asked
+/// for, never from a later one: here the clock moves three seconds each
+/// time `Look` is asked, and the next recheck is due ten seconds after the
+/// reading before the asks, sooner than ten seconds after the reading once
+/// they are done. So a run that works out its wake while the clock moves
+/// does not sleep past an answer that changed.
+#[test]
+fn a_recheck_counts_from_the_reading_as_the_answer_is_asked_for() {
+    let hand = ManualTime::new(start());
+    let moved = hand.clone();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(start()).rate(1.0).source(hand.clone()));
+    let lamp = b.place::<u32>("Lamp");
+    b.seed(lamp, [1]);
+    b.transition(
+        "Look",
+        (TakeArc::new(lamp).named("lamp"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .guard(Guard::function("slow", ("lamp",), move |_: &u32| {
+        moved.move_on(secs(3));
+        false
+    }))
+    .reads_external_state(ExternalState::new().recheck_every(secs(10)));
+    let mut net = b.build().unwrap();
+    assert!(net.fire(None).unwrap().is_none(), "asked, and dark");
+    let (due, now) = (net.next_due().unwrap(), net.now());
+    assert!(now >= start() + secs(3), "the clock moved as it was asked");
+    assert!(
+        due + secs(3) <= now + secs(10),
+        "due {due:?}, the clock at {now:?}"
+    );
+}
+
+/// A recheck that would fall after 9999-12-31T23:59:59.999Z, the last
+/// instant a clock keeps, is never due: the answer holds for good, and
+/// `advance` has nothing to go to.
+#[test]
+fn a_recheck_past_the_last_instant_is_never_due() {
+    let last = SystemTime::UNIX_EPOCH + Duration::from_millis(253_402_300_799_999);
+    let (asked, _) = mpsc::channel::<()>();
+    let mut net = lookout(Clock::simulated(last - secs(10)), secs(11), asked);
+    assert!(net.fire(None).unwrap().is_none(), "asked, and dark");
+    assert_eq!(net.next_due(), None);
+    assert!(matches!(net.advance(), Err(NetError::NothingDue)));
+    let (asked, _) = mpsc::channel::<()>();
+    let mut net = lookout(Clock::simulated(last - secs(10)), secs(10), asked);
+    assert!(net.fire(None).unwrap().is_none(), "asked, and dark");
+    assert_eq!(net.next_due(), Some(last), "the last instant itself is due");
+}
+
+/// A move that moves nothing, to the reading itself or by no length, is
+/// allowed and changes nothing, also while something due has not
+/// happened: the refusal is for moving the clock. An `advance` to the next
+/// time anything is due is still refused then.
+#[test]
+fn a_move_of_nothing_is_allowed_whatever_is_due() {
+    let (asked, _) = mpsc::channel::<()>();
+    let mut net = lookout(Clock::simulated(start()), secs(10), asked);
+    assert!(net.fire(None).unwrap().is_none(), "asked");
+    assert_eq!(net.advance().unwrap(), start() + secs(10));
+    assert_eq!(
+        net.advance_to(start() + secs(10)).unwrap(),
+        start() + secs(10),
+        "to the reading itself"
+    );
+    assert_eq!(
+        net.advance_by(Duration::ZERO).unwrap(),
+        start() + secs(10),
+        "by nothing"
+    );
+    assert!(matches!(net.advance(), Err(NetError::DueFirst(_))));
+    assert!(matches!(
+        net.advance_by(Duration::from_nanos(1)),
+        Err(NetError::DueFirst(_))
+    ));
+}
+
+/// An `advance` is refused, of all that is wrong with it, first for a net
+/// inside another, then for the real clock, then for an instant before the
+/// reading, then because something is due first; nothing due comes last.
+/// `DueFirst` compares the instant asked, fractions of a millisecond kept,
+/// with the due instant, and its message says whether the clock reads that
+/// instant already.
+#[test]
+fn the_refusals_of_an_advance_come_in_order() {
+    let long_ago = SystemTime::UNIX_EPOCH;
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(ManualTime::new(start())));
+    let harbour = b.subnet_place("Harbour", tower());
+    let mut real = b.build().unwrap();
+    let inside = real
+        .subnet_scope(harbour.id(), |dock| dock.advance_to(long_ago).err())
+        .unwrap();
+    assert!(matches!(inside, Some(NetError::NotOutermost { .. })));
+    assert!(matches!(
+        real.advance_to(long_ago),
+        Err(NetError::ClockNotSimulated)
+    ));
+
+    let (asked, _) = mpsc::channel::<()>();
+    let mut net = lookout(Clock::simulated(start()), secs(10), asked);
+    assert!(net.fire(None).unwrap().is_none(), "asked");
+    let ahead = |net: &mut Net, by: Duration| match net.advance_by(by) {
+        Err(NetError::DueFirst(due)) => due.to_string(),
+        other => panic!("due first, not {other:?}"),
+    };
+    let said = ahead(&mut net, secs(10) + Duration::from_micros(500));
+    assert!(
+        said.contains("2027-01-15T08:00:10.000Z, before the instant asked"),
+        "half a millisecond past what is due: {said}"
+    );
+    assert_eq!(net.advance().unwrap(), start() + secs(10));
+    assert!(matches!(
+        net.advance_to(long_ago),
+        Err(NetError::BeforeNow { .. })
+    ));
+    let said = ahead(&mut net, Duration::from_millis(1));
+    assert!(
+        said.contains("2027-01-15T08:00:10.000Z, the clock's reading"),
+        "{said}"
+    );
+    assert_eq!(net.now(), start() + secs(10), "nothing moved");
+}
+
+/// The real time until a recheck is the time left on the clock divided by
+/// its rate; on a clock that stands still no real time brings it.
+#[test]
+fn the_real_time_until_a_recheck_goes_by_the_rate() {
+    let hand = ManualTime::new(start());
+    let (asked, _) = mpsc::channel::<()>();
+    let mut net = lookout(
+        Clock::simulated(start()).rate(2.0).source(hand.clone()),
+        secs(3_600),
+        asked,
+    );
+    assert_eq!(net.recheck_in(), Some(secs(1_800)));
+    hand.move_on(secs(600));
+    assert_eq!(
+        net.recheck_in(),
+        Some(secs(1_800)),
+        "asked again as it is read"
+    );
+    net.set_clock_rate(0.0).unwrap();
+    assert_eq!(
+        net.recheck_in(),
+        None,
+        "standing still, nothing wakes for it"
+    );
+    let (asked, _) = mpsc::channel::<()>();
+    let real = lookout(Clock::real().source(hand.clone()), secs(60), asked);
+    assert_eq!(real.recheck_in(), Some(secs(60)));
+}
+
+/// On a clock that moves, an endless run that waits with nothing to do
+/// wakes when the clock reaches the recheck, the interval divided by the
+/// rate later in real time, and asks again.
+#[test]
+fn a_run_on_a_moving_clock_wakes_for_its_recheck() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let hand = ManualTime::new(start());
+        let (asked, asks) = mpsc::channel::<()>();
+        let mut net = lookout(
+            Clock::simulated(start()).rate(2.0).source(hand.clone()),
+            secs(3_600),
+            asked,
+        );
+        let signal = RunSignal::new();
+        let run_signal = signal.clone();
+        let running = thread::spawn(move || {
+            let _deadline = Deadline::on(&run_signal);
+            drivers::run_indefinitely(&mut net, mode, None, &run_signal, |_| {})
+        });
+        asks.recv_timeout(PATIENCE)
+            .expect("asked as the run starts");
+        while asks.try_recv().is_ok() {}
+        hand.move_on(secs(1_800));
+        asks.recv_timeout(PATIENCE)
+            .expect("asked again once the clock reached the recheck");
+        signal.stop();
+        running.join().unwrap().unwrap();
+    }
+}
+
+/// On a clock that stands still, a run that goes on wakes for nothing: the
+/// real time it would wait for the recheck is none at all. The program
+/// advances the clock, here from `each_round` as input comes, and the
+/// transition is asked again at the run's next choice, on the clock's new
+/// reading.
+#[test]
+fn a_run_on_a_still_clock_asks_again_once_advanced() {
+    /// What the run tells the test, in the order it happens.
+    #[derive(Debug, Default, PartialEq)]
+    enum Told {
+        #[default]
+        Asked,
+        Advanced,
+    }
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let (told, heard) = mpsc::channel::<Told>();
+        let mut net = lookout(Clock::simulated(start()), secs(10), told.clone());
+        assert!(net.fire(None).unwrap().is_none());
+        assert_eq!(net.recheck_in(), None, "{mode:?}: no real time brings it");
+        while heard.try_recv().is_ok() {}
+        let signal = RunSignal::new();
+        let run_signal = signal.clone();
+        let running = thread::spawn(move || {
+            let _deadline = Deadline::on(&run_signal);
+            let mut calls = 0;
+            let summary = drivers::run_indefinitely(&mut net, mode, None, &run_signal, |net| {
+                calls += 1;
+                if calls == 2 {
+                    assert_eq!(net.advance().unwrap(), start() + secs(10));
+                    let _ = told.send(Told::Advanced);
+                }
+            });
+            (summary, net)
+        });
+        let next = || heard.recv_timeout(PATIENCE).expect("the run goes on");
+        assert_eq!(next(), Told::Asked, "as the run starts");
+        signal.wake();
+        while next() != Told::Advanced {}
+        assert_eq!(next(), Told::Asked, "asked again at the next choice");
+        signal.stop();
+        let (summary, net) = running.join().unwrap();
+        summary.unwrap();
+        assert_eq!(net.now(), start() + secs(10));
+    }
+}
+
+/// A run that ends does not wait for a recheck, on either kind of clock.
+#[test]
+fn a_run_that_ends_does_not_wait_for_a_recheck() {
+    let hand = ManualTime::new(start());
+    for clock in [
+        Clock::simulated(start()),
+        Clock::simulated(start()).rate(1.0).source(hand.clone()),
+        Clock::real().source(hand.clone()),
+    ] {
+        let (asked, _) = mpsc::channel::<()>();
+        let mut net = lookout(clock, secs(3_600), asked);
+        let summary = drivers::run(&mut net, Mode::Sequential, Limits::default()).unwrap();
+        assert_eq!(summary.counts.launched, 0);
+    }
+}
+
+/// What is due is looked for across the net and the nets inside it: a
+/// recheck in a subnet holds `advance` back, named with the way to its net.
+#[test]
+fn a_recheck_inside_is_due_too() {
+    let (asked, _) = mpsc::channel::<()>();
+    let mut b = NetBuilder::new();
+    lookout_into(&mut b, secs(10), asked);
+    let tower = b.build().unwrap();
+    let tower_id = tower.id();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(start()));
+    b.subnet_place("Tower", tower);
+    let mut net = b.build().unwrap();
+    assert!(net.fire(None).unwrap().is_none(), "the tower asked");
+    assert_eq!(net.advance().unwrap(), start() + secs(10));
+    match net.advance() {
+        Err(NetError::DueFirst(due)) => {
+            assert_eq!((due.net, due.due), (tower_id, start() + secs(10)));
+            let said = due.to_string();
+            assert!(
+                said.contains(&format!(
+                    "\"Look\" in net \"{tower_id:?}\", the subnet of place \"Tower\", is due"
+                )),
+                "the way to its net, by name: {said}"
+            );
+        }
+        other => panic!("due first, not {other:?}"),
+    }
+}
+
+/// What is due is looked for across the whole tree: a net a step does not
+/// enter, in a passive place, and a net a firing holds, taken by a firing
+/// reserved, hold `advance` back as any other.
+#[test]
+fn a_recheck_where_no_step_goes_is_due_too() {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(start()));
+    b.exposed();
+    let shelf = b.place_nested::<Net>("Shelf");
+    b.stepping(shelf, Stepping::Passive);
+    let desk = b.place_nested::<Net>("Desk");
+    let study = b
+        .transition(
+            "Study",
+            (TakeArc::new(desk).named("desk"),),
+            (),
+            |_: Lent<Net>| {},
+        )
+        .waits_for_launch()
+        .id();
+    let mut net = b.build().unwrap();
+    net.put(shelf, tower());
+    net.put(desk, tower());
+    let ask = |net: &mut Net, place: petritype::PlaceId| {
+        let (token, _) = net.tokens(place).next().unwrap();
+        net.nested_scope(place, token, |nets| {
+            assert!(nets[0].1.fire(None).unwrap().is_none(), "asked, and dark");
+            nets[0].1.id()
+        })
+        .unwrap()
+    };
+    let on_the_desk = ask(&mut net, desk.id());
+    net.advance_by(secs(1)).unwrap();
+    let on_the_shelf = ask(&mut net, shelf.id());
+    assert!(net.fire(study).unwrap().unwrap().is_reserved());
+    let refused = |net: &mut Net| match net.advance() {
+        Err(NetError::DueFirst(due)) => due.net,
+        other => panic!("due first, not {other:?}"),
+    };
+    assert_eq!(net.advance().unwrap(), start() + secs(10));
+    assert_eq!(refused(&mut net), on_the_desk, "taken by a reservation");
+    net.cancel_in_flight();
+    ask(&mut net, desk.id());
+    assert_eq!(net.advance().unwrap(), start() + secs(11));
+    assert_eq!(refused(&mut net), on_the_shelf, "in a passive place");
+}
+
+/// Among things due at one instant, the net's own comes first, then those
+/// inside in the order the tree is walked; within a net the transition
+/// declared first.
+#[test]
+fn among_equal_instants_the_walk_decides() {
+    let (asked, _) = mpsc::channel::<()>();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(start()));
+    b.subnet_place("First", tower());
+    watch(&mut b, "Look", secs(10), asked.clone());
+    watch(&mut b, "Peek", secs(10), asked);
+    b.subnet_place("Second", tower());
+    let mut net = b.build().unwrap();
+    assert!(net.fire(None).unwrap().is_none(), "all asked at the start");
+    assert_eq!(net.advance().unwrap(), start() + secs(10));
+    let look = net.transition_named("Look").unwrap();
+    assert!(matches!(
+        net.advance(),
+        Err(NetError::DueFirst(due)) if due.net == net.id() && due.transition == look
+    ));
+
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(start()));
+    let first = b.subnet_place("First", tower()).id();
+    b.subnet_place("Second", tower());
+    let mut net = b.build().unwrap();
+    assert!(net.fire(None).unwrap().is_none());
+    assert_eq!(net.advance().unwrap(), start() + secs(10));
+    let first = net.subnet(first).unwrap().id();
+    assert!(matches!(
+        net.advance(),
+        Err(NetError::DueFirst(due)) if due.net == first
+    ));
+}
+
+/// The walk is depth first: a net inside the first place, with everything
+/// inside it, comes before the net of the next place, however deep it
+/// lies. So of two rechecks due together, the one two levels down in the
+/// first place is named before the one a level down in the second.
+#[test]
+fn among_equal_instants_the_walk_goes_deep_first() {
+    let mut b = NetBuilder::new();
+    let deep = b.subnet_place("Deep", tower()).id();
+    let around = b.build().unwrap();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(start()));
+    let first = b.subnet_place("First", around).id();
+    b.subnet_place("Second", tower());
+    let mut net = b.build().unwrap();
+    assert!(net.fire(None).unwrap().is_none(), "all asked at the start");
+    assert_eq!(net.advance().unwrap(), start() + secs(10));
+    let deepest = net.subnet(first).unwrap().subnet(deep).unwrap().id();
+    assert!(matches!(
+        net.advance(),
+        Err(NetError::DueFirst(due)) if due.net == deepest
+    ));
+}
+
+/// On a clock that moves, `advance` is never refused for what is due: what
+/// it passes is late, and an `advance` to the next time anything is due,
+/// passed already, changes nothing.
+#[test]
+fn a_moving_clock_advances_past_what_is_due() {
+    let hand = ManualTime::new(start());
+    let (asked, _) = mpsc::channel::<()>();
+    let mut net = lookout(
+        Clock::simulated(start()).rate(1.0).source(hand.clone()),
+        secs(10),
+        asked,
+    );
+    assert!(net.fire(None).unwrap().is_none());
+    assert_eq!(net.advance_by(secs(3_600)).unwrap(), start() + secs(3_600));
+    assert_eq!(
+        net.advance().unwrap(),
+        start() + secs(3_600),
+        "late already"
+    );
+}

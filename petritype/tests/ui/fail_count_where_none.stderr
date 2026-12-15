@@ -1,0 +1,104 @@
+error[E0277]: only an inhibitor arc or an output arc has a count
+  --> tests/ui/fail_count_where_none.rs:10:29
+   |
+10 |     let _ = TakeArc::new(p).count(2);
+   |                             ^^^^^ this arc has no count
+   |
+   = help: the trait `petritype::sealed::CountOnInhibitorOrOutput` is not implemented for `TakeArc<u32>`
+   = note: a `TakeArc` or a `ReadArc` says how many tokens it hands the body, as a list, with `.list_of(n)`, a 1 included, and hands one token as it is with none; a `ResetArc` or a `SurveyArc` hands every token, and says how many must be there with `.at_least(n)`
+note: required by a bound in `TakeArc::<T>::count`
+  --> src/arc.rs
+   |
+   |         impl<$t> $name<$t> {
+   |             pub fn count(self, _count: u32) -> Self
+   |             where
+   |                 Self: CountOnInhibitorOrOutput,
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `TakeArc::<T>::count`
+...
+   | no_count!(TakeArc<T>, ReadArc<T>, ResetArc<T>, SurveyArc<T>, ListOf<A>);
+   | ----------------------------------------------------------------------- in this macro invocation
+   = note: this error originates in the macro `no_count` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: only an inhibitor arc or an output arc has a count
+  --> tests/ui/fail_count_where_none.rs:11:29
+   |
+11 |     let _ = ReadArc::new(p).count(1);
+   |                             ^^^^^ this arc has no count
+   |
+   = help: the trait `petritype::sealed::CountOnInhibitorOrOutput` is not implemented for `ReadArc<u32>`
+   = note: a `TakeArc` or a `ReadArc` says how many tokens it hands the body, as a list, with `.list_of(n)`, a 1 included, and hands one token as it is with none; a `ResetArc` or a `SurveyArc` hands every token, and says how many must be there with `.at_least(n)`
+note: required by a bound in `ReadArc::<T>::count`
+  --> src/arc.rs
+   |
+   |         impl<$t> $name<$t> {
+   |             pub fn count(self, _count: u32) -> Self
+   |             where
+   |                 Self: CountOnInhibitorOrOutput,
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `ReadArc::<T>::count`
+...
+   | no_count!(TakeArc<T>, ReadArc<T>, ResetArc<T>, SurveyArc<T>, ListOf<A>);
+   | ----------------------------------------------------------------------- in this macro invocation
+   = note: this error originates in the macro `no_count` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: only an inhibitor arc or an output arc has a count
+  --> tests/ui/fail_count_where_none.rs:12:40
+   |
+12 |     let _ = TakeArc::new(p).list_of(2).count(3);
+   |                                        ^^^^^ this arc has no count
+   |
+   = help: the trait `petritype::sealed::CountOnInhibitorOrOutput` is not implemented for `ListOf<TakeArc<u32>>`
+   = note: a `TakeArc` or a `ReadArc` says how many tokens it hands the body, as a list, with `.list_of(n)`, a 1 included, and hands one token as it is with none; a `ResetArc` or a `SurveyArc` hands every token, and says how many must be there with `.at_least(n)`
+note: required by a bound in `ListOf::<A>::count`
+  --> src/arc.rs
+   |
+   |         impl<$t> $name<$t> {
+   |             pub fn count(self, _count: u32) -> Self
+   |             where
+   |                 Self: CountOnInhibitorOrOutput,
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `ListOf::<A>::count`
+...
+   | no_count!(TakeArc<T>, ReadArc<T>, ResetArc<T>, SurveyArc<T>, ListOf<A>);
+   | ----------------------------------------------------------------------- in this macro invocation
+   = note: this error originates in the macro `no_count` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: only an inhibitor arc or an output arc has a count
+  --> tests/ui/fail_count_where_none.rs:13:30
+   |
+13 |     let _ = ResetArc::new(p).count(2);
+   |                              ^^^^^ this arc has no count
+   |
+   = help: the trait `petritype::sealed::CountOnInhibitorOrOutput` is not implemented for `ResetArc<u32>`
+   = note: a `TakeArc` or a `ReadArc` says how many tokens it hands the body, as a list, with `.list_of(n)`, a 1 included, and hands one token as it is with none; a `ResetArc` or a `SurveyArc` hands every token, and says how many must be there with `.at_least(n)`
+note: required by a bound in `ResetArc::<T>::count`
+  --> src/arc.rs
+   |
+   |         impl<$t> $name<$t> {
+   |             pub fn count(self, _count: u32) -> Self
+   |             where
+   |                 Self: CountOnInhibitorOrOutput,
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `ResetArc::<T>::count`
+...
+   | no_count!(TakeArc<T>, ReadArc<T>, ResetArc<T>, SurveyArc<T>, ListOf<A>);
+   | ----------------------------------------------------------------------- in this macro invocation
+   = note: this error originates in the macro `no_count` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: only an inhibitor arc or an output arc has a count
+  --> tests/ui/fail_count_where_none.rs:14:31
+   |
+14 |     let _ = SurveyArc::new(p).count(2);
+   |                               ^^^^^ this arc has no count
+   |
+   = help: the trait `petritype::sealed::CountOnInhibitorOrOutput` is not implemented for `SurveyArc<u32>`
+   = note: a `TakeArc` or a `ReadArc` says how many tokens it hands the body, as a list, with `.list_of(n)`, a 1 included, and hands one token as it is with none; a `ResetArc` or a `SurveyArc` hands every token, and says how many must be there with `.at_least(n)`
+note: required by a bound in `SurveyArc::<T>::count`
+  --> src/arc.rs
+   |
+   |         impl<$t> $name<$t> {
+   |             pub fn count(self, _count: u32) -> Self
+   |             where
+   |                 Self: CountOnInhibitorOrOutput,
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `SurveyArc::<T>::count`
+...
+   | no_count!(TakeArc<T>, ReadArc<T>, ResetArc<T>, SurveyArc<T>, ListOf<A>);
+   | ----------------------------------------------------------------------- in this macro invocation
+   = note: this error originates in the macro `no_count` (in Nightly builds, run with -Z macro-backtrace for more info)

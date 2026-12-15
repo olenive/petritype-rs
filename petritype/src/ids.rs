@@ -25,14 +25,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// with the `serde` feature, serialises as one (never deserialises), as an
 /// opaque, process-local id to follow a token by, not as something to keep.
 ///
-/// The number is a `u64` (since 0.4.0; a `u32` until then), so a process
-/// that builds a net a million times a second runs for over half a million
-/// years before the counter could wrap and two live nets share an id. A
-/// JSON reader that holds numbers as doubles, JavaScript's among them, reads
-/// an id exactly up to 2^53, a count no process reaches in practice; above
-/// it, two ids that differ in their low bits could read as one. The protocol
-/// runner (`petritype-runner`) spells an inner net's id as a decimal string,
-/// which every reader keeps exactly.
+/// The number is a `u64`, so a process that builds a net a million times a
+/// second runs for over half a million years before the counter could wrap and
+/// two live nets share an id. A JSON reader that holds numbers as doubles,
+/// JavaScript's among them, reads an id exactly up to 2^53, a count no process
+/// reaches in practice; above it, two ids that differ in their low bits could
+/// read as one. The protocol runner (`petritype-runner`) spells an inner net's
+/// id as a decimal string, which every reader keeps exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(transparent))]
@@ -79,18 +78,74 @@ pub struct PlaceId(pub(crate) u32);
 ///
 /// Handed out in declaration order by
 /// [`NetBuilder::transition`](crate::NetBuilder::transition) and never
-/// reused. Like [`PlaceId`], it is unstamped, and a bare JSON number with the
-/// `serde` feature.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// reused. An id the builder hands out, and one a net gives in its reads
+/// and its events, records the net it is of, as a [`PlaceRef`] does: a
+/// fire, a launch, a cancel, a switch or a command given a transition of
+/// another net is refused with
+/// [`NetError::UnknownTransition`](crate::NetError::UnknownTransition), as a
+/// place of another net is with
+/// [`NetError::NoSuchPlace`](crate::NetError::NoSuchPlace), rather than act
+/// on this net's transition of the same index. One made by
+/// [`new`](TransitionId::new) or read back from JSON records none, and is
+/// judged by its index alone. The record is not part of the id: two ids
+/// of one index are equal, hash alike and print alike, `TransitionId(3)`,
+/// and with the `serde` feature it is a bare JSON number.
+///
+/// The record is the low 32 bits of the net's [`NetId`], so that an id is
+/// two `u32`s and every error that carries one stays small: two nets whose
+/// ids are a multiple of 2^32 apart, which as many nets built in between
+/// would take, are not told apart by it, and such an id is judged by its
+/// index, as one that records no net is.
+#[derive(Clone, Copy)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(transparent))]
-pub struct TransitionId(pub(crate) u32);
+pub struct TransitionId(
+    pub(crate) u32,
+    /// The net it is of: the low 32 bits of its [`NetId`], plus one.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) Option<std::num::NonZeroU32>,
+);
+
+/// By the index alone: the net an id records is no part of it.
+impl PartialEq for TransitionId {
+    fn eq(&self, other: &TransitionId) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Eq for TransitionId {}
+
+impl Hash for TransitionId {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
+impl PartialOrd for TransitionId {
+    fn partial_cmp(&self, other: &TransitionId) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for TransitionId {
+    fn cmp(&self, other: &TransitionId) -> std::cmp::Ordering {
+        self.0.cmp(&other.0)
+    }
+}
+
+impl fmt::Debug for TransitionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("TransitionId").field(&self.0).finish()
+    }
+}
 
 /// Identifies one token within one [`Net`](crate::Net).
 ///
-/// Token ids are handed out in increasing order and are never reused: a
-/// removed or consumed token retires its id for good, so a visualiser can key
-/// its own state by `TokenId` without fear of collision.
+/// Token ids are handed out in increasing order and never handed out again:
+/// a token passed on keeps its id while it stays in its net, and a token
+/// removed or used up retires its id for good, so a visualiser can key its
+/// own state by `TokenId` without fear of collision. Ids do not give a
+/// place's order: a token passed on arrives as the newest, under its id.
 ///
 /// It is the one id a `JsonCommand` speaks in: places and transitions
 /// travel by name there, but a token has no name, and its id is what the
@@ -100,6 +155,44 @@ pub struct TransitionId(pub(crate) u32);
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(transparent))]
 pub struct TokenId(pub(crate) u64);
+
+/// Identifies one firing within one [`Net`](crate::Net): given when the
+/// firing's tokens are taken, carried by its
+/// [`Launched`](crate::Event::Launched) and by the
+/// [`Landed`](crate::Event::Landed) or [`Failed`](crate::Event::Failed)
+/// that ends it, which is how a reader pairs the two.
+///
+/// Never used twice in one net. A net counts its own firings, and each net
+/// inside it has its own count, so the id says which firing only beside the
+/// net it belongs to. A net built, restored or duplicated starts its count
+/// afresh; a program that replaces a net by a rebuilt one, as a runner does
+/// at a reset, carries the count over with
+/// [`Net::continue_firing_ids`](crate::Net::continue_firing_ids). A save
+/// does not keep it.
+///
+/// Opaque: compare ids for equality, never by order or arithmetic, and do
+/// not read a count of firings from one. It prints as its bare number and,
+/// with the `serde` feature, is one, which is how a wire protocol carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
+pub struct FiringId(pub(crate) u64);
+
+impl FiringId {
+    /// The id a net gives its first firing.
+    pub(crate) const FIRST: FiringId = FiringId(1);
+
+    /// A firing id from its number: what `Display` prints and a wire
+    /// protocol carries. For a mirror of a net in another process.
+    pub const fn new(number: u64) -> FiringId {
+        FiringId(number)
+    }
+
+    /// The number this id is.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
 
 /// The ids print as their bare number, the spelling the `serde` feature
 /// uses, so a visualiser or a log can say `#7` without going through
@@ -113,7 +206,7 @@ macro_rules! display_as_number {
         }
     )*};
 }
-display_as_number!(NetId, PlaceId, TransitionId, TokenId);
+display_as_number!(NetId, PlaceId, TransitionId, TokenId, FiringId);
 
 /// The ids parse from their bare number, the inverse of `Display` and the
 /// spelling a wire protocol uses for a token id (`"17"`).
@@ -127,7 +220,14 @@ macro_rules! parse_as_number {
         }
     )*};
 }
-parse_as_number!(PlaceId: u32, TransitionId: u32, TokenId: u64);
+parse_as_number!(PlaceId: u32, TokenId: u64);
+
+impl std::str::FromStr for TransitionId {
+    type Err = std::num::ParseIntError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        s.parse::<u32>().map(TransitionId::new)
+    }
+}
 
 impl PlaceId {
     /// A place id from its index in the net's place list: the number
@@ -150,15 +250,33 @@ impl PlaceId {
 
 impl TransitionId {
     /// A transition id from its index in the net's transition list, as
-    /// [`PlaceId::new`].
+    /// [`PlaceId::new`]. It records no net, so any net judges it by its
+    /// index alone.
     pub const fn new(index: u32) -> TransitionId {
-        TransitionId(index)
+        TransitionId(index, None)
     }
 
     /// The index this id is.
     pub const fn index(self) -> u32 {
         self.0
     }
+
+    /// The id of the transition at `index` of the net `net`, recording it.
+    pub(crate) const fn of(net: NetId, index: usize) -> TransitionId {
+        TransitionId(index as u32, std::num::NonZeroU32::new(stamp(net)))
+    }
+
+    /// Whether this id may name a transition of the net `net`: it records
+    /// that net, or none.
+    pub(crate) fn is_of(self, net: NetId) -> bool {
+        self.1.is_none_or(|of| of.get() == stamp(net))
+    }
+}
+
+/// What a [`TransitionId`] records of the net `net`: the low 32 bits of its
+/// id, plus one, 0 (no record) for the one id in 2^32 that wraps.
+const fn stamp(net: NetId) -> u32 {
+    (net.0 as u32).wrapping_add(1)
 }
 
 impl TokenId {
@@ -265,7 +383,7 @@ impl<T> Hash for PlaceRef<T> {
 /// [`NetBuilder::subnet_place`](crate::NetBuilder::subnet_place).
 ///
 /// A subnet place holds a net of its own, a *subnet*, and no tokens, so it
-/// is not a [`PlaceRef`]: no edge can name it, and that is a compile error.
+/// is not a [`PlaceRef`]: no arc can name it, and that is a compile error.
 /// The net around it reaches the subnet's ports, one typed handle each,
 /// through [`NetBuilder::port_of`](crate::NetBuilder::port_of), and sets the
 /// place's [`Stepping`](crate::Stepping) rule with
@@ -453,13 +571,13 @@ mod tests {
     #[test]
     fn ids_display_as_their_bare_number() {
         assert_eq!(PlaceId(3).to_string(), "3");
-        assert_eq!(TransitionId(4).to_string(), "4");
+        assert_eq!(TransitionId::new(4).to_string(), "4");
         assert_eq!(format!("#{}", TokenId(7)), "#7");
         assert_eq!(NetId(5).to_string(), "5");
         assert_eq!(NetId(5).get(), 5);
     }
 
-    /// The id is as wide as a `u64` (since 0.4.0): one past `u32::MAX`
+    /// The id is as wide as a `u64`: one past `u32::MAX`
     /// prints and reads back as itself, where a `u32` counter would have
     /// wrapped to an id an earlier net already had.
     #[test]

@@ -1,0 +1,2038 @@
+//! What the net notices of its firings at each call that launches, lands,
+//! waits or cancels: a firing dropped, or out of its real-time limit or its
+//! net-time deadline, ends as failed; and a function the engine abandoned,
+//! which keeps the net and every net inside it from launching until it
+//! returns.
+
+use std::any::Any;
+use std::sync::Arc;
+
+use crate::clock::SystemTime;
+use crate::deep::{Level, Way};
+use crate::error::{FiringFailed, FunctionStillRunning, NetError, NotReserved, PathStep};
+use crate::event::{Event, FailureKind};
+use crate::ids::{FiringId, PlaceId, TokenId, TransitionId};
+use crate::net::{Net, slot_of};
+use crate::place::ErasedToken;
+use crate::place::exclusive;
+use crate::transition::{Abandoned, AbandonedFunction, Flight, Stage, Unreleased};
+
+use super::hand_over::{Limit, Overdue};
+use super::{BodyWatch, Firing, Outcome, Reservation};
+
+/// A failure's error, erased.
+type BoxedError = Box<dyn std::error::Error + Send + Sync>;
+
+/// What the [`Failed`](Event::Failed) of a firing found dropped says.
+pub(super) const DROPPED: &str = "the firing was dropped before it landed";
+
+/// A function the engine abandoned in a net other than the one that keeps
+/// this: a net around it, which lent it by a scope, or a net it replaced
+/// ([`Net::continue_abandoned`]). It keeps the net from launching until it
+/// returns, and is not listed as the net's own.
+#[derive(Debug, Clone)]
+pub(crate) struct Elsewhere {
+    pub(crate) firing: FiringId,
+    pub(crate) transition: TransitionId,
+    pub(crate) name: String,
+    pub(crate) watch: Arc<BodyWatch>,
+    /// Whether its transition resolves to `switched_off_when_failed`: a
+    /// run waits for its return rather than end.
+    pub(crate) waited_for: bool,
+}
+
+/// What the [`Failed`](Event::Failed) of a firing cancelled in flight says.
+pub(super) const CANCELLED: &str = "the firing was cancelled in flight";
+
+/// What still holds the tokens a failed firing held, read or taken and put
+/// back, beside their places: what keeps them in use until the net finds
+/// it done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeldBy {
+    /// Nothing: they are free.
+    Nothing,
+    /// Its function, which runs on, abandoned
+    /// ([`AbandonedFunction`]).
+    Function,
+    /// Its body's thread, not yet done with the firing, though its
+    /// function does not run on ([`Unreleased`]).
+    Thread,
+}
+
+/// How a firing found by a sweep, or cancelled, ends.
+enum Ending {
+    Dropped,
+    /// It ran out of its real-time limit or its deadline: its watch says
+    /// which.
+    RanOut,
+    Cancelled,
+    /// Between tries, its wait failed for a changed parameter.
+    WaitFailed(crate::error::WaitFailed),
+}
+
+impl Net {
+    /// Ends every firing of this net found dropped or out of time, and
+    /// logs [`Event::FunctionReturned`] for each function the engine
+    /// abandoned that has returned. Returns the firings ended, each with
+    /// its outcome, in the order of their ids.
+    ///
+    /// A firing is dropped when the firing launched with its body in hand,
+    /// or what its body returned, was dropped without landing, which its
+    /// lapsed mark says; out of time when it has run out of its real-time
+    /// limit or its net's clock reads its deadline and its body has not
+    /// returned, or returned late, or when it was given up at a limit and
+    /// then dropped. Each has the tokens it took put back where they were,
+    /// with their ids, as a failure puts them back; an [`Event::Failed`] of
+    /// kind [`FailureKind::Cancelled`], or [`FailureKind::TimedOut`] or
+    /// [`FailureKind::DeadlinePassed`] by the limit it ran out of first; a
+    /// failed count; and its transition free.
+    /// A function still running is abandoned, runs on, and is listed in
+    /// [`abandoned`](Net::abandoned) until it returns.
+    ///
+    /// The one place this is noticed, called first by every call of the
+    /// net's that launches, lands, waits or cancels: a fire, a step, a run, a
+    /// launch of a reservation, [`wait`](Net::wait),
+    /// [`catch_up`](Net::catch_up), [`cancel`](Net::cancel) and
+    /// [`cancel_in_flight`](Net::cancel_in_flight). Every other call notices
+    /// nothing: a write, a load, a setting, and lending a net inside for any
+    /// of these. Until one of these is called such a firing is in flight,
+    /// its tokens taken, and a write meets the net as it stands. A net
+    /// inside this one notices its own at its own calls.
+    pub(crate) fn sweep_firings(&mut self) -> Vec<Firing> {
+        self.sweep_firings_but(None)
+    }
+
+    /// [`sweep_firings`](Net::sweep_firings), leaving out the firing
+    /// `but`, which the caller is landing.
+    pub(crate) fn sweep_firings_but(&mut self, but: Option<FiringId>) -> Vec<Firing> {
+        self.tell_returned();
+        let mut ended: Vec<(FiringId, TransitionId, Ending)> = self
+            .transitions
+            .iter()
+            .enumerate()
+            .flat_map(|(index, slot)| slot.flights.iter().map(move |flight| (index, flight)))
+            .filter(|&(_, flight)| but.is_none_or(|but| but != flight.id))
+            .filter_map(|(index, flight)| {
+                // Given up at a limit before it was dropped, a firing ran
+                // out of time; dropped otherwise, it was cancelled.
+                let ending = if flight.watch.given_up() {
+                    Ending::RanOut
+                } else if flight.mark.strong_count() == 0 {
+                    Ending::Dropped
+                } else if flight.watch.overdue() != Overdue::No {
+                    Ending::RanOut
+                } else if let Stage::BetweenTries(between) = &flight.stage
+                    && let Some(failed) = &between.wait_failed
+                {
+                    Ending::WaitFailed(failed.clone())
+                } else {
+                    return None;
+                };
+                Some((flight.id, TransitionId::new(index as u32), ending))
+            })
+            .collect();
+        if ended.is_empty() {
+            return Vec::new();
+        }
+        // The count was read relaxed: what a dropped firing let go of before
+        // its mark, its shares of the tokens it held, is seen let go of here.
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        ended.sort_unstable_by_key(|&(id, _, _)| id.0);
+        ended
+            .into_iter()
+            .filter_map(|(id, transition, ending)| self.end_or_try_again(id, transition, ending))
+            .collect()
+    }
+
+    /// Ends firing `id` of `transition` as [`end_flight`](Net::end_flight)
+    /// does, but for a try that ran out of its real-time limit with tries
+    /// left, which goes between tries: `None` then.
+    fn end_or_try_again(
+        &mut self,
+        id: FiringId,
+        transition: TransitionId,
+        ending: Ending,
+    ) -> Option<Firing> {
+        let mut ending = ending;
+        if matches!(ending, Ending::RanOut) {
+            let index = transition.0 as usize;
+            let slot = &self.transitions[index];
+            let flight = slot.flight(id)?;
+            let again = !flight.is_waiting()
+                && flight.try_number < slot.tries()
+                && flight.watch.limit_reached() == Limit::RealTime;
+            if again {
+                match self.next_try_due(transition, id, flight.try_number) {
+                    Ok(next_try) => {
+                        self.time_out_between_tries(id, transition, next_try);
+                        return None;
+                    }
+                    Err(failed) => ending = Ending::WaitFailed(failed),
+                }
+            }
+        }
+        Some(self.end_flight(id, transition, ending))
+    }
+
+    /// Keeps firing `id` of `transition`, whose try ran out of its
+    /// real-time limit, between tries: its function, if it runs on,
+    /// abandoned, and a result that came back late let go of.
+    fn time_out_between_tries(
+        &mut self,
+        id: FiringId,
+        transition: TransitionId,
+        next_try: super::tries::NextTry,
+    ) {
+        let flight = self.transitions[transition.0 as usize]
+            .take_flight(id)
+            .expect("a firing that tries again is in flight until it does");
+        self.release_room(&flight.room);
+        let hold = flight.hold.upgrade();
+        if let Some(hold) = &hold {
+            hold.ended();
+        }
+        self.mark_transition(transition);
+        let watch = Arc::clone(&flight.watch);
+        let running = watch.abandon();
+        drop(flight.end.take());
+        let (kind, error) =
+            watch.ran_out_failure(transition, self.transition_name(transition), running);
+        let tried = super::tries::Tried {
+            kind,
+            error,
+            abandoned: running,
+            watch,
+            hold,
+            next_try,
+        };
+        self.go_between_tries(transition, flight, tried);
+    }
+
+    /// Ends firing `id` of `transition`, in flight, as failed so: its tokens
+    /// put back, its failure counted and told, its function abandoned if it
+    /// still runs, and its outcome set. Its handle, ended.
+    fn end_flight(&mut self, id: FiringId, transition: TransitionId, ending: Ending) -> Firing {
+        let Flight {
+            consumed,
+            arcs,
+            reading,
+            stage,
+            shares,
+            watch,
+            end,
+            room,
+            hold,
+            ..
+        } = self.transitions[transition.0 as usize]
+            .take_flight(id)
+            .expect("a firing that is ended is in flight until it is ended");
+        // Its tokens go back below, into the room they kept; the room it
+        // reserved in the nets it took is given back now, whoever still
+        // holds its hold.
+        self.release_room(&room);
+        if let Some(hold) = hold.upgrade() {
+            hold.ended();
+        }
+        // A reserved firing, which the net kept, is let go of first, as a
+        // dropped one was: its hold on the nets it took ends, and its
+        // shares of its tokens go.
+        let launched_at = match stage {
+            Stage::Reserved(reserved) => {
+                drop(reserved);
+                None
+            }
+            Stage::Launched(at) => Some(at),
+            Stage::BetweenTries(between) => {
+                let at = between.launched_at;
+                drop(between);
+                Some(at)
+            }
+        };
+        self.mark_transition(transition);
+        // A dropped firing's function does not run on: `start` keeps the
+        // firing's mark with its body, and `run` returns only once the body
+        // returned or was given up at a limit, which is told as out of time.
+        // Asked all the same.
+        let running = watch.abandon();
+        let name = self.transitions[transition.0 as usize].name.clone();
+        // A dropped firing's mark has lapsed: every share of a token it held
+        // is let go of.
+        let dropped = matches!(ending, Ending::Dropped);
+        let (kind, error): (FailureKind, BoxedError) = match ending {
+            Ending::Dropped => (FailureKind::Cancelled, DROPPED.into()),
+            Ending::Cancelled => (FailureKind::Cancelled, CANCELLED.into()),
+            Ending::RanOut => watch.ran_out_failure(transition, name.clone(), running),
+            Ending::WaitFailed(failed) => (FailureKind::Body, Box::new(failed)),
+        };
+        let mut failed = FiringFailed {
+            firing: id,
+            transition,
+            name,
+            kind,
+            error: Arc::from(error),
+            path: Vec::new(),
+            nested_ids: Vec::new(),
+            names: None,
+            switched_off: false,
+        };
+        self.marks_switch(transition, &mut failed);
+        // Ended before it is told, for an observer to read there; then a
+        // result that came back and waits is let go of with the firing, and
+        // one that comes back later is let go of as it comes, on its body's
+        // thread, which keeps the firing's shares until then.
+        end.ended(Outcome::Failed(failed.clone()));
+        let away = end.take().is_none() && !dropped;
+        // Listed before the `Failed`, for an observer to read there.
+        let held_by = if running {
+            let launched_at = launched_at.expect("a function that runs was launched");
+            self.abandon(
+                (id, transition, kind, launched_at),
+                watch,
+                (reading, shares),
+            );
+            HeldBy::Function
+        } else {
+            self.let_go_unless_held(id, watch, away, (reading, shares))
+        };
+        self.put_back_failed(
+            transition,
+            id,
+            (consumed, arcs),
+            (kind, held_by),
+            &*failed.error,
+            || None,
+        );
+        self.tell_listeners(&failed);
+        self.switch_off_for(transition, &failed);
+        Firing::own(self.id, id, transition, end)
+    }
+
+    /// Cancels every firing in flight, in this net and in every net inside
+    /// it at any depth, once each net has landed what has returned and
+    /// failed what is out of time ([`catch_up`](Net::catch_up)): each firing
+    /// still in flight fails as [cancelled](FailureKind::Cancelled), its
+    /// tokens put back where they were with their ids, its [`Event::Failed`]
+    /// told to the observers and the record, and its [`Firing`] carrying
+    /// that outcome. A function still running is abandoned: it runs on,
+    /// listed in [`abandoned`](Net::abandoned), and the net launches nothing
+    /// until it returns; a body that had not started never runs. Depth
+    /// first: in each net, its own firings first, then the nets inside it,
+    /// listed once those are cancelled, so that a carrier a cancelled firing
+    /// held is looked into where it stands again, in walk order, each with
+    /// everything inside it before the next. A net whose token a function
+    /// that still runs keeps is not changed under it: what is reserved or in
+    /// flight there stands. Hands back every firing it ended, landed or
+    /// failed, in that order, each net's as `catch_up` gives them and then
+    /// those it cancelled, in the order of their ids, those of a net inside
+    /// with the way down to it ([`Firing::path`]).
+    ///
+    /// For a program that is about to replace its net, as a runner does at
+    /// a reset: it cancels, then hands the old net to
+    /// [`continue_abandoned`](Net::continue_abandoned) of the new one.
+    ///
+    /// ```
+    /// # use std::sync::{Arc, Barrier};
+    /// # use petritype::{FailureKind, Lent, NetBuilder, TakeArc};
+    /// // The body says it has started, then waits until the test lets it go.
+    /// let (started, gate) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+    /// let (starts, held) = (Arc::clone(&started), Arc::clone(&gate));
+    /// let mut b = NetBuilder::new();
+    /// let inbox = b.place::<u32>("Inbox");
+    /// let out = b.place::<u32>("Out");
+    /// b.seed(inbox, [7]);
+    /// let slow = b
+    ///     .transition("Slow", (TakeArc::new(inbox).named("n"),), (out.named("out"),), move |n: Lent<u32>| {
+    ///         starts.wait();
+    ///         held.wait();
+    ///         (*n,)
+    ///     })
+    ///     .id();
+    /// let mut net = b.build()?;
+    ///
+    /// let firing = net.fire(slow)?.expect("named");
+    /// started.wait();
+    /// assert_eq!(net.cancel_in_flight(), [firing.clone()]);
+    /// let failure = firing.outcome().and_then(|outcome| outcome.failure()).expect("failed");
+    /// assert_eq!(failure.kind, FailureKind::Cancelled);
+    /// assert_eq!(net.count(inbox.id()), 1, "its token is back");
+    /// assert_eq!(net.abandoned().len(), 1, "its function still runs");
+    /// gate.wait();
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn cancel_in_flight(&mut self) -> Vec<Firing> {
+        let mut ended = Vec::new();
+        self.cancel_in_flight_from(&[], &mut ended);
+        ended
+    }
+
+    /// [`cancel_in_flight`](Net::cancel_in_flight) of this net, `way` the
+    /// way down to it from the net asked, into `ended`: its own firings
+    /// first, landed or cancelled; then, listed once those are cancelled,
+    /// so that a carrier a cancelled firing held is looked into where it
+    /// stands again, each net inside it with a firing in flight or reserved
+    /// there or below, in walk order, depth first, each with everything
+    /// inside it before the next.
+    fn cancel_in_flight_from(&mut self, way: &[Level], ended: &mut Vec<Firing>) {
+        // No try launches here, to be cancelled at once.
+        let mut own = self.land_and_fail();
+        own.extend(self.cancel_own());
+        ended.extend(own.into_iter().map(|mut firing| {
+            firing.path = way.iter().map(|level| level.step.clone()).collect();
+            firing.nested_ids = way.iter().map(|level| level.id).collect();
+            firing
+        }));
+        let mut inside = Vec::new();
+        self.each_net_within(&mut |step, inner| {
+            let summary = inner.summary();
+            if summary.flights > 0 || summary.reserved > 0 {
+                inside.push(Level { step, id: inner.id });
+            }
+        });
+        for level in inside {
+            let deeper: Way = way.iter().cloned().chain([level.clone()]).collect();
+            // A net no longer where it was listed, or one a firing reads,
+            // is passed over.
+            let _ = self.within_way(
+                std::slice::from_ref(&level),
+                |inner: &mut Net, _: &[Level]| {
+                    inner.cancel_in_flight_from(&deeper, ended);
+                },
+            );
+        }
+    }
+
+    /// Cancels one reserved firing, named as a [`launch`](Net::launch)
+    /// names it: the oldest reservation of the transition named, or the
+    /// firing named by its id ([`Reservation`]). It fails as each
+    /// reservation fails when [`cancel_in_flight`](Net::cancel_in_flight)
+    /// cancels it: [cancelled](FailureKind::Cancelled), its tokens back
+    /// where they stood with their ids, the room it held free, counted
+    /// failed, its [`Event::Failed`] told. Hands back the firing, its
+    /// [`outcome`](Firing::outcome) set. It works whether the transition is
+    /// switched on or off; a firing in flight is not cancelled this way.
+    /// Like a launch, it first lands every firing whose body has returned
+    /// and fails every one whose time is up.
+    ///
+    /// ```
+    /// use petritype::{FailureKind, Lent, NetBuilder, NetError, TakeArc};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let inbox = b.place::<u32>("Inbox");
+    /// let out = b.place::<u32>("Out");
+    /// b.seed(inbox, [7]);
+    /// let approve = b
+    ///     .transition("Approve", (TakeArc::new(inbox).named("n"),), (out.named("out"),), |n: Lent<u32>| (*n,))
+    ///     .waits_for_launch()
+    ///     .id();
+    /// let mut net = b.build()?;
+    ///
+    /// let reserved = net.fire(approve)?.expect("named");
+    /// net.switch_off(approve)?;
+    /// assert_eq!(net.cancel(reserved.id())?, reserved);
+    /// let failure = reserved.outcome().and_then(|outcome| outcome.failure()).expect("failed");
+    /// assert_eq!(failure.kind, FailureKind::Cancelled);
+    /// assert_eq!(net.count(inbox.id()), 1, "its token is back");
+    /// assert!(matches!(net.cancel(approve), Err(NetError::NotReserved(_))));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Refused as a launch is for naming what it cancels, and for nothing
+    /// else, the first that applies, nothing changed:
+    /// [`NetError::UnknownTransition`], then [`NetError::NotReserved`] when
+    /// nothing named is reserved.
+    pub fn cancel(&mut self, reserved: impl Into<Reservation>) -> Result<Firing, NetError> {
+        let reserved = reserved.into();
+        self.catch_up();
+        if let Reservation::Oldest(transition) = reserved
+            && !self.knows(transition)
+        {
+            return Err(NetError::UnknownTransition { transition });
+        }
+        // A firing between tries is cancelled by its id too.
+        if let Reservation::Firing(firing) = reserved
+            && let Some(between) = self.firing_between_tries(firing)
+        {
+            return Ok(self.end_flight(firing, between.transition, Ending::Cancelled));
+        }
+        let (transition, id) = self
+            .reserved_named(reserved)
+            .map_err(|refused| NotReserved {
+                cancel: true,
+                ..refused
+            })?;
+        Ok(self.end_flight(id, transition, Ending::Cancelled))
+    }
+
+    /// Cancels every firing reserved in this net and in every net resting
+    /// inside it, at any depth, as [`cancel`](Net::cancel) cancels one: this
+    /// net's own first, in the order of their ids, then each net inside in
+    /// walk order (places in declaration order, a subnet at its place, a
+    /// place's tokens oldest first, a token's nets in order), each with
+    /// everything inside it before the next. The nets inside are looked at
+    /// once this net's own are cancelled, so that a carrier a reservation
+    /// put back is looked into too. A net whose kept summary counts nothing
+    /// reserved is not looked into, a token a firing reads is passed over,
+    /// and a firing in flight is left as it is. What each net inside tells
+    /// is lifted into the net around it, as a deep step lifts it. The first
+    /// panic of an observer is handed back, kept until all is cancelled.
+    pub(crate) fn cancel_reserved_deep(&mut self) -> Option<crate::observe::Panic> {
+        if self.summary().waiting() == 0 {
+            return None;
+        }
+        let mut own: Vec<(FiringId, TransitionId)> = self
+            .transitions
+            .iter()
+            .enumerate()
+            .flat_map(|(index, slot)| {
+                slot.flights
+                    .iter()
+                    .filter(|flight| flight.is_waiting())
+                    .map(move |flight| (flight.id, TransitionId::new(index as u32)))
+            })
+            .collect();
+        own.sort_unstable_by_key(|&(id, _)| id.0);
+        let several = own.len() > 1;
+        let cancel = |net: &mut Net| {
+            for (id, transition) in own {
+                net.end_flight(id, transition, Ending::Cancelled);
+            }
+        };
+        let ((), mut first) = self.keeping_panics(|net| {
+            if several {
+                net.one_change(cancel);
+            } else {
+                cancel(net);
+            }
+        });
+        if !self.holds_nets {
+            return first;
+        }
+        for index in 0..self.places.len() {
+            let place = PlaceId(index as u32);
+            // A window's tokens are its subnet's, and found there.
+            if self.places[index].meta.window.is_some() {
+                continue;
+            }
+            if self.places[index].subnet.is_some() {
+                let lent = self.observation.lend(|| PathStep::Subnet { place });
+                let subnet = &mut self.places[index]
+                    .subnet
+                    .as_deref_mut()
+                    .expect("a subnet place")
+                    .net;
+                if subnet.summary().waiting() == 0 {
+                    continue;
+                }
+                subnet.set_lent(lent);
+                let (kept, panicked) = subnet.keeping_panics(Net::cancel_reserved_deep);
+                subnet.set_lent(None);
+                first = first.or(kept).or(panicked);
+                let (id, lifted) = (subnet.id, subnet.take_lifted());
+                self.lift_subnet(place, id, lifted);
+                continue;
+            }
+            let Some(nested) = self.places[index].meta.nested else {
+                continue;
+            };
+            for at in 0..self.places[index].tokens.len() {
+                let token = self.places[index].tokens[at].0;
+                let mut lifted = Vec::new();
+                let slot = &mut self.places[index];
+                // A token a firing reads is not changed under it.
+                let Some(value) = exclusive(slot.tokens.value_mut(at)) else {
+                    continue;
+                };
+                for (name, inner) in (nested.nets_mut)(value) {
+                    if inner.summary().waiting() == 0 {
+                        continue;
+                    }
+                    inner.set_lent(self.observation.lend(|| PathStep::Token {
+                        place,
+                        token,
+                        net: name.to_owned(),
+                    }));
+                    let (kept, panicked) = inner.keeping_panics(Net::cancel_reserved_deep);
+                    inner.set_lent(None);
+                    first = first.or(kept).or(panicked);
+                    lifted.push((name.to_owned(), inner.id, inner.take_lifted()));
+                }
+                for (name, id, lifted) in lifted {
+                    let ((), panicked) = self
+                        .keeping_panics(|net| net.lift_token(place, token, at, &name, id, lifted));
+                    first = first.or(panicked);
+                }
+            }
+        }
+        first
+    }
+
+    /// Cancels this net's own firings in flight, in the order of their ids,
+    /// several [one change](Net::one_change).
+    fn cancel_own(&mut self) -> Vec<Firing> {
+        let mut flights: Vec<(FiringId, TransitionId)> = self
+            .transitions
+            .iter()
+            .enumerate()
+            .flat_map(|(index, slot)| {
+                slot.flights
+                    .iter()
+                    .map(move |flight| (flight.id, TransitionId::new(index as u32)))
+            })
+            .collect();
+        flights.sort_unstable_by_key(|&(id, _)| id.0);
+        let several = flights.len() > 1;
+        let cancel = |net: &mut Net| -> Vec<Firing> {
+            flights
+                .into_iter()
+                .map(|(id, transition)| net.end_flight(id, transition, Ending::Cancelled))
+                .collect()
+        };
+        if several {
+            self.one_change(cancel)
+        } else {
+            cancel(self)
+        }
+    }
+
+    /// For a driver whose firing `firing` has run out of a limit: ends it
+    /// as out of time if it is in flight and its body has not returned in
+    /// time, with whatever else this net finds ended. `Some(Some(failure))`
+    /// when it ended now, `Some(None)` when it is in flight and not ended,
+    /// its body having returned in time, and `None` when it is not in
+    /// flight here.
+    pub(crate) fn end_if_timed_out(&mut self, firing: FiringId) -> Option<Option<FiringFailed>> {
+        let in_flight = self
+            .transitions
+            .iter()
+            .any(|slot| slot.flight(firing).is_some());
+        if !in_flight {
+            return None;
+        }
+        Some(
+            self.sweep_firings()
+                .into_iter()
+                .find(|ended| ended.id == firing)
+                .and_then(|ended| ended.outcome().and_then(Outcome::failure).cloned()),
+        )
+    }
+
+    /// Logs [`Event::FunctionReturned`] for each of this net's abandoned
+    /// functions that has returned, in the order they were abandoned, and
+    /// forgets those of other nets that have; and frees what a thread done
+    /// with a failed firing kept in use ([`Unreleased`]).
+    fn tell_returned(&mut self) {
+        self.elsewhere.retain(|other| !other.watch.released());
+        self.let_go_released();
+        if self.abandoned.iter().all(|each| !each.watch.released()) {
+            return;
+        }
+        let (returned, running): (Vec<_>, Vec<_>) = std::mem::take(&mut self.abandoned)
+            .into_iter()
+            .partition(|each| each.watch.released());
+        self.abandoned = running;
+        self.kept.forget_summary();
+        for AbandonedFunction {
+            firing,
+            transition,
+            net,
+            held,
+            shares,
+            ..
+        } in returned
+        {
+            // The tokens it held are free from here, and no sooner.
+            drop(shares);
+            for (place, _) in held {
+                self.touch(place);
+            }
+            self.emit(|| Event::FunctionReturned {
+                firing,
+                transition: TransitionId::of(net, transition.0 as usize),
+                net,
+            });
+        }
+    }
+
+    /// Lists the function of the firing `firing` of `transition`, which
+    /// still runs, as abandoned, with the net's share of each token it
+    /// reads: the tokens stay in use until the net finds it returned
+    /// ([`tell_returned`](Net::tell_returned)), and not as its thread lets go
+    /// of its own shares.
+    pub(crate) fn abandon(
+        &mut self,
+        (firing, transition, kind, launched_at): (FiringId, TransitionId, FailureKind, SystemTime),
+        watch: Arc<BodyWatch>,
+        (reading, shares): (Vec<(PlaceId, TokenId)>, Vec<ErasedToken>),
+    ) {
+        self.abandoned.push(AbandonedFunction {
+            firing,
+            transition,
+            net: self.id,
+            waited_for: self.transitions[transition.0 as usize].switches_off_when_failed(),
+            name: self.transition_name(transition),
+            kind,
+            launched_at,
+            watch,
+            held: reading,
+            shares,
+        });
+    }
+
+    /// What the net does with its own share of each token a failed firing
+    /// held, `reading` and `shares`, when its function does not run on:
+    /// lets go of them, unless the firing is `away`, its result not handed
+    /// back, and its body's thread may still hold shares of its own, out of
+    /// the net's sight. Then it keeps them, with the tokens the failure puts
+    /// back ([`keep_put_back`](Net::keep_put_back)), until it finds that
+    /// thread done with the firing: the tokens come free at a call on the
+    /// net, as an abandoned function's do, and never as that thread lets go.
+    pub(crate) fn let_go_unless_held(
+        &mut self,
+        firing: FiringId,
+        watch: Arc<BodyWatch>,
+        away: bool,
+        (reading, shares): (Vec<(PlaceId, TokenId)>, Vec<ErasedToken>),
+    ) -> HeldBy {
+        if away && watch.held_by_thread() {
+            self.unreleased.push(Unreleased {
+                firing,
+                watch,
+                held: reading,
+                shares,
+            });
+            return HeldBy::Thread;
+        }
+        drop(shares);
+        self.touch_all(&reading);
+        HeldBy::Nothing
+    }
+
+    /// Lets go of what the net kept for each failed firing whose body's
+    /// thread it finds done with it, in the order they failed: the tokens
+    /// it held are free from here, and no sooner. Nothing is told, as no
+    /// function ran on.
+    fn let_go_released(&mut self) {
+        if self.unreleased.iter().all(|each| !each.watch.released()) {
+            return;
+        }
+        let (done, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unreleased)
+            .into_iter()
+            .partition(|each| each.watch.released());
+        self.unreleased = waiting;
+        for Unreleased { held, shares, .. } in done {
+            drop(shares);
+            self.touch_all(&held);
+        }
+    }
+
+    /// Adds to what still holds the tokens of `firing`, `held_by`, the
+    /// net's share of each token it took, `held`, now put back: it stays in
+    /// use, as the function may still read it, or its thread still holds a
+    /// share, until the net finds the function returned or the thread done.
+    pub(crate) fn keep_put_back(
+        &mut self,
+        firing: FiringId,
+        held_by: HeldBy,
+        held: &[(PlaceId, TokenId)],
+    ) {
+        if held_by == HeldBy::Nothing {
+            return;
+        }
+        let shares: Vec<((PlaceId, TokenId), ErasedToken)> = held
+            .iter()
+            .filter_map(|&(place, token)| {
+                let slot = slot_of(&self.places, place)?;
+                let at = slot.position(token)?;
+                Some(((place, token), Arc::clone(&slot.tokens[at].1)))
+            })
+            .collect();
+        let own = self.id;
+        let keeper = match held_by {
+            HeldBy::Nothing => None,
+            HeldBy::Function => self
+                .abandoned
+                .iter_mut()
+                .rev()
+                .find(|each| each.firing == firing && each.net == own)
+                .map(|each| (&mut each.held, &mut each.shares)),
+            HeldBy::Thread => self
+                .unreleased
+                .iter_mut()
+                .rev()
+                .find(|each| each.firing == firing)
+                .map(|each| (&mut each.held, &mut each.shares)),
+        };
+        if let Some((tokens, kept)) = keeper {
+            for (token, share) in shares {
+                tokens.push(token);
+                kept.push(share);
+            }
+        }
+    }
+
+    /// Marks what a token taken or read, or free again, in each place of
+    /// `held` reaches.
+    pub(crate) fn touch_all(&mut self, held: &[(PlaceId, TokenId)]) {
+        for &(place, _) in held {
+            self.touch(place);
+        }
+    }
+
+    /// The functions the engine abandoned in this net's own firings, which
+    /// had not returned when the net last looked, in the order they were
+    /// abandoned. While any function abandoned in this net, in a net
+    /// inside it, or in a net around it that lent it by a scope still
+    /// runs, the net launches nothing
+    /// ([`FunctionStillRunning`](crate::FunctionStillRunning)). Each is
+    /// dropped from the list, and [`Event::FunctionReturned`] logged, at
+    /// the net's first call that launches, lands, waits or cancels after the
+    /// function returned ([`catch_up`](Net::catch_up) among them).
+    pub fn abandoned(&self) -> Vec<Abandoned> {
+        self.abandoned
+            .iter()
+            .map(|each| Abandoned {
+                firing: each.firing,
+                transition: each.transition,
+                net: each.net,
+                kind: each.kind,
+                launched_at: each.launched_at,
+            })
+            .collect()
+    }
+
+    /// Takes on the abandoned functions of the net this one replaces,
+    /// `before`, that still run, so that the net still launches nothing
+    /// until they return: for a program that replaces its net by one
+    /// rebuilt from the same recipe, as a runner does at a reset, which
+    /// does not lift the refusal. Call it beside
+    /// [`continue_firing_ids`](Net::continue_firing_ids), after
+    /// [`cancel_in_flight`](Net::cancel_in_flight) of `before`.
+    ///
+    /// The function of a firing still in flight in `before`, at any depth,
+    /// whose body has not returned is taken on as abandoned too, so that a
+    /// program that replaces its net without cancelling first still
+    /// launches nothing until it returns.
+    ///
+    /// Each of `before`'s own, and each it took on itself, is listed in
+    /// [`abandoned`](Net::abandoned) here, under its firing's id and its
+    /// transition in the net whose firing it was ([`Abandoned::net`]),
+    /// whether or not this net has a transition of that name, and logged as
+    /// returned here ([`Event::FunctionReturned`]); one of a firing still
+    /// in flight is listed as cancelled. Those of nets inside `before`
+    /// keep this net from launching and are not listed. Each calls what
+    /// this net's [`wake_on_return`](Net::wake_on_return) gave, if it gave
+    /// anything, when it returns.
+    pub fn continue_abandoned(&mut self, before: &Net) {
+        let in_flight = before
+            .transitions
+            .iter()
+            .enumerate()
+            .flat_map(|(index, slot)| {
+                // A reserved firing has no function to take on, nor one
+                // between tries, whose last try's is listed as abandoned.
+                slot.flights.iter().filter_map(move |flight| {
+                    if flight.is_between_tries() {
+                        return None;
+                    }
+                    Some(AbandonedFunction {
+                        firing: flight.id,
+                        transition: TransitionId::of(before.id, index),
+                        net: before.id,
+                        waited_for: slot.switches_off_when_failed(),
+                        name: slot.name.clone(),
+                        kind: FailureKind::Cancelled,
+                        launched_at: flight.launched_at()?,
+                        watch: Arc::clone(&flight.watch),
+                        held: Vec::new(),
+                        shares: Vec::new(),
+                    })
+                })
+            });
+        let own = before
+            .abandoned
+            .iter()
+            .map(|each| AbandonedFunction {
+                // Its tokens were the old marking's.
+                held: Vec::new(),
+                shares: Vec::new(),
+                ..each.clone()
+            })
+            .chain(in_flight)
+            .filter(|each| !each.watch.released());
+        self.abandoned.extend(own);
+        let mut deeper = Vec::new();
+        before.abandoned_within(&mut deeper);
+        before.in_flight_within(&mut deeper);
+        self.elsewhere
+            .extend(before.elsewhere.iter().cloned().chain(deeper));
+        self.elsewhere.retain(|other| !other.watch.released());
+        self.kept.forget_summary();
+        if self.wake.is_some() {
+            self.spread_wake();
+        }
+    }
+
+    /// Every firing in flight in a net inside this one, at any depth, whose
+    /// body has not returned, appended to `out` as a function that would
+    /// be abandoned with it, each named in its own net.
+    fn in_flight_within(&self, out: &mut Vec<Elsewhere>) {
+        self.each_net_within(&mut |_, inner| {
+            for (index, slot) in inner.transitions.iter().enumerate() {
+                for flight in slot
+                    .flights
+                    .iter()
+                    .filter(|flight| !flight.is_between_tries() && !flight.watch.returned())
+                {
+                    out.push(Elsewhere {
+                        firing: flight.id,
+                        transition: TransitionId::of(inner.id, index),
+                        name: slot.name.clone(),
+                        watch: Arc::clone(&flight.watch),
+                        waited_for: slot.switches_off_when_failed(),
+                    });
+                }
+            }
+            inner.in_flight_within(out);
+        });
+    }
+
+    /// The first function the engine abandoned that keeps this net from
+    /// launching, if one still runs: one of this net's own, of a net
+    /// inside it at any depth, of a net around it that lent it by a
+    /// scope, or of a net it replaced
+    /// ([`continue_abandoned`](Net::continue_abandoned)). While one does,
+    /// every launch here and in every net inside this one is refused with
+    /// it. A read: it changes nothing, so a function that has returned is
+    /// not listed here, though the net logs its return only at its next
+    /// call that launches, lands, waits or cancels.
+    pub fn function_still_running(&self) -> Option<FunctionStillRunning> {
+        self.refuse_while_abandoned().err()
+    }
+
+    /// Refuses a launch, here or in any net inside this one, while a
+    /// function the engine abandoned still runs: one of this net's own, of a
+    /// net inside it, of a net around it that lent it, or of a net it
+    /// replaced. The first one found is named.
+    /// The first function the engine abandoned that keeps this net from
+    /// launching ([`function_still_running`](Net::function_still_running))
+    /// and whose transition is not
+    /// [switched off when its firing fails](crate::TransitionBuilder::switched_off_when_failed):
+    /// what a run that needs to launch here ends with. `None` where none
+    /// is: a function whose transition is so declared, a run waits for.
+    pub fn function_ending_runs(&self) -> Option<FunctionStillRunning> {
+        match self.run_blocked() {
+            Some(Err(refused)) => Some(refused),
+            _ => None,
+        }
+    }
+
+    /// What a run does where a function the engine abandoned keeps this
+    /// net from launching: `None` where none does; the watch of each that
+    /// does, whose returns it waits for, where each belongs to a
+    /// transition that resolves to `switched_off_when_failed`; otherwise the
+    /// refusal naming every one that does not, with which the run ends: this
+    /// net's own first, then those of nets around it or it replaced, then
+    /// those of the nets inside it in walk order, as the Python library
+    /// lists them.
+    pub(crate) fn run_blocked(&self) -> Option<Result<Vec<Arc<BodyWatch>>, FunctionStillRunning>> {
+        let around = self.around.as_ref().and_then(std::sync::Weak::upgrade);
+        let others: Vec<&Elsewhere> = self
+            .elsewhere
+            .iter()
+            .chain(around.iter().flat_map(|around| around.iter()))
+            .filter(|other| !other.watch.released())
+            .collect();
+        let summary = self.summary();
+        let within: Vec<&crate::summary::StillRunning> = summary
+            .abandoned
+            .iter()
+            .filter(|each| each.path.is_empty() || !each.watch.released())
+            .collect();
+        if others.is_empty() && within.is_empty() {
+            return None;
+        }
+        let inside = |each: &&&crate::summary::StillRunning| !each.path.is_empty();
+        let of_within = |each: &crate::summary::StillRunning| FunctionStillRunning {
+            firing: each.firing,
+            transition: each.transition,
+            name: each.name.clone(),
+            names: self.way_names(&each.path),
+            path: each.path.clone(),
+            around: false,
+            also: Vec::new(),
+        };
+        let mut ending: Vec<FunctionStillRunning> = within
+            .iter()
+            .filter(|each| !inside(each) && !each.waited_for)
+            .map(|each| of_within(each))
+            .chain(
+                others
+                    .iter()
+                    .filter(|other| !other.waited_for)
+                    .map(|other| FunctionStillRunning {
+                        firing: other.firing,
+                        transition: other.transition,
+                        name: other.name.clone(),
+                        path: Vec::new(),
+                        around: true,
+                        names: None,
+                        also: Vec::new(),
+                    }),
+            )
+            .chain(
+                within
+                    .iter()
+                    .filter(|each| inside(each) && !each.waited_for)
+                    .map(|each| of_within(each)),
+            )
+            .collect();
+        if !ending.is_empty() {
+            let mut first = ending.remove(0);
+            first.also = ending;
+            return Some(Err(first));
+        }
+        Some(Ok(others
+            .iter()
+            .map(|other| Arc::clone(&other.watch))
+            .chain(within.iter().map(|each| Arc::clone(&each.watch)))
+            .collect()))
+    }
+
+    pub(crate) fn refuse_while_abandoned(&self) -> Result<(), FunctionStillRunning> {
+        let around = self.around.as_ref().and_then(std::sync::Weak::upgrade);
+        let elsewhere = self
+            .elsewhere
+            .iter()
+            .chain(around.iter().flat_map(|around| around.iter()))
+            .find(|other| !other.watch.released());
+        if let Some(other) = elsewhere {
+            return Err(FunctionStillRunning {
+                firing: other.firing,
+                transition: other.transition,
+                name: other.name.clone(),
+                path: Vec::new(),
+                around: true,
+                names: None,
+                also: Vec::new(),
+            });
+        }
+        match self.still_running_within() {
+            Some(mut refusal) => {
+                refusal.names = self.way_names(&refusal.path);
+                Err(refusal)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// The first function abandoned in this net's own firings, or in a net
+    /// inside it at any depth, that still runs, named from here.
+    fn still_running_within(&self) -> Option<FunctionStillRunning> {
+        self.summary().still_running()
+    }
+
+    /// Every function abandoned in a net inside this one, at any depth,
+    /// that still runs, appended to `out`, each named in its own net.
+    fn abandoned_within(&self, out: &mut Vec<Elsewhere>) {
+        self.each_net_within(&mut |_, inner| {
+            out.extend(
+                inner
+                    .abandoned
+                    .iter()
+                    .filter(|each| !each.watch.released())
+                    .map(|each| Elsewhere {
+                        firing: each.firing,
+                        transition: each.transition,
+                        name: each.name.clone(),
+                        watch: Arc::clone(&each.watch),
+                        waited_for: each.waited_for,
+                    }),
+            );
+            inner.abandoned_within(out);
+        });
+    }
+
+    /// Every function abandoned that keeps this net from launching and still
+    /// runs: its own, those of the nets inside it, of a net around it that
+    /// lent it and of a net it replaced. What a scope lends the nets inside
+    /// it with.
+    pub(crate) fn abandoned_everywhere(&self) -> Vec<Elsewhere> {
+        let mut out: Vec<Elsewhere> = self
+            .abandoned
+            .iter()
+            .filter(|each| !each.watch.released())
+            .map(|each| Elsewhere {
+                firing: each.firing,
+                transition: each.transition,
+                name: each.name.clone(),
+                watch: Arc::clone(&each.watch),
+                waited_for: each.waited_for,
+            })
+            .collect();
+        self.abandoned_within(&mut out);
+        let around = self.around.as_ref().and_then(std::sync::Weak::upgrade);
+        out.extend(
+            self.elsewhere
+                .iter()
+                .chain(around.iter().flat_map(|around| around.iter()))
+                .filter(|other| !other.watch.released())
+                .cloned(),
+        );
+        out
+    }
+
+    /// Calls `visit` with every net one level inside this one, each with
+    /// the step that leads to it: the nets of every token of every place
+    /// that holds nets, passive places and tokens firings in flight took
+    /// included, and the subnet of every subnet place.
+    pub(crate) fn each_net_within(&self, visit: &mut dyn FnMut(PathStep, &Net)) {
+        if !self.holds_nets {
+            return;
+        }
+        for (index, slot) in self.places.iter().enumerate() {
+            let place = PlaceId(index as u32);
+            if let Some(subnet) = &slot.subnet {
+                visit(PathStep::Subnet { place }, &subnet.net);
+                continue;
+            }
+            let Some(nested) = slot.meta.nested else {
+                continue;
+            };
+            let at_rest = slot.tokens.iter().map(|(token, value)| (*token, value));
+            let taken = slot.taken.iter().map(|taken| (taken.token, &taken.value));
+            for (token, value) in at_rest.chain(taken) {
+                let value: &dyn Any = &**value;
+                for (name, inner) in (nested.nets)(value) {
+                    let step = PathStep::Token {
+                        place,
+                        token,
+                        net: name.to_owned(),
+                    };
+                    visit(step, inner);
+                }
+            }
+        }
+    }
+}
+
+/// A firing whose [`Launched`](super::Launched) or
+/// [`Completed`](super::Completed), handed out by `launch` for this
+/// crate's tests, is dropped instead of landed is a failed firing, of kind
+/// `Cancelled`. The net notices at its next call that launches, lands,
+/// waits or cancels: the tokens the firing took go back where they were,
+/// with their ids, a `Failed` is logged, the firing counts as failed, and
+/// its transition is free. Until then every read, write, load and setting
+/// still has it in flight. (A `Firing` that `fire` hands back is a handle:
+/// dropping it leaves the firing to land.)
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use crate::control::{Control, Value};
+    use crate::drivers::{self, DriverError, Limits, Mode, RunSignal};
+    use crate::error::{LandError, NetError};
+    use crate::firing::Launched;
+    use crate::test_support::{Gate, Waiting};
+    use crate::{
+        Command, Counts, Event, FailureKind, Firing, FiringId, Launch, Lent, Net, NetBuilder,
+        Outcome, PlaceId, PlaceRef, PlacedToken, ReadArc, Stepping, SubnetRef, TakeArc, TokenId,
+        TransitionId,
+    };
+
+    /// `Inbox` holding `1, 2, 3`, a port, and `Copy`, which passes each one
+    /// on to `Out`; `Spare` holding one token, and `Other`, which passes it
+    /// on to `Out` too; a nested place `Desks` holding one net and a subnet
+    /// place `Room`, for the scopes; a control `add` that puts a token in
+    /// `Inbox`; and a parameter `rate`.
+    struct Fixture {
+        net: Net,
+        inbox: PlaceRef<u32>,
+        spare: PlaceRef<u32>,
+        desks: PlaceRef<Net>,
+        room: SubnetRef,
+        copy: TransitionId,
+        other: TransitionId,
+    }
+
+    fn fixture() -> Fixture {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let spare = b.place::<u32>("Spare");
+        let out = b.place::<u32>("Out");
+        let desks = b.place_nested::<Net>("Desks");
+        b.port(inbox);
+        b.port(spare);
+        b.seed(inbox, [1, 2, 3]);
+        b.seed(spare, [9]);
+        b.seed(desks, [NetBuilder::new().build().expect("an empty net")]);
+        b.stepping(desks, Stepping::Passive);
+        let room = b.subnet_place("Room", NetBuilder::new().build().expect("an empty net"));
+        let copy = b
+            .transition(
+                "Copy",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out").passing_on("inbox"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
+            .id();
+        let other = b
+            .transition(
+                "Other",
+                (TakeArc::new(spare).named("spare"),),
+                (out.named("out").passing_on("spare"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
+            .id();
+        b.control(Control::inject("add", "Add", inbox, |_, _| 4));
+        b.param("rate", 1_u32);
+        let net = b.build().expect("builds");
+        Fixture {
+            net,
+            inbox,
+            spare,
+            desks,
+            room,
+            copy,
+            other,
+        }
+    }
+
+    fn ids(net: &Net, place: PlaceId) -> Vec<TokenId> {
+        net.tokens(place).map(|(id, _)| id).collect()
+    }
+
+    fn values(net: &Net, place: PlaceId) -> Vec<u32> {
+        net.tokens(place)
+            .map(|(_, value)| *value.downcast_ref::<u32>().expect("a u32"))
+            .collect()
+    }
+
+    /// The `Failed` events among `events`, as (firing, kind, put back).
+    fn failures(events: &[Event]) -> Vec<(FiringId, FailureKind, Vec<PlacedToken>)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Failed {
+                    firing,
+                    kind,
+                    put_back,
+                    ..
+                } => Some((*firing, *kind, put_back.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_dropped_firing_is_in_flight_until_the_next_call_that_lands() {
+        let Fixture {
+            mut net,
+            inbox,
+            copy,
+            ..
+        } = fixture();
+        net.record_events(true);
+        let before = ids(&net, inbox.id());
+        drop(net.launch_by_hand(copy).expect("enabled"));
+        net.drain_events().for_each(drop);
+
+        // Every read still has it in flight, its token taken.
+        assert_eq!(net.in_flight(), [copy]);
+        assert!(net.is_in_flight(copy));
+        assert!(!net.is_enabled(copy));
+        assert_eq!(values(&net, inbox.id()), [2, 3]);
+        assert_eq!(
+            net.counts(),
+            Counts {
+                reserved: 1,
+                launched: 1,
+                landed: 0,
+                failed: 0
+            }
+        );
+        assert_eq!(net.counts().unended(), 1);
+        assert!(
+            net.transitions()
+                .any(|(id, info)| id == copy && info.in_flight)
+        );
+
+        // A write notices nothing: the firing is still in flight, its token
+        // taken.
+        let added = net.put(inbox, 4);
+        assert_eq!(net.in_flight(), [copy], "a write notices nothing");
+        assert_eq!(values(&net, inbox.id()), [2, 3, 4]);
+        assert_eq!(net.counts().failed, 0);
+        let events: Vec<Event> = net.drain_events().collect();
+        assert!(
+            matches!(&events[..], [Event::Added { token, .. }] if *token == added),
+            "only what the write did: {events:?}"
+        );
+
+        // The next call that lands ends it: the token is back where it was,
+        // with its id, ahead of the new.
+        assert_eq!(net.catch_up().len(), 1);
+        assert!(net.in_flight().is_empty());
+        assert!(net.is_enabled(copy), "its transition is free");
+        assert_eq!(values(&net, inbox.id()), [1, 2, 3, 4]);
+        let mut expected = before.clone();
+        expected.push(added);
+        assert_eq!(ids(&net, inbox.id()), expected);
+        let counts = Counts {
+            reserved: 1,
+            launched: 1,
+            landed: 0,
+            failed: 1,
+        };
+        assert_eq!(net.counts(), counts);
+        assert_eq!(net.transition_counts(copy), counts);
+        assert_eq!(net.counts().unended(), 0);
+
+        let events: Vec<Event> = net.drain_events().collect();
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    Event::Failed { firing, transition, kind: FailureKind::Cancelled, error, .. },
+                ] if *firing == FiringId::new(1)
+                    && *transition == copy
+                    && error == "the firing was dropped before it landed"
+            ),
+            "{events:?}"
+        );
+        assert_eq!(
+            failures(&events)[0].2,
+            [PlacedToken {
+                arc: 0,
+                place: inbox.id(),
+                id: before[0]
+            }],
+            "the token it took, by its arc"
+        );
+
+        // And the transition fires again as any other.
+        net.fire_and_wait(copy).expect("fires");
+        assert_eq!(
+            net.counts(),
+            Counts {
+                reserved: 2,
+                launched: 2,
+                landed: 1,
+                failed: 1
+            }
+        );
+    }
+
+    #[test]
+    fn a_dropped_completed_fails_the_same_way_and_its_result_is_lost() {
+        let Fixture {
+            mut net,
+            inbox,
+            copy,
+            ..
+        } = fixture();
+        net.record_events(true);
+        let before = ids(&net, inbox.id());
+        let completed = net.launch_by_hand(copy).expect("enabled").run();
+        assert!(completed.succeeded());
+        drop(completed);
+        assert_eq!(net.in_flight(), [copy], "a read still has it in flight");
+
+        net.step_one()
+            .expect("nothing fails")
+            .expect("Copy fires again");
+        let events: Vec<Event> = net.drain_events().collect();
+        assert_eq!(
+            failures(&events),
+            [(
+                FiringId::new(1),
+                FailureKind::Cancelled,
+                vec![PlacedToken {
+                    arc: 0,
+                    place: inbox.id(),
+                    id: before[0]
+                }]
+            )]
+        );
+        assert_eq!(
+            values(&net, inbox.id()),
+            [2, 3],
+            "Copy took the token put back, the oldest"
+        );
+        assert_eq!(
+            net.counts(),
+            Counts {
+                reserved: 2,
+                launched: 2,
+                landed: 1,
+                failed: 1
+            }
+        );
+    }
+
+    /// A `Completed` that `Launched::start` hands over and the test drops
+    /// fails its firing as cancelled, as a dropped `Launched` does.
+    #[test]
+    fn a_completed_handed_over_and_dropped_fails_as_cancelled() {
+        let Fixture {
+            mut net,
+            inbox,
+            copy,
+            ..
+        } = fixture();
+        net.record_events(true);
+        let (done, came) = mpsc::channel();
+        net.launch_by_hand(copy)
+            .expect("enabled")
+            .start(move |completed| done.send(completed).expect("the test listens"));
+        drop(came.recv().expect("the body returns"));
+        net.catch_up();
+        let events: Vec<Event> = net.drain_events().collect();
+        assert_eq!(
+            failures(&events)
+                .into_iter()
+                .map(|(_, kind, _)| kind)
+                .collect::<Vec<_>>(),
+            [FailureKind::Cancelled]
+        );
+        assert_eq!(values(&net, inbox.id()), [1, 2, 3], "its token back");
+    }
+
+    /// Each call that launches, lands, waits or cancels, made after a
+    /// firing was dropped, ends it first: its `Failed` is the first event
+    /// the call logs. `land` is handed `Other`'s firing, launched by hand
+    /// before the drop, and `wait` `Other`'s firing, ended before the drop.
+    /// A cancel that is refused, nothing being reserved, ends it all the
+    /// same.
+    #[test]
+    fn every_call_that_launches_lands_waits_or_cancels_ends_a_dropped_firing_first() {
+        type Call = fn(&mut Fixture, Option<Launched>, Option<Firing>);
+        let calls: Vec<(&str, Call)> = vec![
+            ("launch", |f, _, _| {
+                let firing = f
+                    .net
+                    .launch_by_hand(f.copy)
+                    .expect("free again, so enabled");
+                f.net.land(firing.run()).expect("lands");
+            }),
+            ("land", |f, other, _| {
+                let other = other.expect("Other in flight");
+                f.net.land(other.run()).expect("lands");
+            }),
+            ("fire", |f, _, _| {
+                let firing = f.net.fire(f.copy).expect("free again").expect("named");
+                f.net.wait(&[firing]).expect("its own");
+            }),
+            ("unnamed fire", |f, _, _| {
+                let firing = f.net.fire(None).expect("fires").expect("one fires");
+                f.net.wait(&[firing]).expect("its own");
+            }),
+            ("step", |f, _, _| {
+                let firings = f.net.step().expect("steps");
+                assert_eq!(firings.len(), 2, "Copy and Other");
+                f.net.wait(&firings).expect("its own");
+            }),
+            ("wait", |f, _, ended| {
+                let ended = ended.expect("Other ended");
+                f.net.wait(&[ended]).expect("its own");
+            }),
+            ("catch_up", |f, _, _| {
+                f.net.catch_up();
+            }),
+            ("cancel", |f, _, _| {
+                assert!(matches!(
+                    f.net.cancel(f.other),
+                    Err(NetError::NotReserved(_))
+                ));
+            }),
+            ("cancel_in_flight", |f, _, _| {
+                f.net.cancel_in_flight();
+            }),
+            ("apply a fire", |f, _, _| {
+                let firing = f
+                    .net
+                    .apply(Command::fire(f.copy))
+                    .expect("free again")
+                    .expect("a firing");
+                f.net.wait(&[firing]).expect("its own");
+            }),
+        ];
+        for (name, call) in calls {
+            let mut f = fixture();
+            f.net.record_events(true);
+            let other = (name == "land").then(|| f.net.launch_by_hand(f.other).expect("enabled"));
+            let ended = (name == "wait").then(|| {
+                f.net
+                    .fire_with(f.other, Launch::WAIT)
+                    .expect("enabled")
+                    .expect("named")
+            });
+            drop(f.net.launch_by_hand(f.copy).expect("enabled"));
+            f.net.drain_events().for_each(drop);
+            assert_eq!(f.net.counts().failed, 0, "{name}: not yet");
+
+            call(&mut f, other, ended);
+
+            let events: Vec<Event> = f.net.drain_events().collect();
+            assert!(
+                matches!(
+                    events.first(),
+                    Some(Event::Failed { transition, kind: FailureKind::Cancelled, .. })
+                        if *transition == f.copy
+                ),
+                "{name}: the Failed comes first: {events:?}"
+            );
+            assert_eq!(f.net.transition_counts(f.copy).failed, 1, "{name}");
+            assert!(f.net.in_flight().is_empty(), "{name}: nothing is in flight");
+        }
+    }
+
+    /// Every other call notices nothing of a dropped firing: a write, a
+    /// command or a press that writes or sets, a setting, and a lend of a
+    /// net inside. Each leaves it in flight, its token taken, and logs no
+    /// `Failed`; the next call that lands ends it.
+    #[test]
+    fn no_write_setting_or_lend_ends_a_dropped_firing() {
+        type Call = fn(&mut Fixture);
+        let calls: Vec<(&str, Call)> = vec![
+            ("put", |f| {
+                f.net.put(f.inbox, 4);
+            }),
+            ("try_put", |f| {
+                f.net.try_put(f.inbox, 4).expect("a port");
+            }),
+            ("extend", |f| {
+                f.net.extend(f.inbox, [4]);
+            }),
+            ("try_extend", |f| {
+                f.net.try_extend(f.inbox, [4]).expect("a port");
+            }),
+            ("set_tokens", |f| f.net.set_tokens(f.inbox, [4])),
+            ("try_set_tokens", |f| {
+                f.net.try_set_tokens(f.inbox, [4]).expect("a port");
+            }),
+            ("take", |f| {
+                assert_eq!(f.net.take(f.inbox, 1), [2], "the oldest left");
+            }),
+            ("try_take", |f| {
+                assert_eq!(f.net.try_take(f.inbox, 1).expect("a port"), [2]);
+            }),
+            ("remove", |f| {
+                let token = ids(&f.net, f.spare.id())[0];
+                f.net.remove(f.spare.id(), token).expect("there");
+            }),
+            ("replace", |f| {
+                let token = ids(&f.net, f.spare.id())[0];
+                f.net.replace(f.spare, token, 8).expect("there");
+            }),
+            ("switch_off", |f| {
+                f.net.switch_off(f.other).expect("its own");
+            }),
+            ("set_param", |f| {
+                f.net.set_param("rate", 2_u32).expect("declared");
+            }),
+            ("apply a put", |f| {
+                f.net.apply(Command::put(f.inbox, 4)).expect("a port");
+            }),
+            ("apply a switch", |f| {
+                f.net.apply(Command::switch_off(f.other)).expect("its own");
+            }),
+            ("apply a parameter", |f| {
+                f.net
+                    .apply(Command::set_param("rate", 2_u32))
+                    .expect("declared");
+            }),
+            ("press", |f| {
+                f.net.press("add", Value::None).expect("puts");
+            }),
+            ("nested_scope", |f| {
+                let token = ids(&f.net, f.desks.id())[0];
+                f.net
+                    .nested_scope(f.desks.id(), token, |_| ())
+                    .expect("lends");
+            }),
+            ("subnet_scope", |f| {
+                f.net.subnet_scope(f.room.id(), |_| ()).expect("lends");
+            }),
+        ];
+        for (name, call) in calls {
+            let mut f = fixture();
+            f.net.record_events(true);
+            drop(f.net.launch_by_hand(f.copy).expect("enabled"));
+            f.net.drain_events().for_each(drop);
+
+            call(&mut f);
+
+            let events: Vec<Event> = f.net.drain_events().collect();
+            assert!(failures(&events).is_empty(), "{name}: {events:?}");
+            assert_eq!(f.net.in_flight(), [f.copy], "{name}: still in flight");
+            assert_eq!(f.net.counts().failed, 0, "{name}");
+
+            f.net.catch_up();
+            let events: Vec<Event> = f.net.drain_events().collect();
+            assert_eq!(
+                failures(&events)
+                    .into_iter()
+                    .map(|(_, kind, _)| kind)
+                    .collect::<Vec<_>>(),
+                [FailureKind::Cancelled],
+                "{name}: the next call that lands ends it"
+            );
+            assert!(f.net.in_flight().is_empty(), "{name}");
+        }
+    }
+
+    /// A run changes the net: a firing dropped before it is ended as the
+    /// run begins, in every way of running, so the run fires its
+    /// transition, the fuse sees it enabled, and nothing is left in flight
+    /// when the run returns, one dropped by `each_round` included. A
+    /// dropped firing fails as cancelled, which stops no run; ended as the
+    /// run begins, its failure is told while the run goes, and the run's
+    /// summary counts it, as it counts every failure in its tree.
+    #[test]
+    fn a_run_ends_a_dropped_firing_before_it_looks_at_what_is_enabled() {
+        fn copier() -> (Net, PlaceRef<u32>, TransitionId) {
+            let mut b = NetBuilder::new();
+            let inbox = b.place::<u32>("Inbox");
+            let out = b.place::<u32>("Out");
+            b.port(inbox);
+            b.seed(inbox, [1, 2]);
+            let copy = b
+                .transition(
+                    "Copy",
+                    (TakeArc::new(inbox).named("inbox"),),
+                    (out.named("out").passing_on("inbox"),),
+                    |n: Lent<u32>| (n.pass_on(),),
+                )
+                .id();
+            (b.build().expect("builds"), inbox, copy)
+        }
+
+        for mode in [Mode::Sequential, Mode::Concurrent] {
+            let (mut net, inbox, copy) = copier();
+            drop(net.launch_by_hand(copy).expect("enabled"));
+            let summary = drivers::run(&mut net, mode, Limits::default()).expect("quiesces");
+            assert!(summary.quiesced, "{mode:?}");
+            assert_eq!(summary.counts.landed, 2, "{mode:?}: both tokens");
+            assert_eq!(
+                summary.counts.failed, 1,
+                "{mode:?}: told as the run began, so counted by it"
+            );
+            assert_eq!(net.counts().failed, 1, "{mode:?}: the net's");
+            assert!(net.in_flight().is_empty(), "{mode:?}");
+            assert_eq!(net.count(inbox.id()), 0, "{mode:?}");
+
+            let (mut net, inbox, copy) = copier();
+            drop(net.launch_by_hand(copy).expect("enabled"));
+            let fuse = Limits {
+                error_after_n_firings: Some(0),
+                ..Limits::default()
+            };
+            assert!(
+                matches!(
+                    drivers::run(&mut net, mode, fuse),
+                    Err(DriverError::TooManyFirings { transition, .. }) if transition == copy
+                ),
+                "{mode:?}: the fuse sees Copy enabled once its dropped firing is ended"
+            );
+            assert_eq!(net.count(inbox.id()), 2, "{mode:?}: nothing consumed");
+
+            let (mut net, _, copy) = copier();
+            let signal = RunSignal::new();
+            drivers::run_indefinitely(&mut net, mode, None, &signal, |net| {
+                drop(net.launch_by_hand(copy).expect("enabled"));
+                signal.stop();
+            })
+            .expect("stops");
+            assert!(
+                net.in_flight().is_empty(),
+                "{mode:?}: the firing each_round dropped is ended before the run returns"
+            );
+            assert_eq!(net.counts().failed, 1, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn firings_found_dropped_end_in_the_order_of_their_ids() {
+        let Fixture {
+            mut net,
+            inbox,
+            spare,
+            copy,
+            other,
+            ..
+        } = fixture();
+        net.record_events(true);
+        let first = net.launch_by_hand(other).expect("enabled");
+        let second = net.launch_by_hand(copy).expect("enabled");
+        drop(second);
+        drop(first);
+        net.drain_events().for_each(drop);
+        net.catch_up();
+        let events: Vec<Event> = net.drain_events().collect();
+        let ended: Vec<(FiringId, PlaceId)> = failures(&events)
+            .into_iter()
+            .map(|(firing, _, put_back)| (firing, put_back[0].place))
+            .collect();
+        assert_eq!(
+            ended,
+            [
+                (FiringId::new(1), spare.id()),
+                (FiringId::new(2), inbox.id())
+            ]
+        );
+        assert_eq!(net.counts().failed, 2);
+    }
+
+    /// With an auto-concurrency of two, one firing dropped fails alone, as
+    /// cancelled, and its sibling lands.
+    #[test]
+    fn a_dropped_firing_fails_alone_and_its_sibling_lands() {
+        let mut b = NetBuilder::new();
+        let orders = b.place::<u32>("Orders");
+        let plates = b.place::<u32>("Plates");
+        b.seed(orders, [1, 2]);
+        let cook = b
+            .transition(
+                "Cook",
+                (TakeArc::new(orders).named("order"),),
+                (plates.named("plate").passing_on("order"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
+            .auto_concurrency(2)
+            .id();
+        let mut net = b.build().expect("a kitchen");
+        let kept = net.launch_by_hand(cook).expect("enabled");
+        let dropped = net.launch_by_hand(cook).expect("a second cook");
+        let dropped_id = dropped.id();
+        drop(dropped);
+        let ended = net.catch_up();
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].id(), dropped_id);
+        assert!(
+            matches!(
+                ended[0].outcome(),
+                Some(Outcome::Failed(failed)) if failed.kind == FailureKind::Cancelled
+            ),
+            "{ended:?}"
+        );
+        assert!(net.is_in_flight(cook), "the other is still out");
+        assert_eq!(net.enabling_degree(cook), 1, "its order is back");
+        net.land(kept.run()).expect("its own");
+        assert_eq!(net.count(plates.id()), 1);
+        assert_eq!(net.transition_counts(cook).failed, 1);
+    }
+
+    #[test]
+    fn a_dropped_reader_lets_go_of_what_it_read_at_once_and_puts_nothing_back() {
+        let mut b = NetBuilder::new();
+        let notes = b.place::<u32>("Notes");
+        let out = b.place::<u32>("Out");
+        b.seed(notes, [7]);
+        let look = b
+            .transition(
+                "Look",
+                (ReadArc::new(notes).named("notes"),),
+                (out.named("out"),),
+                |n: &u32| (*n,),
+            )
+            .id();
+        let take = b
+            .transition(
+                "Take",
+                (TakeArc::new(notes).named("notes"),),
+                (out.named("out").passing_on("notes"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
+            .id();
+        let mut net = b.build().expect("builds");
+        net.record_events(true);
+        drop(net.launch_by_hand(look).expect("enabled"));
+        // The read is let go of with the firing, so a take of the token can
+        // launch, and the fire ends the reader first.
+        let taking = net
+            .fire(take)
+            .expect("the token is no longer read")
+            .expect("named");
+        let events: Vec<Event> = net.drain_events().collect();
+        assert_eq!(
+            failures(&events),
+            [(FiringId::new(1), FailureKind::Cancelled, Vec::new())],
+            "a token only read never left its place"
+        );
+        assert!(net.wait(&[taking]).expect("its own")[0].landed());
+        assert_eq!(
+            net.transition_counts(look),
+            Counts {
+                reserved: 1,
+                launched: 1,
+                landed: 0,
+                failed: 1
+            }
+        );
+    }
+
+    #[test]
+    fn a_dropped_firing_that_took_a_token_carrying_a_net_puts_it_back_held_by_nothing() {
+        let mut b = NetBuilder::new();
+        let desks = b.place_nested::<Net>("Desks");
+        let gone = b.place_nested::<Net>("Gone");
+        b.seed(desks, [NetBuilder::new().build().expect("an empty net")]);
+        let move_desk = b
+            .transition(
+                "Move",
+                (TakeArc::new(desks).named("desk"),),
+                (gone.named("gone").passing_on("desk"),),
+                |desk: Lent<Net>| (desk.pass_on(),),
+            )
+            .id();
+        let mut net = b.build().expect("builds");
+        let token = ids(&net, desks.id())[0];
+        drop(net.launch_by_hand(move_desk).expect("enabled"));
+        assert!(
+            matches!(
+                net.nested_scope(desks.id(), token, |_| ()),
+                Err(NetError::NoSuchToken { .. })
+            ),
+            "a lend notices nothing: the token is still taken"
+        );
+        net.catch_up();
+        net.nested_scope(desks.id(), token, |nets| {
+            assert_eq!(nets.len(), 1, "back, and lent as any token is");
+        })
+        .expect("the token is back in its place, held by nothing");
+        assert_eq!(ids(&net, desks.id()), [token]);
+        assert_eq!(net.transition_counts(move_desk).failed, 1);
+    }
+
+    #[test]
+    fn a_completed_from_another_net_is_refused_and_ends_nothing() {
+        let Fixture { mut net, copy, .. } = fixture();
+        net.record_events(true);
+        let Fixture {
+            net: mut elsewhere,
+            copy: elsewhere_copy,
+            ..
+        } = fixture();
+        drop(net.launch_by_hand(copy).expect("enabled"));
+        net.drain_events().for_each(drop);
+
+        let foreign = elsewhere
+            .launch_by_hand(elsewhere_copy)
+            .expect("enabled")
+            .run();
+        let refused: LandError = net.land(foreign).expect_err("another net's");
+        assert!(
+            matches!(refused.error(), NetError::ForeignFiring { .. }),
+            "{refused:?}"
+        );
+        assert_eq!(net.in_flight(), [copy], "the refusal changed nothing");
+        assert_eq!(net.drain_events().count(), 0);
+        assert_eq!(net.counts().failed, 0);
+        let (_, handed_back) = refused.into_parts();
+        elsewhere
+            .land(handed_back.expect("handed back"))
+            .expect("lands where it was launched");
+    }
+
+    /// A `Completed` that `run` gave up on at its transition's real-time
+    /// limit, then dropped, is a firing that ran out of time, its function
+    /// abandoned, not a cancelled one.
+    #[test]
+    fn a_firing_given_up_at_its_limit_and_dropped_ran_out_of_time() {
+        let limit = Duration::from_millis(20);
+        let gate = Gate::default();
+        let held = gate.clone();
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.seed(inbox, [7]);
+        let work = b
+            .transition(
+                "Work",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out").passing_on("inbox"),),
+                move |n: Lent<u32>| {
+                    held.pass();
+                    (n.pass_on(),)
+                },
+            )
+            .real_time_limit(limit)
+            .id();
+        let mut net = b.build().expect("one transition");
+        net.record_events(true);
+
+        // `run` waits for the body until its limit and no longer: the body
+        // is held at its gate meanwhile.
+        let completed = net.launch_by_hand(work).expect("enabled").run();
+        assert!(!completed.succeeded());
+        drop(completed);
+        let failed = net.catch_up();
+        assert_eq!(failed.len(), 1);
+        let kinds: Vec<FailureKind> = failures(&net.drain_events().collect::<Vec<_>>())
+            .into_iter()
+            .map(|(_, kind, _)| kind)
+            .collect();
+        assert_eq!(kinds, [FailureKind::TimedOut]);
+        assert!(
+            matches!(failed[0].outcome(), Some(Outcome::Failed(failure)) if failure.kind == FailureKind::TimedOut)
+        );
+        assert_eq!(net.abandoned().len(), 1, "its function runs on");
+        gate.open();
+    }
+
+    /// An import notices nothing, so it is refused while a dropped firing
+    /// is in flight, and changes nothing; once a call that lands has ended
+    /// it, the import goes ahead.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn an_import_is_refused_while_a_dropped_firing_is_in_flight() {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.serializable(inbox);
+        b.serializable(out);
+        b.seed(inbox, [1]);
+        let copy = b
+            .transition(
+                "Copy",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out").passing_on("inbox"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
+            .id();
+        let mut net = b.build().expect("builds");
+        net.record_events(true);
+        drop(net.launch_by_hand(copy).expect("enabled"));
+        net.drain_events().for_each(drop);
+        assert!(matches!(
+            net.import_marking(&crate::Marking::new()),
+            Err(crate::CommandError::Net(NetError::InFlight { transition, .. })) if transition == copy
+        ));
+        assert_eq!(net.drain_events().count(), 0, "refused, nothing changed");
+        assert_eq!(net.in_flight(), [copy]);
+        net.catch_up();
+        net.import_marking(&crate::Marking::new())
+            .expect("nothing is in flight once the dropped firing is ended");
+        let events: Vec<Event> = net.drain_events().collect();
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    Event::Failed {
+                        kind: FailureKind::Cancelled,
+                        ..
+                    },
+                    Event::Resynced
+                ]
+            ),
+            "{events:?}"
+        );
+        assert_eq!(net.count(inbox.id()), 0, "the import emptied it");
+    }
+
+    thread_local! {
+        /// What [`park`] was handed on this thread, for [`run_parked`].
+        static PARKED: std::cell::RefCell<Vec<Box<dyn FnOnce() + Send>>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// A thread starter that starts nothing yet: it keeps the work for
+    /// [`run_parked`], so that the test chooses when a body's thread runs.
+    fn park(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+        PARKED.with_borrow_mut(|parked| parked.push(work));
+        Ok(())
+    }
+
+    /// Runs here what [`park`] kept, as the threads it stood for would.
+    fn run_parked() {
+        for work in PARKED.with_borrow_mut(std::mem::take) {
+            work();
+        }
+    }
+
+    /// A firing that fails before the thread it was handed to has started
+    /// its body does not run on, but that thread holds the firing's shares
+    /// of its tokens until it gets to run. The tokens stay in use until the
+    /// net finds the thread done with the firing, at a call on the net: a
+    /// reading never finds them free as the thread lets go, so what the net
+    /// keeps never goes stale, and the next call frees them. Cancelled, and
+    /// out of time, with the net checking what it keeps.
+    #[test]
+    fn tokens_a_failed_firing_held_come_free_at_a_call_once_its_thread_is_done() {
+        for timed_out in [false, true] {
+            let start = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+            let hand = crate::ManualTime::new(start);
+            let mut b = NetBuilder::new();
+            b.clock(crate::Clock::real().source(hand.clone()));
+            let job = b.place::<u32>("Job");
+            let tools = b.place::<u32>("Tools");
+            let done = b.place::<u32>("Done");
+            b.seed(job, [1]);
+            b.seed(tools, [7]);
+            let work = b
+                .transition(
+                    "Work",
+                    (
+                        TakeArc::new(job).named("job"),
+                        ReadArc::new(tools).named("tools"),
+                    ),
+                    (done.named("done").passing_on("job"),),
+                    |n: Lent<u32>, _: &u32| (n.pass_on(),),
+                )
+                .real_time_limit(Duration::from_secs(60))
+                .id();
+            let take_tools = b
+                .transition(
+                    "TakeTools",
+                    (TakeArc::new(tools).named("tools"),),
+                    (done.named("done").passing_on("tools"),),
+                    |n: Lent<u32>| (n.pass_on(),),
+                )
+                .id();
+            let mut net = b.build().unwrap();
+            net.check_kept_answers(true);
+            net.set_thread_starter(park);
+            net.fire(work).unwrap().expect("launched");
+
+            let ended = if timed_out {
+                hand.move_on(Duration::from_secs(61));
+                net.catch_up()
+            } else {
+                net.cancel_in_flight()
+            };
+            let failed = ended[0].outcome().and_then(Outcome::failure).unwrap();
+            let kind = if timed_out {
+                FailureKind::TimedOut
+            } else {
+                FailureKind::Cancelled
+            };
+            assert_eq!(failed.kind, kind, "timed out: {timed_out}");
+            if timed_out {
+                assert_eq!(
+                    failed.error.to_string(),
+                    "firing 1 of transition 'Work' ran past its real_time_limit of 60 s: \
+                     its body had not begun, and never runs"
+                );
+            }
+            assert_eq!(net.count(job.id()), 1, "its token is back");
+            assert!(
+                net.abandoned().is_empty() && net.function_still_running().is_none(),
+                "its body never started, and does not run on"
+            );
+            for _ in 0..2 {
+                assert_eq!(net.enabling_degree(work), 0, "timed out: {timed_out}");
+                assert!(net.is_waiting_for_free_token(work));
+                assert_eq!(net.enabling_degree(take_tools), 0, "read still");
+                // The thread gets to run: it declines the body and lets go.
+                run_parked();
+            }
+            net.catch_up();
+            assert_eq!(net.enabling_degree(work), 1, "timed out: {timed_out}");
+            assert!(!net.is_waiting_for_free_token(work));
+            assert_eq!(net.enabling_degree(take_tools), 1);
+        }
+    }
+}

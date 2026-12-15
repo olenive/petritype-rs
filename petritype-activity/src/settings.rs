@@ -123,9 +123,7 @@ pub enum GlowMode {
 impl GlowMode {
     /// The glow from a pulse and an ember, in 0 to 1. A level that is not a
     /// number counts as 0, so that one bad level cannot light a node or
-    /// make its glow not a number (since 2026-11-28; until then
-    /// [`Sum`](GlowMode::Sum) drew such a node at full glow and
-    /// [`Peak`](GlowMode::Peak) of two gave not a number).
+    /// make its glow not a number.
     pub fn combine(self, pulse: f32, ember: f32) -> f32 {
         let level = |value: f32| if value.is_nan() { 0.0 } else { value };
         let (pulse, ember) = (level(pulse), level(ember));
@@ -205,17 +203,17 @@ pub struct ActivitySettings {
     /// share, and an evenly busy node of a seven-node net, hit by a seventh
     /// of the firings, sits near a half.
     pub ember: LayerSettings,
-    /// The hit a transition takes when it distributes, as a fraction of each
+    /// The hit a transition takes when it lands, as a fraction of each
     /// layer's jump: 0.5 by default.
     #[cfg_attr(
         feature = "serde",
         serde(deserialize_with = "crate::checked::finite_non_negative_f32")
     )]
-    pub distribute_hit: f32,
+    pub landing_hit: f32,
     /// The staleness dim's half-life in seconds: while some layer runs on
     /// the [firings clock](Clock::Firings), the whole thumbnail fades toward
     /// its [floor](ActivitySettings::stale_floor) at this rate, and the next
-    /// fire, launch, distribute or failure restores it. `None` turns the dim
+    /// fire, launch, landing or failure restores it. `None` turns the dim
     /// off. 30 s by default.
     #[cfg_attr(
         feature = "serde",
@@ -268,7 +266,7 @@ impl Default for ActivitySettings {
         Self {
             pulse: LayerSettings::PULSE,
             ember: LayerSettings::EMBER,
-            distribute_hit: 0.5,
+            landing_hit: 0.5,
             stale_half_life_secs: Some(30.0),
             stale_floor: 0.25,
             glow: GlowMode::Peak,
@@ -325,7 +323,7 @@ mod tests {
         assert_eq!((s.ember.jump, s.ember.half_life_secs), (0.05, 20.0));
         assert_eq!(s.ember.half_life_firings, 50.0);
         assert_eq!((s.pulse.clock, s.ember.clock), (Clock::Wall, Clock::Wall));
-        assert_eq!(s.distribute_hit, 0.5);
+        assert_eq!(s.landing_hit, 0.5);
         assert_eq!(s.stale_half_life_secs, Some(30.0));
         assert_eq!(s.stale_floor, 0.25);
         assert_eq!(s.glow, GlowMode::Peak);

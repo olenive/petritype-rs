@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Keys, PathStep, Topology};
+use super::{Capacity, Does, FailureKind, Keys, OutrankedBy, PathStep, Topology};
 
 /// The answer to `get_state` (PROTOCOL.md §5).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct State {
-    /// Always 2 here ([`PROTOCOL_VERSION`](super::PROTOCOL_VERSION)).
+    /// Always 3 here ([`PROTOCOL_VERSION`](super::PROTOCOL_VERSION)).
     pub protocol_version: u32,
     /// `"rust"`.
     pub runtime: String,
@@ -24,6 +24,8 @@ pub struct State {
     pub marking_version: u64,
     /// See PROTOCOL.md §4.
     pub running: bool,
+    /// The clock the net goes by, the loaded net's for a net inside it.
+    pub clock: Clock,
     /// The shape, by names.
     pub topology: Topology,
     /// Each transition's state, by name.
@@ -32,6 +34,12 @@ pub struct State {
     pub marking: Marking,
     /// Firing statistics kept by the runner.
     pub progress: Progress,
+    /// The net's own firings whose functions the engine abandoned and which
+    /// have not yet been told returned (§5, §6.3).
+    pub abandoned: Vec<AbandonedFiring>,
+    /// The loaded net's capacity in threads and what of it is in use, the
+    /// same in every net's state (§5).
+    pub capacity: Capacity,
     /// The inner net's path, for the state of an inner net (§12.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<Vec<PathStep>>,
@@ -41,23 +49,321 @@ pub struct State {
     /// The template that built the inner net, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
+    /// The firings that hold the inner net, oldest first: each, reserved,
+    /// in flight or its function abandoned, took or reads the token that
+    /// carries it directly. Absent when none does, and for a net held only
+    /// because a net around it is (PROTOCOL.md §12.3). The state is the net
+    /// as it was when they took their tokens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_by: Vec<Holder>,
+}
+
+/// The clock a net goes by, as a state tells it: `{"kind": "real", "now"}`
+/// or `{"kind": "simulated", "now", "rate"}`, with `next_due` when
+/// anything is due in the loaded net's tree.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Clock {
+    /// `real` or `simulated`.
+    pub kind: ClockKind,
+    /// Its reading.
+    pub now: String,
+    /// The rate of a simulated clock: absent for the real clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<Rate>,
+    /// The earliest instant anything is due in the loaded net's tree, its
+    /// `next_due` (§5): a timed transition's due instant, a recheck or a
+    /// firing's net-time deadline. Absent when nothing is due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_due: Option<String>,
+}
+
+/// The kind of a net's clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClockKind {
+    /// It follows the time of day.
+    Real,
+    /// It starts at an instant and runs at a rate.
+    Simulated,
+}
+
+/// The rate of a simulated clock: a finite number, 0 or more, written
+/// without a fraction when it is a whole number (`0`, `60`), as Python
+/// writes one.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(transparent)]
+pub struct Rate(pub f64);
+
+impl Serialize for Rate {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Whole numbers a double holds exactly are written as integers.
+        const EXACT: f64 = 9_007_199_254_740_992.0;
+        if self.0.fract() == 0.0 && (0.0..=EXACT).contains(&self.0) {
+            serializer.serialize_u64(self.0 as u64)
+        } else {
+            serializer.serialize_f64(self.0)
+        }
+    }
+}
+
+/// A firing that holds a net or a token, as a `held_by` names it:
+/// reserved, in flight, or its function, abandoned, still running.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holder {
+    /// The firing's id, in the net it is a firing of.
+    pub firing: u64,
+    /// Its transition's name, in that net.
+    pub transition: String,
+    /// That net's nested id, when it is not the loaded net.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_id: Option<String>,
+    /// Whether the firing is reserved, not launched yet: `true` on the wire
+    /// while it is, the key absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reserved: bool,
+    /// Whether the firing is between tries: `true` on the wire while it
+    /// is, the key absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub between_tries: bool,
 }
 
 /// One transition's state (PROTOCOL.md §5.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TransitionState {
     /// The on/off switch.
+    pub switched_on: bool,
+    /// Whether it could fire now: switched on, its arcs and guard
+    /// satisfied, and fewer firings in flight than its auto-concurrency.
     pub enabled: bool,
-    /// Whether it could fire now.
-    pub fireable: bool,
-    /// Whether its body is running.
-    pub in_flight: bool,
-    /// The default selector's score; omitted when computing it panicked,
-    /// and since 2026-11-28 when it is `NaN`, which is an error, or an
-    /// infinity, which JSON has no number for (until then a `NaN` was sent
-    /// as `0.0` and an infinity as `null`), as the Python runner does.
+    /// How many more of its firings could start now.
+    pub enabling_degree: u32,
+    /// Whether it is enabled with degree 0, its arcs satisfied only by
+    /// tokens in use: read by a firing in flight, held by an abandoned
+    /// function, or carrying a net with a firing in flight.
+    pub waiting_for_free_token: bool,
+    /// Its firings reserved and not yet launched, oldest first, each with
+    /// its reservation and its tokens; empty when none is.
+    pub reserved: Vec<ReservedFiring>,
+    /// Its firings in flight, launched and not yet ended, oldest first,
+    /// each with its launch and its tokens; empty when none is.
+    pub in_flight: Vec<InFlightFiring>,
+    /// Its firings between tries, in the order they were first launched,
+    /// each shaped as an `in_flight` entry with its `try_number`, the
+    /// tries made so far, and its `next_try_at`; empty when none is.
+    pub between_tries: Vec<InFlightFiring>,
+    /// Its firings since load or reset (§5.2).
+    pub counts: Counts,
+    /// Whether it is firable: enabled, and no transition of higher priority
+    /// in its net firable or with a firing in flight.
+    pub firable: bool,
+    /// Whether it waits for a thread: firable, its tokens free, and its
+    /// body does not fit the capacity in threads.
+    pub waiting_for_thread: bool,
+    /// The priority of its binding, the oldest; omitted for a
+    /// transition with no binding, and for one whose priority function
+    /// panicked or answered what is not a finite number, which is then not
+    /// firable, as the Python runner does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<f64>,
+    /// What holds it back by priority, when it is enabled and not firable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outranked_by: Option<OutrankedBy>,
+    /// Whether its priority function failed; written only when it did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub priority_failed: bool,
+    /// For a timed transition that is enabled, since when: the instant its
+    /// wait started. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_since: Option<String>,
+    /// For a timed transition that is enabled, the instant it is due, from
+    /// which it is firable, priority allowing; a reader that holds it knows
+    /// from when, since on a clock that moves it comes due with no event.
+    /// Absent otherwise, and where its timing failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<String>,
+    /// Whether its timing failed; written only when it did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timing_failed: bool,
+    /// The limit that alone keeps it from being enabled, when it has the
+    /// tokens for a firing; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_back: Option<HeldBack>,
+}
+
+/// Why a transition that has the tokens for a firing is not enabled, when
+/// a place's limit alone keeps it so, as its state and its entry in an
+/// `enabled` tell it (PROTOCOL.md §5.2): which limit, the transition's arc
+/// whose limit it is, and the place. It carries no numbers: the marking and
+/// the topology hold them.
+///
+/// `arc` is the input arc for a minimum, the output arc for room, and the
+/// input arc that reaches for room in a net its token carries. A place of
+/// the transition's own net is named as an arc names its place, `place`
+/// with `port` for a port of a subnet place; a place of a net a token
+/// carries by that net's `nested_id` and the place's name there, the net
+/// of the oldest token the arc would otherwise take.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldBack {
+    /// Which limit.
+    pub limit: Limit,
+    /// The transition's arc whose limit it is.
+    pub arc: String,
+    /// The place, or the subnet place of a port.
+    pub place: String,
+    /// The port of the subnet place `place`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    /// The nested id of the net a token carries that the place is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_id: Option<String>,
+}
+
+/// Which of a place's limits a [`HeldBack`] or a [`LeftBehind`] names.
+///
+/// Read tolerantly: a word this version does not know is kept as
+/// [`Other`](Limit::Other), as written, and the rest is read.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Limit {
+    /// `"minimum"`: the fewest tokens a token may leave behind in the place.
+    Minimum,
+    /// `"room"`: the room under the place's capacity.
+    Room,
+    /// A word this version does not know, written back unchanged.
+    #[serde(untagged)]
+    Other(String),
+}
+
+/// The room a firing reserved or in flight holds in one place, for the
+/// tokens it may produce there beyond those it has out of it (PROTOCOL.md
+/// §5.2, §7.1): a place of the firing's own net as an arc names its place,
+/// or one of a net a token it took carries by that net's `nested_id` and
+/// the place's name there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomReserved {
+    /// The place, or the subnet place of a port.
+    pub place: String,
+    /// The port of the subnet place `place`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    /// The nested id of the net a token carries that the place is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_id: Option<String>,
+    /// The room.
+    pub room: u32,
+}
+
+/// An arc of every token that took fewer tokens than its filter accepted,
+/// held to them by a place's limit (PROTOCOL.md §5.2, §7.1): how many it
+/// left, and the place whose limit it was, named as in a [`RoomReserved`]:
+/// the arc's own for a minimum, the place it feeds for room.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftBehind {
+    /// The input arc's name.
+    pub arc: String,
+    /// How many tokens its filter accepted that it left in its place.
+    pub left: u32,
+    /// The place, or the subnet place of a port.
+    pub place: String,
+    /// The port of the subnet place `place`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    /// The nested id of the net a token carries that the place is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_id: Option<String>,
+    /// Which limit.
+    pub limit: Limit,
+}
+
+/// One firing reserved and waiting for its launch, in its transition's
+/// state: shaped as an [`InFlightFiring`], with `reserved_at` in place of
+/// `launched_at`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReservedFiring {
+    /// The firing's id, as its `reserved` gave it.
+    pub firing: u64,
+    /// When it was reserved, as the heartbeat writes a time.
+    pub reserved_at: String,
+    /// For a timed transition's firing, the due instant it was chosen for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at: Option<String>,
+    /// Every token it took or reads, in arc order, as its `reserved`
+    /// listed them, each with its whole token entry.
+    pub tokens: Vec<InFlightToken>,
+    /// The room it holds, from its reservation, as its `reserved` told it;
+    /// written only when there is some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub room_reserved: Vec<RoomReserved>,
+    /// Each arc of every token a place's limit held to fewer tokens than
+    /// its filter accepted, as its `reserved` told them; written only when
+    /// there are some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_behind: Vec<LeftBehind>,
+    /// For a firing of a transition that fires in batches, how many times
+    /// it does the transition, as its `reserved` told it; written for such
+    /// a firing alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub times: Option<u32>,
+}
+
+/// One firing in flight, in its transition's state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InFlightFiring {
+    /// The firing's id, as its `launched` gave it.
+    pub firing: u64,
+    /// When it was launched, as the heartbeat writes a time.
+    pub launched_at: String,
+    /// For a timed transition's firing, the due instant it was chosen for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at: Option<String>,
+    /// Its net-time deadline, worked out at its launch, where its
+    /// transition declares one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_at: Option<String>,
+    /// Every token it took or reads, in arc order, as its `launched` listed
+    /// them, each with its whole token entry.
+    pub tokens: Vec<InFlightToken>,
+    /// The room it holds, as its `reserved` or its `launched` told it;
+    /// written only when there is some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub room_reserved: Vec<RoomReserved>,
+    /// Each arc of every token a place's limit held to fewer tokens than
+    /// its filter accepted, as its `reserved` or its `launched` told them;
+    /// written only when there are some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_behind: Vec<LeftBehind>,
+    /// For a firing of a transition that fires in batches, how many times
+    /// it does the transition, as its `reserved` or its `launched` told
+    /// it; written for such a firing alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub times: Option<u32>,
+    /// The number of its try: in flight, written only above 1; between
+    /// tries, the tries made so far, always written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub try_number: Option<u32>,
+    /// When its next try is due, written for a firing between tries alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_try_at: Option<String>,
+}
+
+/// One token of a firing in flight: its arc, its place and what the arc
+/// does, as in a `launched`, and its token entry, a token taken as one
+/// read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InFlightToken {
+    /// The input arc's name.
+    pub arc: String,
+    /// The place it was taken from or is read in; for a port place, its
+    /// subnet place, with `port`.
+    pub place: String,
+    /// The port of the subnet place `place`, for a port place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    /// `take` or `read`.
+    pub does: Does,
+    /// The token's entry.
+    #[serde(flatten)]
+    pub token: Token,
 }
 
 /// The tokens of every place (PROTOCOL.md §5.3).
@@ -104,11 +410,24 @@ pub struct SubnetEntry {
     pub count: usize,
 }
 
-/// One place's tokens: the true count and the oldest ones, capped.
+/// One place's tokens: the true count and the oldest ones, capped; and,
+/// for a place that declares a capacity, what else it holds against it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlaceMarking {
-    /// How many tokens the place holds.
+    /// How many tokens the place holds: those present.
     pub count: usize,
+    /// For a place that declares a capacity, the tokens a firing reserved
+    /// or in flight took from it, which keep their room until it lands or
+    /// fails; written exactly for such a place, 0 included, with `coming`.
+    /// A port is counted once, the same in both nets' states.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out: Option<u32>,
+    /// For a place that declares a capacity, the room the firings reserved
+    /// or in flight hold for the tokens they may produce there, beyond
+    /// those each has out of it; written exactly for such a place, 0
+    /// included, with `out`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coming: Option<u32>,
     /// How many of them the connection's filter lets through, while one is
     /// set (PROTOCOL.md §13.4); `tokens` then holds only those.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,7 +438,7 @@ pub struct PlaceMarking {
 
 /// A token on the wire: its id, a label of at most 1000 characters, the
 /// `"..."` that ends a label that was cut counted among them (PROTOCOL.md
-/// §5.3), its colour if it has one, its keys if its place declares some,
+/// §5.3), its fill if it has one, its keys if its place declares some,
 /// and the nets it holds, if any.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Token {
@@ -128,10 +447,10 @@ pub struct Token {
     /// The token's `Debug`, cut to 1000 characters with `"..."` as the
     /// last three when it is longer.
     pub label: String,
-    /// Its colour, `#rrggbb`, when its place has a style that gives it one
+    /// Its fill, `#rrggbb`, when its place has a style that gives it one
     /// (§5.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<String>,
+    pub fill: Option<String>,
     /// Its keys, when its place declares some (§13.1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys: Option<Keys>,
@@ -139,6 +458,12 @@ pub struct Token {
     /// for a token that holds none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nets: Vec<InnerNet>,
+    /// The firings that hold it, oldest first: those reserved or in flight
+    /// that read it, and those whose abandoned functions still hold it, of
+    /// its place's net and, at a port, of the net on the other side.
+    /// Omitted for a token that is free.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_by: Vec<Holder>,
 }
 
 /// One net a token holds, as a token entry lists it (`nets[]`, §12.2).
@@ -159,35 +484,115 @@ pub struct InnerNet {
     pub count: usize,
 }
 
-/// Firing statistics (PROTOCOL.md §5.4).
+/// A firing whose function the engine abandoned, still running
+/// (PROTOCOL.md §5, §6.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AbandonedFiring {
+    /// The firing's id.
+    pub firing: u64,
+    /// Its transition's name.
+    pub transition: String,
+    /// The generation the firing was of, for one cancelled by a `reset` or
+    /// a `load` (§6.3); absent for the generation now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    /// Why it was abandoned: `timed_out`, `deadline_passed` or `cancelled`.
+    pub kind: FailureKind,
+    /// When its firing was launched, as the heartbeat writes a time.
+    pub launched_at: String,
+}
+
+/// Firing statistics (PROTOCOL.md §5.4). Each field is always written, a
+/// `null` included, and a progress that leaves one out is refused, naming
+/// it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Progress {
-    /// Completed firings since load or reset.
-    pub step_count: u64,
-    /// The last transition to complete a firing, or `null`.
-    pub last_fired: Option<String>,
-    /// Completed firings per transition name.
-    pub fired_counts: BTreeMap<String, u64>,
-    /// When the last firing completed, or `null`.
+    /// The net's firings since load or reset: its own transitions' added up.
+    pub counts: Counts,
+    /// The transition of this net whose firing landed most recently, or
+    /// `null`.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub last_landed: Option<String>,
+    /// When the last firing landed, or `null`.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub last_progress_at: Option<String>,
+}
+
+/// A transition's firings, or a net's, reserved, launched, landed and
+/// failed (PROTOCOL.md §5.2, §5.4), one count for each moment of a firing:
+/// the still reserved and those in flight are reserved less the landed and
+/// the failed. For a transition that does not wait for its launch,
+/// reserved and launched count at its one moment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counts {
+    /// Reserved: their tokens taken.
+    pub reserved: u64,
+    /// Launched: their bodies started.
+    pub launched: u64,
+    /// Landed: their outputs placed.
+    pub landed: u64,
+    /// Failed, a cancelled firing included.
+    pub failed: u64,
+}
+
+impl From<petritype::Counts> for Counts {
+    fn from(counts: petritype::Counts) -> Self {
+        Counts {
+            reserved: counts.reserved,
+            launched: counts.launched,
+            landed: counts.landed,
+            failed: counts.failed,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use crate::protocol::address::cabin;
     use crate::protocol::{Place, Stepping, to_value};
+
+    /// A clock's rate that is a whole number is written without a
+    /// fraction, as Python writes it, and read back; a real clock has none.
+    #[test]
+    fn a_whole_rate_is_written_without_a_fraction() {
+        let clock = Clock {
+            next_due: None,
+            kind: ClockKind::Simulated,
+            now: "2030-01-01T00:00:00.000Z".into(),
+            rate: Some(Rate(60.0)),
+        };
+        assert_eq!(
+            serde_json::to_string(&clock).unwrap(),
+            r#"{"kind":"simulated","now":"2030-01-01T00:00:00.000Z","rate":60}"#
+        );
+        let back: Clock = serde_json::from_value(to_value(&clock)).unwrap();
+        assert_eq!(back, clock);
+        assert_eq!(serde_json::to_string(&Rate(0.0)).unwrap(), "0");
+        assert_eq!(serde_json::to_string(&Rate(0.5)).unwrap(), "0.5");
+        let real = Clock {
+            next_due: None,
+            kind: ClockKind::Real,
+            now: "2030-01-01T00:00:00.000Z".into(),
+            rate: None,
+        };
+        assert_eq!(
+            to_value(&real),
+            json!({"kind": "real", "now": "2030-01-01T00:00:00.000Z"})
+        );
+    }
 
     #[test]
     fn the_nested_fields_are_omitted_where_nothing_is_nested() {
         let token = Token {
             id: "1".into(),
             label: "x".into(),
-            color: None,
+            fill: None,
             keys: None,
             nets: Vec::new(),
+            held_by: Vec::new(),
         };
         assert_eq!(to_value(&token), json!({"id": "1", "label": "x"}));
         let place = Place {
@@ -199,9 +604,11 @@ mod tests {
             ports: None,
             port: false,
             stepping: None,
-            key_names: Vec::new(),
+            keys: Vec::new(),
             style: None,
             group: None,
+            capacity: None,
+            minimum: None,
         };
         assert_eq!(
             to_value(&place),
@@ -254,9 +661,11 @@ mod tests {
             ports: None,
             port: false,
             stepping: None,
-            key_names: Vec::new(),
+            keys: Vec::new(),
             style: None,
             group: None,
+            capacity: None,
+            minimum: None,
         };
         let level = Place {
             name: "Level 3".into(),
@@ -291,6 +700,8 @@ mod tests {
                 "Lobby".to_owned(),
                 PlaceMarking {
                     count: 1,
+                    out: None,
+                    coming: None,
                     matching: None,
                     tokens: Vec::new(),
                 },
@@ -309,10 +720,71 @@ mod tests {
         assert!(matches!(place, PlaceEntry::Tokens(_)));
     }
 
+    /// What a place with a capacity holds beyond its tokens present, what
+    /// a firing holds and why a transition is held back are read and
+    /// written back as the protocol shapes them; a limit this version does
+    /// not know is kept as written; and a reader takes a state without them.
+    #[test]
+    fn what_places_firings_and_transitions_hold_reads_and_writes_back() {
+        let place: PlaceMarking =
+            serde_json::from_value(json!({"count": 0, "out": 1, "coming": 2, "tokens": []}))
+                .unwrap();
+        assert_eq!((place.out, place.coming), (Some(1), Some(2)));
+        assert_eq!(
+            to_value(&place),
+            json!({"count": 0, "out": 1, "coming": 2, "tokens": []})
+        );
+        let firing = json!({"firing": 2, "reserved_at": "2026-12-12T10:00:00.000Z", "tokens": [],
+            "room_reserved": [{"place": "Shelf", "room": 1},
+                              {"place": "Kiln", "port": "Hatch", "room": 2},
+                              {"place": "Orders In", "nested_id": "7", "room": 1}],
+            "left_behind": [{"arc": "all", "left": 3, "place": "Pile", "limit": "minimum"},
+                            {"arc": "all", "left": 1, "place": "Orders In", "nested_id": "7",
+                             "limit": "room"}]});
+        let read: ReservedFiring = serde_json::from_value(firing.clone()).unwrap();
+        assert_eq!(
+            read.room_reserved[1],
+            RoomReserved {
+                place: "Kiln".into(),
+                port: Some("Hatch".into()),
+                nested_id: None,
+                room: 2,
+            }
+        );
+        assert_eq!(read.left_behind[0].limit, Limit::Minimum);
+        assert_eq!(read.left_behind[1].nested_id.as_deref(), Some("7"));
+        assert_eq!(to_value(&read), firing);
+        let held = json!({"limit": "room", "arc": "unit", "place": "Orders In", "nested_id": "7"});
+        let read: HeldBack = serde_json::from_value(held.clone()).unwrap();
+        assert_eq!(
+            (read.limit.clone(), read.arc.as_str()),
+            (Limit::Room, "unit")
+        );
+        assert_eq!(to_value(&read), held);
+        let later: HeldBack =
+            serde_json::from_value(json!({"limit": "weight", "arc": "n", "place": "Scale"}))
+                .unwrap();
+        assert_eq!(later.limit, Limit::Other("weight".into()));
+        assert_eq!(
+            to_value(&later)["limit"],
+            "weight",
+            "written back unchanged"
+        );
+        let plain: ReservedFiring = serde_json::from_value(
+            json!({"firing": 1, "reserved_at": "2026-12-12T10:00:00.000Z", "tokens": []}),
+        )
+        .unwrap();
+        assert!(plain.room_reserved.is_empty() && plain.left_behind.is_empty());
+        let plain = to_value(&plain);
+        assert!(plain.get("room_reserved").is_none() && plain.get("left_behind").is_none());
+    }
+
     #[test]
     fn under_a_filter_a_place_says_how_many_match() {
         let place = PlaceMarking {
             count: 2,
+            out: None,
+            coming: None,
             matching: None,
             tokens: Vec::new(),
         };
@@ -325,5 +797,161 @@ mod tests {
             to_value(&place),
             json!({"count": 2, "matching": 1, "tokens": []})
         );
+    }
+
+    /// Reading `value` without `field` is refused, naming it.
+    fn refused_without<T: serde::de::DeserializeOwned + std::fmt::Debug>(
+        value: &Value,
+        field: &str,
+    ) {
+        let mut lacking = value.clone();
+        lacking.as_object_mut().unwrap().remove(field).unwrap();
+        let refusal = serde_json::from_value::<T>(lacking)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refusal.contains(&format!("missing field `{field}`")),
+            "{refusal}"
+        );
+    }
+
+    /// A transition's state that leaves out its enabling degree, whether it
+    /// waits for a free token, whether it is firable or whether it waits
+    /// for a thread is refused, naming the field; its `priority` alone may
+    /// be left out, for a transition with no binding.
+    #[test]
+    fn a_transition_state_without_what_the_protocol_always_sends_is_refused() {
+        let state = json!({"switched_on": true, "enabled": false, "enabling_degree": 0,
+            "waiting_for_free_token": false, "reserved": [], "in_flight": [], "between_tries": [],
+            "counts": {"reserved": 0, "launched": 0, "landed": 0, "failed": 0}, "firable": false,
+            "waiting_for_thread": false});
+        let read: TransitionState = serde_json::from_value(state.clone()).unwrap();
+        assert_eq!(read.priority, None, "no binding, no priority");
+        for field in [
+            "switched_on",
+            "enabled",
+            "enabling_degree",
+            "waiting_for_free_token",
+            "waiting_for_thread",
+            "reserved",
+            "in_flight",
+            "between_tries",
+            "counts",
+            "firable",
+        ] {
+            refused_without::<TransitionState>(&state, field);
+        }
+    }
+
+    /// The counts are four, in the order of a firing's moments, each
+    /// always written; a reader of counts that leave one out refuses them,
+    /// naming it.
+    #[test]
+    fn the_counts_are_reserved_launched_landed_and_failed_in_that_order() {
+        let counts = Counts {
+            reserved: 4,
+            launched: 3,
+            landed: 1,
+            failed: 1,
+        };
+        assert_eq!(
+            serde_json::to_string(&counts).unwrap(),
+            r#"{"reserved":4,"launched":3,"landed":1,"failed":1}"#
+        );
+        let value = to_value(counts);
+        for field in ["reserved", "launched", "landed", "failed"] {
+            refused_without::<Counts>(&value, field);
+        }
+    }
+
+    /// A transition's state lists its reservations under `reserved`,
+    /// directly before `in_flight`, each shaped as an entry of `in_flight`
+    /// with `reserved_at` in place of `launched_at`.
+    #[test]
+    fn a_reservation_is_listed_before_the_firings_in_flight_and_shaped_as_one() {
+        let token = InFlightToken {
+            arc: "car".into(),
+            place: "Queue".into(),
+            port: None,
+            does: Does::Take,
+            token: Token {
+                id: "1".into(),
+                label: "7".into(),
+                fill: None,
+                keys: None,
+                nets: Vec::new(),
+                held_by: Vec::new(),
+            },
+        };
+        let state = TransitionState {
+            due: None,
+            enabled_since: None,
+            timing_failed: false,
+            switched_on: true,
+            enabled: false,
+            enabling_degree: 0,
+            waiting_for_free_token: false,
+            reserved: vec![ReservedFiring {
+                due_at: None,
+                firing: 2,
+                reserved_at: "2026-12-10T10:00:00.000Z".into(),
+                tokens: vec![token.clone()],
+                room_reserved: Vec::new(),
+                left_behind: Vec::new(),
+                times: None,
+            }],
+            in_flight: vec![InFlightFiring {
+                deadline_at: None,
+                due_at: None,
+                firing: 1,
+                launched_at: "2026-12-10T09:59:00.000Z".into(),
+                tokens: vec![token],
+                room_reserved: Vec::new(),
+                left_behind: Vec::new(),
+                times: None,
+                try_number: None,
+                next_try_at: None,
+            }],
+            between_tries: Vec::new(),
+            counts: Counts {
+                reserved: 2,
+                launched: 1,
+                landed: 0,
+                failed: 0,
+            },
+            firable: false,
+            waiting_for_thread: false,
+            priority: None,
+            outranked_by: None,
+            priority_failed: false,
+            held_back: None,
+        };
+        let text = serde_json::to_string(&state).unwrap();
+        assert!(
+            text.contains(
+                r#""reserved":[{"firing":2,"reserved_at":"2026-12-10T10:00:00.000Z","tokens":[{"arc":"car","place":"Queue","does":"take","id":"1","label":"7"}]}],"in_flight":[{"firing":1,"launched_at":"#
+            ),
+            "{text}"
+        );
+        let back: TransitionState = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, state);
+    }
+
+    /// A net's progress always carries `last_landed` and
+    /// `last_progress_at`, `null` before any landing, and a progress that
+    /// leaves one out is refused, naming it.
+    #[test]
+    fn a_progress_without_its_last_landing_is_refused() {
+        let progress = to_value(Progress::default());
+        assert_eq!(
+            progress,
+            json!({"counts": {"reserved": 0, "launched": 0, "landed": 0, "failed": 0},
+                   "last_landed": null, "last_progress_at": null})
+        );
+        let read: Progress = serde_json::from_value(progress.clone()).unwrap();
+        assert_eq!(read, Progress::default());
+        for field in ["last_landed", "last_progress_at"] {
+            refused_without::<Progress>(&progress, field);
+        }
     }
 }

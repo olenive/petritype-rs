@@ -1,0 +1,11 @@
+error[E0599]: no method named `set_tie_break` found for struct `petritype::Net` in the current scope
+  --> tests/ui/fail_tie_break_after_build.rs:11:9
+   |
+11 |     net.set_tie_break(TieBreak::RoundRobin);
+   |         ^^^^^^^^^^^^^
+   |
+help: there is a method `tie_break` with a similar name, but with different arguments
+  --> src/firing/selection.rs
+   |
+   |     pub fn tie_break(&self) -> TieBreak {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

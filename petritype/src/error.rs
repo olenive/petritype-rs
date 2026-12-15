@@ -4,9 +4,9 @@ use std::any::Any;
 
 use std::fmt::Write as _;
 
-use crate::closed;
 use crate::firing::Completed;
-use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
+use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
+use crate::keys::{KeyKind, KeyValue};
 
 /// A net that cannot be built, returned by
 /// [`NetBuilder::build`](crate::NetBuilder::build).
@@ -14,7 +14,7 @@ use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
 /// Build errors are wiring mistakes that the type system cannot catch. They
 /// are found once, before the net runs.
 ///
-/// `Clone`, `PartialEq` and `Eq` (since 0.4.0), so a test compares one with
+/// `Clone`, `PartialEq` and `Eq`, so a test compares one with
 /// `assert_eq!` and a caller keeps a copy of one it reports.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -35,85 +35,142 @@ pub enum BuildError {
         /// The name used more than once.
         name: String,
     },
-    /// A [`SnapshotEdge`](crate::SnapshotEdge) or a
-    /// [`SurveyEdge`](crate::SurveyEdge) reads a place declared with
-    /// [`place_no_clone`](crate::NetBuilder::place_no_clone), or with
-    /// [`place_nested`](crate::NetBuilder::place_nested), which is such a
-    /// place.
+    /// One transition reads one place through two or more input arcs, and
+    /// one of them is of a kind that cannot share its place.
     ///
-    /// A snapshot is a clone of the front token, a survey a clone of every
-    /// token, and such a place recorded no cloner. The token type may well
-    /// be `Clone` (the place is what gave the ability up), so this cannot
-    /// be a compile error. Use a [`ReadEdge`](crate::ReadEdge) (a
-    /// [`ReadAllEdge`](crate::ReadAllEdge) for a survey), which lends the
-    /// body the token where it lies and clones nothing, a
-    /// [`TakeEdge`](crate::TakeEdge) (a [`DrainEdge`](crate::DrainEdge) for a
-    /// survey), or declare the place with [`place`](crate::NetBuilder::place).
-    #[error("transition {transition:?} snapshots place {place:?}, which cannot clone its tokens")]
-    SnapshotOfNoClonePlace {
-        /// The transition whose edge it is.
-        transition: String,
-        /// The place it reads.
-        place: String,
-    },
-    /// One transition reads one place through two or more input edges, and
-    /// one of them is of a kind that cannot share its place (since 0.4.0;
-    /// until then any two edges on one place were refused, as
-    /// `DuplicateInputPlace`).
-    ///
-    /// Several edges of one transition may read one place when each takes a
-    /// token of its own: [`TakeEdge`](crate::TakeEdge) and
-    /// [`TakeWhereEdge`](crate::TakeWhereEdge), in any mix.
-    /// Every other kind is refused beside another edge on its place: a
-    /// [`MutateEdge`](crate::MutateEdge) or a read edge lends the body a
-    /// token where it lies, a [`SnapshotEdge`](crate::SnapshotEdge) or a
-    /// [`SurveyEdge`](crate::SurveyEdge) copies one or all, and a
-    /// [`TakeAllEdge`](crate::TakeAllEdge) or a
-    /// [`DrainEdge`](crate::DrainEdge) takes every token, each a token that
-    /// another edge of the same firing may take. Take two tokens through
-    /// two take edges, a batch through one take-all edge, or split the
-    /// work between two transitions. Reported for the first place in edge
-    /// order that a second edge reads, with the first kind there that
-    /// cannot share.
+    /// Several arcs of one transition may read one place when each takes
+    /// tokens of its own: [`TakeArc`](crate::TakeArc)s, with or without a
+    /// filter or a [list](crate::TakeArc::list_of). An
+    /// [`InhibitorArc`](crate::InhibitorArc) takes nothing and may stand
+    /// beside any arc. Every other arc is refused beside another arc on its
+    /// place:
+    /// a read or a survey arc lends the body tokens where they lie, and a
+    /// [`ResetArc`](crate::ResetArc) takes every token, each a token that
+    /// another arc of the same firing may take. Take two tokens through two
+    /// take arcs, every token through one reset arc, or split the work between
+    /// two transitions. Reported for the first place in arc order that a
+    /// second arc reads, with the first kind there that cannot share.
     #[error(
-        "transition {transition:?} reads place {place:?} through a {} and another input edge; \
-         only TakeEdge and TakeWhereEdge share a place, each taking a token of its own",
-        edge_struct(*.kind)
+        "transition {transition:?} reads place {place:?} through a {} and another input arc; \
+         only TakeArcs share a place, each taking tokens of its own, and InhibitorArcs, \
+         which take none",
+        .kind.written()
     )]
-    EdgeCannotSharePlace {
-        /// The transition whose edges they are.
+    ArcCannotSharePlace {
+        /// The transition whose arcs they are.
         transition: String,
-        /// The place read through more than one edge.
+        /// The place read through more than one arc.
         place: String,
-        /// The kind of the first edge on the place that cannot share it.
-        kind: crate::edge::EdgeKind,
+        /// The kind of the first arc on the place that cannot share it.
+        kind: crate::arc::ArcKind,
     },
-    /// Two output edges of one transition go to one place (since 0.4.0;
-    /// until then the net built, and a positional body filled both slots
-    /// into the place).
+    /// Two output arcs of one transition go to one place.
     ///
-    /// An output edge is one slot of what the body returns, and a slot
-    /// already carries any number of tokens: return a `Vec<T>` (or an
-    /// `Option<T>`) in one slot to put several tokens, or none, into one
-    /// place. Reported for the first transition, and the first place in
-    /// output order, that two edges name.
+    /// One arc carries as many tokens as it declares: a
+    /// [count](crate::OutputArc::count), or a range from a
+    /// [least](crate::OutputArc::at_least) to a
+    /// [most](crate::OutputArc::at_most). Reported for the first transition,
+    /// and the first place in output order, that two arcs name.
     #[error(
-        "transition {transition:?} has two output edges to place {place:?}; a transition has at \
-         most one output edge to a place. To put two tokens there, return them as a Vec in one \
-         slot"
+        "transition {transition:?} has two output arcs to place {place:?}; a transition has at \
+         most one output arc to a place. To put several tokens there, or none, declare a count \
+         or a range on one arc"
     )]
     DuplicateOutputPlace {
-        /// The transition whose output edges they are.
+        /// The transition whose output arcs they are.
         transition: String,
         /// The place two of them go to.
         place: String,
+    },
+    /// An output arc declares how many tokens it carries in a way no firing
+    /// can keep to: a [count](crate::OutputArc::count) or a
+    /// [most](crate::OutputArc::at_most) of 0, an exact count beside a
+    /// least or a most, a least above its most, a least with no most on an
+    /// arc that does not [pass on](crate::OutputArc::passing_on), on an arc
+    /// that passes on, more than the arc it passes on can take, where that
+    /// arc takes a number, or as many as another input arc took; or, on an
+    /// arc into a place with a [capacity](crate::NetBuilder::capacity),
+    /// where each firing reserves room for its most, no most at all, or an
+    /// exact count or a most above the capacity: a number, as many as an
+    /// input arc that takes a number above it, or as many as a
+    /// [reset arc](crate::ResetArc) whose least is above it, so that its
+    /// transition could never be enabled. Reported for the first such arc in
+    /// transition order and then arc order; `why` says what it declares and
+    /// why it is refused.
+    #[error("output arc {arc:?} of transition {transition:?} {why}")]
+    InvalidOutputCount {
+        /// The transition whose arc it is.
+        transition: String,
+        /// The output arc's name.
+        arc: String,
+        /// What it declares and why it is refused, in words.
+        why: String,
+    },
+    /// An output arc takes its number from, or passes on the tokens of, an
+    /// input arc that is not one of its transition's input arcs that take:
+    /// a name no input arc has, or a read, a survey or an inhibitor arc,
+    /// which takes no token.
+    #[error("output arc {arc:?} of transition {transition:?} names {named:?}, {why}")]
+    OutputNamesNoTakingArc {
+        /// The transition whose arc it is.
+        transition: String,
+        /// The output arc's name.
+        arc: String,
+        /// The input arc it names.
+        named: String,
+        /// Why that arc cannot be named, in words.
+        why: String,
+    },
+    /// The body's type for an output arc gives tokens the arc does not
+    /// declare: one token (`T`, [`PassOn<T>`](crate::PassOn),
+    /// [`CarryOn<T>`](crate::CarryOn) or [`Out<T>`](crate::Out)) where the
+    /// arc is not exactly one, none or one (an `Option`) where it is not 0
+    /// to 1, any number (a `Vec`) where it declares nothing, new tokens (`T`
+    /// or `CarryOn<T>`) where it [passes on](crate::OutputArc::passing_on),
+    /// or tokens passed on (`PassOn<T>`) where it does not. Checked where the type
+    /// tells: a tuple's element or a field of a struct of outputs, not a
+    /// value routed by type or a [`Distribution`](crate::Distribution),
+    /// which the landing checks.
+    #[error("output arc {arc:?} of transition {transition:?} {why}")]
+    OutputDoesNotFit {
+        /// The transition whose arc it is.
+        transition: String,
+        /// The output arc's name.
+        arc: String,
+        /// What it carries, what the type gives, and how to make them
+        /// fit, in words.
+        why: String,
+    },
+    /// A place declares a limit no net can keep to: a
+    /// [capacity](crate::NetBuilder::capacity) of 0, a
+    /// [minimum](crate::NetBuilder::minimum) above its capacity, or either
+    /// on a subnet place, which holds its one net for good. Reported for the
+    /// first such place in declaration order; `why` says what it declares.
+    #[error("place {place:?} {why}")]
+    InvalidPlaceLimit {
+        /// The place.
+        place: String,
+        /// What it declares and why it is refused, in words.
+        why: String,
+    },
+    /// A place is [seeded](crate::NetBuilder::seed) with more tokens than
+    /// its [capacity](crate::NetBuilder::capacity). A place may start
+    /// below its minimum.
+    #[error("place {place:?} starts with {tokens} tokens, more than its capacity of {capacity}")]
+    InitialMarkingOverCapacity {
+        /// The place.
+        place: String,
+        /// Its capacity.
+        capacity: u32,
+        /// How many tokens it was seeded with.
+        tokens: usize,
     },
     /// A transition whose body [routes](crate::RoutedOutput) its outputs by
     /// type may emit a payload of a type none of its output places holds.
     ///
     /// Either an output place is missing from the declaration, or the body
     /// returns a payload the net has nowhere to put. A positional body,
-    /// where the slot rather than the type picks the place, has no such
+    /// where the position rather than the type picks the place, has no such
     /// question to answer.
     #[error("transition {transition:?} routes {type_name} to no output place")]
     UnroutableOutput {
@@ -138,7 +195,7 @@ pub enum BuildError {
     /// A transition declares an output place that no payload type of its
     /// routed body can reach.
     ///
-    /// The declaration is what a diagram draws, so an edge no token can
+    /// The declaration is what a diagram draws, so an arc no token can
     /// travel is a lie about the net. Drop the output place, or return a
     /// value that can reach it.
     #[error("transition {transition:?} can route nothing to output place {place:?}")]
@@ -148,182 +205,10 @@ pub enum BuildError {
         /// The place nothing can reach.
         place: String,
     },
-    /// A transition asked to
-    /// [`restore_tokens_on_failure`](crate::TransitionBuilder::restore_tokens_on_failure)
-    /// consumes from a place declared with
-    /// [`place_no_clone`](crate::NetBuilder::place_no_clone).
-    ///
-    /// Restoring works on clones taken before the body runs, because the body
-    /// owns the tokens themselves and may have consumed or wrecked them by
-    /// the time it fails; a place with no cloner has nothing to take. Only
-    /// the consuming edges are affected ([`TakeEdge`](crate::TakeEdge),
-    /// [`TakeAllEdge`](crate::TakeAllEdge),
-    /// [`TakeWhereEdge`](crate::TakeWhereEdge) and
-    /// [`DrainEdge`](crate::DrainEdge), however empty its place is when the
-    /// net is built), since a [`MutateEdge`](crate::MutateEdge) or a read
-    /// edge takes nothing out of its place and so has nothing to put back,
-    /// and a [`SnapshotEdge`](crate::SnapshotEdge) or a
-    /// [`SurveyEdge`](crate::SurveyEdge) of such a place is already refused
-    /// by [`SnapshotOfNoClonePlace`](BuildError::SnapshotOfNoClonePlace).
-    /// Drop the flag, or declare the place with
-    /// [`place`](crate::NetBuilder::place).
-    #[error(
-        "transition {transition:?} restores its inputs on failure but consumes place {place:?}, \
-         which cannot clone its tokens"
-    )]
-    RestoreOfNoClonePlace {
-        /// The transition whose flag it is.
-        transition: String,
-        /// The place it consumes.
-        place: String,
-    },
-    /// A keyed input edge (a [`TakeWhereEdge`](crate::TakeWhereEdge), a
-    /// [`MutateWhereEdge`](crate::MutateWhereEdge) or a
-    /// [`ReadWhereEdge`](crate::ReadWhereEdge)) reads a place that declares
-    /// no [keys](crate::NetBuilder::keys).
-    ///
-    /// A keyed edge chooses its token by the keys the place derives, and a
-    /// place without keys derives none, so whatever the filter says the
-    /// transition could never fire. A dead transition is cheaper to refuse
-    /// at build than to discover by watching a net that never moves.
-    /// Declare keys on the place, or read it through a plain edge.
-    /// Reported for the first such edge, in transition order.
-    #[error(
-        "transition {transition:?} reads place {place:?} through a keyed edge, but the place \
-         declares no keys"
-    )]
-    KeyedEdgeOnUnkeyedPlace {
-        /// The transition whose edge it is.
-        transition: String,
-        /// The place it reads, which declares no keys.
-        place: String,
-    },
-    /// A keyed edge chooses its token by a key of another input's token
-    /// ([`Clause::IsInput`](crate::Clause::IsInput)), and that input, the
-    /// edge's *source*, is a place the transition does not read.
-    ///
-    /// The clause compares with the token the same firing gets from its
-    /// source, so the source must be one of the transition's input places.
-    /// Add an edge on it, or name the place the transition reads. Reported,
-    /// as the next four are, for the first such edge in transition order and
-    /// then edge order (since 2026-11-23).
-    #[error(
-        "transition {transition:?} chooses its token from place {place:?} by place {input:?}, \
-         which it does not read"
-    )]
-    BoundSourceNotAnInput {
-        /// The transition whose edge it is.
-        transition: String,
-        /// The place the bound edge reads.
-        place: String,
-        /// The place the clause names.
-        input: String,
-    },
-    /// A keyed edge chooses its token by a key of another input's token, and
-    /// that input's edge gives every token rather than one: a
-    /// [`TakeAllEdge`](crate::TakeAllEdge), a
-    /// [`DrainEdge`](crate::DrainEdge), a
-    /// [`SurveyEdge`](crate::SurveyEdge) or a
-    /// [`ReadAllEdge`](crate::ReadAllEdge).
-    ///
-    /// A key is read from one token, so the source must give one: a take, a
-    /// snapshot, a mutation or a read, keyed or not.
-    #[error(
-        "transition {transition:?} chooses its token from place {place:?} by place {input:?}, \
-         whose edge gives every token rather than one"
-    )]
-    BoundSourceGivesMany {
-        /// The transition whose edge it is.
-        transition: String,
-        /// The place the bound edge reads.
-        place: String,
-        /// The source place.
-        input: String,
-    },
-    /// A keyed edge chooses its token by a key of another input's token, and
-    /// that input's own token is chosen by an input too: a chain, or a
-    /// clause naming the edge's own place, the shortest cycle.
-    ///
-    /// A source chooses its token by its own filter alone, so that each
-    /// firing has one pair to find per source. Bind both edges to the same
-    /// source instead, or choose in two transitions.
-    #[error(
-        "transition {transition:?} chooses its token from place {place:?} by place {input:?}, \
-         whose own token is chosen by an input"
-    )]
-    BoundSourceIsBound {
-        /// The transition whose edge it is.
-        transition: String,
-        /// The place the bound edge reads.
-        place: String,
-        /// The source place, which is bound itself.
-        input: String,
-    },
-    /// One keyed edge's filter names two different sources.
-    ///
-    /// A bound edge has one source, whose token it is paired with. Two
-    /// clauses may name two keys of the same source.
-    #[error(
-        "transition {transition:?} chooses its token from place {place:?} by two inputs, \
-         {first:?} and {second:?}"
-    )]
-    BoundToTwoSources {
-        /// The transition whose edge it is.
-        transition: String,
-        /// The place the bound edge reads.
-        place: String,
-        /// The source the first input clause names.
-        first: String,
-        /// Another source a later clause names.
-        second: String,
-    },
-    /// A clause that chooses a token by another input's names a key that
-    /// one of the two places does not declare: the bound edge's place its
-    /// `key`, or the source place the key it reads.
-    ///
-    /// Both values are keys, so that the clause shows on the wire and in a
-    /// drawing as declared, and so that the pair is found through the index.
-    /// Declare the key, or name one the place has. Constant and parameter
-    /// clauses are not checked this way: a key no token has accepts nothing.
-    #[error(
-        "transition {transition:?} chooses its token from place {place:?} by key {key:?}, which \
-         place {owner:?} does not declare"
-    )]
-    BoundKeyNotDeclared {
-        /// The transition whose edge it is.
-        transition: String,
-        /// The place the bound edge reads.
-        place: String,
-        /// The key named.
-        key: String,
-        /// The place that should declare it: the bound edge's or the
-        /// source's.
-        owner: String,
-    },
-    /// A keyed edge chooses its token by another input's token, and its
-    /// transition reads the bound edge's place, or the source's, through a
-    /// second edge (since 0.4.0, when two take edges came to share a
-    /// place).
-    ///
-    /// A source is one edge, so that a clause reads one token, and the
-    /// pairing chooses its tokens on their own: a second edge on the place
-    /// could choose the token the pair was found with. Python petritype
-    /// refuses the same. Pair through a place no other edge of the
-    /// transition reads.
-    #[error(
-        "transition {transition:?} reads place {place:?} through more than one input edge, and \
-         a token there chooses or is chosen by another input"
-    )]
-    BoundPlaceShared {
-        /// The transition whose edges they are.
-        transition: String,
-        /// The place read through more than one edge: the bound edge's or
-        /// the source's.
-        place: String,
-    },
-    /// An edge names ports it reaches ([`Reaching`](crate::Reaching)) on a
-    /// place whose tokens carry no nets, so there is nothing for it to
-    /// reach (since 2026-11-23). Declare the place with
+    /// An arc names ports it reaches
+    /// ([`reaching`](crate::TakeArc::reaching)) on a place whose tokens
+    /// carry no nets, so there is nothing for it to
+    /// reach. Declare the place with
     /// [`place_nested`](crate::NetBuilder::place_nested), or drop the
     /// names.
     #[error(
@@ -331,40 +216,488 @@ pub enum BuildError {
          tokens carry no nets"
     )]
     ReachIntoNoNets {
-        /// The transition whose edge it is.
+        /// The transition whose arc it is.
         transition: String,
         /// The place it reads.
         place: String,
     },
-    /// An edge names a port it reaches by the empty string, which no place
+    /// An arc that does not take names ports it
+    /// [reaches](crate::TakeArc::reaching): only a body that took a token
+    /// writes into the net it carries, and one that reads it only reads the
+    /// net. The typed API refuses this when it compiles, since only
+    /// [`TakeArc`](crate::TakeArc) and [`ResetArc`](crate::ResetArc) have
+    /// `reaching`; this is the check behind that. Take the token with the
+    /// reach, and pass it on to its place to leave it where it stands.
+    #[error(
+        "transition {transition:?} names ports that its arc {arc:?} on place {place:?} \
+         reaches, and only an arc that takes reaches into a token's net"
+    )]
+    ReachOnArcThatDoesNotTake {
+        /// The transition whose arc it is.
+        transition: String,
+        /// The arc's name.
+        arc: String,
+        /// The place it reads.
+        place: String,
+    },
+    /// An arc declares that it
+    /// [cancels what is reserved](crate::TakeArc::cancels_reserved) on a
+    /// place whose tokens carry no nets, so there is nothing for it to
+    /// cancel. Declare the place with
+    /// [`place_nested`](crate::NetBuilder::place_nested), or leave the
+    /// declaration out.
+    #[error(
+        "the input arc {arc:?} from {place:?} to transition {transition:?} declares \
+         cancels_reserved, but its place holds no nets: it cancels the firings reserved in the \
+         nets a nested place's tokens carry. Leave the declaration out, or take from a nested \
+         place"
+    )]
+    CancelsReservedInNoNets {
+        /// The transition whose arc it is.
+        transition: String,
+        /// The arc's name.
+        arc: String,
+        /// The place it takes from.
+        place: String,
+    },
+    /// An arc that does not take declares that it
+    /// [cancels what is reserved](crate::TakeArc::cancels_reserved). The
+    /// typed API refuses this when it compiles, since only
+    /// [`TakeArc`](crate::TakeArc) and [`ResetArc`](crate::ResetArc) have
+    /// `cancels_reserved`; this is the check behind that.
+    #[error(
+        "the input arc {arc:?} from {place:?} to transition {transition:?} does not take and \
+         declares cancels_reserved: only an arc that takes consumes the tokens it is handed, so \
+         only it cancels the firings reserved in the nets they carry. Take the token, or leave \
+         the declaration out"
+    )]
+    CancelsReservedOnArcThatDoesNotTake {
+        /// The transition whose arc it is.
+        transition: String,
+        /// The arc's name.
+        arc: String,
+        /// The place it reads.
+        place: String,
+    },
+    /// An arc names a port it reaches by the empty string, which no place
     /// is called.
     #[error(
         "transition {transition:?} names a port it reaches through place {place:?} by \
              the empty string"
     )]
     EmptyReachName {
-        /// The transition whose edge it is.
+        /// The transition whose arc it is.
         transition: String,
         /// The place it reads.
         place: String,
     },
-    /// A name was given as the empty string, which no name may be (since
-    /// 2026-11-28): a name has at least one character, any character, a
-    /// space included. Reported, before every other check but a port's, for
-    /// the first such name in this order: the places and subnet places, the
-    /// keys of each place, the transitions, the groups, the controls, the
-    /// parameters' wire names and the templates registered for the net's
-    /// tokens. A port's name is its subnet's place's, already refused there.
+    /// An entry of an input arc's [reach](crate::TakeArc::reaching) that
+    /// declares what no firing can keep to, as an output arc's declaration
+    /// would be refused ([`InvalidOutputCount`](BuildError::InvalidOutputCount),
+    /// [`OutputNamesNoTakingArc`](BuildError::OutputNamesNoTakingArc)), a
+    /// least alone being allowed and a most of 0 refused for every entry,
+    /// an entry whose body puts nothing stating a removal alone; whose
+    /// removal is an exact number with a least or a most, of 0, with a most
+    /// of 0, or with a least above its most; or whose number follows an
+    /// input arc, or
+    /// that passes on, where its own arc takes other than exactly one token;
+    /// or that names a place the reach names already. Reported for the first
+    /// such entry in transition order, then arc order, then entry order;
+    /// `why` says what it declares and why it is refused.
+    #[error("arc {arc:?} of transition {transition:?} reaches {place:?} and {why}")]
+    InvalidReach {
+        /// The transition whose arc it is.
+        transition: String,
+        /// The input arc's name.
+        arc: String,
+        /// The place the entry names, in the nets the arc's tokens carry.
+        place: String,
+        /// What it declares and why it is refused, in words.
+        why: String,
+    },
+    /// A token of the initial marking carries a net with a
+    /// [capacity](crate::NetBuilder::capacity) at a place that an arc taking
+    /// from the token's place reaches with no most:
+    /// [`NetError::ReachWithoutMost`], refused when the net is built. The
+    /// tokens a subnet brings to its ports are of the initial marking, and
+    /// are asked of the arcs of both nets that take from the port.
+    #[error(
+        "place {place:?} starts with a token whose net has a capacity of {capacity} at \
+         {reached:?}, and {}",
+        reach_without_most(.transition, .arc, .reached)
+    )]
+    ReachWithoutMost {
+        /// The place the token starts in.
+        place: String,
+        /// The transition whose arc reaches into the token's net.
+        transition: String,
+        /// The input arc's name.
+        arc: String,
+        /// The place it reaches, in the token's net.
+        reached: String,
+        /// That place's capacity.
+        capacity: u32,
+    },
+    /// A token of the initial marking whose
+    /// [`Nested::nets`](crate::Nested::nets) gives one name to two nets:
+    /// [`NetError::NetsShareName`], refused when the net is built.
+    #[error("{}", nets_share_name_words(.place, .name))]
+    NetsShareName {
+        /// The place the token starts in.
+        place: String,
+        /// The name two of its nets share.
+        name: String,
+    },
+    /// A name was given as the empty string, which no name may be: a name
+    /// has at least one character, any character, a space included.
+    /// Reported, before every other check but a port's, for the first such
+    /// name in this order: the places and subnet places, the keys of each
+    /// place, the transitions, their arcs, the designer's filters and guards,
+    /// priority functions, timing functions and net-time deadline functions,
+    /// in transition order, the selector, the groups, the controls, the
+    /// parameters and the templates registered for the net's tokens. A
+    /// port's name is its subnet's place's, already refused there.
     ///
     /// Two names keep `""`, each with a meaning: the name
     /// [`Nested::nets`](crate::Nested::nets) gives a bare [`Net`](crate::Net)
     /// carried as a token, which is its own unnamed inner net, and a
     /// reach's port names, which [`EmptyReachName`](BuildError::EmptyReachName)
-    /// refuses as before.
+    /// refuses.
     #[error("{what} is named by the empty string: a name has at least one character")]
     EmptyName {
         /// What was named.
         what: Named,
+    },
+    /// Two input arcs of one transition have one name, or two output arcs.
+    /// An arc is known by its transition, its direction and its name, so a
+    /// name is unique among a transition's inputs and among its outputs;
+    /// an input and an output may share one. Reported for the first
+    /// transition, inputs before outputs, and the first name in arc order
+    /// that an arc after it repeats.
+    #[error("transition {transition:?} has two {direction} arcs named {name:?}")]
+    DuplicateArcName {
+        /// The transition whose arcs they are.
+        transition: String,
+        /// `"input"` or `"output"`.
+        direction: &'static str,
+        /// The name used more than once.
+        name: String,
+    },
+    /// An input arc declares a weight it cannot have: 0, on a take or a read
+    /// arc ([`TakeArc::list_of`](crate::TakeArc::list_of),
+    /// [`ReadArc::list_of`](crate::ReadArc::list_of)) or as the count of an
+    /// [`InhibitorArc`](crate::InhibitorArc), which no place could ever hold
+    /// fewer tokens than; or one its place never holds, so that its
+    /// transition could never be enabled: on a read arc, more than its
+    /// place's [capacity](crate::NetBuilder::capacity), and on a take arc,
+    /// more than the capacity less the place's
+    /// [minimum](crate::NetBuilder::minimum), alone or with the take arcs
+    /// before it on that place, which no firing could take. Reported for the
+    /// first such arc in transition order and then arc order, beside
+    /// [`InvalidAtLeast`](BuildError::InvalidAtLeast).
+    #[error("arc {arc:?} of transition {transition:?} has a weight of {count}: {why}")]
+    InvalidCount {
+        /// The transition whose arc it is.
+        transition: String,
+        /// The arc's name.
+        arc: String,
+        /// The weight declared: a take or a read arc's `list_of`, 1 for one
+        /// that declares none, or an inhibitor arc's count.
+        count: u32,
+        /// Why it is refused, in words: "a take or a read arc's list_of is 1
+        /// or more".
+        why: String,
+    },
+    /// An arc of every token declares a least
+    /// ([`ResetArc::at_least`](crate::ResetArc::at_least),
+    /// [`SurveyArc::at_least`](crate::SurveyArc::at_least)) its place never
+    /// holds, so that its transition could never be enabled: more than the
+    /// place's [capacity](crate::NetBuilder::capacity), and on a reset arc,
+    /// which leaves the place's [minimum](crate::NetBuilder::minimum), more
+    /// than the capacity less the minimum. Reported for the first such arc in
+    /// transition order and then arc order, beside
+    /// [`InvalidCount`](BuildError::InvalidCount).
+    #[error("arc {arc:?} of transition {transition:?} has a least of {at_least}: {why}")]
+    InvalidAtLeast {
+        /// The transition whose arc it is.
+        transition: String,
+        /// The arc's name.
+        arc: String,
+        /// The least declared.
+        at_least: u32,
+        /// Why it is refused, in words.
+        why: String,
+    },
+    /// A real-time limit that is no limit: zero, which no firing could
+    /// keep to, or a duration the clock cannot count to from now, which
+    /// would never end a firing
+    /// ([`TransitionBuilder::real_time_limit`](crate::TransitionBuilder::real_time_limit),
+    /// [`NetBuilder::real_time_limit`](crate::NetBuilder::real_time_limit)).
+    #[error("{} has a real-time limit of {limit:?}: a limit is more than zero, and finite", limit_of(.transition))]
+    InvalidRealTimeLimit {
+        /// The transition whose own limit it is, or `None` for the net's
+        /// default.
+        transition: Option<String>,
+        /// The limit given.
+        limit: std::time::Duration,
+    },
+    /// A number of tries that is no number of tries: 0, with which no
+    /// firing's function would ever start
+    /// ([`TransitionBuilder::tries`](crate::TransitionBuilder::tries),
+    /// [`NetBuilder::tries`](crate::NetBuilder::tries)).
+    #[error("{} has {tries} tries: a firing has 1 try or more", limit_of(.transition))]
+    InvalidTries {
+        /// The transition whose own tries they are, or `None` for the
+        /// net's.
+        transition: Option<String>,
+        /// The tries given.
+        tries: u32,
+    },
+    /// A wait between tries where no firing tries again: on a transition
+    /// of 1 try, or on a net none of whose transitions has more
+    /// ([`TransitionBuilder::wait_between_tries`](crate::TransitionBuilder::wait_between_tries),
+    /// [`NetBuilder::wait_between_tries`](crate::NetBuilder::wait_between_tries)).
+    #[error(
+        "{} declares a wait between tries, and {} more than 1 try",
+        limit_of(.transition),
+        if .transition.is_some() { "has no" } else { "no transition of the net has" }
+    )]
+    WaitWithoutTries {
+        /// The transition that declares it, or `None` for the net.
+        transition: Option<String>,
+    },
+    /// A wait between tries that cannot be one: an argument it cannot have,
+    /// a parameter the net lacks or has at another type, a designer's
+    /// function handed no number of the try or asking for what the net's
+    /// parameters cannot hand it.
+    #[error("the wait between tries of {} is refused: {refusal}", limit_of(.transition))]
+    WaitRefused {
+        /// The transition whose own wait it is, or `None` for the net's.
+        transition: Option<String>,
+        /// Why.
+        refusal: Box<crate::timing::TimingRefusal>,
+    },
+    /// A transition that reads external state and asks to be asked again
+    /// after an interval of zero, or one the clock cannot count to
+    /// ([`ExternalState::recheck_every`](crate::ExternalState::recheck_every)).
+    #[error(
+        "transition {transition:?} asks to be rechecked every {interval:?}: an interval is more \
+         than zero, and finite"
+    )]
+    InvalidRecheckInterval {
+        /// The transition.
+        transition: String,
+        /// The interval given.
+        interval: std::time::Duration,
+    },
+    /// A clock whose rate is not a finite number 0 or more, or the real
+    /// clock given a rate, which only a simulated clock has
+    /// ([`Clock::rate`](crate::Clock::rate)).
+    #[error(
+        "the net's clock is given a rate it cannot run at: a simulated clock's rate is a finite \
+         number, 0 or more, and the real clock has none"
+    )]
+    InvalidClockRate,
+    /// A simulated clock to start before 1970-01-01T00:00:00Z, or after
+    /// 9999-12-31T23:59:59.999Z, which no instant on the wire can name
+    /// ([`Clock::simulated`](crate::Clock::simulated)).
+    #[error(
+        "the net's simulated clock starts at {}: a clock {}",
+        crate::clock::written(*.start),
+        kept_instants(*.start)
+    )]
+    InvalidClockStart {
+        /// The start given.
+        start: crate::SystemTime,
+    },
+    /// An auto-concurrency of 0, which would never let the
+    /// transition fire
+    /// ([`TransitionBuilder::auto_concurrency`](crate::TransitionBuilder::auto_concurrency)).
+    /// Reported for the first such transition in declaration order.
+    #[error(
+        "transition {transition:?} has an auto-concurrency of 0: at least one firing must be \
+         allowed in flight"
+    )]
+    InvalidAutoConcurrency {
+        /// The transition.
+        transition: String,
+    },
+    /// A [batch firing](crate::TransitionBuilder::batch) whose bounds no
+    /// firing can keep to: a least or a most of 0, or a least above the
+    /// most. Reported for the first such transition in declaration order.
+    #[error("{}", batch_bounds_words(.transition, *.at_least, *.at_most))]
+    InvalidBatch {
+        /// The transition.
+        transition: String,
+        /// The least declared, 1 where none was.
+        at_least: u32,
+        /// The most declared, `None` for any.
+        at_most: Option<u32>,
+    },
+    /// A transition that [fires in batches](crate::TransitionBuilder::batch)
+    /// declares what a batch firing cannot do: an arc that takes all, a
+    /// [reach](crate::TakeArc::reaching), an arc that takes one token and
+    /// declares no list, or no arc that takes a number at all. Reported for
+    /// the first such transition in declaration order, and of its arcs the
+    /// first in declaration order.
+    #[error("transition {transition:?} fires in batches, and {why}")]
+    BatchRefused {
+        /// The transition.
+        transition: String,
+        /// The input arc refused; `None` where it has no arc that takes a
+        /// number.
+        arc: Option<String>,
+        /// Why, in words.
+        why: String,
+    },
+    /// A `per_thread` of 0, which would give one body more than
+    /// every thread a run has
+    /// ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)).
+    /// Reported for the first such transition in declaration order.
+    #[error(
+        "transition {transition:?} has a per_thread of 0: at least 1 of its bodies is counted for \
+         each thread of the capacity"
+    )]
+    InvalidPerThread {
+        /// The transition.
+        transition: String,
+    },
+    /// A `per_thread` other than 1 on an inline transition: an inline body runs
+    /// on the thread that runs its firing and counts for none of a run's
+    /// threads
+    /// ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread),
+    /// [`TransitionBuilder::inline`](crate::TransitionBuilder::inline)).
+    /// Reported for the first such transition in declaration order.
+    #[error(
+        "transition {transition:?} is inline and declares {per_thread} per thread: an inline \
+         body counts for none of a run's threads; leave per_thread at 1"
+    )]
+    PerThreadInline {
+        /// The transition.
+        transition: String,
+        /// The `per_thread` it declared.
+        per_thread: u32,
+    },
+    /// A declared priority that is not a finite number, `NaN` or an
+    /// infinity ([`Priority::number`](crate::priority::Priority::number)).
+    /// Reported for the first such transition in declaration order.
+    #[error(
+        "transition {transition:?} has a priority that is not a finite number: a priority is a \
+         finite number, or a function that answers one"
+    )]
+    InvalidPriority {
+        /// The transition.
+        transition: String,
+    },
+    /// A transition's priority function asks what cannot be asked of its
+    /// arcs and the net's parameters: see [`FunctionRefusal`], which
+    /// says what. Reported for the first such transition, after its
+    /// guard.
+    #[error("the priority of transition {transition:?}: {refusal}")]
+    PriorityRefused {
+        /// The transition.
+        transition: String,
+        /// What is refused, boxed to keep every `Result` with a
+        /// `BuildError` small.
+        refusal: Box<FunctionRefusal>,
+    },
+    /// The net's selector asks for what the net's parameters cannot hand
+    /// it: see [`FunctionRefusal`], which says what.
+    #[error("the selector: {refusal}")]
+    SelectorRefused {
+        /// What is refused, boxed to keep every `Result` with a
+        /// `BuildError` small.
+        refusal: Box<FunctionRefusal>,
+    },
+    /// A transition's [timing](crate::timing) has an argument it cannot
+    /// have, reads a parameter the net lacks or has at another type, or is
+    /// a designer's function that asks for what the net's parameters cannot
+    /// hand it: see [`TimingRefusal`](crate::TimingRefusal), which says
+    /// what. Reported for the first such transition in declaration order.
+    #[error("the timing of transition {transition:?}: {refusal}")]
+    TimingRefused {
+        /// The transition.
+        transition: String,
+        /// What is refused, boxed to keep every `Result` with a
+        /// `BuildError` small.
+        refusal: Box<crate::timing::TimingRefusal>,
+    },
+    /// A transition's
+    /// [net-time deadline](crate::TransitionBuilder::net_time_deadline) is
+    /// refused as a [timing](BuildError::TimingRefused) is. Reported for
+    /// the first such transition in declaration order, its timing first.
+    #[error("the net_time_deadline of transition {transition:?}: {refusal}")]
+    DeadlineRefused {
+        /// The transition.
+        transition: String,
+        /// What is refused, boxed to keep every `Result` with a
+        /// `BuildError` small.
+        refusal: Box<crate::timing::TimingRefusal>,
+    },
+    /// An input arc's filter asks what cannot be asked of its place: see
+    /// [`FilterRefusal`], which says what. Reported for the first such arc
+    /// in transition order and then arc order.
+    #[error("arc {arc:?} of transition {transition:?}: {refusal}")]
+    FilterRefused {
+        /// The transition whose arc it is.
+        transition: String,
+        /// The arc's name.
+        arc: String,
+        /// What is refused, boxed to keep every `Result` with a
+        /// `BuildError` small.
+        refusal: Box<FilterRefusal>,
+    },
+    /// A transition's guard asks what cannot be asked of its arcs: see
+    /// [`GuardRefusal`], which says what. Reported for the
+    /// first such transition, after its arcs.
+    #[error("the guard of transition {transition:?}: {refusal}")]
+    GuardRefused {
+        /// The transition.
+        transition: String,
+        /// What is refused, boxed to keep every `Result` with a
+        /// `BuildError` small.
+        refusal: Box<GuardRefusal>,
+    },
+    /// A token [seeded](crate::NetBuilder::seed) in a place has a key its
+    /// place refuses: a number with a fraction that is not finite, or a
+    /// key function that panics. See [`KeyRefused`].
+    #[error("{}", key_refused_sentence(.place, .key, .why))]
+    SeedKeyRefused {
+        /// The place.
+        place: String,
+        /// The key.
+        key: String,
+        /// Why the place refuses it.
+        why: KeyFault,
+    },
+    /// A net given to a place, as a [subnet](crate::NetBuilder::subnet_place)
+    /// or carried by a [seed](crate::NetBuilder::seed), has a firing
+    /// reserved or in flight, in it or in a net inside it. A net comes under
+    /// the clock of the net it enters, and the instants of such a firing
+    /// are of the clock it went by, so it is refused, as
+    /// [`Net::set_clock`](crate::Net::set_clock) is
+    /// ([`NetError::InFlight`]).
+    #[error(
+        "place {place:?} is given a net that cannot come under this net's clock: transition \
+         {name:?} ({transition:?}) is {}{}",
+        if *.reserved { "reserved" } else { "in flight" },
+        way_words(.path, .names.as_deref())
+    )]
+    InFlight {
+        /// The place.
+        place: String,
+        /// The first transition with a firing in flight or reserved, in the
+        /// net given or the net inside it that `path` names.
+        transition: TransitionId,
+        /// Its name, for the message.
+        name: String,
+        /// The way down to the transition from the net given, as
+        /// [`NetError::InFlight`]'s `path`.
+        path: Vec<PathStep>,
+        /// Whether its firings are all reserved, none launched.
+        reserved: bool,
+        /// The way's places and nets by name, as [`NetError::InFlight`]'s.
+        names: Option<Box<CarrierNames>>,
     },
     /// A control no widget can show. Never returned by
     /// [`build`](crate::NetBuilder::build), since a
@@ -373,14 +706,6 @@ pub enum BuildError {
     /// `BuildError`, can make its controls with `?`.
     #[error(transparent)]
     Control(#[from] ControlError),
-    /// A [`keys`](crate::NetBuilder::keys) declaration names no key at all,
-    /// `keys::<T, 0>` (since 2026-11-28): no filter could ever ask its
-    /// place for a token by one. Name at least one, or declare none.
-    #[error("place {place:?} declares its keys with no key in them")]
-    NoKeys {
-        /// The place the keys were declared on.
-        place: String,
-    },
     /// A place that holds no nets was given a
     /// [`stepping`](crate::NetBuilder::stepping) rule.
     ///
@@ -398,13 +723,13 @@ pub enum BuildError {
         /// The place that was given the rule.
         place: String,
     },
-    /// One [`keys`](crate::NetBuilder::keys) declaration names the same key
-    /// twice.
+    /// A place declares two keys of one name with
+    /// [`key`](crate::NetBuilder::key).
     ///
     /// A token has one value per key, and a filter asks for a key by name,
-    /// so two keys of one name would make a clause ambiguous. Rename one, or
-    /// drop it. Reported for the first such declaration, with the first name
-    /// repeated in it.
+    /// so two keys of one name would make a filter ambiguous. Rename one, or
+    /// drop it. Reported for the first name declared again; the first key
+    /// of that name is the one kept until then.
     #[error("place {place:?} declares the key {name:?} more than once")]
     DuplicateKeyName {
         /// The place the keys were declared on.
@@ -412,54 +737,92 @@ pub enum BuildError {
         /// The name given more than once.
         name: String,
     },
-    /// [`keys`](crate::NetBuilder::keys) was called twice for one place.
-    ///
-    /// A place's keys are one declaration (the names and the one extractor
-    /// that gives their values in that order), so a second would either
-    /// replace the first or have to be merged with it, and neither is what a
-    /// second call plainly says. Declare every key in one call. Reported for
-    /// the first such place; the first declaration is the one kept until
-    /// then.
-    #[error("place {place:?} declares its keys more than once")]
-    KeysAlreadyDeclared {
-        /// The place whose keys were declared again.
-        place: String,
-    },
-    /// A transition declared a [`Param<T>`](crate::Param) and no value of
-    /// that type was registered with
-    /// [`NetBuilder::param`](crate::NetBuilder::param).
+    /// A transition asks for a parameter by a name
+    /// ([`Param::<T>::named`](crate::Param::named)) that the net was not
+    /// given with [`NetBuilder::param`](crate::NetBuilder::param).
     ///
     /// A parameter is not a place: there is no empty state for one to be in,
     /// and a body is handed a clone of the value whenever it fires. So the
     /// value has to exist before the net does, and a net that cannot supply
     /// one is refused rather than left to fail at its first firing. The
-    /// reverse, a registered parameter no transition declares, is fine: it
-    /// is a value the net carries, for a guard or a reader.
+    /// reverse, a parameter no transition asks for, is fine: it is a value
+    /// the net carries, for a guard, a filter or a reader.
     ///
-    /// Reported for the first transition in declaration order that wants
+    /// Reported for the first transition in declaration order that asks for
     /// one, and within it for the first such input in the order the inputs
     /// were written.
     #[error(
-        "transition {transition:?} declares a parameter of type {type_name}, which has no value"
+        "transition {transition:?} asks for a parameter named {name:?}, which the net does not have"
     )]
     MissingParam {
-        /// The transition that declared it.
+        /// The transition that asked for it.
         transition: String,
-        /// The parameter type with no value,
-        /// `std::any::type_name::<T>()`.
-        type_name: &'static str,
+        /// The name it asked for.
+        name: String,
     },
-    /// Two parameter types were marked
-    /// [`serializable_param`](crate::NetBuilder::serializable_param) under
-    /// the same wire name.
+    /// A transition asks for a parameter by a name the net has, at another
+    /// type than the parameter's. Reported as
+    /// [`MissingParam`](BuildError::MissingParam) is.
+    #[error(
+        "transition {transition:?} asks for parameter {name:?} as {asked}, but it is of type \
+         {has}"
+    )]
+    ParamTypeMismatch {
+        /// The transition that asked for it.
+        transition: String,
+        /// The parameter.
+        name: String,
+        /// The type asked for, `std::any::type_name::<T>()`.
+        asked: &'static str,
+        /// The parameter's own type.
+        has: &'static str,
+    },
+    /// Two parameters were given one name, with
+    /// [`param`](crate::NetBuilder::param) or `serializable_param`.
     ///
-    /// The name is how a `JsonCommand::SetParam` picks a parameter out, as a
-    /// place's name is how it picks a place, so two types answering to one
-    /// name would make a wire message ambiguous.
-    #[cfg(feature = "serde")]
+    /// The name is how a transition, a filter and a command pick a
+    /// parameter out, as a place's name is how they pick a place.
     #[error("duplicate parameter name: {name:?}")]
     DuplicateParamName {
         /// The name used more than once.
+        name: String,
+    },
+    /// Two different designer's filters are given one name in one net: a
+    /// filter of one token and one over all, two of other types of token,
+    /// or two functions. The name is all the wire and a drawing show of a
+    /// designer's filter, so one name stands for one function; one `Filter`
+    /// used on several arcs is one function. Two calls of
+    /// [`Filter::function`](crate::Filter::function) with one closure
+    /// expression, or one function by name, are one function, what they
+    /// capture aside. A guard's name counts too: one name stands for one
+    /// function in a net, guards and filters together, and two guards of
+    /// one function that ask for different names are two.
+    #[error("two different functions are named {name:?}")]
+    DuplicateFunctionName {
+        /// The name given to more than one function.
+        name: String,
+    },
+    /// A designer's function takes the name of a standard function (`equal`
+    /// and the other comparisons, `one_of`, `all_of`, `absent`, `present`,
+    /// `same_key`), or a designer's timing, deadline or wait between tries
+    /// that of a standard timing (`after`, `every`, `daily_at`, `doubling`),
+    /// which a reader would take for that function.
+    #[error("a designer's function is named {name:?}, as a standard function is")]
+    StandardFunctionName {
+        /// The name.
+        name: String,
+    },
+    /// An input arc is named as one of the net's parameters is: an
+    /// input's name and a parameter's are both names a
+    /// transition's definition lists its inputs by, as Python's body
+    /// arguments are. Rename the arc or the parameter.
+    #[error(
+        "transition {transition:?} has an input arc named {name:?}, as a parameter of the net is"
+    )]
+    InputNamedAsParam {
+        /// The transition whose arc it is.
+        transition: String,
+        /// The name the arc and the parameter share.
         name: String,
     },
     /// A transition consumes nothing, in a net built with
@@ -467,18 +830,14 @@ pub enum BuildError {
     ///
     /// Such a *source* transition takes no token out of any place when it
     /// fires, so having fired changes nothing about whether it can fire
-    /// again, and the net never quiesces. Non-consuming edges do not count, since a
-    /// [`SnapshotEdge`](crate::SnapshotEdge), a
-    /// [`MutateEdge`](crate::MutateEdge), a
-    /// [`MutateWhereEdge`](crate::MutateWhereEdge), a
-    /// [`SurveyEdge`](crate::SurveyEdge) and the read edges leave their
-    /// places as they found them, and a [`Param<T>`](crate::Param) is not a place at all; nor
-    /// does a [`DrainEdge`](crate::DrainEdge), which takes every token there
-    /// is, possibly none, and so does not hold the transition back on an
-    /// empty place. Give it a
-    /// [`TakeEdge`](crate::TakeEdge), a
-    /// [`TakeAllEdge`](crate::TakeAllEdge) or a
-    /// [`TakeWhereEdge`](crate::TakeWhereEdge), or drop the assertion:
+    /// again, and the net never quiesces. Non-consuming arcs do not count,
+    /// since the read and survey arcs leave their places as
+    /// they found them, and a [`Param<T>`](crate::Param) is not a place at all; nor
+    /// does a [`ResetArc`](crate::ResetArc) with no least, which takes
+    /// every token there is, possibly none, and so does not hold the
+    /// transition back on an empty place. Give it a
+    /// [`TakeArc`](crate::TakeArc), or a reset arc
+    /// [`at_least(1)`](crate::ResetArc::at_least), or drop the assertion:
     /// generators and transitions fed from outside the net are deliberate
     /// sources, and are bounded while the net runs instead.
     #[error("transition {transition:?} consumes nothing, so it could fire forever")]
@@ -498,9 +857,9 @@ pub enum BuildError {
         /// round to itself: the first and the last name are the same one,
         /// and places and transitions alternate in between, but where the
         /// cycle goes through a subnet place from one of its ports to
-        /// another (since 2026-11-28): the two ports are named by their
-        /// subnet place and their own names, `S/In` and `S/Out`, with
-        /// `(inside subnet place "S")` between them.
+        /// another: the two ports are named by their subnet place and their
+        /// own names, `S/In` and `S/Out`, with `(inside subnet place "S")`
+        /// between them.
         path: Vec<String>,
     },
     /// Two controls were given the same name, which
@@ -510,6 +869,32 @@ pub enum BuildError {
     DuplicateControlName {
         /// The name used more than once.
         name: String,
+    },
+    /// A [launch control](crate::control::Control::launch) whose node is
+    /// not a transition of the net that
+    /// [waits for its launch](crate::TransitionBuilder::waits_for_launch):
+    /// its press could never launch anything.
+    #[error(
+        "control {control:?} launches {transition}, which is not a transition that waits for its launch"
+    )]
+    LaunchControlNode {
+        /// The control.
+        control: String,
+        /// Its transition, by name, or by id for one the net does not have.
+        transition: String,
+    },
+    /// A [cancel control](crate::control::Control::cancel) whose node is
+    /// not a transition of the net that
+    /// [waits for its launch](crate::TransitionBuilder::waits_for_launch):
+    /// its press could never cancel anything.
+    #[error(
+        "control {control:?} cancels {transition}, which is not a transition that waits for its launch"
+    )]
+    CancelControlNode {
+        /// The control.
+        control: String,
+        /// Its transition, by name, or by id for one the net does not have.
+        transition: String,
     },
     /// Two [groups](crate::NetBuilder::group) were given the same name. A
     /// group is known to a reader, and to
@@ -581,7 +966,7 @@ pub enum BuildError {
     },
     /// [`port_of`](crate::NetBuilder::port_of) asked for a port as one type
     /// and the port holds another. The handle's type is what the outer
-    /// net's edges are checked against, so it has to be the port's.
+    /// net's arcs are checked against, so it has to be the port's.
     #[error("port {port:?} of subnet place {subnet:?} holds {expected}, not {found}")]
     PortTypeMismatch {
         /// The subnet place asked.
@@ -595,7 +980,7 @@ pub enum BuildError {
     },
     /// [`port`](crate::NetBuilder::port) was given a port of one of this
     /// net's own subnet places. A port is a place of the net that marks it,
-    /// an ordinary place or one whose tokens carry nets, so that no edge
+    /// an ordinary place or one whose tokens carry nets, so that no arc
     /// crosses two borders: a net around this one reaches a subnet's port
     /// through a port of this net and a transition of this net between the
     /// two.
@@ -608,21 +993,20 @@ pub enum BuildError {
     },
     /// A port of one of the net's subnet places, the handle
     /// [`port_of`](crate::NetBuilder::port_of) gave out, was given an option
-    /// that says what the place is: its [`keys`](crate::NetBuilder::keys),
+    /// that says what the place is: a [`key`](crate::NetBuilder::key),
     /// a [`style`](crate::NetBuilder::style) or
     /// [`styled`](crate::NetBuilder::styled), a
     /// [`place_style`](crate::NetBuilder::place_style), or `serializable`
-    /// (with the `serde` feature) (since 0.4.0; until then each of those
-    /// calls panicked). What a port is, beyond its tokens, is said by its
-    /// subnet's definition, where the port is an ordinary place: give it the
-    /// option there. Reported, as every port problem is, before anything
+    /// (with the `serde` feature). What a port is, beyond its tokens, is said
+    /// by its subnet's definition, where the port is an ordinary place: give it
+    /// the option there. Reported, as every port problem is, before anything
     /// else the build checks.
     #[error(
         "place {place:?} is a port of subnet place {subnet:?}, so `{method}` is not called on it \
          here: what a port is, beyond its tokens, is declared in its subnet's definition"
     )]
     PortOption {
-        /// The method called: `"keys"`, `"style"`, `"styled"`,
+        /// The method called: `"key"`, `"style"`, `"styled"`,
         /// `"place_style"` or `"serializable"`.
         method: &'static str,
         /// The port.
@@ -630,14 +1014,14 @@ pub enum BuildError {
         /// The subnet place it belongs to.
         subnet: String,
     },
-    /// A transition has an edge on a subnet place, which holds no tokens of
+    /// A transition has an arc on a subnet place, which holds no tokens of
     /// its own. Only the subnet's ports are reached from outside. The typed
     /// API already refuses this when it compiles, since a
     /// [`SubnetRef`](crate::SubnetRef) is no [`PlaceRef`](crate::PlaceRef);
     /// this is the check behind that.
-    #[error("transition {transition:?} has an edge on subnet place {place:?}")]
-    EdgeOnSubnetPlace {
-        /// The transition whose edge it is.
+    #[error("transition {transition:?} has an arc on subnet place {place:?}")]
+    ArcOnSubnetPlace {
+        /// The transition whose arc it is.
         transition: String,
         /// The subnet place.
         place: String,
@@ -654,20 +1038,62 @@ pub enum Named {
     Place,
     /// A [subnet place](crate::NetBuilder::subnet_place).
     SubnetPlace,
-    /// A key that a place [declares](crate::NetBuilder::keys).
+    /// A key that a place [declares](crate::NetBuilder::key).
     Key {
         /// The place, by its name.
         place: String,
     },
     /// A transition.
     Transition,
+    /// An arc of a transition, input or output.
+    Arc {
+        /// The transition, by its name.
+        transition: String,
+    },
+    /// A designer's filter or guard of a transition:
+    /// the wire and a drawing know one by its name alone.
+    Function {
+        /// The transition, by its name.
+        transition: String,
+    },
+    /// A transition's priority function
+    /// ([`Priority::function`](crate::Priority::function)). Not `Priority`,
+    /// nor `Timing` and `Selector` below: a variant of a type's name makes the
+    /// compiler spell out `petritype::Priority` in its messages.
+    PriorityOf {
+        /// The transition, by its name.
+        transition: String,
+    },
+    /// A transition's timing function
+    /// ([`Timing::function`](crate::timing::Timing::function)).
+    TimingOf {
+        /// The transition, by its name.
+        transition: String,
+    },
+    /// A transition's net-time deadline function
+    /// ([`TransitionBuilder::net_time_deadline`](crate::TransitionBuilder::net_time_deadline)).
+    DeadlineOf {
+        /// The transition, by its name.
+        transition: String,
+    },
+    /// A transition's wait between tries, a designer's
+    /// ([`Timing::wait_function`](crate::timing::Timing::wait_function)).
+    WaitOf {
+        /// The transition, by its name.
+        transition: String,
+    },
+    /// The net's wait between tries, a designer's
+    /// ([`NetBuilder::wait_between_tries`](crate::NetBuilder::wait_between_tries)).
+    NetWait,
+    /// The net's [selector](crate::NetBuilder::selector).
+    NetSelector,
     /// A [group](crate::NetBuilder::group).
     Group,
     /// A [control](crate::NetBuilder::control).
     Control,
-    /// A parameter's wire name, given to `NetBuilder::serializable_param`
-    /// (with the `serde` feature). Not `Param`: a variant of that name
-    /// makes the compiler spell out `petritype::Param<T>` in its messages.
+    /// A parameter, given with [`param`](crate::NetBuilder::param). Not
+    /// `Param`: a variant of that name makes the compiler spell out
+    /// `petritype::Param<T>` in its messages.
     Parameter {
         /// The parameter's type, `std::any::type_name::<T>()`.
         type_name: &'static str,
@@ -685,19 +1111,481 @@ impl std::fmt::Display for Named {
             Named::SubnetPlace => f.write_str("a subnet place"),
             Named::Key { place } => write!(f, "a key of place {place:?}"),
             Named::Transition => f.write_str("a transition"),
+            Named::Arc { transition } => write!(f, "an arc of transition {transition:?}"),
+            Named::Function { transition } => {
+                write!(f, "a filter or guard of transition {transition:?}")
+            }
+            Named::PriorityOf { transition } => {
+                write!(f, "the priority function of transition {transition:?}")
+            }
+            Named::TimingOf { transition } => {
+                write!(f, "the timing function of transition {transition:?}")
+            }
+            Named::DeadlineOf { transition } => {
+                write!(
+                    f,
+                    "the net-time deadline function of transition {transition:?}"
+                )
+            }
+            Named::WaitOf { transition } => {
+                write!(f, "the wait between tries of transition {transition:?}")
+            }
+            Named::NetWait => f.write_str("the net's wait between tries"),
+            Named::NetSelector => f.write_str("the net's selector"),
             Named::Group => f.write_str("a group"),
             Named::Control => f.write_str("a control"),
-            Named::Parameter { type_name } => write!(f, "the parameter of type {type_name}"),
+            Named::Parameter { type_name } => write!(f, "a parameter of type {type_name}"),
             Named::Template => f.write_str("a template"),
         }
     }
 }
 
+/// What a transition's guard cannot ask of its arcs, refused when the net is
+/// built ([`BuildError::GuardRefused`]): an `all_of` with nothing in it, a
+/// [designer's guard](crate::Guard::function) that asks for what the
+/// transition and the net cannot hand it, or a
+/// [`same_key`](crate::Guard::same_key) that cannot pair through the key
+/// index.
+///
+/// `#[non_exhaustive]`: match with a `_` arm.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum GuardRefusal {
+    /// `all_of` with no guards.
+    #[error("all_of has no guards")]
+    EmptyAllOf,
+    /// A designer's guard that names nothing: handed nothing, it would
+    /// give one answer always.
+    #[error(
+        "guard {name:?} asks for nothing, so it gives one answer always; it names the input \
+         arcs and parameters it asks for"
+    )]
+    HandedNothing {
+        /// The guard's name.
+        name: String,
+    },
+    /// A designer's guard that names one input twice.
+    #[error("guard {guard:?} asks for {name:?} twice")]
+    AskedTwice {
+        /// The guard's name.
+        guard: String,
+        /// The name it asks for twice.
+        name: String,
+    },
+    /// A designer's guard that names neither an input arc of its
+    /// transition nor a parameter of the net.
+    #[error(
+        "guard {guard:?} asks for {name:?}, which is neither an input arc of the transition nor \
+         a parameter of the net"
+    )]
+    NoSuchInput {
+        /// The guard's name.
+        guard: String,
+        /// The name it asks for.
+        name: String,
+    },
+    /// A designer's guard that names an inhibitor arc, which hands nothing.
+    #[error("guard {guard:?} asks for inhibitor arc {arc:?}, which hands nothing")]
+    AsksForInhibitor {
+        /// The guard's name.
+        guard: String,
+        /// The inhibitor arc.
+        arc: String,
+    },
+    /// A designer's guard whose argument for an input is not what that
+    /// input hands a guard: `&T` for an arc of one token or a parameter,
+    /// `&[&T]` for an arc of a count or of all, `T` the type of its tokens
+    /// or of the parameter.
+    #[error(
+        "guard {guard:?} asks for {input:?} as `{asked}`, but {input:?} hands a guard `{hands}`"
+    )]
+    TypeMismatch {
+        /// The guard's name.
+        guard: String,
+        /// The input, by the name the guard asks for it by.
+        input: String,
+        /// What the input hands a guard, `&T` or `&[&T]`.
+        hands: String,
+        /// What the guard's function takes, `&T` or `&[&T]`.
+        asked: String,
+    },
+    /// `same_key` names an arc the transition has no input arc of that
+    /// name for, or one of its parameters.
+    #[error("same_key names {arc:?}, which is no input arc of the transition")]
+    NoSuchArc {
+        /// The name.
+        arc: String,
+    },
+    /// `same_key` names one arc on both sides.
+    #[error("same_key pairs arc {arc:?} with itself")]
+    SameArcTwice {
+        /// The arc.
+        arc: String,
+    },
+    /// `same_key` names an inhibitor arc, which hands nothing to pair.
+    #[error("same_key names inhibitor arc {arc:?}, which hands no token")]
+    Inhibitor {
+        /// The arc.
+        arc: String,
+    },
+    /// `same_key` names an arc that hands a list rather than one token: an
+    /// arc that takes or reads all, or one that declares
+    /// [`list_of`](crate::TakeArc::list_of), a 1 included.
+    #[error(
+        "same_key names arc {arc:?}, which hands a list rather than one token: same_key pairs \
+         a take or a read arc that declares no list_of, so leave list_of out, a 1 included"
+    )]
+    NotOneToken {
+        /// The arc.
+        arc: String,
+    },
+    /// On a transition that [fires in batches](crate::TransitionBuilder::batch),
+    /// `same_key` names an arc that hands more than one token a time: an
+    /// arc that takes or reads all, or one that declares a list of more
+    /// than 1.
+    #[error(
+        "same_key names arc {arc:?}, which hands more than one token a time: on a transition \
+         that fires in batches, same_key pairs an arc that takes and declares list_of(1) with \
+         another such arc, or with a read arc of one token, which declares no list"
+    )]
+    NotOneTokenATime {
+        /// The arc.
+        arc: String,
+    },
+    /// On a transition that [fires in batches](crate::TransitionBuilder::batch),
+    /// `same_key` names a read arc that declares a list, `list_of(1)`
+    /// included: the read arc it pairs reads one token and declares none.
+    #[error(
+        "same_key names read arc {arc:?}, which declares a list: on a transition that fires in \
+         batches, same_key pairs an arc that takes and declares list_of(1) with another such \
+         arc, or with a read arc of one token, which declares no list"
+    )]
+    ReadArcOfAList {
+        /// The arc.
+        arc: String,
+    },
+    /// On a transition that [fires in batches](crate::TransitionBuilder::batch),
+    /// `same_key` pairs two arcs neither of which takes a list of 1: two
+    /// read arcs of one token.
+    #[error(
+        "same_key pairs arcs {first:?} and {second:?}, neither of which takes a list of 1: on a \
+         transition that fires in batches, same_key pairs an arc that takes and declares \
+         list_of(1) with another such arc, or with a read arc of one token, which declares no \
+         list"
+    )]
+    NoListOfOne {
+        /// The first arc named.
+        first: String,
+        /// The second.
+        second: String,
+    },
+    /// `same_key` names an arc whose place another arc of the transition
+    /// reads, an inhibitor arc aside.
+    #[error("same_key names arc {arc:?}, whose place {place:?} another arc reads too")]
+    SharedPlace {
+        /// The arc.
+        arc: String,
+        /// Its place.
+        place: String,
+    },
+    /// An arc paired on through one `same_key` and paired from through
+    /// another: the later arc of one pair and the earlier of another.
+    #[error("same_key pairs arc {arc:?} on another arc, and another arc on it")]
+    Chain {
+        /// The arc.
+        arc: String,
+    },
+    /// An arc paired on by two other arcs: each arc is looked up by the
+    /// value of one earlier arc at most, though by several of its keys.
+    #[error("arc {arc:?} is paired on by two arcs; it is looked up by one at most")]
+    PairedOnTwice {
+        /// The arc.
+        arc: String,
+    },
+    /// `same_key` names a key its arc's place does not declare.
+    #[error("place {place:?} of arc {arc:?} declares no key {key:?}")]
+    KeyNotDeclared {
+        /// The arc.
+        arc: String,
+        /// Its place.
+        place: String,
+        /// The key.
+        key: String,
+    },
+    /// `same_key` on a key that is a number with a fraction, which is
+    /// compared by order only.
+    #[error("same_key compares key {key:?} of place {place:?} for equality, but it has a fraction")]
+    EqualityOnFraction {
+        /// The place.
+        place: String,
+        /// The key.
+        key: String,
+    },
+    /// `same_key` on two keys of different kinds, which are never equal.
+    #[error("same_key compares key {first:?}, {first_kind}, with key {second:?}, {second_kind}")]
+    KindsDiffer {
+        /// The first key, as written.
+        first: String,
+        /// Its kind.
+        first_kind: KeyKind,
+        /// The second key.
+        second: String,
+        /// Its kind.
+        second_kind: KeyKind,
+    },
+}
+
+/// What a designer's priority function or selector asks for that cannot be
+/// handed to it: refused when the net is built
+/// ([`BuildError::PriorityRefused`], [`BuildError::SelectorRefused`]). A
+/// designer's guard is refused the same, as its [`GuardRefusal`].
+///
+/// `#[non_exhaustive]`: match with a `_` arm.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum FunctionRefusal {
+    /// A priority function that names nothing: handed nothing, it would
+    /// give one answer always, which is a number.
+    #[error(
+        "function {function:?} asks for nothing, so it gives one answer always; give a number \
+         instead, or name the input arcs and parameters it asks for"
+    )]
+    HandedNothing {
+        /// The function's name.
+        function: String,
+    },
+    /// A function that names one input twice.
+    #[error("function {function:?} asks for {name:?} twice")]
+    AskedTwice {
+        /// The function's name.
+        function: String,
+        /// The name it asks for twice.
+        name: String,
+    },
+    /// A priority function that names neither an input arc of its
+    /// transition nor a parameter of the net.
+    #[error(
+        "function {function:?} asks for {name:?}, which is neither an input arc of the \
+         transition nor a parameter of the net"
+    )]
+    NoSuchInput {
+        /// The function's name.
+        function: String,
+        /// The name it asks for.
+        name: String,
+    },
+    /// A selector that names what is not a parameter of the net: a selector
+    /// is handed no arcs.
+    #[error("function {function:?} asks for {name:?}, which is not a parameter of the net")]
+    NoSuchParameter {
+        /// The function's name.
+        function: String,
+        /// The name it asks for.
+        name: String,
+    },
+    /// A priority function that names an inhibitor arc, which hands
+    /// nothing.
+    #[error("function {function:?} asks for inhibitor arc {arc:?}, which hands nothing")]
+    AsksForInhibitor {
+        /// The function's name.
+        function: String,
+        /// The inhibitor arc.
+        arc: String,
+    },
+    /// A function whose argument for an input is not what that input hands
+    /// it: `&T` for an arc of one token or a parameter, `&[&T]` for an arc
+    /// of a count or of all, `T` the type of its tokens or of the
+    /// parameter.
+    #[error(
+        "function {function:?} asks for {input:?} as `{asked}`, but {input:?} hands a function \
+         `{hands}`"
+    )]
+    TypeMismatch {
+        /// The function's name.
+        function: String,
+        /// The input, by the name the function asks for it by.
+        input: String,
+        /// What the input hands a function, `&T` or `&[&T]`.
+        hands: String,
+        /// What the function takes, `&T` or `&[&T]`.
+        asked: String,
+    },
+}
+
+impl From<FunctionRefusal> for GuardRefusal {
+    fn from(refusal: FunctionRefusal) -> GuardRefusal {
+        match refusal {
+            FunctionRefusal::HandedNothing { function } => {
+                GuardRefusal::HandedNothing { name: function }
+            }
+            FunctionRefusal::AskedTwice { function, name } => GuardRefusal::AskedTwice {
+                guard: function,
+                name,
+            },
+            FunctionRefusal::NoSuchInput { function, name }
+            | FunctionRefusal::NoSuchParameter { function, name } => GuardRefusal::NoSuchInput {
+                guard: function,
+                name,
+            },
+            FunctionRefusal::AsksForInhibitor { function, arc } => GuardRefusal::AsksForInhibitor {
+                guard: function,
+                arc,
+            },
+            FunctionRefusal::TypeMismatch {
+                function,
+                input,
+                hands,
+                asked,
+            } => GuardRefusal::TypeMismatch {
+                guard: function,
+                input,
+                hands,
+                asked,
+            },
+        }
+    }
+}
+
+/// What a filter cannot ask of a place's tokens: refused
+/// on an arc when the net is built ([`BuildError::FilterRefused`]) and in a
+/// query when it is asked ([`NetError::FilterRefused`]), never answered
+/// with a quiet no.
+///
+/// `#[non_exhaustive]`: match with a `_` arm.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum FilterRefusal {
+    /// A standard filter names a key its arc's place does not declare. In
+    /// a query such a place contributes nothing instead.
+    #[error("place {place:?} declares no key {key:?}")]
+    KeyNotDeclared {
+        /// The place.
+        place: String,
+        /// The key named.
+        key: String,
+    },
+    /// `equal`, `not_equal` or `one_of` on a key that is
+    /// a number with a fraction, which is compared by order only:
+    /// equality between fractions gives wrong answers.
+    #[error(
+        "{function} asks key {key:?} of place {place:?} for equality, but it is a number with a \
+         fraction, compared by order only"
+    )]
+    EqualityOnFraction {
+        /// The place whose key it is.
+        place: String,
+        /// The key.
+        key: String,
+        /// The filter's function.
+        function: String,
+    },
+    /// An order comparison on a key that is true or false, which has no
+    /// order.
+    #[error("{function} compares key {key:?} of place {place:?} by order, but it is true or false")]
+    OrderOnBoolean {
+        /// The place whose key it is.
+        place: String,
+        /// The key.
+        key: String,
+        /// The filter's function.
+        function: String,
+    },
+    /// A fixed value of another kind than its key: a whole number may
+    /// stand for a number with a fraction, and true and false are never
+    /// numbers.
+    #[error("key {key:?} of place {place:?} is {kind}, and is compared with {value:?}")]
+    ValueOfAnotherKind {
+        /// The place whose key it is.
+        place: String,
+        /// The key.
+        key: String,
+        /// The key's kind.
+        kind: KeyKind,
+        /// The value of another kind.
+        value: KeyValue,
+    },
+    /// A standard filter names a net parameter the net does not have.
+    #[error("no parameter named {name:?}")]
+    NoSuchParameter {
+        /// The name.
+        name: String,
+    },
+    /// A standard filter names a net parameter of a type other than a
+    /// [key type](crate::KeyType) (`String` or `&'static str`; `i64`,
+    /// `i32`, `i16`, `i8`, `u32`, `u16` or `u8`; `bool`; or `f64`) or an
+    /// `Option` of one. Refused alike with or without the `serde` feature;
+    /// a parameter of any other type is for a body or a guard to read.
+    #[error(
+        "parameter {name:?} is of type {type_name}, and a filter compares a key only with a \
+         parameter of a key type: String or &'static str; i64, i32, i16, i8, u32, u16 or u8; \
+         bool; or f64; or an Option of one of these"
+    )]
+    ParameterOfAnotherType {
+        /// The parameter.
+        name: String,
+        /// Its type.
+        type_name: &'static str,
+    },
+    /// A standard filter compares a key with a net parameter of another
+    /// kind, read off the parameter's type whatever it holds, as a fixed
+    /// value of another kind is refused.
+    #[error(
+        "key {key:?} of place {place:?} is {kind}, and is compared with parameter {parameter:?}, \
+         which is {parameter_kind}"
+    )]
+    ParameterOfAnotherKind {
+        /// The place whose key it is.
+        place: String,
+        /// The key.
+        key: String,
+        /// The key's kind.
+        kind: KeyKind,
+        /// The parameter.
+        parameter: String,
+        /// The parameter's kind, its type's.
+        parameter_kind: KeyKind,
+    },
+    /// `one_of` with no values, which would accept nothing.
+    #[error("one_of on key {key:?} has no values")]
+    EmptyOneOf {
+        /// The key.
+        key: String,
+    },
+    /// `all_of` with no filters.
+    #[error("all_of has no filters")]
+    EmptyAllOf,
+    /// A designer's filter, or a filter over all, of another type of token
+    /// than its arc's place holds.
+    #[error("filter {name:?} is asked of {expected}, and place {place:?} holds {found}")]
+    FunctionOfAnotherType {
+        /// The filter's name.
+        name: String,
+        /// The place.
+        place: String,
+        /// The type the filter is asked of.
+        expected: &'static str,
+        /// The type the place holds.
+        found: &'static str,
+    },
+    /// A filter over all anywhere but alone on an arc whose count is all:
+    /// inside `all_of`, on an arc of a number of tokens, on an inhibitor
+    /// arc, or in a query, where it has no meaning.
+    #[error(
+        "filter {name:?} is over all the tokens, which only an arc whose count is all may carry, \
+         alone"
+    )]
+    OverAllMisplaced {
+        /// The filter's name.
+        name: String,
+    },
+}
+
 /// A [`Control`](crate::control::Control) no widget can show, refused as
-/// it is made (since 2026-11-28): a slider whose numbers are not finite,
-/// whose `start` is above its `stop` or whose `step` is not above zero; a
-/// select with no option; an initial value a press of the kind could not
-/// carry. See [Checked as it is made](crate::control::Control#checked-as-it-is-made).
+/// it is made: a slider whose numbers are not finite, whose `start` is above its
+/// `stop` or whose `step` is not above zero; a select with no option; an initial
+/// value a press of the kind could not carry; a node given to a control whose
+/// action has its own. See [Checked as it is
+/// made](crate::control::Control#checked-as-it-is-made).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error("control {control:?}: {reason}")]
@@ -708,11 +1596,16 @@ pub struct ControlError {
     pub reason: String,
 }
 
-/// A press that did not run, or whose handler refused, returned by
-/// [`Net::press`](crate::Net::press).
+/// A press refused, returned by [`Net::press`](crate::Net::press). Nothing
+/// changed.
 ///
-/// The first two leave the net untouched: the control's handler never ran.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// A control's [`Command`](crate::Command) is refused as
+/// [`Net::apply`](crate::Net::apply) refuses it, with the net's error under
+/// the variant of what the command was: [`Fire`](PressError::Fire),
+/// [`Launch`](PressError::Launch), [`Cancel`](PressError::Cancel),
+/// [`Switch`](PressError::Switch), [`SetParam`](PressError::SetParam), or
+/// [`Write`](PressError::Write) for a write of tokens.
+#[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PressError {
     /// The net declares no control by this name.
@@ -731,19 +1624,51 @@ pub enum PressError {
         /// What was wrong with the value.
         reason: String,
     },
-    /// The handler ran and returned `Err` with this message: it could not
-    /// do what it was asked. What it did before that is in the log.
+    /// The control's function refused, in its own words, or an
+    /// [inject control](crate::control::Control::inject) was pressed on a
+    /// net its place is not of.
     #[error("{0}")]
     Refused(String),
+    /// A [`Command::Fire`](crate::Command::Fire) whose transition could
+    /// not launch, refused as a [`fire`](crate::Net::fire) of it is: a
+    /// [fire control](crate::control::Control::fire)'s, say.
+    #[error(transparent)]
+    Fire(NetError),
+    /// A [`Command::Launch`](crate::Command::Launch) refused as a
+    /// [`launch`](crate::Net::launch) is, the reservation standing: a
+    /// [launch control](crate::control::Control::launch)'s, say.
+    #[error(transparent)]
+    Launch(NetError),
+    /// A [`Command::Cancel`](crate::Command::Cancel) refused as a
+    /// [`cancel`](crate::Net::cancel) is: a
+    /// [cancel control](crate::control::Control::cancel)'s, say.
+    #[error(transparent)]
+    Cancel(NetError),
+    /// A write of tokens refused ([`Extend`](crate::Command::Extend),
+    /// [`SetTokens`](crate::Command::SetTokens),
+    /// [`Remove`](crate::Command::Remove) or
+    /// [`Replace`](crate::Command::Replace)): a place at its
+    /// [capacity](crate::NetBuilder::capacity) refusing an
+    /// [inject control](crate::control::Control::inject)'s token, say.
+    #[error(transparent)]
+    Write(NetError),
+    /// A [`SwitchOn`](crate::Command::SwitchOn) or
+    /// [`SwitchOff`](crate::Command::SwitchOff) refused: a transition the
+    /// net does not have.
+    #[error(transparent)]
+    Switch(NetError),
+    /// A [`Command::SetParam`](crate::Command::SetParam) refused: a name
+    /// the net has no parameter by, or a value of another type.
+    #[error(transparent)]
+    SetParam(NetError),
 }
 
 /// Misuse of the net's API at run time.
 ///
 /// These are recoverable in the sense that the net is left untouched: nothing
-/// is added, removed or mutated when one of these is returned, with the one
+/// is added, removed or replaced when one of these is returned, with the one
 /// exception of [`FiringFailed`](NetError::FiringFailed), where the net is
-/// consistent but the firing's inputs are gone (unless the transition asked
-/// to [restore](crate::TransitionBuilder::restore_tokens_on_failure) them).
+/// consistent and the firing's inputs are back in their places.
 ///
 /// # Names and ids
 ///
@@ -774,21 +1699,28 @@ pub enum NetError {
     ///
     /// The id alone: a transition that does not exist has no name to report.
     #[error("no such transition: {transition:?}")]
-    NoSuchTransition {
+    UnknownTransition {
         /// The offending id.
         transition: TransitionId,
     },
     /// [`Net::fire`](crate::Net::fire) was told to fire a transition that
-    /// cannot fire: it is switched off, one of its input places is empty, or
-    /// its guard says no. [`Net::fireable`](crate::Net::fireable) lists the
-    /// ones that can.
-    #[error("transition {name:?} ({transition:?}) is not fireable")]
-    NotFireable {
+    /// cannot fire, and `reason` says why: it is switched
+    /// off, its auto-concurrency is reached, it has no binding, an input
+    /// place too empty or its guard saying no, or a place's limit holds it
+    /// back, a minimum kept or no room.
+    /// [`Net::enabled`](crate::Net::enabled) lists the ones that can. A
+    /// [`launch`](crate::Net::launch) of a reserved firing whose transition
+    /// is switched off is refused so too, the firing named in the reason.
+    #[error("transition {name:?} is not enabled: {reason}")]
+    NotEnabled {
         /// The transition that was asked to fire.
         transition: TransitionId,
         /// The transition's name, for the message; the id is the field to
         /// match on.
         name: String,
+        /// Why, the first that applies: boxed, so that a `NetError` stays
+        /// small whatever a reason names.
+        reason: Box<NotEnabledReason>,
     },
     /// The place exists but holds no token with this id. The token may have
     /// been consumed, removed, or never have belonged to this place.
@@ -801,6 +1733,21 @@ pub enum NetError {
         /// name to give.
         name: String,
         /// The token that was not found.
+        token: TokenId,
+    },
+    /// A body removed a token from a net it reaches that it had removed
+    /// already in the same firing: what a body writes lands with its
+    /// firing, so the token is still there to see, and goes once.
+    #[error(
+        "place {name:?} ({place:?}) loses token {token:?} once: this body removed it already, \
+         and the removal lands with the firing"
+    )]
+    RemovedAlready {
+        /// The place the token is in.
+        place: PlaceId,
+        /// The place's name, for the message.
+        name: String,
+        /// The token removed twice.
         token: TokenId,
     },
     /// A value of the wrong type was offered to a place. Only reachable
@@ -818,17 +1765,15 @@ pub enum NetError {
         /// The type that was offered.
         found: &'static str,
     },
-    /// [`Net::distribute`](crate::Net::distribute) was handed a
-    /// [`Completed`](crate::Completed) that another net launched.
+    /// A firing another net launched was handed to this one to end:
+    /// [`Net::wait`](crate::Net::wait) was given one still in flight there,
+    /// which no call of this net could end.
     ///
     /// Checked before anything else, because a
     /// [`TransitionId`] means nothing outside its own net: every net numbers
     /// its transitions from zero, so the id would otherwise name whichever
     /// transition happens to sit at that index here. The net is untouched,
-    /// and so is the net that launched the firing, whose transition stays in
-    /// flight until the `Completed` lands there: `distribute` hands it back
-    /// in its [`DistributeError`] (since 0.4.0; until then the call consumed
-    /// it).
+    /// and so is the net that launched the firing.
     ///
     /// The ids alone, unlike the other runtime errors: the transition belongs
     /// to the *other* net, whose names this one cannot reach.
@@ -839,18 +1784,12 @@ pub enum NetError {
         /// That net.
         from: NetId,
     },
-    /// [`Net::distribute`](crate::Net::distribute) was handed a
-    /// [`Completed`](crate::Completed) for a transition whose body is already
-    /// in its slot.
+    /// A firing's result handed to its net to land is not the one its
+    /// transition has in flight: it has none, or another (matched by id).
+    /// Nothing is written.
     ///
-    /// A transition is in flight from
-    /// [`launch`](crate::Net::launch) until the firing it produced is
-    /// distributed ([`Net::in_flight`](crate::Net::in_flight)), and a
-    /// `Completed` is consumed by the call that distributes it, so the safe
-    /// API gives no way to distribute one twice. This is the guard that keeps
-    /// it that way: nothing is written, and the rejected firing comes back
-    /// in the [`DistributeError`] (since 0.4.0; until then it was dropped,
-    /// outputs and all).
+    /// The net's own calls land each firing once, so only a landing this
+    /// crate's tests make themselves meets this.
     #[error("transition {name:?} ({transition:?}) is not in flight")]
     NotInFlight {
         /// The transition that was not airborne.
@@ -861,27 +1800,30 @@ pub enum NetError {
     },
     /// [`Net::set_param`](crate::Net::set_param), or an erased
     /// [`Command::SetParam`](crate::Command::SetParam), named a parameter
-    /// type this net has no value for.
+    /// this net does not have.
     ///
-    /// Parameters are fixed when the net is built: every type some
-    /// transition declares has a value ([`BuildError::MissingParam`]), and
-    /// nothing adds a parameter afterwards, so this means the type was never
-    /// registered: usually a value meant for another net, or a newtype
-    /// mixed up with the type inside it.
-    ///
-    /// On the erased route the type cannot be named: a `dyn Any` knows its
-    /// [`TypeId`](std::any::TypeId), which is what the lookup compares, but a
-    /// `TypeId` cannot be turned back into a name. `type_name` is
-    /// `"<erased>"` there, exactly as [`TypeMismatch`](NetError::TypeMismatch)
-    /// blames `"<erased>"` for a token that arrived the same way.
-    ///
-    /// No name is added: a parameter is addressed by its type, and
-    /// `type_name` already is the human-readable half.
-    #[error("no parameter of type {type_name} in this net")]
+    /// Parameters are fixed when the net is built, and nothing adds one
+    /// afterwards: usually a name meant for another net, or misspelt.
+    #[error("no parameter named {name:?} in this net")]
     NoSuchParam {
-        /// The parameter type that has no value, or `"<erased>"` when the
-        /// value came in erased.
-        type_name: &'static str,
+        /// The name that matched no parameter.
+        name: String,
+    },
+    /// [`Net::set_param`](crate::Net::set_param), or an erased
+    /// [`Command::SetParam`](crate::Command::SetParam), gave a parameter a
+    /// value of another type than its own.
+    ///
+    /// On the erased route the value's type cannot be named: `found` is
+    /// `"<erased>"` there, as [`TypeMismatch`](NetError::TypeMismatch)
+    /// blames `"<erased>"` for a token that arrived the same way.
+    #[error("parameter {name:?} is of type {expected}, and was given a value of type {found}")]
+    ParamTypeMismatch {
+        /// The parameter.
+        name: String,
+        /// Its type.
+        expected: &'static str,
+        /// The type of the value given, or `"<erased>"`.
+        found: &'static str,
     },
     /// [`Net::snapshot`](crate::Net::snapshot) was asked for a net holding a
     /// place declared with
@@ -924,7 +1866,7 @@ pub enum NetError {
         name: String,
     },
     /// An [`export_marking`](crate::Net::export_marking), a save or a
-    /// [`fork`](crate::Net::fork) of a net whose subnet place holds a subnet
+    /// [`duplicate`](crate::Net::duplicate) of a net whose subnet place holds a subnet
     /// that cannot be saved, and so a net that cannot be either: the
     /// marking writes each subnet in its saved form, under its place.
     ///
@@ -947,7 +1889,7 @@ pub enum NetError {
         source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// [`Net::export_marking`](crate::Net::export_marking), a save or a
-    /// [`fork`](crate::Net::fork) met a place that was not marked
+    /// [`duplicate`](crate::Net::duplicate) met a place that was not marked
     /// [`serializable`](crate::NetBuilder::serializable).
     ///
     /// A marking is every place's tokens as JSON, and such a place has no
@@ -980,65 +1922,77 @@ pub enum NetError {
         #[source]
         source: serde_json::Error,
     },
-    /// [`Net::fork`](crate::Net::fork) was asked of a net that no template
+    /// [`Net::duplicate`](crate::Net::duplicate) was asked of a net that no template
     /// built: there is no factory to build the copy with. Build the net
     /// through [`Templates::build`](crate::Templates::build) to give it one.
     #[cfg(feature = "serde")]
     #[error("the net was not built from a template, so it cannot be rebuilt")]
     NoTemplate,
-    /// A transition is in flight where none may be. A fork or a save of a
-    /// net with one (`Net::fork` and `Serialize`, with the `serde`
-    /// feature): the tokens that firing took are in no place, so a copy
-    /// would silently lose them.
-    /// A [`subnet_scope`](crate::Net::subnet_scope) while one that has an
-    /// edge on the subnet's ports is airborne: the subnet is held still
-    /// until it lands. An import (`Net::import_marking`, with the `serde`
-    /// feature) while one of the net's own, or one of a subnet's at any
-    /// depth, is airborne (since 2026-11-28): it would land into the marking
-    /// imported. Distribute the firing first; a driver never returns with
-    /// one airborne.
-    #[error("transition {name:?} ({transition:?}){} is in flight", inside(.path))]
+    /// A transition has a firing in flight or reserved where none may be. An
+    /// import (`Net::import_marking`, with the `serde` feature)
+    /// while one of the net's own, or one of any net inside it at any
+    /// depth, has: a firing in flight would land into the marking imported,
+    /// or into a net it throws away, and a reservation would launch there.
+    /// A take, a removal, a replacement
+    /// or a set of a place's tokens, by the program or a command, that
+    /// would send away a token whose net has one at any depth: a busy
+    /// carrier stays where it is, its `path` starting at the token. Land
+    /// the firing first, or cancel
+    /// it ([`cancel_in_flight`](crate::Net::cancel_in_flight)), which a
+    /// reservation needs; a driver never returns with one airborne. The
+    /// words say "is reserved" where the transition's firings are all
+    /// reserved, and "is in flight" otherwise.
+    #[error(
+        "transition {name:?} ({transition:?}) is {}{}",
+        if *.reserved { "reserved" } else { "in flight" },
+        way_words(.path, .names.as_deref())
+    )]
     InFlight {
-        /// The first transition in flight, in declaration order.
+        /// The first transition with a firing in flight or reserved, in
+        /// declaration order.
         transition: TransitionId,
         /// Its name, for the message.
         name: String,
         /// Where the transition is, when it is not in the net asked: one
-        /// [`PathStep::Subnet`] per level, outer to inner, as
-        /// [`FiringFailed::path`] names them. Empty for one of the net's own
-        /// (since 2026-11-28).
+        /// step per level, outer to inner, as [`FiringFailed::path`] names
+        /// them. Empty for one of the net's own.
         path: Vec<PathStep>,
+        /// Whether its firings are all reserved, none launched.
+        reserved: bool,
+        /// The way's places and nets by name, for the message; `None` for
+        /// one of the net's own.
+        names: Option<Box<CarrierNames>>,
     },
     /// A nested token whose type keeps the default
-    /// [`Nested::fork`](crate::Nested::fork), which refuses: the type has
-    /// not said how to copy itself. Implement `fork` (the plain fields
-    /// cloned, each inner net through [`Net::fork`](crate::Net::fork)).
+    /// [`Nested::duplicate`](crate::Nested::duplicate), which refuses: the type has
+    /// not said how to copy itself. Implement `duplicate` (the plain fields
+    /// cloned, each inner net through [`Net::duplicate`](crate::Net::duplicate)).
     #[cfg(feature = "serde")]
-    #[error("{type_name} does not implement Nested::fork, so it cannot be copied")]
-    NotForkable {
+    #[error("{type_name} does not implement Nested::duplicate, so it cannot be copied")]
+    NotDuplicable {
         /// The token type, `std::any::type_name::<T>()`.
         type_name: &'static str,
     },
-    /// [`Net::snapshot`](crate::Net::snapshot) could not fork one token of a
+    /// [`Net::snapshot`](crate::Net::snapshot) could not duplicate one token of a
     /// nested place; `source` says why. The first such token, in place
     /// order and then token order; nothing is returned, as with
     /// [`NoClonePlace`](NetError::NoClonePlace).
     #[cfg(feature = "serde")]
-    #[error("place {name:?} ({place:?}): token {token:?} cannot be forked: {source}")]
-    CannotFork {
+    #[error("place {name:?} ({place:?}): token {token:?} cannot be duplicated: {source}")]
+    CannotDuplicate {
         /// The nested place holding the token.
         place: PlaceId,
         /// The place's name, for the message.
         name: String,
-        /// The token whose fork failed.
+        /// The token whose duplicate failed.
         token: TokenId,
-        /// Why: [`NotForkable`](NetError::NotForkable),
+        /// Why: [`NotDuplicable`](NetError::NotDuplicable),
         /// [`NoTemplate`](NetError::NoTemplate) or whatever else the token's
-        /// fork returned.
+        /// duplicate returned.
         #[source]
         source: Box<NetError>,
     },
-    /// [`Net::fork`](crate::Net::fork) built a fresh net from the template
+    /// [`Net::duplicate`](crate::Net::duplicate) built a fresh net from the template
     /// and could not make it a copy: the factory failed this time, or the
     /// marking it exported did not load back into what the factory built.
     #[cfg(feature = "serde")]
@@ -1050,23 +2004,24 @@ pub enum NetError {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// A write from outside a net that the rule of closed nets refuses: see
-    /// [`Net::is_closed`](crate::Net::is_closed).
-    /// [`why`](ClosedRefusal) says which refusal it was, and the message
+    /// A write from outside a net that the rule of encapsulated nets refuses: see
+    /// [`Net::is_encapsulated`](crate::Net::is_encapsulated).
+    /// [`why`](EncapsulatedRefusal) says which refusal it was, and the message
     /// says how to put it right.
     ///
-    /// Every net is closed unless its definition declares it open: from
+    /// Every net is encapsulated unless its definition declares it exposed: from
     /// outside it (a body of the net around it, the program and its drivers,
     /// a runner's `inject`), tokens are put, taken, removed, replaced or set
     /// only at its ports, and a net that marks no port takes none. A body
-    /// writes only the ports its edge names in its
-    /// [`reaching`](crate::Reaching), and no place of a closed net inside
-    /// the net it holds. A closed net shields the nets inside it: from
-    /// outside it, nothing inside it is written or loaded. The net is
-    /// unchanged. A body that meets it fails its firing with it, whether or
-    /// not the body passed it on.
-    #[error("{}", closed_message(.net, .place, .act, .why))]
-    ClosedNet {
+    /// changes, in a net it holds, exposed or encapsulated, only the places
+    /// its arc names in its [`reaching`](crate::TakeArc::reaching), and no
+    /// place of a net inside the net it holds
+    /// ([`Deeper`](EncapsulatedRefusal::Deeper)). An encapsulated net shields
+    /// the nets inside it: from outside it, nothing inside it is written or
+    /// loaded. The net is unchanged. A body that meets it fails its firing
+    /// with it, whether or not the body passed it on.
+    #[error("{}", encapsulated_message(.net, .place, .act, .why))]
+    EncapsulatedNet {
         /// The net written to, by the template that built it, or by its id
         /// (`NetId(7)`) when no template did.
         net: String,
@@ -1078,56 +2033,1341 @@ pub enum NetError {
         /// `"replace a token in"` or `"import a marking into"`.
         act: &'static str,
         /// Which refusal it was.
-        why: ClosedRefusal,
+        why: EncapsulatedRefusal,
     },
-    /// A knob or a firing by name asked of a net by a body of the net around
-    /// it, which holds the net as a token (since 2026-11-23 on a net that
-    /// marks a port, on every net since 2026-11-28).
-    ///
-    /// On every net, closed or declared open, the parameters, switches,
-    /// tie-break, stepping rules and selector, firing its transitions by
-    /// name, pressing its controls and importing a marking into it are the
-    /// program's, its drivers' and the runner's. So are, since 2026-11-28,
-    /// draining its events ([`Net::drain_events`](crate::Net::drain_events)),
-    /// moving its tie-break cursor without a firing
-    /// ([`Net::choose`](crate::Net::choose)), a staged step
-    /// ([`Net::step_deep_staged`](crate::Net::step_deep_staged)) and
-    /// driving it with
-    /// [`OnFailure::Disable`](crate::drivers::OnFailure::Disable). A body is
-    /// handed a net to read, to step, to drive and to write at its ports,
-    /// and while it holds the net each of these is refused, the net
-    /// unchanged, and its firing fails with this error when the body
-    /// returns, whether or not the body passed it on.
-    #[error("{}", held_message(.net, .act))]
-    HeldByBody {
-        /// The net, by the template that built it, or by its id
-        /// (`NetId(7)`) when no template did.
+    /// A write that would take a place over its
+    /// [capacity](crate::NetBuilder::capacity), what it holds counted over
+    /// every outcome of the firings in flight ([`Net::holding`](crate::Net::holding)):
+    /// a put, an extend, a set of its tokens, an import, a control's
+    /// inject, or a body's write into a net its token carries. Refused
+    /// whole; the net is unchanged.
+    #[error(
+        "place {name:?} ({place:?}) has no room for {adding} more {}: it holds {held} of its \
+         capacity of {capacity}",
+        if *.adding == 1 { "token" } else { "tokens" }
+    )]
+    PlaceFull {
+        /// The place.
+        place: PlaceId,
+        /// Its name, for the message; the id is the field to match on.
+        name: String,
+        /// Its capacity.
+        capacity: u32,
+        /// What it holds against it, before the write.
+        held: u32,
+        /// How many tokens the write would add, beyond those it takes
+        /// away.
+        adding: u32,
+    },
+    /// A [take](crate::Net::take) of more tokens than its place holds.
+    /// Refused whole; the net is unchanged.
+    #[error(
+        "place {name:?} ({place:?}) holds {holds} {}, not {count}",
+        if *.holds == 1 { "token" } else { "tokens" }
+    )]
+    TooFewTokens {
+        /// The place.
+        place: PlaceId,
+        /// Its name, for the message; the id is the field to match on.
+        name: String,
+        /// How many tokens it holds.
+        holds: usize,
+        /// How many the take asked for.
+        count: usize,
+    },
+    /// A write that would leave fewer tokens present in a place than
+    /// before and fewer than its [minimum](crate::NetBuilder::minimum): a
+    /// caller's removal, take or set of its tokens, refused whole, the net
+    /// unchanged; or the writes of a body into a net its token carries,
+    /// judged on the whole for each place as the firing lands
+    /// ([`landing`](NetError::BelowMinimum::landing)), which fail the firing
+    /// as [`FailureKind::Unplaced`](crate::FailureKind::Unplaced), nothing
+    /// landed. A marking loaded is restored as saved, below a minimum or
+    /// not.
+    #[error("{}", below_minimum_words(.name, .place, *.minimum, *.present, *.left, .landing.as_deref()))]
+    BelowMinimum {
+        /// The place.
+        place: PlaceId,
+        /// Its name, for the message; the id is the field to match on.
+        name: String,
+        /// Its minimum.
+        minimum: u32,
+        /// How many tokens are present, before the write.
+        present: u32,
+        /// How many the write would leave.
+        left: u32,
+        /// The net the body's writes go into, by the template that built it
+        /// or its id, for writes judged as the firing lands; `None` for a
+        /// caller's write.
+        landing: Option<String>,
+    },
+    /// A net with a [capacity](crate::NetBuilder::capacity) at a place that
+    /// an input arc reaches with no most, which no firing could reserve room
+    /// for: a token that carries such a net, arriving in the place the arc
+    /// takes from by any path (a put, a command, a load, a firing's output,
+    /// a body's write), or, should the net have changed since it arrived, a
+    /// body's put there. The arcs that take from a port of a subnet are the
+    /// subnet's own and those of the net around that take from it through
+    /// its window, whichever net the token arrives by, the subnet's own
+    /// firing included. Refused whole; the net is unchanged, and a firing
+    /// that meets it fails. Declare a most on the reach
+    /// ([`Reach::at_most`](crate::Reach::at_most) or as many as an input
+    /// arc took).
+    #[error("{}", reach_without_most_message(.arriving.as_deref(), .transition, .arc, .reached, *.capacity))]
+    ReachWithoutMost {
+        /// The place the token arrives in, by its name in the net that
+        /// holds it; `None` for a body's put.
+        arriving: Option<String>,
+        /// The transition whose arc reaches into the token's net.
+        transition: String,
+        /// The input arc's name.
+        arc: String,
+        /// The place it reaches, in the token's net.
+        reached: String,
+        /// That place's capacity.
+        capacity: u32,
+    },
+    /// A token whose [`Nested::nets`](crate::Nested::nets) gives one name to
+    /// two of its nets, arriving in a place by any path (a put, a command, a
+    /// load, a firing's output, a body's write, the initial marking): a
+    /// token's nets are known by their names, on the wire, in a path and to
+    /// [`place_ref`](crate::Net::place_ref)'s lookups, so each has a name of
+    /// its own. Asked each time the token enters a place, of what `nets`
+    /// says then. Refused whole; the net is unchanged, and a firing that
+    /// meets it fails.
+    #[error("{}", nets_share_name_words(.place, .name))]
+    NetsShareName {
+        /// The place the token arrives in, by its name in the net that
+        /// holds it.
+        place: String,
+        /// The name two of its nets share.
+        name: String,
+    },
+    /// A body's put into a place of a net its token carries beyond the most
+    /// its arc's [reach](crate::TakeArc::reaching) declares there, its
+    /// earlier puts into that place of that net counted: any put where the
+    /// entry states a removal alone, which puts none, `most` 0. Refused as
+    /// it is made, and the firing fails.
+    #[error(
+        "cannot put a token into {place:?} of {net} from a body: arc {arc:?} of transition \
+         {transition:?} {}",
+        beyond_reach_words(*.most, *.put)
+    )]
+    BeyondReach {
+        /// The net written to, named as
+        /// [`EncapsulatedNet::net`](NetError::EncapsulatedNet) is.
         net: String,
-        /// What was asked: `"set a parameter of"`, `"switch a transition
-        /// of"`, `"fire a transition of"`, `"drain the events of"` and the
-        /// like.
-        act: &'static str,
+        /// The place, by its name in that net.
+        place: String,
+        /// The transition whose firing it is.
+        transition: String,
+        /// The input arc that handed the body the net.
+        arc: String,
+        /// The most its reach lets the body put there in this firing.
+        most: u32,
+        /// How many the body had put there before.
+        put: u32,
     },
-    /// A firing this call started failed. [`Net::fire`](crate::Net::fire)
-    /// reports a body's failure this way; [`Net::step`](crate::Net::step)
-    /// returns the [`FiringFailed`] itself.
+    /// A body's removal from a place of a net its token carries that its
+    /// arc's [reach](crate::TakeArc::reaching) does not allow there: at a
+    /// place whose entry states no removal, `most` 0, or beyond the most
+    /// the entry removes, its earlier removals from that place of that net
+    /// counted. Refused as it is made, and the firing fails.
+    #[error(
+        "cannot remove a token from {place:?} of {net} from a body: arc {arc:?} of transition \
+         {transition:?} {}",
+        removal_beyond_reach_words(*.most, *.removed)
+    )]
+    RemovalBeyondReach {
+        /// The net written to, named as
+        /// [`EncapsulatedNet::net`](NetError::EncapsulatedNet) is.
+        net: String,
+        /// The place, by its name in that net.
+        place: String,
+        /// The transition whose firing it is.
+        transition: String,
+        /// The input arc that handed the body the net.
+        arc: String,
+        /// The most its reach lets the body remove there in this firing: 0
+        /// where the entry states no removal.
+        most: u32,
+        /// How many the body had removed there before.
+        removed: u32,
+    },
+    /// An act that needs a token alone, asked of a token a firing in flight
+    /// reads: removing or replacing it, setting the tokens of its place, or
+    /// reaching into the nets it carries
+    /// ([`Net::nested_scope`](crate::Net::nested_scope)), by the program, a
+    /// command or a body writing into a net it reaches. Any number of firings
+    /// may read a token, and it stays in its place, but nothing changes it,
+    /// takes it away or runs its nets until every reader has landed. The net is
+    /// unchanged.
+    #[error(
+        "cannot {act} place {name:?} ({place:?}): token {token:?} is being read by {}, until its \
+         firing lands",
+        reader_words(.reader.as_ref().map(|(_, name)| &**name), .path, .names.as_deref())
+    )]
+    BeingRead {
+        /// The place, as the caller named it.
+        place: PlaceId,
+        /// Its name, for the message.
+        name: String,
+        /// The token being read.
+        token: TokenId,
+        /// What was asked: `"remove a token from"`, `"replace a token in"`,
+        /// `"set the tokens of"` or `"reach into a token of"`.
+        act: &'static str,
+        /// The first transition, in declaration order, whose firing in
+        /// flight reads the token, with its name, boxed to keep the error
+        /// small; `None` for a firing of a net around the one asked, which
+        /// it cannot name.
+        reader: Option<(TransitionId, Box<str>)>,
+        /// Where that transition is when it is not in the net asked: the
+        /// subnet whose port holds the token, as [`FiringFailed::path`]
+        /// names it.
+        path: Vec<PathStep>,
+        /// The way's places and nets by name, for the message; `None` for
+        /// the net asked.
+        names: Option<Box<CarrierNames>>,
+    },
+    /// A transition that is enabled and cannot launch now: every binding it
+    /// has takes a token that a firing in flight reads, or, for a reset
+    /// arc, one of the tokens it would take is being read. A taker passes
+    /// over a token being read for the
+    /// oldest free token, so it waits only when no free token fits. It
+    /// stays [enabled](crate::Net::enabled), and launches once a reader
+    /// lands; nothing holds the readers back for it. The net is untouched.
+    #[error(
+        "transition {name:?} cannot launch now: a token it would take is being read by {}, until \
+         its firing lands",
+        reader_words(.reader.as_ref().map(|(_, name)| name.as_str()), .path, .names.as_deref())
+    )]
+    TokensBeingRead {
+        /// The transition asked to launch or fire.
+        transition: TransitionId,
+        /// Its name, for the message.
+        name: String,
+        /// As for [`BeingRead`](NetError::BeingRead): the first transition
+        /// whose firing reads a token this one would take.
+        reader: Option<(TransitionId, String)>,
+        /// As for [`BeingRead`](NetError::BeingRead).
+        path: Vec<PathStep>,
+        /// The way's places and nets by name, for the message; `None` for
+        /// the net asked.
+        names: Option<Box<CarrierNames>>,
+    },
+    /// A transition that is enabled and cannot launch now because every
+    /// binding it has takes or reads a token whose carried net has a firing
+    /// in flight, at any depth, whoever launched it, or takes, by an arc that
+    /// does not pass on every token it takes and does not
+    /// [cancel what is reserved](crate::TakeArc::cancels_reserved), one whose
+    /// carried net has a firing reserved, at any depth; or, for a reset arc, one of the tokens
+    /// it would take carries such a net. A landing inside never waits for an
+    /// arc of the net around it, so every arc but an inhibitor arc passes the
+    /// token over until the firing lands; and a reservation lands in the tree
+    /// it was made in, so an arc that would take it out of the tree passes it
+    /// over until it lands or is cancelled. It stays
+    /// [enabled](crate::Net::enabled). The net is untouched.
+    #[error("{}", carrier_busy_words(self))]
+    CarrierBusy {
+        /// The transition asked to launch or fire.
+        transition: TransitionId,
+        /// Its name, for the message.
+        name: String,
+        /// The net in which the firing is in flight or reserved, a net the
+        /// token carries or one inside it.
+        net: NetId,
+        /// The transition in flight or reserved there, the first in walk
+        /// order.
+        busy: TransitionId,
+        /// Its name, for the message.
+        busy_name: String,
+        /// The way down to that net from the net asked, the token first, as
+        /// [`FiringFailed::path`] names it.
+        path: Vec<PathStep>,
+        /// Whether the arc takes the token; false for one that reads it.
+        takes: bool,
+        /// Whether the firing is reserved, waiting for its launch; false for
+        /// one in flight. A firing in flight is named first.
+        reserved: bool,
+        /// The place and the nets, by the names the message gives them.
+        names: Box<CarrierNames>,
+    },
+    /// A transition that is enabled and not firable, held back by one of
+    /// higher priority. See [`Outranked`].
+    #[error(transparent)]
+    Outranked(#[from] Outranked),
+    /// A named [`fire`](crate::Net::fire) of a [timed](crate::timing)
+    /// transition that is enabled and not yet due: see [`NotDue`].
+    #[error(transparent)]
+    NotDue(#[from] NotDue),
+    /// A subnet held still by a firing of the net around it, reserved or in
+    /// flight, with an arc on one of its ports, other than an inhibitor arc
+    /// ([`Net::subnet_held_by`](crate::Net::subnet_held_by)): a
+    /// [`subnet_scope`](crate::Net::subnet_scope) into it, and a write at one
+    /// of its ports through its place, by the program, a command or a
+    /// control's press, are refused until that firing ends. Nothing changed.
+    #[error(
+        "the subnet of place {place:?} is held still while transition {name:?} ({transition:?}), \
+         which has an arc on one of its ports, {}",
+        if *.reserved { "has a firing reserved" } else { "is in flight" }
+    )]
+    SubnetHeld {
+        /// The subnet place, by its name.
+        place: String,
+        /// The transition of the net around whose firing holds it.
+        transition: TransitionId,
+        /// Its name, for the message.
+        name: String,
+        /// Whether that firing is reserved, waiting for its launch.
+        reserved: bool,
+    },
+    /// The net is held still, and launches nothing: see
+    /// [`NetHeld`]. Nothing changed.
+    #[error(transparent)]
+    NetHeld(#[from] NetHeld),
+    /// A transition firable and able to launch, but for a thread: its body
+    /// would take the net past the capacity in threads it was launched
+    /// with. See [`WaitingForThread`]. Nothing changed.
+    #[error(transparent)]
+    WaitingForThread(#[from] WaitingForThread),
+    /// A firing failed: its [`FiringFailed`], which `?` turns into a
+    /// `NetError`, from [`Outcome::into_result`](crate::Outcome::into_result)
+    /// say. The calls that launch, [`Net::fire`](crate::Net::fire) and
+    /// [`Net::step`](crate::Net::step), report a failure in the firing's
+    /// [`Outcome`](crate::Outcome).
     #[error(transparent)]
     FiringFailed(#[from] FiringFailed),
-    /// A step could not choose what to fire (since 2026-11-28): a
-    /// [`StepError`] converted with `?`, so that a body that steps a net it
-    /// holds and returns `NetError` passes it on. See [`SelectionFailed`].
+    /// The choice of what to fire could not be made: a
+    /// priority that is not a finite number, or a selector that declined
+    /// or answered with a transition it was not offered. See
+    /// [`SelectionFailed`]. Nothing changed.
     #[error(transparent)]
     SelectionFailed(#[from] SelectionFailed),
+    /// A token was refused for its keys: see
+    /// [`KeyRefused`].
+    #[error(transparent)]
+    KeyRefused(#[from] KeyRefused),
+    /// A query's filter asks what cannot be asked of a place it covers:
+    /// see [`FilterRefusal`], which says what. Nothing
+    /// was read. Boxed, to keep every `Result` with a `NetError` small.
+    #[error("{0}")]
+    FilterRefused(Box<FilterRefusal>),
+    /// The net launches nothing while a function the engine abandoned
+    /// still runs: see [`FunctionStillRunning`]. Nothing
+    /// changed.
+    #[error(transparent)]
+    FunctionStillRunning(#[from] FunctionStillRunning),
+    /// No thread could be had for the body of a transition that is not
+    /// inline: see [`ThreadUnavailable`]. Nothing changed.
+    #[error(transparent)]
+    ThreadUnavailable(#[from] ThreadUnavailable),
+    /// A write into a net a body was lent, by the body of a firing the
+    /// engine abandoned once its time was up: refused,
+    /// as its result is. The body runs on, but nothing it does lands.
+    #[error("firing {firing} ran out of time and was abandoned: a write by its body is refused")]
+    FiringAbandoned {
+        /// The abandoned firing.
+        firing: FiringId,
+    },
+    /// A [`launch`](crate::Net::launch) named nothing that is reserved:
+    /// see [`NotReserved`]. Nothing changed.
+    #[error(transparent)]
+    NotReserved(#[from] NotReserved),
+    /// A [`launch`](crate::Net::launch) was handed a number that is not
+    /// finite, which no launch hands a body. Nothing changed.
+    #[error("a launch value is a finite number, not {value}")]
+    LaunchValueNotFinite {
+        /// The number refused.
+        value: f64,
+    },
+    /// [`advance`](crate::Net::advance) or
+    /// [`set_clock_rate`](crate::Net::set_clock_rate) asked of the real
+    /// clock, which follows the time of day and is moved by nobody.
+    /// Nothing changed.
+    #[error(
+        "the net's clock is the real clock, which follows the time of day: only a simulated clock is advanced or given a rate"
+    )]
+    ClockNotSimulated,
+    /// The clock asked of a net inside another, in a subnet place or
+    /// carried by a token, to be moved or made again: it goes by the clock
+    /// of the outermost net, which is moved through that net. Nothing
+    /// changed.
+    #[error(
+        "the net {net:?} is inside another and goes by the outermost net's clock, which is moved through the outermost net"
+    )]
+    NotOutermost {
+        /// The net asked.
+        net: NetId,
+    },
+    /// An [`advance`](crate::Net::advance) of a clock that stands still
+    /// while something is due and has not happened, or past the next time
+    /// something is due: see [`DueFirst`]. Nothing changed.
+    #[error(transparent)]
+    DueFirst(#[from] DueFirst),
+    /// An [`advance_to`](crate::Net::advance_to) an instant before the
+    /// clock's reading: a clock never goes back. Nothing changed.
+    #[error("the clock reads {} and never goes back: it cannot advance to {}", crate::clock::written(*.now), crate::clock::written(*.to))]
+    BeforeNow {
+        /// The instant asked for.
+        to: crate::SystemTime,
+        /// The clock's reading.
+        now: crate::SystemTime,
+    },
+    /// An [`advance`](crate::Net::advance) to the next time anything is
+    /// due, when nothing in the tree is due. Nothing changed.
+    #[error(
+        "nothing in the net or the nets inside it is due, so the clock has no next time to advance to"
+    )]
+    NothingDue,
+    /// A clock's rate that is not a finite number 0 or more
+    /// ([`set_clock_rate`](crate::Net::set_clock_rate)), or the real clock
+    /// given a rate ([`set_clock`](crate::Net::set_clock)). Nothing changed.
+    #[error(
+        "a simulated clock's rate is a finite number, 0 or more, and the real clock has none: not {rate}"
+    )]
+    InvalidClockRate {
+        /// The rate refused.
+        rate: f64,
+    },
+    /// A simulated clock to start before 1970-01-01T00:00:00Z, or after
+    /// 9999-12-31T23:59:59.999Z, which no instant on the wire can name
+    /// ([`set_clock`](crate::Net::set_clock)). Nothing changed.
+    #[error("a simulated clock {}, not {}", kept_instants(*.start), crate::clock::written(*.start))]
+    InvalidClockStart {
+        /// The start refused.
+        start: crate::SystemTime,
+    },
+    /// An [`advance_to`](crate::Net::advance_to) or
+    /// [`advance_by`](crate::Net::advance_by) past
+    /// 9999-12-31T23:59:59.999Z, the last instant a clock keeps. Nothing
+    /// changed.
+    #[error(
+        "a simulated clock reads 9999-12-31T23:59:59.999Z at the latest, not {}",
+        crate::clock::written(*.to)
+    )]
+    PastLastInstant {
+        /// The instant asked for: 10000-01-01T00:00:00.000Z for an
+        /// `advance_by` past every instant there is.
+        to: crate::SystemTime,
+    },
+}
+
+/// The bound of the instants a clock keeps that `instant` is past: `starts
+/// at 1970-01-01T00:00:00.000Z or later` for one before it, and `reads
+/// 9999-12-31T23:59:59.999Z at the latest` for one after.
+fn kept_instants(instant: crate::SystemTime) -> &'static str {
+    if instant < crate::SystemTime::UNIX_EPOCH {
+        "starts at 1970-01-01T00:00:00.000Z or later"
+    } else {
+        "reads 9999-12-31T23:59:59.999Z at the latest"
+    }
+}
+
+/// An [`advance`](crate::Net::advance) refused on a clock that stands
+/// still (rate 0): something is due and has not happened, or the advance
+/// would pass the next time something is due. What is due is a
+/// [timed](crate::timing) transition that is enabled, which has happened
+/// once it is chosen to fire or stops being enabled, whatever holds it up;
+/// or the recheck of a transition that reads external state
+/// ([`ExternalState::recheck_every`](crate::ExternalState::recheck_every)),
+/// which happens when the transition is asked again: at its net's next
+/// choice, or a reading of its net, which asks what reads external state
+/// again too; or the
+/// [net-time deadline](crate::TransitionBuilder::net_time_deadline) of a
+/// firing in flight, which happens once the firing has ended. An advance
+/// to that instant exactly is allowed. Named: the net, the transition and
+/// the instant; the message says too whether the clock reads that instant
+/// already, and names the firing whose deadline it is.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error("{}", due_first(.name, (.path, .names.as_deref()), *.due, *.reached, *.kind))]
+pub struct DueFirst {
+    /// The net the transition is in.
+    pub net: NetId,
+    /// The transition that is due.
+    pub transition: TransitionId,
+    /// The instant it is due, on the net's clock.
+    pub due: crate::SystemTime,
+    /// The transition's name, for the message.
+    pub(crate) name: String,
+    /// The way down to its net from the net asked, for the message.
+    pub(crate) path: Vec<PathStep>,
+    /// Whether the clock reads `due` already.
+    pub(crate) reached: bool,
+    /// What is due: a timed transition's firing, a recheck, or a firing's
+    /// deadline.
+    pub(crate) kind: crate::clock::DueKind,
+    /// The way's places and nets by name, for the message.
+    pub(crate) names: Option<Box<CarrierNames>>,
+}
+
+/// The words of a [`DueFirst`].
+fn due_first(
+    name: &str,
+    (path, names): (&[PathStep], Option<&CarrierNames>),
+    due: crate::SystemTime,
+    reached: bool,
+    kind: crate::clock::DueKind,
+) -> String {
+    use crate::clock::DueKind;
+    let way = way_words(path, names) + if path.is_empty() { "" } else { "," };
+    let due = crate::clock::written(due);
+    let (what, when) = match kind {
+        DueKind::Fires => (
+            format!("transition {name:?}{} is due to fire at {due}", way),
+            "it happens when its net next chooses",
+        ),
+        DueKind::Recheck => (
+            format!(
+                "transition {name:?}{} is due to be asked again at {due}",
+                way
+            ),
+            "it happens when its net next chooses or is read",
+        ),
+        DueKind::Deadline(firing) => (
+            format!(
+                "firing {firing} of transition {name:?}{} reaches its net_time_deadline at {due}",
+                way
+            ),
+            "it ends when its net next lands or fails it",
+        ),
+        DueKind::Try(firing) => (
+            format!(
+                "the next try of firing {firing} of transition {name:?}{} is due at {due}",
+                way
+            ),
+            "it happens when its net next lands and fails firings",
+        ),
+    };
+    let tail = match (reached, kind) {
+        (true, DueKind::Fires) => "the clock's reading, and has not been chosen: that happens \
+                                   when its net next chooses, once nothing holds it up"
+            .to_owned(),
+        (true, DueKind::Recheck) => "the clock's reading, and has not been: that happens when \
+                                     its net next chooses or is read"
+            .to_owned(),
+        (true, DueKind::Deadline(_)) => {
+            format!("the clock's reading, and has not ended: {when}")
+        }
+        (true, DueKind::Try(_)) => format!(
+            "the clock's reading, and has not been launched: {when}, once nothing holds it up"
+        ),
+        (false, _) => format!("before the instant asked: advance to that first, and {when}"),
+    };
+    format!("the clock stands still, and {what}, {tail}")
+}
+
+/// A named [`fire`](crate::Net::fire) of a [timed](crate::timing)
+/// transition that is enabled and not yet due: refused after the refusals
+/// for an unknown transition and one not enabled, and before the one for
+/// one outranked. Named: the net, the transition and the instant it is
+/// due, from which it may be fired. Nothing changed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error(
+    "transition {name:?} ({transition:?}) is not due until {}, and the clock reads {}",
+    crate::clock::written(*.due),
+    crate::clock::written(*.now)
+)]
+pub struct NotDue {
+    /// The net the transition is in.
+    pub net: NetId,
+    /// The transition.
+    pub transition: TransitionId,
+    /// The instant it is due, on the net's clock.
+    pub due: crate::SystemTime,
+    /// The transition's name, for the message.
+    pub(crate) name: String,
+    /// The clock's reading when it was refused, for the message.
+    pub(crate) now: crate::SystemTime,
+}
+
+/// A net refusing to launch while a function the engine abandoned still
+/// runs: `fire`, `step`, a press of a fire control and a
+/// run are refused, in the net the program holds
+/// and in every net inside it, wherever the function's firing was.
+///
+/// A body cannot be stopped. One whose firing ran past its
+/// [real-time limit](crate::TransitionBuilder::real_time_limit), or was
+/// [cancelled](crate::Net::cancel_in_flight), is abandoned: its firing
+/// fails, and the function runs on. So that runaway
+/// functions cannot pile up, and nothing in the net fires beside one still
+/// acting outside it, the net waits for it. Reads and saves work, and so
+/// does putting a token in. [`Net::abandoned`](crate::Net::abandoned) lists
+/// the functions; each logs [`Event::FunctionReturned`](crate::Event::FunctionReturned)
+/// as it returns, at the net's next call that launches, lands, waits or
+/// cancels. The first one
+/// found is named here.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error("{}", still_running_words(self))]
+pub struct FunctionStillRunning {
+    /// The firing whose function still runs.
+    pub firing: FiringId,
+    /// Its transition, in the net it was in.
+    pub transition: TransitionId,
+    /// That transition's name, for the message.
+    pub name: String,
+    /// The way down to the net it was in, from the net asked: empty for
+    /// the net's own, and for one [`around`](FunctionStillRunning::around).
+    pub path: Vec<PathStep>,
+    /// Whether it was in a net around the one asked, which lent this one
+    /// by a [scope](crate::Net::nested_scope), or in a net this one replaced
+    /// ([`continue_abandoned`](crate::Net::continue_abandoned)).
+    pub around: bool,
+    /// The way's places and nets by name, for the message; `None` for the
+    /// net's own and for one around.
+    pub names: Option<Box<CarrierNames>>,
+    /// The other functions named beside it, in order: where a run ends for
+    /// every function still running whose transition is not
+    /// [switched off when its firing fails](crate::TransitionBuilder::switched_off_when_failed).
+    /// Empty where one alone is named.
+    pub also: Vec<FunctionStillRunning>,
+}
+
+/// The words of a [`FunctionStillRunning`]: the function it names, and the
+/// others beside it.
+fn still_running_words(refused: &FunctionStillRunning) -> String {
+    let one = |each: &FunctionStillRunning| {
+        format!(
+            "firing {} of transition {:?}{}{}",
+            each.firing,
+            each.name,
+            way_words(&each.path, each.names.as_deref()),
+            if each.around {
+                " in a net around this one or one it replaced"
+            } else if each.path.is_empty() {
+                ""
+            } else {
+                ","
+            }
+        )
+    };
+    if refused.also.is_empty() {
+        return format!(
+            "the net launches nothing while the function of {} still runs: it was abandoned when \
+             its firing ran out of time or was cancelled",
+            one(refused)
+        );
+    }
+    let named: Vec<String> = std::iter::once(refused)
+        .chain(&refused.also)
+        .map(one)
+        .collect();
+    format!(
+        "the net launches nothing while the functions of {} still run: each was abandoned when \
+         its firing ran out of time or was cancelled",
+        named.join(", ")
+    )
+}
+
+/// A transition asked to launch that is enabled and not firable: a
+/// transition of higher [priority](crate::priority) in its
+/// net is firable or has a firing in flight, and holds it back, in every
+/// way of running. Nothing changed, and it may be asked again once that has
+/// landed or stopped being firable. Named, as the Python library names it:
+/// the first firable transition in declaration order of the highest
+/// priority there is, and only where none is firable, the transition of the
+/// earliest launched firing in flight at that priority.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[non_exhaustive]
+pub struct Outranked {
+    /// The transition asked to launch.
+    pub transition: TransitionId,
+    /// Its name, for the message.
+    pub name: String,
+    /// The transition of higher priority that holds it back.
+    pub by: TransitionId,
+    /// Its name, for the message.
+    pub by_name: String,
+    /// The priority it holds it back with, the highest there is: a finite
+    /// number.
+    pub by_priority: f64,
+    /// Whether it holds it back by a firing in flight, rather than by being
+    /// firable.
+    pub in_flight: bool,
+}
+
+/// `by_priority` is a priority, always a finite number, so equal to itself.
+impl Eq for Outranked {}
+
+/// Each transition named by its name, as a runner tells it on the wire.
+impl std::fmt::Display for Outranked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (firing, state) = if self.in_flight {
+            ("a firing of ", "is in flight")
+        } else {
+            ("", "is firable")
+        };
+        write!(
+            f,
+            "transition {:?} is outranked: {firing}transition {:?}, of priority {}, {state}; a \
+             priority holds the transitions of lower priority in its net back",
+            self.name, self.by_name, self.by_priority
+        )
+    }
+}
+
+/// No thread could be had for the body of a transition that is not inline,
+/// so it did not launch: no token was taken, no firing made and no id
+/// spent. In a browser, which has no threads, only an
+/// [inline](crate::TransitionBuilder::inline) transition launches.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error(
+    "transition {name:?}{}{} cannot launch: no thread can be had for its body, which is not \
+     inline: {reason}",
+    way_words(.path, .names.as_deref()),
+    if .path.is_empty() { "" } else { "," }
+)]
+pub struct ThreadUnavailable {
+    /// The transition that did not launch.
+    pub transition: TransitionId,
+    /// Its name, for the message.
+    pub name: String,
+    /// What the system said.
+    pub reason: String,
+    /// The way down to its net from the net asked, as
+    /// [`FiringFailed::path`] names it; empty for the net's own.
+    pub path: Vec<PathStep>,
+    /// The way's places and nets by name, for the message; `None` for the
+    /// net's own.
+    pub names: Option<Box<CarrierNames>>,
+}
+
+/// Why a transition asked to fire is not enabled: the
+/// first of these that applies, in this order. Where a shortage of tokens
+/// and a place's limit both hold it back, the shortage is told,
+/// [`NoBinding`](NotEnabledReason::NoBinding).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotEnabledReason {
+    /// It is switched off ([`Net::switch_off`](crate::Net::switch_off)).
+    SwitchedOff {
+        /// The reserved firing a [`launch`](crate::Net::launch) named,
+        /// which stays reserved; `None` for a fire.
+        reserved: Option<FiringId>,
+    },
+    /// Its [auto-concurrency](crate::TransitionBuilder::auto_concurrency)
+    /// is reached: this many of its firings are in flight.
+    AutoConcurrencyReached {
+        /// Its auto-concurrency.
+        auto_concurrency: u32,
+    },
+    /// It has no binding: an input place holds too few tokens, an
+    /// inhibitor arc's place too many, or a filter or its guard says no.
+    NoBinding,
+    /// A place it takes from keeps its
+    /// [minimum](crate::NetBuilder::minimum): what the firing would take
+    /// would leave fewer present. The first such place, in arc order.
+    KeepsMinimum {
+        /// The input arc whose take it holds back: the first of a number
+        /// that takes from the place, or an arc of every token held below
+        /// its least.
+        arc: String,
+        /// The place.
+        place: PlaceId,
+        /// Its name, for the message.
+        name: String,
+        /// Its minimum.
+        minimum: u32,
+        /// How many tokens are present there.
+        present: u32,
+        /// How many the firing would take.
+        taking: u32,
+    },
+    /// A place it produces into has too little room under its
+    /// [capacity](crate::NetBuilder::capacity) for the most its arc may
+    /// carry ([`Net::holding`](crate::Net::holding)). The first such place,
+    /// after every minimum is kept.
+    NoRoom {
+        /// The output arc into it whose most the room is short of.
+        arc: String,
+        /// The place.
+        place: PlaceId,
+        /// Its name, for the message.
+        name: String,
+        /// The room it has.
+        room: u32,
+        /// The room the firing needs there.
+        needs: u32,
+    },
+    /// No token an arc that [reaches](crate::TakeArc::reaching) into the
+    /// nets its tokens carry would take has, in its net, the room an entry
+    /// of the reach needs at a place with a
+    /// [capacity](crate::NetBuilder::capacity): the room of the token the
+    /// arc would take were no room looked at, after every limit of this
+    /// net's own places.
+    NoRoomInCarriedNet {
+        /// The input arc that would take the token, whose reach needs the
+        /// room.
+        arc: String,
+        /// The place the token is in, of this net.
+        from: PlaceId,
+        /// Its name, for the message.
+        from_name: String,
+        /// The token.
+        token: TokenId,
+        /// The net it carries that has too little room.
+        net: NetId,
+        /// The place of that net.
+        place: PlaceId,
+        /// Its name, for the message.
+        name: String,
+        /// The room it has.
+        room: u32,
+        /// The room the firing needs there.
+        needs: u32,
+    },
+}
+
+impl std::fmt::Display for NotEnabledReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotEnabledReason::SwitchedOff { reserved: None } => f.write_str("switched off"),
+            NotEnabledReason::SwitchedOff {
+                reserved: Some(firing),
+            } => write!(f, "switched off; its firing {firing} stays reserved"),
+            NotEnabledReason::AutoConcurrencyReached { auto_concurrency } => {
+                write!(f, "its auto-concurrency, {auto_concurrency}, is reached")
+            }
+            NotEnabledReason::NoBinding => f.write_str("no binding"),
+            NotEnabledReason::KeepsMinimum {
+                name,
+                minimum,
+                present,
+                taking,
+                ..
+            } => write!(
+                f,
+                "place {name:?} keeps {minimum}: {present} {} present and the firing would take \
+                 {taking}",
+                if *present == 1 { "is" } else { "are" }
+            ),
+            NotEnabledReason::NoRoom {
+                name, room, needs, ..
+            } => write!(
+                f,
+                "no room in place {name:?}: it has room for {room} and the firing needs {needs}"
+            ),
+            NotEnabledReason::NoRoomInCarriedNet {
+                from_name,
+                token,
+                name,
+                room,
+                needs,
+                ..
+            } => write!(
+                f,
+                "no room in place {name:?} of the net that token {} of place {from_name:?} \
+                 carries: it has room for {room} and the firing needs {needs}",
+                token.0
+            ),
+        }
+    }
+}
+
+/// The message of a [`NetError::ReachWithoutMost`]: for a token arriving in
+/// `arriving`, or for a body's put.
+fn reach_without_most_message(
+    arriving: Option<&str>,
+    transition: &str,
+    arc: &str,
+    reached: &str,
+    capacity: u32,
+) -> String {
+    match arriving {
+        Some(place) => format!(
+            "place {place:?} refuses a token whose net has a capacity of {capacity} at \
+             {reached:?}, since {}",
+            reach_without_most(transition, arc, reached)
+        ),
+        None => format!(
+            "cannot put a token into {reached:?}, which has a capacity of {capacity}, from a \
+             body: {}",
+            reach_without_most(transition, arc, reached)
+        ),
+    }
+}
+
+/// The message of a [`NetError::BelowMinimum`]: a caller's write, or a
+/// body's writes into `landing` as its firing lands, which says when a
+/// removal is judged.
+fn below_minimum_words(
+    name: &str,
+    place: &PlaceId,
+    minimum: u32,
+    present: u32,
+    left: u32,
+    landing: Option<&str>,
+) -> String {
+    match landing {
+        None => format!(
+            "place {name:?} ({place:?}) keeps {minimum}: {present} {} present and the write \
+             would leave {left}",
+            if present == 1 { "is" } else { "are" }
+        ),
+        Some(net) => format!(
+            "landing the body's writes into net {net:?} is refused: place {name:?} keeps \
+             {minimum}, and it would be left with {left} of the {present} present. A body's \
+             removal is checked against the minimum as its firing lands, so a body that removes \
+             puts others there before it returns"
+        ),
+    }
+}
+
+/// The message of a [`NetError::NetsShareName`] or a
+/// [`BuildError::NetsShareName`].
+fn nets_share_name_words(place: &str, name: &str) -> String {
+    format!(
+        "a token for place {place:?} carries two nets named {name:?}: a token's nets are known \
+         by their names, so each has one of its own"
+    )
+}
+
+/// The most a reach lets a body put, and what it has put, in a
+/// [`NetError::BeyondReach`].
+fn beyond_reach_words(most: u32, put: u32) -> String {
+    match most {
+        0 => String::from(
+            "reaches it stating only a removal, so the body may put none there: state what it \
+             puts on the reach",
+        ),
+        1 => format!("reaches it with at most 1 token, and the body has put {put} there already"),
+        _ => format!(
+            "reaches it with at most {most} tokens, and the body has put {put} there already"
+        ),
+    }
+}
+
+/// The most a reach lets a body remove, and what it has removed, in a
+/// [`NetError::RemovalBeyondReach`].
+fn removal_beyond_reach_words(most: u32, removed: u32) -> String {
+    match most {
+        0 => String::from(
+            "reaches it stating no removal, so the body may remove none there: state what it \
+             removes on the reach, with removes, removes_at_least or removes_at_most",
+        ),
+        1 => format!(
+            "reaches it removing at most 1 token, and the body has removed {removed} there already"
+        ),
+        _ => format!(
+            "reaches it removing at most {most} tokens, and the body has removed {removed} there \
+             already"
+        ),
+    }
+}
+
+/// Why an arc's reach with no most is refused at a place with a capacity,
+/// and what to declare.
+fn reach_without_most(transition: &str, arc: &str, reached: &str) -> String {
+    format!(
+        "arc {arc:?} of transition {transition:?} reaches {reached:?} and declares no most \
+         there: declare a most on the reach, a number or as many as an input arc took, so that \
+         each firing can reserve room there"
+    )
+}
+
+/// A net held still, which launches nothing: a firable transition of a net
+/// around it waits for a token that carries this net, or a net around this
+/// one, while that token's nets have a firing in flight, so that what is
+/// in flight lands and the token comes free. The hold is the nets' own,
+/// whoever drives them: a [`fire`](crate::Net::fire) or a
+/// [`step`](crate::Net::step) asked of a held net is refused, and so is a
+/// run when it starts. It lasts until a choice of the net around (an
+/// unnamed `fire`, a `step` or a step of a run) finds that transition
+/// offered to the selector, no longer firable, or waiting only for firings
+/// reserved: it goes on while the transition waits for a thread, or, on an
+/// arc that takes, for a token a launched firing reads or an abandoned
+/// function keeps. Nothing changed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error("{}", net_held_words(self))]
+pub struct NetHeld {
+    /// The transition that waits for the token.
+    pub transition: TransitionId,
+    /// Its name, for the message.
+    pub name: String,
+    /// The net it is in, around the net asked.
+    pub net: NetId,
+    /// The way down from that net to the net it holds, the net asked or a
+    /// net around it, as [`FiringFailed::path`] names it.
+    pub path: Vec<PathStep>,
+    /// The net it is in, by the template that built it or its id, for the
+    /// message.
+    pub around: String,
+    /// The way's places and nets by name, for the message.
+    pub names: Option<Box<CarrierNames>>,
+}
+
+/// [`NetHeld`]'s message: the transition that waits, its net, the token it
+/// waits for and the net held, and when the hold ends.
+fn net_held_words(held: &NetHeld) -> String {
+    let NetHeld {
+        name,
+        path,
+        around,
+        names,
+        ..
+    } = held;
+    let waits = match (path.first(), names.as_deref()) {
+        (
+            Some(first),
+            Some(CarrierNames {
+                place,
+                net,
+                carrier,
+            }),
+        ) => {
+            let carries = match carrier {
+                Some(carrier) => format!("net {carrier:?}, around net {net:?}"),
+                None => format!("net {net:?}"),
+            };
+            match first {
+                PathStep::Token { token, .. } => {
+                    format!("token {token} at place {place:?}, which carries {carries}")
+                }
+                PathStep::Subnet { .. } => {
+                    format!("a token in the subnet of place {place:?}, which carries {carries}")
+                }
+            }
+        }
+        _ => format!("the token that carries the net{}", inside(path)),
+    };
+    format!(
+        "the net is held still: transition {name:?} of net {around:?} waits for {waits}; it \
+         launches nothing until that transition has its turn in its net, is no longer firable or \
+         waits only for firings reserved"
+    )
+}
+
+/// A [`launch`](crate::Net::launch) or a [`cancel`](crate::Net::cancel)
+/// that named nothing reserved: a transition with no reserved firing, or
+/// one that does not
+/// [wait for its launch](crate::TransitionBuilder::waits_for_launch), or a
+/// firing that is not reserved, launched already, ended or never begun.
+/// Nothing changed: the reservations stand as they were.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error("{}", not_reserved_words(self))]
+pub struct NotReserved {
+    /// The net asked.
+    pub net: NetId,
+    /// The transition named, and its name; `None` where a firing was named.
+    pub transition: Option<(TransitionId, String)>,
+    /// The firing named; `None` where a transition was named.
+    pub firing: Option<FiringId>,
+    /// Whether the transition named waits for its launch: false says why
+    /// it has nothing reserved.
+    pub waits_for_launch: bool,
+    /// Whether a cancel asked, not a launch.
+    pub cancel: bool,
+    /// When the next try of the firing named is due, where it is between
+    /// tries ([`TransitionBuilder::tries`](crate::TransitionBuilder::tries)):
+    /// it launches then, not on request.
+    pub next_try_at: Option<crate::SystemTime>,
+}
+
+impl NotReserved {
+    /// What a launch, or a cancel, acts on, said after what is not
+    /// reserved.
+    pub fn acts_on(&self) -> &'static str {
+        if self.cancel {
+            "a cancel cancels a firing that waits for its launch"
+        } else {
+            "a launch launches a firing that waits for it"
+        }
+    }
+}
+
+/// [`NotReserved`]'s message: what is not reserved, and what a launch
+/// launches or a cancel cancels, or how a transition that does not wait
+/// launches.
+fn not_reserved_words(refused: &NotReserved) -> String {
+    let (net, acts_on) = (refused.net, refused.acts_on());
+    match (&refused.transition, refused.firing) {
+        (Some((_, name)), _) if !refused.waits_for_launch => format!(
+            "transition {name:?} of the net {net:?} does not wait for its launch; its firings \
+             launch as they are chosen"
+        ),
+        (Some((_, name)), _) => {
+            format!("transition {name:?} of the net {net:?} has no firing reserved; {acts_on}")
+        }
+        (None, Some(firing)) => match refused.next_try_at {
+            Some(at) => format!(
+                "firing {firing} of the net {net:?} is between tries, its next try due at {}; it \
+                 launches then, not on request",
+                crate::clock::written(at)
+            ),
+            None => format!("firing {firing} of the net {net:?} is not reserved; {acts_on}"),
+        },
+        (None, None) => format!("nothing is reserved in the net {net:?}; {acts_on}"),
+    }
+}
+
+/// A transition firable and able to launch as far as its tokens go, whose
+/// body would take the net past its capacity in threads:
+/// every launch is judged against the capacity its caller states, the
+/// `threads` of [`Launch`](crate::Launch) or of a run's
+/// [`Mode`](crate::drivers::Mode), and the bodies of the net and of every
+/// net inside it in flight on a thread, each using `1 / per_thread` of one.
+/// Where the system refuses a thread below the cap while such a body is in
+/// flight, that is the cap reached too, `refused` true. Nothing changed: it
+/// may be asked again once a body has returned.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error(
+    "transition {name:?} waits for a thread: {}",
+    thread_words(*.cap, .in_use, *.refused)
+)]
+pub struct WaitingForThread {
+    /// The transition that waits.
+    pub transition: TransitionId,
+    /// Its name, for the message.
+    pub name: String,
+    /// The capacity in threads the launch was judged against.
+    pub cap: std::num::NonZeroUsize,
+    /// What is in use: how many bodies are in flight on a thread at each
+    /// `per_thread`, in increasing order of it.
+    pub in_use: std::collections::BTreeMap<std::num::NonZeroU32, u64>,
+    /// Whether the system refused a thread below the cap.
+    pub refused: bool,
+}
+
+/// The words of a [`WaitingForThread`]: the cap and what is in use.
+fn thread_words(
+    cap: std::num::NonZeroUsize,
+    in_use: &std::collections::BTreeMap<std::num::NonZeroU32, u64>,
+    refused: bool,
+) -> String {
+    let used: Vec<String> = in_use
+        .iter()
+        .map(|(per_thread, count)| match per_thread.get() {
+            1 => format!("{count} on a thread of its own"),
+            share => format!("{count} at {share} to a thread"),
+        })
+        .collect();
+    let used = if used.is_empty() {
+        String::from("none")
+    } else {
+        used.join(", ")
+    };
+    let why = if refused {
+        "the system refused a thread"
+    } else {
+        "its body does not fit"
+    };
+    format!("{why}, with a capacity of {cap} threads and bodies in flight: {used}")
+}
+
+/// The end of the words of a [`TimedOut`] or a [`DeadlinePassed`]: what
+/// became of the firing's body.
+fn body_after_its_time(begun: bool, abandoned: bool) -> &'static str {
+    if abandoned {
+        "its function still runs, abandoned, and no net launches beside it until it returns"
+    } else if begun {
+        "it ended late, and its result is refused"
+    } else {
+        "its body had not begun, and never runs"
+    }
+}
+
+/// What a firing that ran past its transition's real-time limit fails
+/// with: the [`FiringFailed::error`] of a failure of kind
+/// [`FailureKind::TimedOut`](crate::FailureKind::TimedOut). Its words say
+/// what became of its body, in the Python library's words: `firing 3 of
+/// transition 'Glaze' ran past its real_time_limit of 0.05 s: its function
+/// still runs, abandoned, and no net launches beside it until it returns`,
+/// `...: it ended late, and its result is refused`, or `...: its body had
+/// not begun, and never runs`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error(
+    "firing {firing} of transition {} ran past its real_time_limit of {} s: {}",
+    python_repr(.name),
+    seconds_g(*.limit),
+    body_after_its_time(*.begun, *.abandoned)
+)]
+pub struct TimedOut {
+    /// The firing that ran out of time.
+    pub firing: FiringId,
+    /// Its transition.
+    pub transition: TransitionId,
+    /// That transition's name, for the message.
+    pub name: String,
+    /// The limit.
+    pub limit: std::time::Duration,
+    /// Whether its body had begun; false when it had not, and never runs.
+    pub begun: bool,
+    /// Whether its function still ran, and the engine abandoned it
+    /// ([`Net::abandoned`](crate::Net::abandoned)); false when it had
+    /// returned, late, or had not begun.
+    pub abandoned: bool,
+}
+
+/// What a firing that had not landed when its net's clock read its
+/// [net-time deadline](crate::TransitionBuilder::net_time_deadline) fails
+/// with: the [`FiringFailed::error`] of a failure of kind
+/// [`FailureKind::DeadlinePassed`](crate::FailureKind::DeadlinePassed),
+/// worded as a [`TimedOut`] is: `firing 3 of transition 'Glaze' ran past
+/// its net_time_deadline of 2027-01-15T09:05:00.000Z: its function still
+/// runs, abandoned, and no net launches beside it until it returns`, `...:
+/// it ended late, and its result is refused`, or `...: its body had not
+/// begun, and never runs`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error(
+    "firing {firing} of transition {} ran past its net_time_deadline of {}: {}",
+    python_repr(.name),
+    crate::clock::written(*.deadline_at),
+    body_after_its_time(*.begun, *.abandoned)
+)]
+pub struct DeadlinePassed {
+    /// The firing that ran past its deadline.
+    pub firing: FiringId,
+    /// Its transition.
+    pub transition: TransitionId,
+    /// That transition's name, for the message.
+    pub name: String,
+    /// The deadline, on the net's clock: the instant the firing tells as
+    /// its [`deadline_at`](crate::Firing::deadline_at).
+    pub deadline_at: crate::SystemTime,
+    /// Whether its body had begun; false when it had not, and never runs.
+    pub begun: bool,
+    /// Whether its function still ran, and the engine abandoned it
+    /// ([`Net::abandoned`](crate::Net::abandoned)); false when it had
+    /// returned, late, or had not begun.
+    pub abandoned: bool,
+}
+
+/// What a firing fails with at its launch when its transition's
+/// [net-time deadline](crate::TransitionBuilder::net_time_deadline) fails:
+/// its function answered no instant, answered one after
+/// 9999-12-31T23:59:59.999Z, the last a clock keeps, or panicked. The
+/// firing fails as a failing body's does, of kind
+/// [`FailureKind::Body`](crate::FailureKind::Body), its tokens put back,
+/// and its body is never called: `the net_time_deadline of firing 3 of
+/// transition 'Glaze' answered no instant a clock keeps`, or `...
+/// panicked: <message>`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error(
+    "the net_time_deadline of firing {firing} of transition {} {}",
+    python_repr(.name),
+    match .panic {
+        Some(message) => format!("panicked: {message}"),
+        None => String::from("answered no instant a clock keeps"),
+    }
+)]
+pub struct DeadlineFailed {
+    /// The firing.
+    pub firing: FiringId,
+    /// Its transition.
+    pub transition: TransitionId,
+    /// That transition's name, for the message.
+    pub name: String,
+    /// The message of the function's panic, as a
+    /// [`BodyPanicked`] reads it, for one that panicked.
+    pub panic: Option<String>,
+}
+
+/// The wait between the tries of a firing failed as its last try was found
+/// failed, or as a parameter it reads changed: it answered no instant
+/// ([`None`](Option::None)), panicked, or answered an instant after the
+/// last a clock keeps. Handled as a deadline that fails at a launch is
+/// ([`DeadlineFailed`]): the firing fails at once, of kind
+/// [`FailureKind::Body`](crate::FailureKind::Body), its tokens put back,
+/// and tries no more: `the wait_between_tries of firing 3 of transition
+/// 'Charge' answered no instant a clock keeps`, or `... panicked:
+/// <message>`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error(
+    "the wait_between_tries of firing {firing} of transition {} {}",
+    python_repr(.name),
+    match .panic {
+        Some(message) => format!("panicked: {message}"),
+        None => String::from("answered no instant a clock keeps"),
+    }
+)]
+pub struct WaitFailed {
+    /// The firing.
+    pub firing: FiringId,
+    /// Its transition.
+    pub transition: TransitionId,
+    /// That transition's name, for the message.
+    pub name: String,
+    /// The message of the function's panic, as a
+    /// [`BodyPanicked`] reads it, for one that panicked.
+    pub panic: Option<String>,
+}
+
+/// `text` as Python's `repr` writes a string: in single quotes, or in
+/// double quotes when it holds a single quote and no double quote, so that
+/// both libraries word a [`TimedOut`] alike.
+fn python_repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
+}
+
+/// A duration in seconds as Python's `format(seconds, "g")` writes it: six
+/// significant digits, trailing zeros dropped, and an exponent below 1e-4
+/// or from 1e6.
+fn seconds_g(limit: std::time::Duration) -> String {
+    let seconds = limit.as_secs_f64();
+    if seconds == 0.0 {
+        return "0".to_owned();
+    }
+    let scientific = format!("{seconds:.5e}");
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .expect("a number in scientific form has an exponent");
+    let exponent: i32 = exponent.parse().expect("an exponent is a number");
+    let trim = |text: &str| -> String {
+        if text.contains('.') {
+            text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        } else {
+            text.to_owned()
+        }
+    };
+    if (-4..6).contains(&exponent) {
+        let decimals = usize::try_from(5 - exponent).unwrap_or(0);
+        trim(&format!("{seconds:.decimals$}"))
+    } else {
+        let sign = if exponent < 0 { '-' } else { '+' };
+        format!("{}e{sign}{:02}", trim(mantissa), exponent.unsigned_abs())
+    }
 }
 
 impl NetError {
     /// This error's message with the nets it names written as the caller
-    /// names them (since 2026-11-30): a runner by the names on its wire,
-    /// say, where the message says `NetId(7)` of a net no template built.
+    /// names them: a runner by the names on its wire, say, where the
+    /// message says `NetId(7)` of a net no template built.
     ///
-    /// `net` is for the net a [`ClosedNet`](NetError::ClosedNet) or a
-    /// [`HeldByBody`](NetError::HeldByBody) names first, `around` for the
-    /// closed net around of [`ClosedRefusal::Around`]. Each is two whole
+    /// `net` is for the net a [`EncapsulatedNet`](NetError::EncapsulatedNet)
+    /// names first, `around` for the encapsulated net around of
+    /// [`EncapsulatedRefusal::Around`]. Each is two whole
     /// phrases, how the message first names the net and how it names it
     /// again: `("net \"Cabin\" (nested_id 17)", "net \"Cabin\" (nested_id
     /// 17)")`, or `("a net that is not loaded", "that net")`. `None` keeps
@@ -1135,21 +3375,21 @@ impl NetError {
     /// error's own, and any other error's message is its `Display`.
     ///
     /// ```
-    /// use petritype::{ClosedRefusal, NetError};
+    /// use petritype::{EncapsulatedRefusal, NetError};
     ///
-    /// let refused = NetError::ClosedNet {
+    /// let refused = NetError::EncapsulatedNet {
     ///     net: "Cabin".into(),
     ///     place: Some("Galley".into()),
     ///     act: "put a token into",
-    ///     why: ClosedRefusal::NotAPort,
+    ///     why: EncapsulatedRefusal::NotAPort,
     /// };
     /// let cabin = "net \"Cabin\" (nested_id 17)";
     /// assert_eq!(
     ///     refused.message_naming(Some((cabin, cabin)), None),
     ///     "cannot put a token into \"Galley\" from outside net \"Cabin\" (nested_id 17), which \
-    ///      is closed: from outside it, tokens are written only at its ports, and \"Galley\" is \
+    ///      is encapsulated: from outside it, tokens are written only at its ports, and \"Galley\" is \
     ///      not one. Mark the place as a port, start the net with the token in its definition, \
-    ///      or declare the net open"
+    ///      or declare the net exposed"
     /// );
     /// assert_eq!(refused.message_naming(None, None), refused.to_string());
     /// ```
@@ -1165,7 +3405,7 @@ impl NetError {
             }
         }
         match self {
-            NetError::ClosedNet {
+            NetError::EncapsulatedNet {
                 net: own,
                 place,
                 act,
@@ -1173,14 +3413,16 @@ impl NetError {
             } => {
                 let net = wording(net, own.as_str());
                 let around = match why {
-                    ClosedRefusal::Around { net: own } => Some(wording(around, own.as_str())),
+                    EncapsulatedRefusal::Around { net: own } => Some(wording(around, own.as_str())),
                     _ => None,
                 };
-                closed_sentence(net, place.as_deref(), act, why, around)
+                encapsulated_sentence(net, place.as_deref(), act, why, around)
             }
-            NetError::HeldByBody { net: own, act } => {
-                held_sentence(wording(net, own.as_str()), act)
-            }
+            NetError::BeyondReach { net: own, .. }
+            | NetError::RemovalBeyondReach { net: own, .. } => worded(
+                &beyond_reach_pieces(self).expect("a refusal of a body's reach"),
+                &[wording(net, own.as_str())],
+            ),
             other => other.to_string(),
         }
     }
@@ -1275,14 +3517,7 @@ pub enum CommandError {
         /// The name that matched no transition.
         name: String,
     },
-    /// A JSON command named a parameter that no parameter type of this net
-    /// is marked with.
-    ///
-    /// The wire name comes from
-    /// [`serializable_param`](crate::NetBuilder::serializable_param), and a
-    /// parameter with no name cannot be addressed from JSON at all, so this
-    /// is both "no such parameter" and "that parameter was never marked" on
-    /// the way in.
+    /// A JSON command named a parameter this net does not have.
     ///
     /// The name alone: a parameter has no id at all, and this one has no
     /// value either.
@@ -1315,25 +3550,22 @@ pub enum CommandError {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
+    /// A JSON command named a parameter, or
     /// [`Command::to_json`](crate::Command::to_json) was given a
-    /// [`SetParam`](crate::Command::SetParam) whose type has no wire name.
+    /// [`SetParam`](crate::Command::SetParam) of one, that was not given
+    /// with [`serializable_param`](crate::NetBuilder::serializable_param),
+    /// so it has no JSON form to cross a wire in.
     ///
-    /// Serialisation is opt-in per parameter type, as it is per place: mark
-    /// the type with
-    /// [`serializable_param`](crate::NetBuilder::serializable_param), which
-    /// records the codecs and the name together. A value whose type this net
-    /// has no parameter of at all is reported the same way, as `"<erased>"`:
-    /// an erased value knows its [`TypeId`](std::any::TypeId) but cannot be
-    /// asked for its name.
+    /// Serialisation is opt-in per parameter, as it is per place.
     #[cfg(feature = "serde")]
-    #[error("parameter {type_name} is not marked serializable")]
+    #[error("parameter {name:?} does not cross a wire: it was not given with serializable_param")]
     ParamNotSerializable {
-        /// The parameter type that cannot cross a wire, or `"<erased>"`.
-        type_name: &'static str,
+        /// The parameter.
+        name: String,
     },
     /// [`Command::to_json`](crate::Command::to_json) was given a command at
     /// a window, the place a net has for a port of one of its subnet places
-    /// ([`port_of`](crate::NetBuilder::port_of)), since 2026-11-28.
+    /// ([`port_of`](crate::NetBuilder::port_of)).
     ///
     /// A JSON command names its place by name, and a port is named by its
     /// subnet place and its own name, as [`Net::port_ref`](crate::Net::port_ref)
@@ -1354,8 +3586,7 @@ pub enum CommandError {
         port: String,
     },
     /// [`Command::to_json`](crate::Command::to_json) met a token whose own
-    /// `Serialize` refused (since 2026-11-28; until then its error's text
-    /// was written as the token).
+    /// `Serialize` refused.
     #[cfg(feature = "serde")]
     #[error("place {name:?} ({place:?}): a token cannot be serialised: {source}")]
     CannotEncodeToken {
@@ -1369,12 +3600,11 @@ pub enum CommandError {
         source: serde_json::Error,
     },
     /// [`Command::to_json`](crate::Command::to_json) met a parameter value
-    /// whose own `Serialize` refused (since 2026-11-28; until then its
-    /// error's text was written as the value).
+    /// whose own `Serialize` refused.
     #[cfg(feature = "serde")]
     #[error("parameter {param:?}: the value cannot be serialised: {source}")]
     CannotEncodeParam {
-        /// The parameter's wire name.
+        /// The parameter's name.
         param: String,
         /// What its `Serialize` said.
         #[source]
@@ -1390,7 +3620,7 @@ pub enum CommandError {
     #[cfg(feature = "serde")]
     #[error("parameter {param:?}: value does not parse as {expected}: {source}")]
     InvalidParam {
-        /// The wire name the value arrived under.
+        /// The name of the parameter the value arrived for.
         param: String,
         /// The type that parameter holds, `std::any::type_name::<T>()`.
         expected: &'static str,
@@ -1398,15 +3628,23 @@ pub enum CommandError {
         #[source]
         source: serde_json::Error,
     },
+    /// A JSON `launch` or `cancel` that names both a transition and a
+    /// firing, or neither: it names one reservation, by exactly one.
+    #[cfg(feature = "serde")]
+    #[error("a JSON {command} names a \"transition\" or a \"firing\", exactly one")]
+    NotOneReservation {
+        /// `"launch"` or `"cancel"`.
+        command: &'static str,
+    },
 }
 
 impl CommandError {
-    /// This error's message for a reader outside the process (since
-    /// 2026-11-30): the place it names first by its name alone, without the
-    /// id `Display` writes beside it, and the nets a refusal names as the
-    /// caller names them, as [`NetError::message_naming`] does with `net`
-    /// and `around`. A cause it quotes keeps its own words, and any other
-    /// error's message is its `Display`.
+    /// This error's message for a reader outside the process: the place it
+    /// names first by its name alone, without the id `Display` writes
+    /// beside it, and the nets a refusal names as the caller names them,
+    /// as [`NetError::message_naming`] does with `net` and `around`. A
+    /// cause it quotes keeps its own words, and any other error's message
+    /// is its `Display`.
     ///
     /// ```
     /// # #[cfg(feature = "serde")] {
@@ -1414,7 +3652,7 @@ impl CommandError {
     ///
     /// let mut b = NetBuilder::new();
     /// b.place::<String>("Notes");
-    /// b.open();
+    /// b.exposed();
     /// let mut net = b.build().expect("a net");
     ///
     /// let refused = net
@@ -1460,9 +3698,7 @@ impl CommandError {
 
 /// Why a token of a [serializable](crate::NetBuilder::serializable) place
 /// has no JSON form now, for [`Net::json`](crate::Net::json) and
-/// [`Match::json`](crate::Match::json) (since 2026-11-28; until then the
-/// reason's text stood in for the value, and a `NaN` or an infinity was
-/// written as `null`).
+/// [`Match::json`](crate::Match::json).
 ///
 /// Its own `Serialize` refused, as a token holding a net that no template
 /// built does, or it holds a `NaN` or an infinity, which JSON has no number
@@ -1494,7 +3730,7 @@ pub enum TemplateError {
         name: String,
     },
     /// [`Templates::build`](crate::Templates::build) was asked for a
-    /// template by the empty string (since 2026-11-28): a template's name
+    /// template by the empty string: a template's name
     /// is what a saved net names it by, and has at least one character.
     #[error("a template is named by the empty string: a name has at least one character")]
     EmptyName,
@@ -1509,14 +3745,15 @@ pub enum TemplateError {
     },
 }
 
-/// A firing whose body returned `Err` or panicked.
+/// A firing whose body returned `Err` or panicked, or whose outputs could
+/// not land.
 ///
-/// By the time this is returned the net is consistent again: the body is
-/// back in its slot, the transition is not in flight, and nothing was
-/// distributed, so the next [`step`](crate::Net::step) works. What the firing
-/// consumed is *gone* unless [`restored`](FiringFailed::restored) says
-/// otherwise; [`Event::Failed`](crate::Event::Failed) records which tokens
-/// those were.
+/// It is the firing's [`Outcome`](crate::Outcome) once it has failed, and
+/// by then the net is consistent again: the transition is not in flight,
+/// nothing was landed, and every token the firing took is back in its
+/// place, where it was among the others, with its id.
+/// [`Event::Failed`](crate::Event::Failed) records which tokens those
+/// were.
 ///
 /// A panicking body arrives here like any other failure, with
 /// [`BodyPanicked`] as the [`error`](FiringFailed::error). Downcast it to
@@ -1527,34 +3764,35 @@ pub enum TemplateError {
 /// by then `TransitionId(2)` says nothing to the person reading the log. The
 /// id is still the field to match on; the name is for the message.
 ///
-/// A firing inside an inner net, made by
-/// [`step_deep`](crate::Net::step_deep), fails the same way and says where
+/// A firing inside an inner net, made by an unnamed
+/// [`fire`](crate::Net::fire) or a run, fails the same way and says where
 /// in [`path`](FiringFailed::path); its transition and name are the inner
 /// net's.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
-#[error("transition {name:?} ({transition:?}){} failed: {error}", inside(.path))]
+#[error(
+    "transition {name:?} ({transition:?}){}{} failed: {error}",
+    way_words(.path, .names.as_deref()),
+    if .path.is_empty() { "" } else { "," }
+)]
 pub struct FiringFailed {
+    /// The firing's id in its net.
+    pub firing: FiringId,
     /// The transition whose body failed.
     pub transition: TransitionId,
     /// The transition's name, for the message; the id is the field to match
     /// on.
     pub name: String,
-    /// What the body returned, erased at the edge of the typed API so that
+    /// How it failed, as its [`Failed`](crate::Event::Failed) says.
+    pub kind: crate::event::FailureKind,
+    /// What the body returned, erased at the arc of the typed API so that
     /// the engine speaks one error type whatever bodies return. It is also
-    /// this error's [`source`](std::error::Error::source).
+    /// this error's [`source`](std::error::Error::source). Shared, so that a
+    /// failure can be kept with the [`Firing`](crate::Firing) it ended and
+    /// handed on as well.
     #[source]
-    pub error: Box<dyn std::error::Error + Send + Sync>,
-    /// Whether the consumed tokens were put back in their places.
-    ///
-    /// True exactly for a transition declared with
-    /// [`restore_tokens_on_failure`](crate::TransitionBuilder::restore_tokens_on_failure),
-    /// whose consumed tokens are back at the front of their places with the
-    /// ids they had. False otherwise: a failed firing loses its inputs by
-    /// default, because the body owned them and may have changed or dropped
-    /// them before it failed.
-    pub restored: bool,
-    /// Where the transition is, when it is not in the net that was stepped:
+    pub error: std::sync::Arc<dyn std::error::Error + Send + Sync>,
+    /// Where the transition is, when it is not in the net that was asked:
     /// one [`PathStep`] per level, outer to inner, each naming the net one
     /// level down from the one before it: the inner net of a token
     /// ([`PathStep::Token`], as [`Event::Nested`](crate::Event::Nested)
@@ -1562,48 +3800,330 @@ pub struct FiringFailed {
     /// [`Event::Subnet`](crate::Event::Subnet) does). Empty for a firing of
     /// the net's own.
     ///
-    /// Filled in by [`step_deep`](crate::Net::step_deep) as the failure comes
-    /// up through each level, and by the concurrent driver for a firing it
-    /// launched inside, and printed in the message as
-    /// `inside PlaceId(1) / PlaceId(0) #5 "cabin"`: a subnet place's level
-    /// by its place, a token's by its place, its token and its net.
+    /// Filled in by an unnamed [`fire`](crate::Net::fire) as the failure
+    /// comes up through each level, and by a run for a firing it launched
+    /// inside, and said in the message by its [`names`](FiringFailed::names):
+    /// `in net "Cabin", a net inside net "Bus", which token 5 at place
+    /// "Depot" carries`.
     pub path: Vec<PathStep>,
     /// The nested id of the net each step of [`path`](FiringFailed::path)
     /// leads to, in the same order, as
-    /// [`InnerBody::nested_ids`](crate::InnerBody::nested_ids) gives them
-    /// (since 0.4.0): what tells apart two nets of one name in one token,
-    /// which the path names alike. Empty for a firing of the net's own.
+    /// [`Firing::nested_ids`](crate::Firing::nested_ids) gives them,
+    /// which stay the same while a token moves. Empty for a firing of the
+    /// net's own.
     pub nested_ids: Vec<NetId>,
+    /// The way's places and nets by name, for the message, read as the
+    /// failure comes up through each level; `None` for a firing of the
+    /// net's own.
+    pub names: Option<Box<CarrierNames>>,
+    /// Whether its transition was switched off for it
+    /// ([`switched_off_when_failed`](crate::TransitionBuilder::switched_off_when_failed)):
+    /// such a failure ends no run.
+    pub switched_off: bool,
 }
 
-/// A choice of the next transition that could not be made (since
-/// 2026-11-28): a fireable transition's priority is `NaN`, or a custom
-/// selector named a transition it was not offered; [`why`](SelectionFailed::why)
-/// says which. Until then a `NaN` priority counted as `0.0` and such an
-/// answer fired nothing. The Python library raises `ValueError` in both
-/// cases.
+/// A token whose keys its place refuses: a key's function
+/// ([`NetBuilder::key`](crate::NetBuilder::key)) gave a number with a
+/// fraction that is not finite, which no filter could compare, or panicked,
+/// so that nobody could read the key.
+///
+/// The token is not written. A firing that would land it fails, with this
+/// as its [`FiringFailed::error`], before any of its outputs land; an
+/// inject or a command that carries it is refused with
+/// [`NetError::KeyRefused`], the net unchanged, and `put`, `extend` and
+/// `set_tokens` panic with its message.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error("{}", key_refused_sentence(.name, .key, .why))]
+pub struct KeyRefused {
+    /// The place the token was for.
+    pub place: PlaceId,
+    /// The place's name, for the message; the id is the field to match on.
+    pub name: String,
+    /// The key.
+    pub key: &'static str,
+    /// Why the place refuses it.
+    pub why: KeyFault,
+}
+
+/// Why a place refuses a token's key: [`KeyRefused::why`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum KeyFault {
+    /// The key function gave a number with a fraction that is not finite:
+    /// this one.
+    NotFinite(KeyValue),
+    /// The key function panicked, with this message.
+    Panicked(String),
+}
+
+/// A token a firing passed on that it may not pass on: one it did not take,
+/// or one it passed on twice; or a token carried on that does not take its
+/// nets, or a stand-in net where none belongs. The firing fails with this
+/// as its [`FiringFailed::error`], before any of its outputs land, and its
+/// tokens are back in their places.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error("{}", pass_on_sentence(.name, .transition, .why))]
+pub struct PassOnRefused {
+    /// The transition whose firing passed the token on.
+    pub transition: TransitionId,
+    /// Its name, for the message; the id is the field to match on.
+    pub name: String,
+    /// What was wrong with it.
+    pub why: PassOnFault,
+}
+
+/// What was wrong with a token passed on: [`PassOnRefused::why`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PassOnFault {
+    /// It was lent to another firing, of this net or another: a body keeps
+    /// a [`PassOn`](crate::PassOn) or a [`CarryOn`](crate::CarryOn) past
+    /// its own firing.
+    NotThisFiring,
+    /// It was passed on twice in one result, or passed on and moved into a
+    /// port.
+    Twice,
+    /// It was carried on ([`Lent::carry_on`](crate::Lent::carry_on)) in a
+    /// new token holding a real net where a stand-in belongs: a token with a
+    /// net of its own is a new token, made as any other.
+    RealNet,
+    /// It was carried on in a new token that lists its nets otherwise than
+    /// the token taken, in number or by name, so the nets have nowhere to go.
+    NetsDiffer,
+    /// A new token, an output or one put into a port, holds a stand-in
+    /// ([`Net::stand_in`](crate::Net::stand_in)), which belongs only in a
+    /// token a body carries on.
+    StandIn,
+}
+
+/// A firing's result that does not keep to what one of its output arcs
+/// declares: another number of tokens along it than the arc allows, a new
+/// token along an arc that [passes on](crate::OutputArc::passing_on), or a
+/// token passed on along an arc that does not declare it, or that passes
+/// on another input arc's tokens. The firing fails with this as its
+/// [`FiringFailed::error`], as [`FailureKind::Unplaced`](crate::FailureKind::Unplaced),
+/// before any of its outputs land, and its tokens are back in their places.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error("{}", output_sentence(.name, .arc, .why))]
+pub struct OutputRefused {
+    /// The transition whose firing it was.
+    pub transition: TransitionId,
+    /// Its name, for the message; the id is the field to match on.
+    pub name: String,
+    /// The output arc's name.
+    pub arc: String,
+    /// What the result did that the arc does not allow.
+    pub why: OutputFault,
+}
+
+/// What a firing's result did that its output arc does not allow:
+/// [`OutputRefused::why`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OutputFault {
+    /// It produced `produced` tokens along the arc, which allows `count`.
+    Count {
+        /// What the arc declares.
+        count: crate::arc::OutputCount,
+        /// The input arc whose tokens the arc passes on, if it does.
+        passes_on: Option<String>,
+        /// How many tokens the input arc the count names took in this
+        /// firing, for a count that names one.
+        took: Option<u32>,
+        /// How many tokens the result had along the arc.
+        produced: u32,
+        /// For a [batch firing](crate::TransitionBuilder::batch), its
+        /// times: the arc's numbers are for one time, and the firing
+        /// carries them that many times over. `None` for any other firing,
+        /// and for an entry of a reach.
+        times: Option<u32>,
+    },
+    /// A new token, a token [carried on](crate::Lent::carry_on) included,
+    /// along an arc that passes on the tokens of the input arc `passes_on`.
+    New {
+        /// The input arc whose tokens the arc passes on.
+        passes_on: String,
+    },
+    /// A token the input arc `from` took, passed on along an arc that
+    /// passes on the tokens of another input arc, `passes_on`.
+    FromAnotherArc {
+        /// The input arc whose tokens the arc passes on.
+        passes_on: String,
+        /// The input arc that took the token passed on.
+        from: String,
+    },
+    /// A token the input arc `from` took, passed on along an arc that
+    /// declares no passing on.
+    Undeclared {
+        /// The input arc that took the token passed on.
+        from: String,
+    },
+    /// Of an entry of a reach alone, never of an output arc: the body
+    /// removed `removed` tokens from the place, fewer than the entry's
+    /// least, or other than its exact number.
+    Removed {
+        /// What the entry states the body removes.
+        removes: crate::reach::Removal,
+        /// How many tokens the body removed there.
+        removed: u32,
+    },
+}
+
+/// The sentence of an [`OutputRefused`]: the arc, what it declares, what
+/// the firing did, and how to declare it otherwise.
+fn output_sentence(transition: &str, arc: &str, why: &OutputFault) -> String {
+    let at = format!("output arc {arc:?} of transition {transition:?}");
+    match why {
+        OutputFault::Count {
+            count,
+            passes_on,
+            took,
+            produced,
+            times,
+        } => {
+            let took = match (count.names(), took) {
+                (Some(named), Some(took)) => format!(" ({named} took {took} in this firing)"),
+                _ => String::new(),
+            };
+            // A number that follows an arc is the whole firing's already.
+            let times = match times.filter(|_| count.names().is_none()) {
+                Some(times) => format!(
+                    " a time, and a batch firing of {times} {} carries it that many times over",
+                    if times == 1 { "time" } else { "times" }
+                ),
+                None => String::new(),
+            };
+            format!(
+                "{at} carries {}{times}{took}, and the firing produced {produced}: declare the number \
+                 it produces on the arc, a count, as_many_as, or a range from at_least to \
+                 at_most, at_most_any or at_most_as_many_as",
+                count.carries(passes_on.as_deref())
+            )
+        }
+        OutputFault::New { passes_on } => format!(
+            "{at} passes on what {passes_on} took, and the firing produced a new token along it: \
+             pass on {passes_on}'s tokens with Lent::pass_on, or send a new token, a carried-on \
+             one included, along an arc that does not pass on"
+        ),
+        OutputFault::FromAnotherArc { passes_on, from } => format!(
+            "{at} passes on what {passes_on} took, and the firing passed on a token {from} took \
+             along it: pass {from}'s tokens on along an arc that declares passing_on({from:?})"
+        ),
+        OutputFault::Undeclared { from } => format!(
+            "{at} declares no passing on, and the firing passed on a token {from} took along it: \
+             declare passing_on({from:?}) on the arc, or send a new token"
+        ),
+        OutputFault::Removed { removes, removed } => format!(
+            "{at} removes {}, and the firing removed {removed}",
+            removes.words()
+        ),
+    }
+}
+
+/// A firing whose body did not put, into a place of a net its token
+/// carries, what its arc's [reach](crate::TakeArc::reaching) declares
+/// there: fewer tokens than its least, or other than its exact count; a new
+/// token into a place whose reach passes on; or a token the firing took
+/// into one whose reach does not pass on that token's arc; or did not
+/// remove what it states there: fewer than its least, or other than its
+/// exact number ([`OutputFault::Removed`]). The firing fails
+/// with this as its [`FiringFailed::error`], as
+/// [`FailureKind::Unplaced`](crate::FailureKind::Unplaced), before any of
+/// its outputs or writes land, and its tokens are back in their places.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error("{}", reach_sentence(.name, .arc, .place, .why))]
+pub struct ReachRefused {
+    /// The transition whose firing it was.
+    pub transition: TransitionId,
+    /// Its name, for the message; the id is the field to match on.
+    pub name: String,
+    /// The input arc whose reach it is.
+    pub arc: String,
+    /// The place of the reach, by its name in the carried net.
+    pub place: String,
+    /// What the body did that the reach does not allow, in an output arc's
+    /// terms, `produced` being what the body put there, or
+    /// [`OutputFault::Removed`] for what it removed.
+    pub why: OutputFault,
+}
+
+/// The message of a [`ReachRefused`].
+fn reach_sentence(transition: &str, arc: &str, place: &str, why: &OutputFault) -> String {
+    let at = format!("arc {arc:?} of transition {transition:?} reaches {place:?}");
+    match why {
+        OutputFault::Count {
+            count,
+            passes_on,
+            took,
+            produced,
+            ..
+        } => {
+            let took = match (count.names(), took) {
+                (Some(named), Some(took)) => format!(" ({named} took {took} in this firing)"),
+                _ => String::new(),
+            };
+            format!(
+                "{at} with {}{took}, and the body put {produced} there: declare the number it \
+                 puts there on the reach, a count, as_many_as, or a range from at_least to \
+                 at_most, at_most_any or at_most_as_many_as",
+                count.carries(passes_on.as_deref())
+            )
+        }
+        OutputFault::New { passes_on } => format!(
+            "{at} passing on what {passes_on} took, and the body put a new token there: move \
+             {passes_on}'s tokens in with CarriedNet::put_lent, or put new tokens into a place \
+             whose reach does not pass on"
+        ),
+        OutputFault::FromAnotherArc { passes_on, from } => format!(
+            "{at} passing on what {passes_on} took, and the body moved in a token {from} took: \
+             move {from}'s tokens into a place whose reach declares passing_on({from:?})"
+        ),
+        OutputFault::Undeclared { from } => format!(
+            "{at} with no passing on, and the body moved in a token {from} took: declare \
+             passing_on({from:?}) on the reach, or put a new token"
+        ),
+        OutputFault::Removed { removes, removed } => format!(
+            "{at} removing {}, and the body removed {removed} there: remove as many as the reach \
+             states, or state the number it removes on the reach, removes, or a range from \
+             removes_at_least to removes_at_most or removes_at_most_any",
+            removes.words()
+        ),
+    }
+}
+
+/// A choice of the next transition that could not be made: an enabled
+/// transition's priority is `NaN`, or a custom selector named a transition it
+/// was not offered; [`why`](SelectionFailed::why) says which. The Python library
+/// raises `ValueError` in both cases.
 ///
 /// Nothing fired and nothing in the net changed, the
 /// [round robin](crate::TieBreak::RoundRobin)'s cursor included, so the
-/// net is as it was and a later step asks again. It is returned by
-/// [`Net::select`](crate::Net::select), [`Net::choose`](crate::Net::choose)
-/// and [`Net::priority_of`](crate::Net::priority_of), and inside a
-/// [`StepError`] by every step. A choice made in an inner net by
-/// [`step_deep`](crate::Net::step_deep) says where in
-/// [`path`](SelectionFailed::path), as a [`FiringFailed`] does.
+/// net is as it was and a later call asks again. It is returned by
+/// [`Net::priority_of`](crate::Net::priority_of), and as
+/// [`NetError::SelectionFailed`] by an unnamed [`fire`](crate::Net::fire)
+/// and by [`step`](crate::Net::step). A choice made in an inner net by an
+/// unnamed `fire` says where in [`path`](SelectionFailed::path), as a
+/// [`FiringFailed`] does.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error("{}", selection_message(.why, .path))]
+#[error("{}", selection_message(.why, .path, .names.as_deref()))]
 pub struct SelectionFailed {
     /// Which choice could not be made.
     pub why: SelectionFault,
     /// Where the net that chose is, when it is not the net that was
-    /// stepped: one [`PathStep`] per level, outer to inner, as
+    /// asked: one [`PathStep`] per level, outer to inner, as
     /// [`FiringFailed::path`] names them. Empty for the net's own choice.
     pub path: Vec<PathStep>,
-    /// The net that chose, when it is not the net that was stepped: see
+    /// The net that chose, when it is not the net that was asked: see
     /// [`nested_id`](SelectionFailed::nested_id).
     chose: Option<ChoseIn>,
+    /// The way's places and nets by name, for the message; `None` for the
+    /// net's own choice.
+    pub names: Option<Box<CarrierNames>>,
 }
 
 /// The nested id of the net that chose, kept in eight bytes, as one more
@@ -1636,6 +4156,7 @@ impl SelectionFailed {
     /// The fault, in the net that was asked.
     pub(crate) fn new(why: SelectionFault) -> SelectionFailed {
         SelectionFailed {
+            names: None,
             why,
             path: Vec::new(),
             chose: None,
@@ -1643,41 +4164,41 @@ impl SelectionFailed {
     }
 
     /// The nested id of the net that chose, the one
-    /// [`path`](SelectionFailed::path) leads to (since 2026-11-30): what
-    /// tells apart two nets of one name in one token, which the path names
-    /// alike. `None` for the net's own choice.
+    /// [`path`](SelectionFailed::path) leads to. `None` for the net's own
+    /// choice.
     pub fn nested_id(&self) -> Option<NetId> {
         self.chose.map(ChoseIn::id)
     }
 
-    /// This failure's message for a reader outside the process (since
-    /// 2026-11-30): the net that chose, when it is not the net that was
-    /// stepped, written as `net` says in place of its
-    /// [`path`](SelectionFailed::path) (`the net with nested_id 7`, say),
-    /// and each transition by its name alone where it has one. A
-    /// transition the net does not have keeps its id, having no name.
+    /// This failure's message for a reader outside the process: the net
+    /// that chose, when it is not the net that was asked, written as
+    /// `net` says in place of its [`path`](SelectionFailed::path)
+    /// (`the net with nested_id 7`, say), and each transition by its name
+    /// alone where it has one. A transition the net does not have keeps its
+    /// id, having no name.
     ///
     /// ```
-    /// use petritype::{Net, NetBuilder, TakeEdge};
+    /// use petritype::{Lent, Net, NetBuilder, NetError, Priority, TakeArc};
     ///
     /// let mut wheel = NetBuilder::new();
     /// let spokes = wheel.place::<u32>("Spokes");
     /// wheel.seed(spokes, [1]);
     /// wheel
-    ///     .transition("Turn", (TakeEdge(spokes),), (), |_: u32| ())
-    ///     .priority(|_| f64::NAN);
+    ///     .transition("Turn", (TakeArc::new(spokes).named("spokes"),), (), |_: Lent<u32>| ())
+    ///     .priority(Priority::function("wobble", ("spokes",), |_: &u32| f64::NAN));
     /// let mut b = NetBuilder::new();
     /// let wheels = b.place_nested::<Net>("Wheels");
     /// b.seed(wheels, [wheel.build()?]);
     /// let mut cart = b.build()?;
     ///
-    /// let failed = cart.step_deep().unwrap_err();
-    /// let failed = failed.selection().expect("a choice that could not be made");
+    /// let Err(NetError::SelectionFailed(failed)) = cart.fire(None) else {
+    ///     panic!("a choice that could not be made");
+    /// };
     /// assert_eq!(
     ///     failed.message_naming("the front wheel"),
     ///     "the priority of transition \"Turn\" inside the front wheel is NaN, which ranks \
-    ///      neither above nor below any other, so no transition can be chosen by it. Give it a \
-    ///      number; infinity ranks as itself"
+    ///      neither above nor below any other, so no transition can be chosen by it. A priority \
+    ///      is a finite number"
     /// );
     /// # Ok::<(), petritype::BuildError>(())
     /// ```
@@ -1693,21 +4214,40 @@ impl SelectionFailed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SelectionFault {
-    /// A fireable transition's priority closure returned `NaN`, which ranks
-    /// neither above nor below any other, so no transition can be chosen by
-    /// it. The default selector asks every fireable transition's priority,
-    /// so this names the first `NaN` it met. An infinity is a number and
-    /// ranks as itself.
+    /// An enabled transition's priority function answered `NaN`, which
+    /// ranks neither above nor below any other. Which transitions are
+    /// firable needs the priority of every enabled one, so this names the
+    /// first, in declaration order.
     NanPriority {
         /// The transition whose priority is `NaN`.
         transition: TransitionId,
         /// Its name, for the message; the id is the field to match on.
         name: String,
     },
-    /// The net's custom selector ([`Net::set_selector`](crate::Net::set_selector))
-    /// answered with a transition that was not among the ones it was
-    /// offered, the fireable ones: a transition that cannot fire now, or
-    /// an id this net does not have.
+    /// An enabled transition's priority function answered an infinity: a
+    /// priority is a finite number. Named as
+    /// [`NanPriority`](SelectionFault::NanPriority) is.
+    InfinitePriority {
+        /// The transition whose priority is infinite.
+        transition: TransitionId,
+        /// Its name, for the message; the id is the field to match on.
+        name: String,
+    },
+    /// An enabled transition's [timing](crate::timing) failed: its
+    /// function answered no instant or panicked, or a parameter its
+    /// standard timing reads holds a value it cannot use. Which
+    /// transitions are firable needs it, as it needs every priority, so
+    /// this names the first, in declaration order.
+    TimingFailed {
+        /// The transition whose timing failed.
+        transition: TransitionId,
+        /// Its name, for the message; the id is the field to match on.
+        name: String,
+    },
+    /// The net's [selector](crate::priority::Selector) answered with a
+    /// transition that was not among the ones it was offered, the firable
+    /// ones that can launch now: one that cannot launch now, or an id this
+    /// net does not have.
     NotOffered {
         /// What the selector answered.
         chosen: TransitionId,
@@ -1716,12 +4256,28 @@ pub enum SelectionFault {
         /// What it was offered, in declaration order, each with its name.
         offered: Vec<(TransitionId, String)>,
     },
+    /// The net's [selector](crate::priority::Selector) answered `None`:
+    /// it answers one of the transitions it is offered.
+    Declined {
+        /// What it was offered, in declaration order, each with its name.
+        offered: Vec<(TransitionId, String)>,
+    },
 }
 
 /// The message of a [`SelectionFailed`].
-fn selection_message(why: &SelectionFault, path: &[PathStep]) -> String {
+fn selection_message(
+    why: &SelectionFault,
+    path: &[PathStep],
+    names: Option<&CarrierNames>,
+) -> String {
     worded(
-        &selection_pieces(why, vec![Piece::text(inside(path))], true),
+        &selection_pieces(
+            why,
+            vec![Piece::text(
+                way_words(path, names) + if path.is_empty() { "" } else { "," },
+            )],
+            true,
+        ),
         &[],
     )
 }
@@ -1737,12 +4293,38 @@ pub(crate) fn selection_pieces(why: &SelectionFault, inside: Vec<Piece>, ids: bo
             format!("{name:?}")
         }
     };
+    let listed = |offered: &[(TransitionId, String)]| {
+        offered
+            .iter()
+            .map(|(transition, name)| named(name, *transition))
+            .collect::<Vec<String>>()
+            .join(", ")
+    };
     let (before, after) = match why {
         SelectionFault::NanPriority { transition, name } => (
             format!("the priority of transition {}", named(name, *transition)),
             " is NaN, which ranks neither above nor below any other, so no transition can be \
-             chosen by it. Give it a number; infinity ranks as itself"
+             chosen by it. A priority is a finite number"
                 .to_owned(),
+        ),
+        SelectionFault::InfinitePriority { transition, name } => (
+            format!("the priority of transition {}", named(name, *transition)),
+            " is infinite, so no transition can be chosen by it. A priority is a finite number"
+                .to_owned(),
+        ),
+        SelectionFault::TimingFailed { transition, name } => (
+            format!("the timing of transition {}", named(name, *transition)),
+            " failed: it answered no instant it is due, so no transition can be chosen until \
+             it does"
+                .to_owned(),
+        ),
+        SelectionFault::Declined { offered } => (
+            "the selector".to_owned(),
+            format!(
+                " chose nothing; it was offered the firable transitions [{}], and answers \
+                 with one of them",
+                listed(offered)
+            ),
         ),
         SelectionFault::NotOffered {
             chosen,
@@ -1751,23 +4333,16 @@ pub(crate) fn selection_pieces(why: &SelectionFault, inside: Vec<Piece>, ids: bo
         } => {
             let chosen = match name {
                 Some(name) => {
-                    format!(
-                        "transition {}, which is not fireable now",
-                        named(name, *chosen)
-                    )
+                    format!("transition {}", named(name, *chosen))
                 }
                 None => format!("{chosen:?}, which this net does not have"),
             };
-            let offered: Vec<String> = offered
-                .iter()
-                .map(|(transition, name)| named(name, *transition))
-                .collect();
             (
                 "the selector".to_owned(),
                 format!(
-                    " chose {chosen}; it was offered the fireable transitions [{}], and answers \
-                     with one of them, or None to fire nothing",
-                    offered.join(", ")
+                    " chose {chosen}; it was offered the firable transitions [{}], and answers \
+                     with one of them",
+                    listed(offered)
                 ),
             )
         }
@@ -1793,56 +4368,35 @@ pub(crate) fn inside_net(path: &[PathStep]) -> Vec<Piece> {
     ]
 }
 
-/// Why a step fired nothing of what it chose (since 2026-11-28): a firing
-/// failed, or the choice of what to fire could not be made, or (since
-/// 0.4.0) a body asked a step of a net it holds that is the program's.
-/// Returned by
-/// [`Net::step`](crate::Net::step), [`Net::step_deep`](crate::Net::step_deep),
-/// [`Net::step_deep_staged`](crate::Net::step_deep_staged),
-/// [`Net::step_deep_staged_with`](crate::Net::step_deep_staged_with) and
-/// [`Net::step_inside`](crate::Net::step_inside), which returned
-/// [`FiringFailed`] alone until then, and by
-/// [`Net::choose`](crate::Net::choose), which returned
-/// [`SelectionFailed`] until 0.4.0.
-///
-/// Code that read the failure changes little: [`firing`](StepError::firing)
-/// and [`into_firing`](StepError::into_firing) give it back, a
-/// [`FiringFailed`] converts into a `StepError` with `?`, and a `StepError`
-/// converts into a [`NetError`] with `?`, so a body that steps a net it
-/// holds and returns `NetError` is unchanged.
+/// Why a step fired nothing of what it chose: a firing failed, or the
+/// choice of what to fire could not be made. Met inside the deep steps and
+/// the drivers; the public calls return a [`NetError`]. A [`FiringFailed`]
+/// converts into a `StepError` with `?`, and a `StepError` into a
+/// [`NetError`].
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum StepError {
     /// A firing the step made failed: its body returned `Err` or panicked,
-    /// or what it returned could not be distributed. See [`FiringFailed`].
+    /// or what it returned could not be landed. See [`FiringFailed`].
     #[error(transparent)]
     FiringFailed(#[from] FiringFailed),
     /// The step could not choose what to fire, and fired nothing. See
     /// [`SelectionFailed`].
     #[error(transparent)]
     SelectionFailed(#[from] SelectionFailed),
-    /// A step a body may not ask of a net it holds (since 0.4.0; until then
-    /// the step panicked with this message): a staged step
-    /// ([`Net::step_deep_staged`](crate::Net::step_deep_staged),
-    /// [`Net::step_deep_staged_with`](crate::Net::step_deep_staged_with)),
-    /// one without the net's own turn
-    /// ([`Net::step_inside`](crate::Net::step_inside)), or a choice that
-    /// moves the tie-break's cursor with no firing
-    /// ([`Net::choose`](crate::Net::choose)). Nothing fired, the
-    /// net is unchanged, and the body's firing fails with
-    /// [`NetError::HeldByBody`] when it returns, whether or not the body
-    /// passed this on; `?` into a [`NetError`] gives that error. A body
-    /// steps a net it holds with [`Net::step`](crate::Net::step) or
-    /// [`Net::step_deep`](crate::Net::step_deep), which never return this.
-    #[error("{}", held_message(.net, .act))]
-    HeldByBody {
-        /// The net, by the template that built it, or by its id
-        /// (`NetId(7)`) when no template did.
-        net: String,
-        /// What was asked: `"stage a step of"`, `"step the nets
-        /// inside"` or `"choose a transition of"`.
-        act: &'static str,
-    },
+    /// The net launches nothing while a function the engine abandoned
+    /// still runs, and the step fired nothing. See
+    /// [`FunctionStillRunning`].
+    #[error(transparent)]
+    FunctionStillRunning(#[from] FunctionStillRunning),
+    /// No thread could be had for the body the step chose, and it fired
+    /// nothing. See [`ThreadUnavailable`].
+    #[error(transparent)]
+    ThreadUnavailable(#[from] ThreadUnavailable),
+    /// The net is held still, and the step fired nothing. See
+    /// [`NetHeld`].
+    #[error(transparent)]
+    NetHeld(#[from] NetHeld),
 }
 
 impl StepError {
@@ -1850,7 +4404,7 @@ impl StepError {
     pub fn firing(&self) -> Option<&FiringFailed> {
         match self {
             StepError::FiringFailed(failed) => Some(failed),
-            StepError::SelectionFailed(_) | StepError::HeldByBody { .. } => None,
+            _ => None,
         }
     }
 
@@ -1871,27 +4425,27 @@ impl StepError {
     pub fn selection(&self) -> Option<&SelectionFailed> {
         match self {
             StepError::SelectionFailed(failed) => Some(failed),
-            StepError::FiringFailed(_) | StepError::HeldByBody { .. } => None,
+            _ => None,
         }
     }
 
     /// Where it happened, outer to inner: the
     /// [`path`](FiringFailed::path) of the failed firing or of the
-    /// selection. Empty for the net that was stepped, which is always where
-    /// a [`HeldByBody`](StepError::HeldByBody) happens.
+    /// selection. Empty for the net that was stepped.
     pub fn path(&self) -> &[PathStep] {
         match self {
             StepError::FiringFailed(failed) => &failed.path,
             StepError::SelectionFailed(failed) => &failed.path,
-            StepError::HeldByBody { .. } => &[],
+            StepError::FunctionStillRunning(refused) => &refused.path,
+            StepError::ThreadUnavailable(refused) => &refused.path,
+            StepError::NetHeld(refused) => &refused.path,
         }
     }
 
     /// The same error one level further out: `step` goes in front of its
     /// path, and for a failed firing `nested_id`, the id of the net it
     /// leads to, in front of its nested ids, for a choice the id of the net
-    /// that chose when it has none yet. A refusal is only ever the net's
-    /// that was stepped, and has no path to grow.
+    /// that chose when it has none yet.
     pub(crate) fn one_level_out(mut self, step: PathStep, nested_id: NetId) -> StepError {
         match &mut self {
             StepError::FiringFailed(failed) => {
@@ -1906,13 +4460,58 @@ impl StepError {
                     failed.chose = ChoseIn::of(nested_id);
                 }
             }
-            StepError::HeldByBody { .. } => {}
+            StepError::FunctionStillRunning(refused) => refused.path.insert(0, step),
+            StepError::ThreadUnavailable(refused) => refused.path.insert(0, step),
+            // The way down from the net that holds it, which a level out
+            // does not change.
+            StepError::NetHeld(_) => {}
+        }
+        self
+    }
+
+    /// The same error with its way named from `net`, the net its path leads
+    /// down from.
+    pub(crate) fn named_from(mut self, net: &crate::Net) -> StepError {
+        match &mut self {
+            StepError::FiringFailed(failed) => failed.names = net.way_names(&failed.path),
+            StepError::SelectionFailed(failed) => failed.names = net.way_names(&failed.path),
+            StepError::FunctionStillRunning(refused) => {
+                refused.names = net.way_names(&refused.path);
+            }
+            StepError::ThreadUnavailable(refused) => {
+                refused.names = net.way_names(&refused.path);
+            }
+            // Named from the net that holds it, as it was made.
+            StepError::NetHeld(_) => {}
         }
         self
     }
 }
 
 impl FiringFailed {
+    /// The failure of the firing `watch` watches, of `transition`, named
+    /// `name`, that ran out of a limit, its real-time limit or its
+    /// deadline, as the net that ended it reported it.
+    pub(crate) fn ran_out(
+        watch: &crate::firing::BodyWatch,
+        transition: TransitionId,
+        name: String,
+        abandoned: bool,
+    ) -> FiringFailed {
+        let (kind, error) = watch.ran_out_failure(transition, name.clone(), abandoned);
+        FiringFailed {
+            firing: watch.firing,
+            transition,
+            kind,
+            error: std::sync::Arc::from(error),
+            name,
+            path: Vec::new(),
+            nested_ids: Vec::new(),
+            names: None,
+            switched_off: false,
+        }
+    }
+
     /// The same failure, of a firing in the net `way` leads down to: its
     /// path and nested ids are the way's, which the concurrent driver keeps
     /// for each firing it launches inside.
@@ -1933,131 +4532,101 @@ impl SelectionFailed {
 }
 
 impl From<StepError> for NetError {
-    /// A failed firing as [`NetError::FiringFailed`], a selection as
-    /// [`NetError::SelectionFailed`], and a refusal as
-    /// [`NetError::HeldByBody`], the error the body's firing fails with.
+    /// A failed firing as [`NetError::FiringFailed`], and a selection as
+    /// [`NetError::SelectionFailed`].
     fn from(error: StepError) -> NetError {
         match error {
             StepError::FiringFailed(failed) => NetError::FiringFailed(failed),
             StepError::SelectionFailed(failed) => NetError::SelectionFailed(failed),
-            StepError::HeldByBody { net, act } => NetError::HeldByBody { net, act },
+            StepError::FunctionStillRunning(refused) => NetError::FunctionStillRunning(refused),
+            StepError::ThreadUnavailable(refused) => NetError::ThreadUnavailable(refused),
+            StepError::NetHeld(refused) => NetError::NetHeld(refused),
         }
     }
 }
 
-/// A [`Completed`] that [`Net::distribute`](crate::Net::distribute) did
-/// not land, and why (since 0.4.0; until then `distribute` returned the
-/// [`NetError`] alone and dropped the `Completed` with its body).
+/// A [`Completed`] that [`Net::land`](crate::Net::land) did
+/// not land, and why.
 ///
-/// [`error`](DistributeError::error) says why: the reasons are
-/// [`NetError`]'s. For the three that leave the firing as it was,
-/// [`NetError::HeldByBody`], [`NetError::ForeignFiring`] and
-/// [`NetError::NotInFlight`], the `Completed` comes back too,
-/// [`completed`](DistributeError::completed), body and outputs and all, so
-/// the caller can hand it to the net that launched it and that transition
-/// does not stay in flight for good. For [`NetError::FiringFailed`] there
-/// is nothing to give back: the firing was distributed as a failure, its
-/// body is home and the net is consistent.
+/// [`error`](LandError::error) says why: the reasons are
+/// [`NetError`]'s. For the two that leave the firing as it was,
+/// [`NetError::ForeignFiring`] and [`NetError::NotInFlight`], the
+/// `Completed` comes back too,
+/// [`completed`](LandError::completed), outputs and all, so the caller
+/// can hand it to the net that launched it, where it lands rather than
+/// failing as a dropped firing does. For [`NetError::FiringFailed`] there is
+/// nothing to give back: the firing was landed as a failure, its
+/// transition is no longer in flight and the net is consistent.
 ///
 /// Its message is the error's, and so is its
 /// [`source`](std::error::Error::source). `?` turns it into a
-/// [`NetError`], dropping a `Completed` it carries, as `distribute` did
-/// until 0.4.0, or into a `Box<dyn Error + Send + Sync>`, which keeps it.
-///
-/// ```
-/// use petritype::{NetBuilder, NetError, TakeEdge};
-///
-/// fn build() -> petritype::Net {
-///     let mut b = NetBuilder::new();
-///     let inbox = b.place::<u32>("Inbox");
-///     let out = b.place::<u32>("Out");
-///     b.seed(inbox, [21]);
-///     b.transition("Double", (TakeEdge(inbox),), (out,), |n: u32| (n * 2,));
-///     b.build().expect("a net")
-/// }
-/// let (mut here, mut there) = (build(), build());
-/// let double = here.transition_named("Double").unwrap();
-/// let done = here.launch(double)?.run();
-///
-/// // The wrong net refuses it and hands it back, so it can still land.
-/// let refused = there.distribute(done).unwrap_err();
-/// assert!(matches!(refused.error(), NetError::ForeignFiring { .. }));
-/// let done = refused.into_completed().expect("handed back");
-/// here.distribute(done)?;
-/// assert!(here.in_flight().is_empty());
-/// # Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
-/// ```
+/// [`NetError`], dropping a `Completed` it carries, or into a
+/// `Box<dyn Error + Send + Sync>`, which keeps it.
 #[derive(Debug)]
-pub struct DistributeError {
-    /// Why the `Completed` did not land.
-    error: NetError,
+pub(crate) struct LandError {
+    /// Why the `Completed` did not land: boxed, as the `Completed` is.
+    error: Box<NetError>,
     /// The `Completed`, when the net left it as it was: boxed, so that the
-    /// `Result` that `distribute` returns stays small, a firing that lands
+    /// `Result` that `land` returns stays small, a firing that lands
     /// included.
     completed: Option<Box<Completed>>,
 }
 
-impl DistributeError {
+impl LandError {
     /// A refusal that leaves the firing as it was: the `Completed` goes
     /// back to the caller.
-    pub(crate) fn handed_back(error: NetError, completed: Completed) -> DistributeError {
-        DistributeError {
-            error,
+    pub(crate) fn handed_back(error: NetError, completed: Completed) -> LandError {
+        LandError {
+            error: Box::new(error),
             completed: Some(Box::new(completed)),
         }
     }
 
-    /// A firing distributed as a failure: nothing to give back.
-    pub(crate) fn failed(failed: FiringFailed) -> DistributeError {
-        DistributeError {
-            error: NetError::FiringFailed(failed),
+    /// A firing landed as a failure: nothing to give back.
+    pub(crate) fn failed(failed: FiringFailed) -> LandError {
+        LandError {
+            error: Box::new(NetError::FiringFailed(failed)),
             completed: None,
         }
     }
 
-    /// Why the `Completed` did not land: [`NetError::HeldByBody`],
-    /// [`NetError::ForeignFiring`], [`NetError::NotInFlight`] or
-    /// [`NetError::FiringFailed`].
-    pub fn error(&self) -> &NetError {
+    /// Why the `Completed` did not land: [`NetError::ForeignFiring`],
+    /// [`NetError::NotInFlight`] or [`NetError::FiringFailed`].
+    pub(crate) fn error(&self) -> &NetError {
         &self.error
     }
 
     /// The `Completed`, when the net left it as it was, for every reason
     /// but [`NetError::FiringFailed`].
-    pub fn completed(&self) -> Option<&Completed> {
+    #[cfg(test)]
+    pub(crate) fn completed(&self) -> Option<&Completed> {
         self.completed.as_deref()
     }
 
     /// The error and the `Completed`, when there is one, taken apart.
-    pub fn into_parts(self) -> (NetError, Option<Completed>) {
-        (self.error, self.completed.map(|completed| *completed))
-    }
-
-    /// The `Completed`, when the net left it as it was, the error
-    /// dropped.
-    pub fn into_completed(self) -> Option<Completed> {
-        self.completed.map(|completed| *completed)
+    pub(crate) fn into_parts(self) -> (NetError, Option<Completed>) {
+        (*self.error, self.completed.map(|completed| *completed))
     }
 }
 
-impl std::fmt::Display for DistributeError {
+impl std::fmt::Display for LandError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         std::fmt::Display::fmt(&self.error, f)
     }
 }
 
-impl std::error::Error for DistributeError {
+impl std::error::Error for LandError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.error)
+        Some(&*self.error)
     }
 }
 
-impl From<DistributeError> for NetError {
+impl From<LandError> for NetError {
     /// The error alone. A `Completed` the error carried is dropped, and its
     /// transition stays in flight in the net that launched it; take it
-    /// with [`into_parts`](DistributeError::into_parts) to keep it.
-    fn from(error: DistributeError) -> NetError {
-        error.error
+    /// with [`into_parts`](LandError::into_parts) to keep it.
+    fn from(error: LandError) -> NetError {
+        *error.error
     }
 }
 
@@ -2065,10 +4634,15 @@ impl From<DistributeError> for NetError {
 /// failure came up from.
 ///
 /// A path names a net by the places that lead to it, from the net that was
-/// stepped down. Each step names a place of the net the steps before it
+/// asked down. Each step names a place of the net the steps before it
 /// reach, and no step is text joined with a separator, so a place may be
 /// called anything.
+///
+/// With the `serde` feature it is `Serialize`, by variant:
+/// `{"token": {"place": 2, "token": 5, "net": "cabin"}}`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[non_exhaustive]
 pub enum PathStep {
     /// One of the inner nets of a token in a nested place
@@ -2101,42 +4675,50 @@ impl PathStep {
     }
 }
 
-/// Which refusal a [`NetError::ClosedNet`] was. Each says, in the error's
+/// Which refusal a [`NetError::EncapsulatedNet`] was. Each says, in the error's
 /// message, how to make the write land.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum ClosedRefusal {
-    /// The net is closed and the place is not one of its ports; a window,
+pub enum EncapsulatedRefusal {
+    /// The net is encapsulated and the place is not one of its ports; a window,
     /// the place a net has for a port of one of its subnet places, never
     /// is one. Mark the place as a port, start the net with the token in its
-    /// definition, or declare the net open.
+    /// definition, or declare the net exposed.
     NotAPort,
-    /// A body wrote a port of a closed net it holds that the input edge
-    /// which handed it the net does not name in its
-    /// [`reaching`](crate::Reaching). Name the port there, beside any the
-    /// edge names already.
+    /// A body changed a place of a net it holds that the input arc which
+    /// handed it the net does not name in its
+    /// [`reaching`](crate::TakeArc::reaching): a port of an encapsulated
+    /// net, or any place of an exposed one. Name the place there, beside any
+    /// the arc names already.
     Undeclared,
-    /// A body wrote a closed net inside the net it holds, a net one of its
-    /// tokens carries or a subnet, at any depth, at a port or not: an edge
-    /// names ports of the net it hands over, not of the nets inside it. Put
-    /// the token at a port of the net the body holds, and let a transition
-    /// of that net carry it further in.
+    /// A body wrote a net inside the net it holds, a net one of its tokens
+    /// carries or a subnet, at any depth, at a port or not: through a handle
+    /// to the inner net's place, any such net, encapsulated or exposed; and
+    /// through a window of the net it holds, an encapsulated subnet behind
+    /// it. An arc names ports of the net it hands over, not of the nets
+    /// inside it. Put the token at a port of the net the body holds, and let
+    /// a transition of that net carry it further in.
     Deeper,
-    /// The net is inside `net`, which is closed, and the writer is outside
+    /// The net is inside `net`, which is encapsulated, and the writer is outside
     /// it: the program, its drivers, the runner, or a body that does not
     /// hold `net`. Put the token at a port of `net` and let one of its
-    /// transitions carry it in, or declare `net` open.
+    /// transitions carry it in, or declare `net` exposed.
     Around {
-        /// The nearest closed net around, named as
-        /// [`ClosedNet::net`](NetError::ClosedNet) is.
+        /// The nearest encapsulated net around, named as
+        /// [`EncapsulatedNet::net`](NetError::EncapsulatedNet) is.
         net: String,
     },
 }
 
-/// The message of a [`NetError::ClosedNet`], one for each
-/// [`ClosedRefusal`].
-fn closed_message(net: &str, place: &Option<String>, act: &str, why: &ClosedRefusal) -> String {
-    closed_sentence(Wording::Own(net), place.as_deref(), act, why, None)
+/// The message of a [`NetError::EncapsulatedNet`], one for each
+/// [`EncapsulatedRefusal`].
+fn encapsulated_message(
+    net: &str,
+    place: &Option<String>,
+    act: &str,
+    why: &EncapsulatedRefusal,
+) -> String {
+    encapsulated_sentence(Wording::Own(net), place.as_deref(), act, why, None)
 }
 
 /// One piece of a message that names nets: words, or a net, which the
@@ -2147,7 +4729,7 @@ fn closed_message(net: &str, place: &Option<String>, act: &str, why: &ClosedRefu
 pub(crate) enum Piece {
     Text(String),
     /// The net in place `which` of the message, 0 for the net it names
-    /// first and 1 for the closed net around, named `again` when the
+    /// first and 1 for the encapsulated net around, named `again` when the
     /// message has named it already.
     Net {
         which: usize,
@@ -2205,29 +4787,80 @@ fn worded(pieces: &[Piece], words: &[Wording<'_>]) -> String {
         .collect()
 }
 
-/// [`closed_message`] with each net written as `net` and `around` say, the
-/// closed net around being the one [`ClosedRefusal::Around`] names when
+/// [`encapsulated_message`] with each net written as `net` and `around` say, the
+/// encapsulated net around being the one [`EncapsulatedRefusal::Around`] names when
 /// `around` is `None`, or the net written to for an import without it.
-fn closed_sentence(
+fn encapsulated_sentence(
     net: Wording<'_>,
     place: Option<&str>,
     act: &str,
-    why: &ClosedRefusal,
+    why: &EncapsulatedRefusal,
     around: Option<Wording<'_>>,
 ) -> String {
     let around = around.unwrap_or(match why {
-        ClosedRefusal::Around { net } => Wording::Own(net),
+        EncapsulatedRefusal::Around { net } => Wording::Own(net),
         _ => net,
     });
-    worded(&closed_pieces(place, act, why), &[net, around])
+    worded(&encapsulated_pieces(place, act, why), &[net, around])
 }
 
-/// The pieces of the message of a [`NetError::ClosedNet`]: the net written
-/// to is in place 0, and the closed net around in place 1 for
-/// [`ClosedRefusal::Around`], or the net written to again for an import
+/// The pieces of the message of a [`NetError::BeyondReach`] or a
+/// [`NetError::RemovalBeyondReach`], the net written to in place 0; `None`
+/// for any other error.
+pub(crate) fn beyond_reach_pieces(error: &NetError) -> Option<Vec<Piece>> {
+    let (act, place, transition, arc, words) = match error {
+        NetError::BeyondReach {
+            place,
+            transition,
+            arc,
+            most,
+            put,
+            ..
+        } => (
+            "put a token into",
+            place,
+            transition,
+            arc,
+            beyond_reach_words(*most, *put),
+        ),
+        NetError::RemovalBeyondReach {
+            place,
+            transition,
+            arc,
+            most,
+            removed,
+            ..
+        } => (
+            "remove a token from",
+            place,
+            transition,
+            arc,
+            removal_beyond_reach_words(*most, *removed),
+        ),
+        _ => return None,
+    };
+    Some(vec![
+        Piece::text(format!("cannot {act} {place:?} of ")),
+        Piece::Net {
+            which: 0,
+            again: false,
+        },
+        Piece::text(format!(
+            " from a body: arc {arc:?} of transition {transition:?} {words}"
+        )),
+    ])
+}
+
+/// The pieces of the message of a [`NetError::EncapsulatedNet`]: the net written
+/// to is in place 0, and the encapsulated net around in place 1 for
+/// [`EncapsulatedRefusal::Around`], or the net written to again for an import
 /// without it.
-pub(crate) fn closed_pieces(place: Option<&str>, act: &str, why: &ClosedRefusal) -> Vec<Piece> {
-    let around = usize::from(matches!(why, ClosedRefusal::Around { .. }));
+pub(crate) fn encapsulated_pieces(
+    place: Option<&str>,
+    act: &str,
+    why: &EncapsulatedRefusal,
+) -> Vec<Piece> {
+    let around = usize::from(matches!(why, EncapsulatedRefusal::Around { .. }));
     let net = Piece::Net {
         which: 0,
         again: false,
@@ -2241,7 +4874,7 @@ pub(crate) fn closed_pieces(place: Option<&str>, act: &str, why: &ClosedRefusal)
         again: true,
     };
     let Some(place) = place else {
-        // An import, which writes every place: only a closed net around
+        // An import, which writes every place: only an encapsulated net around
         // refuses it.
         return vec![
             Piece::text(format!("cannot {act} ")),
@@ -2249,7 +4882,7 @@ pub(crate) fn closed_pieces(place: Option<&str>, act: &str, why: &ClosedRefusal)
             Piece::text(": the net is inside "),
             around_first,
             Piece::text(
-                ", which is closed, and an import replaces the tokens of every place, so from \
+                ", which is encapsulated, and an import replaces the tokens of every place, so from \
                  outside ",
             ),
             around_again(),
@@ -2257,129 +4890,214 @@ pub(crate) fn closed_pieces(place: Option<&str>, act: &str, why: &ClosedRefusal)
             around_again(),
             Piece::text(" as a whole, which loads the nets inside it, or declare "),
             around_again(),
-            Piece::text(" open"),
+            Piece::text(" exposed"),
         ];
     };
     match why {
-        ClosedRefusal::Around { .. } => vec![
+        EncapsulatedRefusal::Around { .. } => vec![
             Piece::text(format!("cannot {act} {place:?} of ")),
             net,
             Piece::text(": the net is inside "),
             around_first,
-            Piece::text(", which is closed, so from outside "),
+            Piece::text(", which is encapsulated, so from outside "),
             around_again(),
             Piece::text(" nothing inside it is written. Put the token at a port of "),
             around_again(),
             Piece::text(" and let one of its transitions carry it in, or declare "),
             around_again(),
-            Piece::text(" open"),
+            Piece::text(" exposed"),
         ],
-        ClosedRefusal::Deeper => vec![
+        EncapsulatedRefusal::Deeper => vec![
             Piece::text(format!("cannot {act} {place:?} of ")),
             net,
             Piece::text(
-                " from a body: the net is inside the net the body holds, and an edge's reaching \
+                " from a body: the net is inside the net the body holds, and an arc's reaching \
                  names ports of the net it hands over, not of the nets inside it. Put the token \
                  at a port of the net the body holds, and let a transition of that net carry it \
                  further in",
             ),
         ],
-        ClosedRefusal::Undeclared => vec![
+        EncapsulatedRefusal::Undeclared => vec![
             Piece::text(format!("cannot {act} {place:?} of ")),
             net,
             Piece::text(format!(
-                " from a body: the place is a port, but the edge that hands the body the net does \
-                 not name it in its reaching. Name it there, .reaching([{place:?}]), beside any \
-                 port the edge names already"
+                " from a body: the arc that hands the body the net does not name the place in its \
+                 reaching. Name it there, .reaching([{place:?}]), beside any place the arc names \
+                 already"
             )),
         ],
-        ClosedRefusal::NotAPort => vec![
+        EncapsulatedRefusal::NotAPort => vec![
             Piece::text(format!("cannot {act} {place:?} from outside ")),
             net,
             Piece::text(format!(
-                ", which is closed: from outside it, tokens are written only at its ports, and \
+                ", which is encapsulated: from outside it, tokens are written only at its ports, and \
                  {place:?} is not one. Mark the place as a port, start the net with the token in \
-                 its definition, or declare the net open"
+                 its definition, or declare the net exposed"
             )),
         ],
     }
 }
 
-/// An edge kind as the struct an author writes for it, for a message:
-/// `SnapshotEdge` for [`EdgeKind::Snapshot`](crate::EdgeKind::Snapshot).
-fn edge_struct(kind: crate::edge::EdgeKind) -> &'static str {
-    use crate::edge::EdgeKind;
-    match kind {
-        EdgeKind::Take => "TakeEdge",
-        EdgeKind::TakeAll => "TakeAllEdge",
-        EdgeKind::Snapshot => "SnapshotEdge",
-        EdgeKind::Mutate => "MutateEdge",
-        EdgeKind::TakeWhere => "TakeWhereEdge",
-        EdgeKind::MutateWhere => "MutateWhereEdge",
-        EdgeKind::Drain => "DrainEdge",
-        EdgeKind::Survey => "SurveyEdge",
-        EdgeKind::Read => "ReadEdge",
-        EdgeKind::ReadWhere => "ReadWhereEdge",
-        EdgeKind::ReadAll => "ReadAllEdge",
+/// A refused key, in words: the place, the key, and the value its function
+/// gave, which is a number with a fraction that is not finite.
+fn key_sentence(place: &str, key: &str, value: &KeyValue) -> String {
+    format!(
+        "place {place:?} refuses a token whose key {key:?} is {value}: a number with a fraction \
+         is finite"
+    )
+}
+
+/// The message of a [`KeyRefused`].
+fn key_refused_sentence(place: &str, key: &str, why: &KeyFault) -> String {
+    match why {
+        KeyFault::NotFinite(value) => key_sentence(place, key, value),
+        KeyFault::Panicked(message) => format!(
+            "place {place:?} refuses a token whose key {key:?} cannot be read: its key function \
+             panicked: {message}"
+        ),
     }
 }
 
-/// The message of a [`NetError::HeldByBody`], and of the drivers'
-/// [`DriverError::HeldByBody`](crate::drivers::DriverError::HeldByBody):
-/// what was refused, and what to do instead, which depends on the act.
-pub(crate) fn held_message(net: &str, act: &str) -> String {
-    held_sentence(Wording::Own(net), act)
-}
-
-/// [`held_message`] with the net written as `net` says.
-fn held_sentence(net: Wording<'_>, act: &str) -> String {
-    worded(&held_pieces(act), &[net])
-}
-
-/// The pieces of the message of a [`NetError::HeldByBody`], the net held
-/// in place 0.
-pub(crate) fn held_pieces(act: &str) -> Vec<Piece> {
-    let instead = match act {
-        closed::DRAIN_EVENTS => {
-            "the events of a net a body holds go to the log of the net around it, which lifts \
-             them as the firing ends. Read the net's marking instead, and leave its events to \
-             the program or the runner"
+/// The message of a [`PassOnRefused`].
+fn pass_on_sentence(name: &str, transition: &TransitionId, why: &PassOnFault) -> String {
+    let what = match why {
+        PassOnFault::NotThisFiring => {
+            "passed on a token another firing was lent: a body passes on the tokens its own \
+             firing lent it, each once"
         }
-        closed::CHOOSE => {
-            "the tie-break cursor of a net a body holds moves only as the net fires, and the \
-             tie-break is for the program, its drivers and the runner. Step the net to have it \
-             choose and fire, or ask `select`, which moves nothing"
+        PassOnFault::Twice => {
+            "passed on one token twice: a body passes on the tokens its own firing lent it, each \
+             once"
         }
-        closed::STAGE_STEP => {
-            "a staged step leaves the net's choice to be launched and distributed by name, \
-             which on a net a body holds is for the program, its drivers and the runner. Step \
-             the net with `step` or `step_deep`, or drive it with `drivers::run`"
+        PassOnFault::RealNet => {
+            "carried a token on with a real net where a stand-in belongs: a token with a net of \
+             its own is a new token"
         }
-        closed::STEP_INSIDE => {
-            "a step that leaves out the net's own turn is for the program, its drivers and the \
-             runner, which have asked its selector already. Step the net with `step` or \
-             `step_deep`, or drive it with `drivers::run`"
+        PassOnFault::NetsDiffer => {
+            "carried a token on in one that lists its nets otherwise: the new token holds a \
+             stand-in for each net of the old, under its name, in its order"
         }
-        closed::DISABLE_ON_FAILURE => {
-            "the switches of a net a body holds are for the program, its drivers and the \
-             runner. Drive it with `OnFailure::Stop` or `OnFailure::Continue`, or leave the \
-             switches to the program"
-        }
-        _ => {
-            "the parameters, switches, tie-break, stepping rules, selector and controls of a \
-             net a body holds, and firing its transitions by name, are for the program, its \
-             drivers and the runner. Do it from the program, or give the net a transition of \
-             its own that does it"
+        PassOnFault::StandIn => {
+            "made a token that holds a stand-in net: a stand-in belongs only in a token carried on"
         }
     };
-    vec![
-        Piece::text(format!("cannot {act} ")),
-        Piece::Net {
-            which: 0,
-            again: false,
-        },
-        Piece::text(format!(" from a body of the net around it: {instead}")),
-    ]
+    format!("transition {name:?} ({transition:?}) {what}")
+}
+
+/// What a refusal names by name on the way down to a net inside the net
+/// asked, beside the way's [`PathStep`]s: the place the way leaves the net
+/// asked by, the net it leads to, and the net its first step leads to where
+/// that is another. A [`NetError::CarrierBusy`] names so the net its firing is
+/// in, and every other refusal that speaks of a net inside the net asked
+/// (a firing's, a reader's, a hold's, a choice's, a thread's, an abandoned
+/// function's, what is due on the clock) the net it speaks of. A net is named by the template that built it, or by its id's
+/// `Debug` form, `NetId(7)`, when no template did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CarrierNames {
+    /// The place of the net asked that the way leaves by: the place of the
+    /// token whose net it goes into, or a subnet place.
+    pub place: String,
+    /// The net the way leads to.
+    pub net: String,
+    /// The net the way's first step leads to, when the way goes on inside
+    /// it; `None` when the way is that one step.
+    pub carrier: Option<String>,
+}
+
+/// [`NetError::CarrierBusy`]'s message: the firing that holds the token,
+/// with the net it is in and the place of the token that carries that net,
+/// and why the arc passes the token over.
+fn carrier_busy_words(error: &NetError) -> String {
+    let NetError::CarrierBusy {
+        name,
+        busy_name,
+        takes,
+        reserved,
+        names,
+        ..
+    } = error
+    else {
+        unreachable!("the words of a CarrierBusy");
+    };
+    let CarrierNames {
+        place: place_name,
+        net: net_name,
+        carrier,
+    } = &**names;
+    let within = carrier
+        .as_ref()
+        .map(|carrier| format!(", a net inside net {carrier:?}"))
+        .unwrap_or_default();
+    let (stage, until, why) = if *reserved {
+        (
+            "reserved",
+            "until it lands or is cancelled",
+            "an arc that takes passes over a token whose net, at any depth, has a firing \
+             reserved, unless every token the arc takes is passed on, so that the firing lands in \
+             the tree it began in, or the arc declares that it cancels what is reserved. Fire it \
+             again once that firing has landed or has been cancelled",
+        )
+    } else {
+        (
+            "in flight",
+            "until it lands",
+            "every arc passes over a token whose net, at any depth, has a firing in flight, so \
+             that the firing lands in a net no firing of the net around it has. Fire it again once \
+             that firing has landed",
+        )
+    };
+    let does = if *takes { "take" } else { "read" };
+    format!(
+        "transition {name:?} cannot launch now: a firing of transition {busy_name:?} is {stage} in \
+         net {net_name:?}{within}, which a token it would {does} at place {place_name:?} carries, \
+         {until}, and {why}"
+    )
+}
+
+/// The firing a [`NetError::BeingRead`] or a [`NetError::TokensBeingRead`]
+/// names: its transition, and where it is.
+fn reader_words(reader: Option<&str>, path: &[PathStep], names: Option<&CarrierNames>) -> String {
+    match reader {
+        Some(name) => {
+            format!(
+                "the firing of transition {name:?}{}",
+                way_words(path, names)
+            )
+        }
+        None => "a firing of a net around this one".to_owned(),
+    }
+}
+
+/// Where the net a refusal speaks of is, from the net asked, by name:
+/// ` in net "Worker", a net inside net "Middle", which token 1 at place
+/// "Dock" carries`, or ` in net "Desk", the subnet of place "Desk"`; nothing
+/// for the net asked. By the ids ([`inside`]) where the names could not be
+/// read, the way having gone from the tree before the refusal was made.
+fn way_words(path: &[PathStep], names: Option<&CarrierNames>) -> String {
+    let Some(first) = path.first() else {
+        return String::new();
+    };
+    let Some(CarrierNames {
+        place,
+        net,
+        carrier,
+    }) = names
+    else {
+        return inside(path);
+    };
+    let within = carrier
+        .as_ref()
+        .map(|carrier| format!(", a net inside net {carrier:?}"))
+        .unwrap_or_default();
+    match first {
+        PathStep::Token { token, .. } => {
+            format!(" in net {net:?}{within}, which token {token} at place {place:?} carries")
+        }
+        PathStep::Subnet { .. } => {
+            format!(" in net {net:?}{within}, the subnet of place {place:?}")
+        }
+    }
 }
 
 /// The part of a [`FiringFailed`] message that says which inner net the
@@ -2398,26 +5116,22 @@ fn inside(path: &[PathStep]) -> String {
 
 /// A body that panicked, as the failure its firing reports.
 ///
-/// Panics are caught: [`Firing::run`](crate::Firing::run) wraps
-/// the call to a detachable body, and [`launch`](crate::Net::launch) wraps
-/// the inline call it makes for a transition with a mutating or a read
-/// edge (one that is not
-/// [detachable](crate::TransitionInfo::detachable)), both in
-/// [`catch_unwind`](std::panic::catch_unwind). Either way the panic becomes
-/// this error, the firing fails like one whose body returned `Err`, and the
-/// body goes home to its slot, so one panicking token does not strand a
-/// transition in flight for good.
+/// Panics are caught: the one place a body is called wraps the call in
+/// [`catch_unwind`](std::panic::catch_unwind). The panic becomes
+/// this error, and the firing fails and lands like one whose body returned
+/// `Err`, so one panicking token does not strand a transition in flight for
+/// good.
 ///
-/// What comes home is whatever the panic left behind: a body is `FnMut` and
-/// may keep state of its own, and a panic can stop it half way through
-/// changing it. The net's own state is not in question (nothing was
-/// distributed), and a token a mutating edge's body had already changed
-/// stays changed, since the change was made where the token lies.
+/// A body is `Fn` and keeps no state between firings, so a panic leaves
+/// none of the net's half changed inside it; what it holds that is not the
+/// net's, a cache behind a lock say, is the author's to reason about. The
+/// net's own state is not in question: nothing was landed, and every token
+/// the firing took is back where it was.
 ///
 /// Nothing can be caught under `panic = "abort"`, where the process dies at
 /// the panic, as the profile asked.
 ///
-/// `Clone`, `PartialEq` and `Eq` (since 0.4.0): it is its message.
+/// `Clone`, `PartialEq` and `Eq`: it is its message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error("panicked: {message}")]
@@ -2445,5 +5159,34 @@ impl BodyPanicked {
             String::from("panic payload of unknown type")
         };
         BodyPanicked { message }
+    }
+}
+
+/// Whose real-time limit an [`BuildError::InvalidRealTimeLimit`] is, in
+/// words.
+fn limit_of(transition: &Option<String>) -> String {
+    match transition {
+        Some(name) => format!("transition {name:?}"),
+        None => String::from("the net's default"),
+    }
+}
+
+/// The message of a [`BuildError::InvalidBatch`]: a bound of 0, the least
+/// first, or a least above the most.
+fn batch_bounds_words(transition: &str, at_least: u32, at_most: Option<u32>) -> String {
+    match at_most {
+        _ if at_least == 0 => format!(
+            "transition {transition:?} declares batch_at_least(0): a bound of a batch is a whole \
+             number of 1 or more"
+        ),
+        Some(0) => format!(
+            "transition {transition:?} declares batch_at_most(0): a bound of a batch is a whole \
+             number of 1 or more"
+        ),
+        Some(most) => format!(
+            "transition {transition:?} declares batch_at_least({at_least}) above \
+             batch_at_most({most}): no batch firing can keep to both"
+        ),
+        None => format!("transition {transition:?} declares a batch from {at_least} to any"),
     }
 }

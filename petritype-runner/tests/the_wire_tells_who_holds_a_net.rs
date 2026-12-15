@@ -1,0 +1,1010 @@
+//! A net a token carries, held by a firing of the net around, as the wire
+//! tells it (PROTOCOL.md §7.1, §12.3, §12.7): the `held` line in that net's
+//! own stream at each moment its holders or the room a firing holds in it
+//! change, raising its version by one; a net deeper inside a held net,
+//! whose state names no holder; a read at a port, a change of the port for
+//! the net on the other side; and the `enabled` of every net whose entries
+//! changed, a held net's own and the nets around a net that fired among
+//! them.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use petritype::{Lent, Net, NetBuilder, Params as NetParams, Reach, ReadArc, TakeArc, Templates};
+use petritype_runner::protocol::Request;
+use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
+use serde_json::{Value, json};
+
+#[path = "common/gate.rs"]
+#[allow(dead_code)]
+mod gate;
+
+use gate::{Gate, Wakes, settle};
+
+/// The real-time limit of a body that is abandoned here.
+const LIMIT: Duration = Duration::from_millis(10);
+
+// ----- the nets ------------------------------------------------------------------
+
+/// The template `Unit`: its port `Orders In` holds `capacity`, and its own
+/// transition `Make` moves a part from `Parts` there, inline, or, where it
+/// `waits` for its launch, reserving room there as it is chosen.
+fn unit_templates(capacity: u32, waits: bool) -> Templates {
+    let mut templates = Templates::new();
+    templates.register("Unit", move |_: &NetParams| {
+        let mut b = NetBuilder::new();
+        let orders = b.place::<String>("Orders In");
+        let parts = b.place::<String>("Parts");
+        b.serializable(orders);
+        b.serializable(parts);
+        b.port(orders);
+        b.capacity(orders, capacity);
+        b.seed(parts, ["p".to_owned()]);
+        let mut make = b.transition(
+            "Make",
+            (TakeArc::new(parts).named("part"),),
+            (orders.named("order").passing_on("part"),),
+            |part: Lent<String>| (part.pass_on(),),
+        );
+        if waits {
+            make.waits_for_launch();
+        } else {
+            make.inline();
+        }
+        b.build()
+    });
+    templates
+}
+
+/// `Field` holds a `Unit` the `templates` build; `Hand Over` moves an order
+/// from `Orders` into it, its reach passing the order on, its body held at
+/// the gate: waiting for its launch, or, with `limit`, launched as it is
+/// chosen and abandoned once that real-time limit is up. Declared exposed.
+fn field_with(
+    gate: &Gate,
+    limit: Option<Duration>,
+    templates: Templates,
+) -> Result<Net, LoadError> {
+    let unit = templates
+        .build("Unit", &NetParams::new())
+        .map_err(|error| LoadError::Other(error.to_string()))?;
+    let mut b = NetBuilder::new();
+    b.templates(&templates);
+    let orders = b.place::<String>("Orders");
+    let field = b.place_nested::<Net>("Field");
+    b.serializable(orders);
+    b.serializable(field);
+    b.seed(orders, ["a".to_owned()]);
+    b.seed(field, [unit]);
+    let held = gate.clone();
+    let mut hand_over = b.transition(
+        "Hand Over",
+        (
+            TakeArc::new(orders).named("order"),
+            TakeArc::new(field)
+                .reaching([Reach::new("Orders In").passing_on("order")])
+                .named("unit"),
+        ),
+        (field.named("unit").passing_on("unit"),),
+        move |order: Lent<String>,
+              unit: Lent<Net>|
+              -> Result<(petritype::PassOn<Net>,), petritype::NetError> {
+            held.pass();
+            let tray = unit
+                .place_ref::<String>("Orders In")
+                .expect("a unit has a tray");
+            unit.net().put_lent(tray, order)?;
+            Ok((unit.pass_on(),))
+        },
+    );
+    match limit {
+        Some(limit) => {
+            hand_over.real_time_limit(limit);
+        }
+        None => {
+            hand_over.waits_for_launch();
+        }
+    }
+    b.exposed();
+    Ok(b.build()?)
+}
+
+fn field(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
+    field_with(gate, None, unit_templates(1, false))
+}
+
+fn slow_field(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
+    field_with(gate, Some(LIMIT), unit_templates(1, false))
+}
+
+/// A field whose unit's `Orders In` holds two, and whose `Make` waits for
+/// its launch: a deep step reserves room there for it.
+fn busy_field(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
+    field_with(gate, None, unit_templates(2, true))
+}
+
+/// A bare net with one place, `Tools`.
+fn shed() -> Net {
+    let mut b = NetBuilder::new();
+    let tools = b.place::<u32>("Tools");
+    b.seed(tools, [1]);
+    b.build().expect("a shed")
+}
+
+/// `Yard` holds a shed; `Look A` and `Look B` read it, inline, and `Scrap`
+/// takes it and puts nothing back, inline too. Declared exposed.
+fn readers(_: &Params, _: &Gate) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    let yard = b.place_nested::<Net>("Yard");
+    b.seed(yard, [shed()]);
+    for name in ["Look A", "Look B"] {
+        b.transition(name, (ReadArc::new(yard).named("shed"),), (), |_: &Net| ())
+            .inline();
+    }
+    b.transition(
+        "Scrap",
+        (TakeArc::new(yard).named("shed"),),
+        (),
+        |_: Lent<Net>| (),
+    )
+    .inline();
+    b.exposed();
+    Ok(b.build()?)
+}
+
+/// `Yard` holds a cart, which holds a crate, a bare net, in its nested
+/// place `Crates`, and the subnet `Axle`; `Haul` takes the cart and puts it
+/// back, its body held at the gate. Every net declared exposed.
+fn carts(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    let crates = b.place_nested::<Net>("Crates");
+    b.seed(crates, [shed()]);
+    b.subnet_place("Axle", shed());
+    b.exposed();
+    let cart = b.build()?;
+    let mut b = NetBuilder::new();
+    let yard = b.place_nested::<Net>("Yard");
+    b.seed(yard, [cart]);
+    let held = gate.clone();
+    b.transition(
+        "Haul",
+        (TakeArc::new(yard).named("cart"),),
+        (yard.named("cart").passing_on("cart"),),
+        move |cart: Lent<Net>| {
+            held.pass();
+            (cart.pass_on(),)
+        },
+    );
+    b.exposed();
+    Ok(b.build()?)
+}
+
+/// The loaded net's `Yard` holds a net whose `Lot` holds a net whose
+/// `Work` moves a job from `In` to `Out`, its body held at the gate; the
+/// middle net's own `Use` takes what its `Lot` holds and puts it back.
+fn chain(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    let jobs = b.place::<u32>("In");
+    let done = b.place::<u32>("Out");
+    b.seed(jobs, [1]);
+    let held = gate.clone();
+    b.transition(
+        "Work",
+        (TakeArc::new(jobs).named("job"),),
+        (done.named("job").passing_on("job"),),
+        move |job: Lent<u32>| {
+            held.pass();
+            (job.pass_on(),)
+        },
+    );
+    b.exposed();
+    let inner = b.build()?;
+    let mut b = NetBuilder::new();
+    let lot = b.place_nested::<Net>("Lot");
+    b.seed(lot, [inner]);
+    b.transition(
+        "Use",
+        (TakeArc::new(lot).named("net"),),
+        (lot.named("net").passing_on("net"),),
+        |net: Lent<Net>| (net.pass_on(),),
+    )
+    .inline();
+    b.exposed();
+    let middle = b.build()?;
+    let mut b = NetBuilder::new();
+    let yard = b.place_nested::<Net>("Yard");
+    b.seed(yard, [middle]);
+    b.exposed();
+    Ok(b.build()?)
+}
+
+/// The subnet `Harbour`, whose port `Bay` holds a 5 and whose own `Peek`
+/// reads it, chosen by a deep step; the net around reads it through its
+/// place for the port with `Look` and takes it with `Haul`, each by name,
+/// each with the real-time limit `LIMIT`. Every body waits at the gate.
+fn harbour(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    let bay = b.place::<u32>("Bay");
+    b.port(bay);
+    b.serializable(bay);
+    b.seed(bay, [5]);
+    let held = gate.clone();
+    b.transition(
+        "Peek",
+        (ReadArc::new(bay).named("bay"),),
+        (),
+        move |_: &u32| held.pass(),
+    );
+    let dock = b.build()?;
+    let mut b = NetBuilder::new();
+    let harbour = b.subnet_place("Harbour", dock);
+    let window = b.port_of::<u32>(harbour, "Bay");
+    let held = gate.clone();
+    b.transition(
+        "Look",
+        (ReadArc::new(window).named("bay"),),
+        (),
+        move |_: &u32| held.pass(),
+    )
+    .real_time_limit(LIMIT);
+    let held = gate.clone();
+    b.transition(
+        "Haul",
+        (TakeArc::new(window).named("bay"),),
+        (),
+        move |_: Lent<u32>| held.pass(),
+    )
+    .real_time_limit(LIMIT);
+    b.exposed();
+    Ok(b.build()?)
+}
+
+// ----- the harness -----------------------------------------------------------------
+
+struct H {
+    owner: Owner,
+    wakes: Wakes,
+    gate: Gate,
+    next: u64,
+    /// Whether the lines that follow while a firing is in flight are fed
+    /// too: each body's return, or, once a limit is up, a tick.
+    follow: bool,
+}
+
+/// What builds a net here, its bodies held at the gate it is handed.
+type Factory = fn(&Params, &Gate) -> Result<Net, LoadError>;
+
+impl H {
+    /// The net `factory` builds, loaded as `name`.
+    fn with(name: &'static str, factory: Factory) -> H {
+        let gate = Gate::new();
+        let held = gate.clone();
+        let nets = vec![NetEntry::new(name, move |params: &Params| {
+            factory(params, &held)
+        })];
+        let mut owner = Owner::new(nets, Default::default(), Duration::from_secs(30));
+        let wakes = Wakes::of(&mut owner);
+        let mut h = H {
+            owner,
+            wakes,
+            gate,
+            next: 0,
+            follow: false,
+        };
+        let lines = h.send("load", json!({"net": name, "threads": 4}));
+        assert_eq!(lines.last().unwrap()["result"]["status"], "loaded");
+        h
+    }
+
+    fn send(&mut self, method: &str, params: Value) -> Vec<Value> {
+        self.next += 1;
+        let input = Input::Request(Request {
+            id: self.next.to_string(),
+            method: method.into(),
+            params,
+        });
+        lines(settle(&mut self.owner, &self.wakes, input, self.follow))
+    }
+
+    fn result(&mut self, method: &str, params: Value) -> Value {
+        let lines = self.send(method, params);
+        let last = lines.last().expect("an answer");
+        assert!(last.get("result").is_some(), "{last}");
+        last["result"].clone()
+    }
+
+    fn state(&mut self, of: &Value) -> Value {
+        self.result("get_state", json!({"nested_id": of}))
+    }
+
+    /// Lets the `bodies` held go, the gate shut again for those to come,
+    /// and feeds their returns.
+    fn let_go(&mut self, bodies: usize) -> Vec<Value> {
+        self.wakes.forget();
+        for _ in 0..bodies {
+            self.gate.let_one();
+        }
+        self.wakes.take(bodies);
+        lines(settle(&mut self.owner, &self.wakes, Input::Returned, false))
+    }
+}
+
+fn lines(outgoing: Vec<Outgoing>) -> Vec<Value> {
+    outgoing
+        .into_iter()
+        .filter_map(|outgoing| match outgoing {
+            Outgoing::Line(line) => Some(serde_json::from_str(&line).unwrap()),
+            Outgoing::Exit => None,
+        })
+        .collect()
+}
+
+/// The nested id of the one net of the first token of `place` in `state`.
+fn carried(state: &Value, place: &str) -> Value {
+    state["marking"]["places"][place]["tokens"][0]["nets"][0]["nested_id"].clone()
+}
+
+/// The `{method, params}` of each `nested` line of `lines` about the net
+/// `of`, with the wrapper's path.
+fn inside(lines: &[Value], of: &Value) -> Vec<(String, Value, Value)> {
+    lines
+        .iter()
+        .filter(|line| line["method"] == "nested" && line["params"]["nested_id"] == *of)
+        .map(|line| {
+            let event = &line["params"]["event"];
+            (
+                event["method"].as_str().unwrap().to_owned(),
+                event["params"].clone(),
+                line["params"]["path"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// The `held` lines of `lines` about the net `of`, their params.
+fn held_lines(lines: &[Value], of: &Value) -> Vec<Value> {
+    inside(lines, of)
+        .into_iter()
+        .filter(|(method, ..)| method == "held")
+        .map(|(_, params, _)| params)
+        .collect()
+}
+
+/// The methods of `lines`, each `nested` line by its own method, and a
+/// response as `"result"`.
+fn methods(lines: &[Value]) -> Vec<String> {
+    lines
+        .iter()
+        .map(|line| match line["method"].as_str() {
+            Some("nested") => format!(
+                "nested {}",
+                line["params"]["event"]["method"].as_str().unwrap()
+            ),
+            Some(method) => method.to_owned(),
+            None => "result".to_owned(),
+        })
+        .collect()
+}
+
+/// One net as a reader that follows its stream alone keeps it, from a
+/// `get_state` on: its version, its holders, what each place holds and has
+/// coming, and its transitions' entries.
+struct Mirror {
+    id: Value,
+    version: u64,
+    path: Value,
+    held_by: Value,
+    places: BTreeMap<String, (u64, Value)>,
+    entries: BTreeMap<String, Value>,
+}
+
+/// The members of a transition's state an `enabled` entry tells.
+fn entry(state: &Value) -> Value {
+    let mut entry = json!({});
+    for key in [
+        "enabling_degree",
+        "waiting_for_free_token",
+        "firable",
+        "waiting_for_thread",
+        "held_back",
+    ] {
+        if let Some(value) = state.get(key) {
+            entry[key] = value.clone();
+        }
+    }
+    entry
+}
+
+impl Mirror {
+    fn read(state: &Value) -> Mirror {
+        let places = state["marking"]["places"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, place)| {
+                let count = place["count"].as_u64().unwrap();
+                (
+                    name.clone(),
+                    (count, place.get("coming").cloned().unwrap_or(Value::Null)),
+                )
+            })
+            .collect();
+        let entries = state["transitions"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, transition)| (name.clone(), entry(transition)))
+            .collect();
+        Mirror {
+            id: state["nested_id"].clone(),
+            version: state["marking_version"].as_u64().unwrap(),
+            path: state["path"].clone(),
+            held_by: state.get("held_by").cloned().unwrap_or(json!([])),
+            places,
+            entries,
+        }
+    }
+
+    /// Applies the lines of `lines` about this net, each state line one
+    /// version beyond the last, each `enabled` at the version it follows.
+    fn follow(&mut self, lines: &[Value]) {
+        for (method, params, path) in inside(lines, &self.id) {
+            let version = params["marking_version"].as_u64().unwrap();
+            if method == "enabled" {
+                assert_eq!(version, self.version, "an enabled moves no version");
+                for (name, told) in params["transitions"].as_object().unwrap() {
+                    self.entries.insert(name.clone(), told.clone());
+                }
+                continue;
+            }
+            assert_eq!(
+                version,
+                self.version + 1,
+                "{method}: one more than the last"
+            );
+            self.version = version;
+            self.path = path;
+            match method.as_str() {
+                "held" => {
+                    self.held_by = params["held_by"].clone();
+                    for place in params["places"].as_array().into_iter().flatten() {
+                        let name = place["place"].as_str().unwrap();
+                        self.places.get_mut(name).unwrap().1 = place["coming"].clone();
+                    }
+                }
+                "added" => {
+                    self.places
+                        .get_mut(params["place"].as_str().unwrap())
+                        .unwrap()
+                        .0 += 1
+                }
+                "removed" => {
+                    self.places
+                        .get_mut(params["place"].as_str().unwrap())
+                        .unwrap()
+                        .0 -= 1
+                }
+                other => panic!("this net tells no {other} here"),
+            }
+        }
+    }
+
+    /// Whether what the stream told agrees with a fresh `get_state`.
+    fn agrees(&self, state: &Value) {
+        let fresh = Mirror::read(state);
+        assert_eq!(fresh.version, self.version, "the version");
+        assert_eq!(fresh.path, self.path, "the path");
+        assert_eq!(fresh.held_by, self.held_by, "who holds it");
+        assert_eq!(fresh.places, self.places, "what each place holds");
+        assert_eq!(fresh.entries, self.entries, "each transition's entry");
+    }
+}
+
+// ----- rule 7: a held net's own transitions --------------------------------------
+
+/// While a firing of the net around holds room in a place of a net it
+/// took, that net's own transitions that put there are held back by that
+/// room, as the place's `coming` shows.
+#[test]
+fn a_held_net_s_own_transition_is_held_back_by_the_room_its_holder_reserved() {
+    let mut h = H::with("field", field);
+    let unit = carried(&h.result("get_state", json!({})), "Field");
+    let before = h.state(&unit);
+    assert_eq!(
+        before["transitions"]["Make"]["enabling_degree"], 1,
+        "{before}"
+    );
+    h.send("fire", json!({"transition": "Hand Over"}));
+    let held = h.state(&unit);
+    assert_eq!(held["marking"]["places"]["Orders In"]["coming"], 1);
+    let make = &held["transitions"]["Make"];
+    assert_eq!(make["enabling_degree"], 0, "{make}");
+    assert_eq!(
+        make["held_back"],
+        json!({"limit": "room", "arc": "order", "place": "Orders In"}),
+        "{make}"
+    );
+}
+
+// ----- rule 3: a held net's own stream ------------------------------------------
+
+/// A reader that follows a held net's stream alone, from its `get_state`
+/// through the reservation that takes it, the launch and the landing,
+/// finds every version one more than the last, and the net as the stream
+/// tells it equal to a fresh `get_state` after each: who holds it, the
+/// room its holder keeps there, what its body wrote, and its own
+/// transitions held back by that room, told by its `enabled`.
+#[test]
+fn a_held_net_s_stream_alone_agrees_with_its_state_at_every_moment() {
+    let mut h = H::with("field", field);
+    let unit = carried(&h.result("get_state", json!({})), "Field");
+    let mut mirror = Mirror::read(&h.state(&unit));
+    let start = mirror.version;
+
+    let reserved = h.send("fire", json!({"transition": "Hand Over"}));
+    assert_eq!(
+        methods(&reserved),
+        [
+            "reserved",
+            "nested held",
+            "enabled",
+            "nested enabled",
+            "result"
+        ]
+    );
+    mirror.follow(&reserved);
+    mirror.agrees(&h.state(&unit));
+    assert_eq!(
+        held_lines(&reserved, &unit),
+        [
+            json!({"held_by": [{"firing": 1, "transition": "Hand Over", "reserved": true}],
+                "places": [{"place": "Orders In", "coming": 1}],
+                "marking_version": start + 1, "running": false})
+        ]
+    );
+
+    let launched = h.send("launch", json!({"transition": "Hand Over"}));
+    assert_eq!(
+        methods(&launched),
+        ["launched", "nested held", "enabled", "result"]
+    );
+    mirror.follow(&launched);
+    mirror.agrees(&h.state(&unit));
+    assert_eq!(
+        held_lines(&launched, &unit),
+        [
+            json!({"held_by": [{"firing": 1, "transition": "Hand Over"}],
+                "marking_version": start + 2, "running": false})
+        ],
+        "the reservation's `reserved` leaves; no room changed"
+    );
+
+    let landed = h.let_go(1);
+    // Make stays held back: by the order now in the place, which the room
+    // its holder kept was for.
+    assert_eq!(
+        methods(&landed),
+        ["nested added", "landed", "nested held", "enabled"]
+    );
+    mirror.follow(&landed);
+    mirror.agrees(&h.state(&unit));
+    assert_eq!(
+        held_lines(&landed, &unit),
+        [
+            json!({"held_by": [], "places": [{"place": "Orders In", "coming": 0}],
+                "marking_version": start + 4, "running": false})
+        ]
+    );
+}
+
+/// A reservation cancelled lets the net it took go, giving its room back.
+#[test]
+fn a_cancelled_reservation_lets_its_net_go() {
+    let mut h = H::with("field", field);
+    let unit = carried(&h.result("get_state", json!({})), "Field");
+    let mut mirror = Mirror::read(&h.state(&unit));
+    let reserved = h.send("fire", json!({"transition": "Hand Over"}));
+    mirror.follow(&reserved);
+    let cancelled = h.send("cancel", json!({"transition": "Hand Over"}));
+    assert_eq!(
+        methods(&cancelled),
+        [
+            "failed",
+            "nested held",
+            "enabled",
+            "nested enabled",
+            "result"
+        ]
+    );
+    mirror.follow(&cancelled);
+    mirror.agrees(&h.state(&unit));
+    assert_eq!(held_lines(&cancelled, &unit)[0]["held_by"], json!([]));
+    assert_eq!(
+        held_lines(&cancelled, &unit)[0]["places"],
+        json!([{"place": "Orders In", "coming": 0}])
+    );
+}
+
+/// A firing out of time fails, its function abandoned: the room it reserved
+/// in the net it took comes back as it fails, told with the holders as
+/// they were, and the function lets the net go as it returns. The body's
+/// return on its thread changes nothing of the net: a read that comes
+/// before the runner is told finds the return and tells it first.
+#[test]
+fn an_abandoned_function_gives_the_room_back_at_its_failure_and_the_net_at_its_return() {
+    let mut h = H::with("slow-field", slow_field);
+    let unit = carried(&h.result("get_state", json!({})), "Field");
+    let mut mirror = Mirror::read(&h.state(&unit));
+    let start = mirror.version;
+    h.follow = true;
+    let failed = h.send("fire", json!({"transition": "Hand Over"}));
+    h.follow = false;
+    assert_eq!(
+        methods(&failed),
+        [
+            "launched",
+            "nested held",
+            "enabled",
+            "nested enabled",
+            "result",
+            "failed",
+            "nested held",
+            "enabled",
+            "nested enabled"
+        ],
+        "{failed:#?}"
+    );
+    assert_eq!(failed[5]["params"]["abandoned"], true);
+    mirror.follow(&failed);
+    mirror.agrees(&h.state(&unit));
+    assert_eq!(
+        held_lines(&failed, &unit),
+        [
+            json!({"held_by": [{"firing": 1, "transition": "Hand Over"}],
+                "places": [{"place": "Orders In", "coming": 1}],
+                "marking_version": start + 1, "running": false}),
+            json!({"held_by": [{"firing": 1, "transition": "Hand Over"}],
+                "places": [{"place": "Orders In", "coming": 0}],
+                "marking_version": start + 2, "running": false})
+        ]
+    );
+
+    // The body returns on its thread, and a read comes before the runner
+    // is told: the read finds the function returned and tells it first, so
+    // what it answers agrees with the stream.
+    h.wakes.forget();
+    h.gate.let_one();
+    h.wakes.take(1);
+    let returned = h.send("get_state", json!({"nested_id": unit}));
+    assert_eq!(
+        methods(&returned),
+        ["function_returned", "nested held", "enabled", "result"]
+    );
+    mirror.follow(&returned);
+    mirror.agrees(&returned.last().unwrap()["result"]);
+    assert!(
+        lines(settle(&mut h.owner, &h.wakes, Input::Returned, false)).is_empty(),
+        "nothing more to tell"
+    );
+    assert_eq!(
+        held_lines(&returned, &unit),
+        [json!({"held_by": [], "marking_version": start + 3, "running": false})],
+        "the holder leaves; the room came back at the failure"
+    );
+}
+
+/// Each `held` line is as of its own moment, though the batch is written
+/// once it has ended: two readers launched and landed within one step are
+/// told held by the first, by both, by the second, and by none.
+#[test]
+fn each_held_line_is_as_of_its_moment_within_a_batch() {
+    let mut h = H::with("readers", readers);
+    h.send("switch_off", json!({"transition": "Scrap"}));
+    let shed = carried(&h.result("get_state", json!({})), "Yard");
+    let mut mirror = Mirror::read(&h.state(&shed));
+    let lines = h.send("step", json!({"wait": true}));
+    mirror.follow(&lines);
+    mirror.agrees(&h.state(&shed));
+    // What the outer lines say holds the shed after each, in order.
+    let mut holding: Vec<Value> = Vec::new();
+    let mut told = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        let firing = json!({"firing": line["params"]["firing"],
+                            "transition": line["params"]["transition"]});
+        match line["method"].as_str() {
+            Some("launched") => holding.push(firing),
+            Some("landed") => holding.retain(|each| *each != firing),
+            _ => continue,
+        }
+        assert_eq!(
+            lines[at + 1]["params"]["event"]["method"],
+            "held",
+            "right after its moment's own line"
+        );
+        told.push(lines[at + 1]["params"]["event"]["params"]["held_by"].clone());
+        assert_eq!(told.last().unwrap(), &json!(holding));
+    }
+    assert_eq!(told.len(), 4, "two launches and two landings: {lines:#?}");
+    assert!(
+        told.contains(&json!([{"firing": 1, "transition": "Look A"},
+                               {"firing": 2, "transition": "Look B"}])),
+        "both readers at once: {told:?}"
+    );
+}
+
+/// A net held and consumed within one batch is told held at its launch,
+/// and nothing at the landing that took it away.
+#[test]
+fn a_net_consumed_within_its_batch_is_told_held_and_nothing_more() {
+    let mut h = H::with("readers", readers);
+    let shed = carried(&h.result("get_state", json!({})), "Yard");
+    let before = h.state(&shed);
+    let lines = h.send("fire", json!({"transition": "Scrap", "wait": true}));
+    assert_eq!(
+        held_lines(&lines, &shed),
+        [json!({"held_by": [{"firing": 1, "transition": "Scrap"}],
+                "marking_version": before["marking_version"].as_u64().unwrap() + 1,
+                "running": false})]
+    );
+    let landed = lines
+        .iter()
+        .position(|line| line["method"] == "landed")
+        .unwrap();
+    assert!(
+        inside(&lines[landed..], &shed).is_empty(),
+        "nothing told of a net gone with its token: {lines:#?}"
+    );
+}
+
+/// A held net's place counts as coming the room its own reservations keep
+/// beside its holder's: the `held` line tells the place's `coming` as its
+/// state does.
+#[test]
+fn a_held_line_tells_coming_with_the_net_s_own_room_beside_its_holder_s() {
+    let mut h = H::with("busy-field", busy_field);
+    let unit = carried(&h.result("get_state", json!({})), "Field");
+    let reserved = h.send("fire", json!({}));
+    assert_eq!(
+        inside(&reserved, &unit)[0].0,
+        "reserved",
+        "a deep step reserves Make: {reserved:#?}"
+    );
+    let mut mirror = Mirror::read(&h.state(&unit));
+    assert_eq!(mirror.places["Orders In"].1, 1);
+    let lines = h.send("fire", json!({"transition": "Hand Over"}));
+    mirror.follow(&lines);
+    mirror.agrees(&h.state(&unit));
+    assert_eq!(
+        held_lines(&lines, &unit)[0]["places"],
+        json!([{"place": "Orders In", "coming": 2}])
+    );
+    let lines = h.send("cancel", json!({"transition": "Hand Over"}));
+    mirror.follow(&lines);
+    mirror.agrees(&h.state(&unit));
+    assert_eq!(
+        held_lines(&lines, &unit)[0]["places"],
+        json!([{"place": "Orders In", "coming": 1}])
+    );
+}
+
+// ----- rule 4: only a net a token carries directly is told held ------------------
+
+/// A firing that takes a cart holds the cart, told in the cart's stream and
+/// its state; the crate inside the cart and its subnet are held because the
+/// cart is, which their states do not tell and no line of theirs says,
+/// though a change into one is refused as held, naming the firing.
+#[test]
+fn a_net_deeper_inside_a_held_net_names_no_holder_and_is_refused_all_the_same() {
+    let mut h = H::with("carts", carts);
+    let cart = carried(&h.result("get_state", json!({})), "Yard");
+    let cart_state = h.state(&cart);
+    let crate_net = carried(&cart_state, "Crates");
+    let axle = cart_state["marking"]["places"]["Axle"]["subnet"]["nested_id"].clone();
+    assert!(axle.is_string(), "{cart_state}");
+    let lines = h.send("fire", json!({"transition": "Haul"}));
+    assert_eq!(
+        held_lines(&lines, &cart),
+        [json!({"held_by": [{"firing": 1, "transition": "Haul"}],
+                "marking_version": cart_state["marking_version"].as_u64().unwrap() + 1,
+                "running": false})]
+    );
+    for deeper in [&crate_net, &axle] {
+        assert!(inside(&lines, deeper).is_empty(), "{lines:#?}");
+        let state = h.state(deeper);
+        assert!(state.get("held_by").is_none(), "{state}");
+    }
+    assert_eq!(
+        h.state(&cart)["held_by"],
+        json!([{"firing": 1, "transition": "Haul"}])
+    );
+    let refused = h.send(
+        "inject",
+        json!({"place": "Tools", "token": 2, "nested_id": crate_net}),
+    );
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert_eq!(refused[0]["error"]["code"], "held_by_firing");
+    let landed = h.let_go(1);
+    for deeper in [&crate_net, &axle] {
+        assert!(inside(&landed, deeper).is_empty(), "{landed:#?}");
+    }
+    assert_eq!(held_lines(&landed, &cart)[0]["held_by"], json!([]));
+}
+
+// ----- rule 5: a read at a port is a change of it for the net across -------------
+
+/// A read of a token at a port changes who holds it, which the net on the
+/// other side sees: a read by the net around raises the subnet's version
+/// at its launch and at its end, and one by the subnet raises the net
+/// around's, each told beside the reader's own. An abandoned function that
+/// read there moves the net across as it returns, not as it fails, since
+/// it holds the token until then.
+#[test]
+fn a_read_at_a_port_moves_the_net_across_at_each_change_of_its_holders() {
+    let mut h = H::with("harbour", harbour);
+    let state = h.result("get_state", json!({}));
+    let dock = state["marking"]["places"]["Harbour"]["subnet"]["nested_id"].clone();
+    let v = h.state(&dock)["marking_version"].as_u64().unwrap();
+
+    // The net around reads, its function abandoned.
+    h.follow = true;
+    let lines = h.send("fire", json!({"transition": "Look"}));
+    h.follow = false;
+    let launched = &lines[0]["params"];
+    assert_eq!(lines[0]["method"], "launched");
+    assert_eq!(
+        launched["subnet_marking_versions"],
+        json!({"Harbour": v + 1})
+    );
+    let failed = lines
+        .iter()
+        .find(|line| line["method"] == "failed")
+        .expect("out of time");
+    assert_eq!(failed["params"]["abandoned"], true);
+    assert!(
+        failed["params"].get("subnet_marking_versions").is_none(),
+        "the function still holds what it read: {failed}"
+    );
+    let returned = h.let_go(1);
+    assert_eq!(returned[0]["method"], "function_returned");
+    assert_eq!(
+        returned[0]["params"]["subnet_marking_versions"],
+        json!({"Harbour": v + 2})
+    );
+    assert_eq!(h.state(&dock)["marking_version"], v + 2);
+
+    // The subnet reads its own port, chosen by a deep step, which runs its
+    // body within the call.
+    let outer = h.result("get_state", json!({}))["marking_version"]
+        .as_u64()
+        .unwrap();
+    h.gate.let_one();
+    let lines = h.send("fire", json!({}));
+    let peek: Vec<(String, Value)> = inside(&lines, &dock)
+        .into_iter()
+        .filter(|(method, ..)| method != "enabled")
+        .map(|(method, params, _)| {
+            (
+                method,
+                json!([params["marking_version"], params["outer_marking_version"]]),
+            )
+        })
+        .collect();
+    assert_eq!(
+        peek,
+        [
+            ("launched".to_owned(), json!([v + 3, outer + 1])),
+            ("landed".to_owned(), json!([v + 4, outer + 2]))
+        ],
+        "{lines:#?}"
+    );
+    assert_eq!(
+        h.result("get_state", json!({}))["marking_version"],
+        outer + 2,
+        "the net around moved with each"
+    );
+}
+
+// ----- rule 6: the `enabled` of every net whose entries changed -------------------
+
+/// A firing in a net two levels down changes the entries of the net around
+/// it, whose own transition takes the token that carries it: busy while
+/// the firing is in flight, free once it lands. That net is told so, before
+/// the net inside it, though nothing happened in it.
+#[test]
+fn the_net_around_a_net_that_fired_is_told_its_entries_changed() {
+    let mut h = H::with("chain", chain);
+    let middle = carried(&h.result("get_state", json!({})), "Yard");
+    let inner = carried(&h.state(&middle), "Lot");
+    assert_eq!(
+        entry(&h.state(&middle)["transitions"]["Use"]),
+        json!({"enabling_degree": 1, "waiting_for_free_token": false, "firable": true,
+               "waiting_for_thread": false})
+    );
+    // The deep step fires `Work` inside, its body running within the call.
+    h.gate.let_one();
+    let lines = h.send("fire", json!({}));
+    let told: Vec<(Value, Value)> = lines
+        .iter()
+        .filter(|line| line["method"] == "nested")
+        .map(|line| {
+            (
+                line["params"]["nested_id"].clone(),
+                line["params"]["event"]["method"].clone(),
+            )
+        })
+        .collect();
+    let at = |id: &Value, method: &str| {
+        told.iter()
+            .enumerate()
+            .filter(|(_, (each, told))| each == id && told == method)
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>()
+    };
+    let (launched, landed) = (at(&inner, "launched"), at(&inner, "landed"));
+    let (around, within) = (at(&middle, "enabled"), at(&inner, "enabled"));
+    assert_eq!((launched.len(), landed.len()), (1, 1), "{lines:#?}");
+    assert_eq!(
+        around.len(),
+        2,
+        "after the launch and after the landing: {lines:#?}"
+    );
+    assert!(launched[0] < around[0] && around[0] < landed[0] && landed[0] < around[1]);
+    assert!(
+        around[0] < within[0],
+        "a net's before those of the nets inside it"
+    );
+    let uses: Vec<Value> = inside(&lines, &middle)
+        .into_iter()
+        .map(|(_, params, _)| params["transitions"]["Use"].clone())
+        .collect();
+    assert_eq!(
+        uses,
+        [
+            json!({"enabling_degree": 0, "waiting_for_free_token": true, "firable": true,
+                   "waiting_for_thread": false}),
+            json!({"enabling_degree": 1, "waiting_for_free_token": false, "firable": true,
+                   "waiting_for_thread": false})
+        ]
+    );
+    assert!(
+        inside(&lines, &middle)
+            .iter()
+            .all(|(_, params, _)| params["marking_version"] == 0),
+        "an enabled moves no version"
+    );
+}
+
+/// A token a firing took at a port and put back as it failed, its function
+/// abandoned, is held by that function until it returns: the subnet moves
+/// as the token is taken, as it is put back, and as the function lets it
+/// go, each told beside the outer line.
+#[test]
+fn a_token_taken_at_a_port_and_kept_by_an_abandoned_function_moves_the_net_across_as_it_returns() {
+    let mut h = H::with("harbour", harbour);
+    let state = h.result("get_state", json!({}));
+    let dock = state["marking"]["places"]["Harbour"]["subnet"]["nested_id"].clone();
+    let v = h.state(&dock)["marking_version"].as_u64().unwrap();
+    h.follow = true;
+    let lines = h.send("fire", json!({"transition": "Haul"}));
+    h.follow = false;
+    let across = |method: &str, lines: &[Value]| {
+        lines
+            .iter()
+            .find(|line| line["method"] == method)
+            .unwrap_or_else(|| panic!("a {method}: {lines:#?}"))["params"]["subnet_marking_versions"]
+            .clone()
+    };
+    assert_eq!(across("launched", &lines), json!({"Harbour": v + 1}));
+    assert_eq!(
+        across("failed", &lines),
+        json!({"Harbour": v + 2}),
+        "put back"
+    );
+    let returned = h.let_go(1);
+    assert_eq!(
+        across("function_returned", &returned),
+        json!({"Harbour": v + 3}),
+        "let go"
+    );
+    assert_eq!(h.state(&dock)["marking_version"], v + 3);
+}

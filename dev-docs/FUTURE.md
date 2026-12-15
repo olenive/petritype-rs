@@ -9,14 +9,6 @@ freely; an entry moves out when it is designed.
   pipeline always finishes (soundness, for workflow nets). A structure
   that exports cleanly to the standard exchange format (PNML) could let
   existing tools do this.
-- **Timed transitions.** A transition with a declared delay or schedule.
-  Now part of the coming release and being designed (`API_BUILD_PLAN.md`,
-  P9), since nets in use keep their cadences with guards that read the
-  clock; this entry goes when the design is in `API_MODEL.md`. The literature has two
-  schemes and the design must hold both: a duration between launch and
-  landing, with the tokens out of their places (what the model has), and
-  a delay before an instant firing, with the tokens still in place and
-  open to a rival (stochastic nets: enabling time, settled by a race).
 - **Quantitative Petri nets**, in the sense of systems biology (Heiner,
   Gilbert): one structure read three ways, with no time, with random
   delays, or with continuous flows. Oleg wants this; the model must not
@@ -24,8 +16,9 @@ freely; an entry moves out when it is designed.
   - A **rate** on a transition: a registered function of its inputs'
     amounts and the net's parameters, the guard's rule again, with
     standard ones (mass action). An added field of the definition.
-  - **Stochastic:** whole numbers, a random delay drawn from the rate, the
-    second timing scheme above, and randomness the engine owns and seeds.
+  - **Stochastic:** whole numbers, a random delay drawn from the rate, a
+    timed transition's delay with its tokens open to a rival (a race),
+    and randomness the engine owns and seeds.
   - **Continuous:** real numbers, every rate integrated together between
     events: a structured way of writing ordinary differential equations,
     and with ordinary transitions beside it a hybrid net. Space, for
@@ -61,3 +54,18 @@ freely; an entry moves out when it is designed.
 - **In-place editing of a net's structure**, as a shorthand for
   replacement.
 - **A visualizer option that makes ports stand out.**
+- **A body run elsewhere is outside the capacity in threads.** Once a
+  body, a transition or a whole net can run on another machine (above),
+  it uses none of the threads its net or its runner is capped at, and
+  the designer must be able to say so for a transition or a net (Oleg,
+  2026-12-07). Today an inline or async body already uses none, and
+  `per_thread` counts many bodies for each thread; work sent elsewhere
+  will want a limit of its own in their place.
+- **Killing an abandoned function.** A body that runs past its real-time
+  limit runs on, and its net launches nothing until it returns; one that
+  never returns blocks its net until the program ends. Neither language
+  can safely stop a function on a thread, so killing one means running
+  bodies in a process of their own: tokens and results copied across, no
+  memory shared with the program, a dearer firing (Oleg, 2026-12-07). A
+  body can end itself by asking its firing whether it was abandoned, and
+  the viewer says plainly that the net is blocked.

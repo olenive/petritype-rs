@@ -10,7 +10,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -29,7 +29,8 @@
    "send": {
     "method": "load",
     "params": {
-     "net": "traffic-light"
+     "net": "traffic-light",
+     "threads": 4
     }
    },
    "expect": [
@@ -69,12 +70,16 @@
     {
      "id": "3",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "traffic-light",
       "generation": 1,
       "marking_version": "<version>",
       "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
       "topology": {
        "places": [
         {
@@ -95,50 +100,111 @@
          "name": "Passed",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Holds",
+         "type_name": "<label>",
+         "serializable": true
         }
        ],
        "transitions": [
         {
          "name": "Go",
-         "detail": "<any>"
+         "detail": "<any>",
+         "guard": {
+          "function": "green_and_waiting"
+         },
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         },
         {
          "name": "Change",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Hold",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Waiting",
-          "transition": "Go",
-          "direction": "in",
-          "kind": "drain"
+       "arcs": [
+        {
+         "name": "cars",
+         "place": "Waiting",
+         "transition": "Go",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "Go",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "passed",
+         "place": "Passed",
+         "transition": "Go",
+         "direction": "out",
+         "count": {
+          "as_many_as": "cars"
          },
-         {
-          "place": "Light",
-          "transition": "Change",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Light",
-          "transition": "Go",
-          "direction": "in",
-          "kind": "snapshot"
-         },
-         {
-          "place": "Passed",
-          "transition": "Go",
-          "direction": "out"
-         },
-         {
-          "place": "Light",
-          "transition": "Change",
-          "direction": "out"
-         }
-        ]
-       },
+         "passes_on": "cars"
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "Change",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "Change",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "Hold",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "note",
+         "place": "Holds",
+         "transition": "Hold",
+         "direction": "out",
+         "count": 1
+        }
+       ],
+       "tie_break": "first_declared",
        "controls": [
         {
          "name": "car",
@@ -156,20 +222,83 @@
          "kind": "button",
          "node": "Change",
          "action": "fire"
+        },
+        {
+         "name": "hold",
+         "label": "Hold",
+         "kind": "button",
+         "node": "Hold",
+         "action": "fire"
+        },
+        {
+         "name": "release",
+         "label": "Release",
+         "kind": "select",
+         "node": "Hold",
+         "action": "launch",
+         "config": {
+          "options": [
+           "ambulance",
+           "parade",
+           "roadworks"
+          ],
+          "value": "parade"
+         }
         }
        ]
       },
       "transitions": {
        "Go": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        },
        "Change": {
+        "switched_on": true,
         "enabled": true,
-        "fireable": true,
-        "in_flight": false,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Hold": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
         "priority": 0.0
        }
       },
@@ -181,7 +310,7 @@
           {
            "id": "<id:red>",
            "label": "<label>",
-           "color": "#ff6347"
+           "fill": "#ff6347"
           }
          ]
         },
@@ -192,14 +321,27 @@
         "Passed": {
          "count": 0,
          "tokens": []
+        },
+        "Holds": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "reserved": 0,
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       }
      }
     }
@@ -207,26 +349,73 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "fired",
+     "method": "launched",
      "params": {
+      "firing": 1,
       "transition": "Change",
-      "consumed": [
-       [
-        "Light",
-        "<id:red>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:red>",
+        "does": "take"
+       }
       ],
-      "produced": [
-       [
-        "Light",
-        "<id:green>",
-        "<label>",
-        "#32cd32"
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
        ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Change",
+      "produced": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:green>",
+        "label": "<label>",
+        "fill": "#32cd32"
+       }
       ],
       "duration_ms": "<ms>",
       "marking_version": "<version>",
@@ -234,10 +423,49 @@
      }
     },
     {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
      "id": "4",
      "result": {
-      "fired": true,
-      "transition": "Change",
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Change",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "light",
+          "place": "Light",
+          "id": "<id:green>",
+          "label": "<label>",
+          "fill": "#32cd32"
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -246,26 +474,73 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "fired",
+     "method": "launched",
      "params": {
+      "firing": 2,
       "transition": "Change",
-      "consumed": [
-       [
-        "Light",
-        "<id:green>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:green>",
+        "does": "take"
+       }
       ],
-      "produced": [
-       [
-        "Light",
-        "<id:amber>",
-        "<label>",
-        "#ffa500"
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
        ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "Change",
+      "produced": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:amber>",
+        "label": "<label>",
+        "fill": "#ffa500"
+       }
       ],
       "duration_ms": "<ms>",
       "marking_version": "<version>",
@@ -273,10 +548,49 @@
      }
     },
     {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
      "id": "5",
      "result": {
-      "fired": true,
-      "transition": "Change",
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Change",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "light",
+          "place": "Light",
+          "id": "<id:amber>",
+          "label": "<label>",
+          "fill": "#ffa500"
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -343,28 +657,100 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "fired",
+     "method": "launched",
      "params": {
+      "firing": 3,
       "transition": "Change",
-      "consumed": [
-       [
-        "Light",
-        "<id:amber>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:amber>",
+        "does": "take"
+       }
       ],
-      "produced": [
-       [
-        "Light",
-        "<id:red_light>",
-        "<label>",
-        "#ff6347"
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
        ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 3,
+      "transition": "Change",
+      "produced": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:red_light>",
+        "label": "<label>",
+        "fill": "#ff6347"
+       }
       ],
       "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -372,8 +758,22 @@
     {
      "id": "8",
      "result": {
-      "fired": true,
-      "transition": "Change",
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Change",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "light",
+          "place": "Light",
+          "id": "<id:red_light>",
+          "label": "<label>",
+          "fill": "#ff6347"
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -382,26 +782,73 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "fired",
+     "method": "launched",
      "params": {
+      "firing": 4,
       "transition": "Change",
-      "consumed": [
-       [
-        "Light",
-        "<id:red_light>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:red_light>",
+        "does": "take"
+       }
       ],
-      "produced": [
-       [
-        "Light",
-        "<id:green_light>",
-        "<label>",
-        "#32cd32"
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
        ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 4,
+      "transition": "Change",
+      "produced": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:green_light>",
+        "label": "<label>",
+        "fill": "#32cd32"
+       }
       ],
       "duration_ms": "<ms>",
       "marking_version": "<version>",
@@ -409,12 +856,32 @@
      }
     },
     {
-     "method": "fireable",
+     "method": "enabled",
      "params": {
-      "transitions": [
-       "Go",
-       "Change"
-      ],
+      "transitions": {
+       "Go": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Change": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -422,8 +889,22 @@
     {
      "id": "9",
      "result": {
-      "fired": true,
-      "transition": "Change",
+      "firings": [
+       {
+        "firing": 4,
+        "transition": "Change",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "light",
+          "place": "Light",
+          "id": "<id:green_light>",
+          "label": "<label>",
+          "fill": "#32cd32"
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -432,34 +913,90 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "fired",
+     "method": "launched",
      "params": {
+      "firing": 5,
       "transition": "Go",
-      "consumed": [
-       [
-        "Waiting",
-        "<id:car>"
-       ],
-       [
-        "Waiting",
-        "<id:car_waiting>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "cars",
+        "place": "Waiting",
+        "id": "<id:car>",
+        "does": "take"
+       },
+       {
+        "arc": "cars",
+        "place": "Waiting",
+        "id": "<id:car_waiting>",
+        "does": "take"
+       },
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:green_light>",
+        "does": "read"
+       }
       ],
-      "produced": [
-       [
-        "Passed",
-        "<id:car_passed>",
-        "<label>"
-       ],
-       [
-        "Passed",
-        "<id:car_passed_2>",
-        "<label>"
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Go": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Change": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": true,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
        ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 5,
+      "transition": "Go",
+      "produced": [
+       {
+        "arc": "passed",
+        "place": "Passed",
+        "id": "<id:car>",
+        "label": "<label>"
+       },
+       {
+        "arc": "passed",
+        "place": "Passed",
+        "id": "<id:car_waiting>",
+        "label": "<label>"
+       }
       ],
       "duration_ms": "<ms>",
       "marking_version": "<version>",
@@ -467,11 +1004,20 @@
      }
     },
     {
-     "method": "fireable",
+     "method": "enabled",
      "params": {
-      "transitions": [
-       "Change"
-      ],
+      "transitions": {
+       "Change": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -479,8 +1025,27 @@
     {
      "id": "10",
      "result": {
-      "fired": true,
-      "transition": "Go",
+      "firings": [
+       {
+        "firing": 5,
+        "transition": "Go",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "passed",
+          "place": "Passed",
+          "id": "<id:car>",
+          "label": "<label>"
+         },
+         {
+          "arc": "passed",
+          "place": "Passed",
+          "id": "<id:car_waiting>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -507,12 +1072,16 @@
      }
     },
     {
-     "method": "fireable",
+     "method": "enabled",
      "params": {
-      "transitions": [
-       "Go",
-       "Change"
-      ],
+      "transitions": {
+       "Go": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -529,25 +1098,78 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "fired",
+     "method": "launched",
      "params": {
+      "firing": 6,
       "transition": "Go",
-      "consumed": [
-       [
-        "Waiting",
-        "<id:car_waiting_2>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "cars",
+        "place": "Waiting",
+        "id": "<id:car_waiting_2>",
+        "does": "take"
+       },
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:green_light>",
+        "does": "read"
+       }
       ],
-      "produced": [
-       [
-        "Passed",
-        "<id:car_passed_3>",
-        "<label>"
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Go": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Change": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": true,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
        ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 6,
+      "transition": "Go",
+      "produced": [
+       {
+        "arc": "passed",
+        "place": "Passed",
+        "id": "<id:car_waiting_2>",
+        "label": "<label>"
+       }
       ],
       "duration_ms": "<ms>",
       "marking_version": "<version>",
@@ -555,11 +1177,20 @@
      }
     },
     {
-     "method": "fireable",
+     "method": "enabled",
      "params": {
-      "transitions": [
-       "Change"
-      ],
+      "transitions": {
+       "Change": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -567,8 +1198,21 @@
     {
      "id": "12",
      "result": {
-      "fired": true,
-      "transition": "Go",
+      "firings": [
+       {
+        "firing": 6,
+        "transition": "Go",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "passed",
+          "place": "Passed",
+          "id": "<id:car_waiting_2>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -577,26 +1221,73 @@
   },
   {
    "send": {
-    "method": "step"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
-     "method": "fired",
+     "method": "launched",
      "params": {
+      "firing": 7,
       "transition": "Change",
-      "consumed": [
-       [
-        "Light",
-        "<id:green_light>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:green_light>",
+        "does": "take"
+       }
       ],
-      "produced": [
-       [
-        "Light",
-        "<id:amber_light>",
-        "<label>",
-        "#ffa500"
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
        ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 7,
+      "transition": "Change",
+      "produced": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:amber_light>",
+        "label": "<label>",
+        "fill": "#ffa500"
+       }
       ],
       "duration_ms": "<ms>",
       "marking_version": "<version>",
@@ -604,10 +1295,49 @@
      }
     },
     {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
      "id": "13",
      "result": {
-      "fired": true,
-      "transition": "Change",
+      "firings": [
+       {
+        "firing": 7,
+        "transition": "Change",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "light",
+          "place": "Light",
+          "id": "<id:amber_light>",
+          "label": "<label>",
+          "fill": "#ffa500"
+         }
+        ]
+       }
+      ],
       "marking_version": "<version>",
       "running": false
      }
@@ -622,12 +1352,16 @@
     {
      "id": "14",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "traffic-light",
       "generation": 1,
       "marking_version": "<version>",
       "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
       "topology": {
        "places": [
         {
@@ -648,50 +1382,111 @@
          "name": "Passed",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Holds",
+         "type_name": "<label>",
+         "serializable": true
         }
        ],
        "transitions": [
         {
          "name": "Go",
-         "detail": "<any>"
+         "detail": "<any>",
+         "guard": {
+          "function": "green_and_waiting"
+         },
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         },
         {
          "name": "Change",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Hold",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Waiting",
-          "transition": "Go",
-          "direction": "in",
-          "kind": "drain"
+       "arcs": [
+        {
+         "name": "cars",
+         "place": "Waiting",
+         "transition": "Go",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "Go",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "passed",
+         "place": "Passed",
+         "transition": "Go",
+         "direction": "out",
+         "count": {
+          "as_many_as": "cars"
          },
-         {
-          "place": "Light",
-          "transition": "Change",
-          "direction": "in",
-          "kind": "take"
-         },
-         {
-          "place": "Light",
-          "transition": "Go",
-          "direction": "in",
-          "kind": "snapshot"
-         },
-         {
-          "place": "Passed",
-          "transition": "Go",
-          "direction": "out"
-         },
-         {
-          "place": "Light",
-          "transition": "Change",
-          "direction": "out"
-         }
-        ]
-       },
+         "passes_on": "cars"
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "Change",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "Change",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "Hold",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "note",
+         "place": "Holds",
+         "transition": "Hold",
+         "direction": "out",
+         "count": 1
+        }
+       ],
+       "tie_break": "first_declared",
        "controls": [
         {
          "name": "car",
@@ -709,20 +1504,83 @@
          "kind": "button",
          "node": "Change",
          "action": "fire"
+        },
+        {
+         "name": "hold",
+         "label": "Hold",
+         "kind": "button",
+         "node": "Hold",
+         "action": "fire"
+        },
+        {
+         "name": "release",
+         "label": "Release",
+         "kind": "select",
+         "node": "Hold",
+         "action": "launch",
+         "config": {
+          "options": [
+           "ambulance",
+           "parade",
+           "roadworks"
+          ],
+          "value": "parade"
+         }
         }
        ]
       },
       "transitions": {
        "Go": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 2,
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        }
        },
        "Change": {
+        "switched_on": true,
         "enabled": true,
-        "fireable": true,
-        "in_flight": false,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 5,
+         "launched": 5,
+         "landed": 5,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Hold": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
         "priority": 0.0
        }
       },
@@ -734,7 +1592,7 @@
           {
            "id": "<id:amber_light>",
            "label": "<label>",
-           "color": "#ffa500"
+           "fill": "#ffa500"
           }
          ]
         },
@@ -746,29 +1604,39 @@
          "count": 3,
          "tokens": [
           {
-           "id": "<id:car_passed>",
+           "id": "<id:car>",
            "label": "<label>"
           },
           {
-           "id": "<id:car_passed_2>",
+           "id": "<id:car_waiting>",
            "label": "<label>"
           },
           {
-           "id": "<id:car_passed_3>",
+           "id": "<id:car_waiting_2>",
            "label": "<label>"
           }
          ]
+        },
+        "Holds": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
       "progress": {
-       "step_count": 7,
-       "last_fired": "Change",
-       "fired_counts": {
-        "Change": 5,
-        "Go": 2
+       "counts": {
+        "reserved": 7,
+        "launched": 7,
+        "landed": 7,
+        "failed": 0
        },
+       "last_landed": "Change",
        "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       }
      }
     }
@@ -778,14 +1646,14 @@
    "send": {
     "method": "get_token",
     "params": {
-     "id": "<id:car_passed>"
+     "id": "<id:car>"
     }
    },
    "expect": [
     {
      "id": "15",
      "result": {
-      "id": "<id:car_passed>",
+      "id": "<id:car>",
       "place": "Passed",
       "type_name": "<label>",
       "kind": "json",
@@ -798,14 +1666,14 @@
    "send": {
     "method": "get_token",
     "params": {
-     "id": "<id:car_passed_2>"
+     "id": "<id:car_waiting>"
     }
    },
    "expect": [
     {
      "id": "16",
      "result": {
-      "id": "<id:car_passed_2>",
+      "id": "<id:car_waiting>",
       "place": "Passed",
       "type_name": "<label>",
       "kind": "json",
@@ -818,14 +1686,14 @@
    "send": {
     "method": "get_token",
     "params": {
-     "id": "<id:car_passed_3>"
+     "id": "<id:car_waiting_2>"
     }
    },
    "expect": [
     {
      "id": "17",
      "result": {
-      "id": "<id:car_passed_3>",
+      "id": "<id:car_waiting_2>",
       "place": "Passed",
       "type_name": "<label>",
       "kind": "json",
@@ -863,24 +1731,49 @@
    },
    "expect": [
     {
-     "method": "fired",
+     "method": "launched",
      "params": {
+      "firing": 8,
       "transition": "Change",
-      "consumed": [
-       [
-        "Light",
-        "<id:amber_light>"
-       ]
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:amber_light>",
+        "does": "take"
+       }
       ],
-      "produced": [
-       [
-        "Light",
-        "<id:red_light_2>",
-        "<label>",
-        "#ff6347"
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
        ]
-      ],
-      "duration_ms": "<ms>",
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -889,7 +1782,57 @@
      "id": "19",
      "result": {
       "status": "pressed",
+      "firings": [
+       {
+        "firing": 8,
+        "transition": "Change"
+       }
+      ],
       "marking_version": "<version>"
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 8,
+      "transition": "Change",
+      "produced": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:red_light_2>",
+        "label": "<label>",
+        "fill": "#ff6347"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
      }
     }
    ]
@@ -999,6 +1942,1515 @@
      "error": {
       "message": "<label>",
       "code": "invalid_params"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "switch_off",
+    "params": {
+     "transition": "Change"
+    }
+   },
+   "expect": [
+    {
+     "method": "switched",
+     "params": {
+      "transition": "Change",
+      "switched_on": false,
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "25",
+     "result": {
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "press",
+    "params": {
+     "control": "change"
+    }
+   },
+   "expect": [
+    {
+     "id": "26",
+     "error": {
+      "message": "<label>",
+      "code": "not_enabled"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "switch_on",
+    "params": {
+     "transition": "Change"
+    }
+   },
+   "expect": [
+    {
+     "method": "switched",
+     "params": {
+      "transition": "Change",
+      "switched_on": true,
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "27",
+     "result": {
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "transition": "Hold"
+    }
+   },
+   "expect": [
+    {
+     "id": "28",
+     "error": {
+      "message": "<label>",
+      "code": "not_reserved"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "transition": "Change"
+    }
+   },
+   "expect": [
+    {
+     "id": "29",
+     "error": {
+      "message": "<label>",
+      "code": "not_reserved"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "firing": 1
+    }
+   },
+   "expect": [
+    {
+     "id": "30",
+     "error": {
+      "message": "<label>",
+      "code": "not_reserved"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "press",
+    "params": {
+     "control": "release",
+     "value": "parade"
+    }
+   },
+   "expect": [
+    {
+     "id": "31",
+     "error": {
+      "message": "<label>",
+      "code": "not_reserved"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Hold",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 9,
+      "transition": "Hold",
+      "reserved_at": "<time>",
+      "tokens": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:red_light_2>",
+        "does": "read"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": true,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "32",
+     "result": {
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 9,
+        "transition": "Hold"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "33",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "traffic-light",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Light",
+         "type_name": "<label>",
+         "serializable": true,
+         "style": {
+          "fill": "token"
+         }
+        },
+        {
+         "name": "Waiting",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Passed",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Holds",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Go",
+         "detail": "<any>",
+         "guard": {
+          "function": "green_and_waiting"
+         },
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Change",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Hold",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        }
+       ],
+       "arcs": [
+        {
+         "name": "cars",
+         "place": "Waiting",
+         "transition": "Go",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "Go",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "passed",
+         "place": "Passed",
+         "transition": "Go",
+         "direction": "out",
+         "count": {
+          "as_many_as": "cars"
+         },
+         "passes_on": "cars"
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "Change",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "Change",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "Hold",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "note",
+         "place": "Holds",
+         "transition": "Hold",
+         "direction": "out",
+         "count": 1
+        }
+       ],
+       "tie_break": "first_declared",
+       "controls": [
+        {
+         "name": "car",
+         "label": "+ Car",
+         "kind": "text",
+         "node": "Waiting",
+         "action": "inject",
+         "config": {
+          "placeholder": "name"
+         }
+        },
+        {
+         "name": "change",
+         "label": "Change",
+         "kind": "button",
+         "node": "Change",
+         "action": "fire"
+        },
+        {
+         "name": "hold",
+         "label": "Hold",
+         "kind": "button",
+         "node": "Hold",
+         "action": "fire"
+        },
+        {
+         "name": "release",
+         "label": "Release",
+         "kind": "select",
+         "node": "Hold",
+         "action": "launch",
+         "config": {
+          "options": [
+           "ambulance",
+           "parade",
+           "roadworks"
+          ],
+          "value": "parade"
+         }
+        }
+       ]
+      },
+      "transitions": {
+       "Go": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 2,
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        }
+       },
+       "Change": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 0,
+        "waiting_for_free_token": true,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 6,
+         "launched": 6,
+         "landed": 6,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Hold": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [
+         {
+          "firing": 9,
+          "reserved_at": "<time>",
+          "tokens": [
+           {
+            "arc": "light",
+            "place": "Light",
+            "does": "read",
+            "id": "<id:red_light_2>",
+            "label": "<label>",
+            "fill": "#ff6347",
+            "held_by": [
+             {
+              "firing": 9,
+              "transition": "Hold",
+              "reserved": true
+             }
+            ]
+           }
+          ]
+         }
+        ],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 1,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Light": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:red_light_2>",
+           "label": "<label>",
+           "fill": "#ff6347",
+           "held_by": [
+            {
+             "firing": 9,
+             "transition": "Hold",
+             "reserved": true
+            }
+           ]
+          }
+         ]
+        },
+        "Waiting": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:car_waiting_3>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:taxi>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Passed": {
+         "count": 3,
+         "tokens": [
+          {
+           "id": "<id:car>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:car_waiting>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:car_waiting_2>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Holds": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 9,
+        "launched": 8,
+        "landed": 8,
+        "failed": 0
+       },
+       "last_landed": "Change",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start"
+   },
+   "expect": [
+    {
+     "id": "34",
+     "result": {
+      "status": "started",
+      "marking_version": "<version>",
+      "running": true
+     }
+    },
+    {
+     "method": "execution_stopped",
+     "params": {
+      "reason": "waiting_for_launch",
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "transition": "Hold",
+     "value": "ambulance",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 9,
+      "transition": "Hold",
+      "launched_at": "<time>",
+      "launch_value": "ambulance",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 9,
+      "transition": "Hold",
+      "produced": [
+       {
+        "arc": "note",
+        "place": "Holds",
+        "id": "<id:held_at_red_for_the_ambulance>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "note": "held for the ambulance",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "35",
+     "result": {
+      "firings": [
+       {
+        "firing": 9,
+        "transition": "Hold",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "note",
+          "place": "Holds",
+          "id": "<id:held_at_red_for_the_ambulance>",
+          "label": "<label>"
+         }
+        ],
+        "note": "held for the ambulance"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:held_at_red_for_the_ambulance>"
+    }
+   },
+   "expect": [
+    {
+     "id": "36",
+     "result": {
+      "id": "<id:held_at_red_for_the_ambulance>",
+      "place": "Holds",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": "held at red for the ambulance"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "press",
+    "params": {
+     "control": "hold"
+    }
+   },
+   "expect": [
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 10,
+      "transition": "Hold",
+      "reserved_at": "<time>",
+      "tokens": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:red_light_2>",
+        "does": "read"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": true,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "37",
+     "result": {
+      "status": "pressed",
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 10,
+        "transition": "Hold"
+       }
+      ],
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "38",
+     "result": {
+      "protocol_version": 3,
+      "runtime": "<label>",
+      "net": "traffic-light",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Light",
+         "type_name": "<label>",
+         "serializable": true,
+         "style": {
+          "fill": "token"
+         }
+        },
+        {
+         "name": "Waiting",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Passed",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Holds",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Go",
+         "detail": "<any>",
+         "guard": {
+          "function": "green_and_waiting"
+         },
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Change",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Hold",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        }
+       ],
+       "arcs": [
+        {
+         "name": "cars",
+         "place": "Waiting",
+         "transition": "Go",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "Go",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "passed",
+         "place": "Passed",
+         "transition": "Go",
+         "direction": "out",
+         "count": {
+          "as_many_as": "cars"
+         },
+         "passes_on": "cars"
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "Change",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "Change",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "Hold",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "note",
+         "place": "Holds",
+         "transition": "Hold",
+         "direction": "out",
+         "count": 1
+        }
+       ],
+       "tie_break": "first_declared",
+       "controls": [
+        {
+         "name": "car",
+         "label": "+ Car",
+         "kind": "text",
+         "node": "Waiting",
+         "action": "inject",
+         "config": {
+          "placeholder": "name"
+         }
+        },
+        {
+         "name": "change",
+         "label": "Change",
+         "kind": "button",
+         "node": "Change",
+         "action": "fire"
+        },
+        {
+         "name": "hold",
+         "label": "Hold",
+         "kind": "button",
+         "node": "Hold",
+         "action": "fire"
+        },
+        {
+         "name": "release",
+         "label": "Release",
+         "kind": "select",
+         "node": "Hold",
+         "action": "launch",
+         "config": {
+          "options": [
+           "ambulance",
+           "parade",
+           "roadworks"
+          ],
+          "value": "parade"
+         }
+        }
+       ]
+      },
+      "transitions": {
+       "Go": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 2,
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        }
+       },
+       "Change": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 0,
+        "waiting_for_free_token": true,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 6,
+         "launched": 6,
+         "landed": 6,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Hold": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [
+         {
+          "firing": 10,
+          "reserved_at": "<time>",
+          "tokens": [
+           {
+            "arc": "light",
+            "place": "Light",
+            "does": "read",
+            "id": "<id:red_light_2>",
+            "label": "<label>",
+            "fill": "#ff6347",
+            "held_by": [
+             {
+              "firing": 10,
+              "transition": "Hold",
+              "reserved": true
+             }
+            ]
+           }
+          ]
+         }
+        ],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 2,
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Light": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:red_light_2>",
+           "label": "<label>",
+           "fill": "#ff6347",
+           "held_by": [
+            {
+             "firing": 10,
+             "transition": "Hold",
+             "reserved": true
+            }
+           ]
+          }
+         ]
+        },
+        "Waiting": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:car_waiting_3>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:taxi>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Passed": {
+         "count": 3,
+         "tokens": [
+          {
+           "id": "<id:car>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:car_waiting>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:car_waiting_2>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Holds": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:held_at_red_for_the_ambulance>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 10,
+        "launched": 9,
+        "landed": 9,
+        "failed": 0
+       },
+       "last_landed": "Hold",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "press",
+    "params": {
+     "control": "release",
+     "value": "parade"
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 10,
+      "transition": "Hold",
+      "launched_at": "<time>",
+      "launch_value": "parade",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "39",
+     "result": {
+      "status": "pressed",
+      "firings": [
+       {
+        "firing": 10,
+        "transition": "Hold"
+       }
+      ],
+      "marking_version": "<version>"
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 10,
+      "transition": "Hold",
+      "produced": [
+       {
+        "arc": "note",
+        "place": "Holds",
+        "id": "<id:held_at_red_for_the_parade>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "note": "held for the parade",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 11,
+      "transition": "Change",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:red_light_2>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Change": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 11,
+      "transition": "Change",
+      "produced": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:green_light_2>",
+        "label": "<label>",
+        "fill": "#32cd32"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Go": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Change": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "40",
+     "result": {
+      "firings": [
+       {
+        "firing": 11,
+        "transition": "Change",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "light",
+          "place": "Light",
+          "id": "<id:green_light_2>",
+          "label": "<label>",
+          "fill": "#32cd32"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "step",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 12,
+      "transition": "Go",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "cars",
+        "place": "Waiting",
+        "id": "<id:car_waiting_3>",
+        "does": "take"
+       },
+       {
+        "arc": "cars",
+        "place": "Waiting",
+        "id": "<id:taxi>",
+        "does": "take"
+       },
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:green_light_2>",
+        "does": "read"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 13,
+      "transition": "Hold",
+      "reserved_at": "<time>",
+      "tokens": [
+       {
+        "arc": "light",
+        "place": "Light",
+        "id": "<id:green_light_2>",
+        "does": "read"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Go": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Change": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": true,
+        "firable": true,
+        "waiting_for_thread": false
+       },
+       "Hold": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 12,
+      "transition": "Go",
+      "produced": [
+       {
+        "arc": "passed",
+        "place": "Passed",
+        "id": "<id:car_waiting_3>",
+        "label": "<label>"
+       },
+       {
+        "arc": "passed",
+        "place": "Passed",
+        "id": "<id:taxi>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "41",
+     "result": {
+      "firings": [
+       {
+        "firing": 12,
+        "transition": "Go",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "passed",
+          "place": "Passed",
+          "id": "<id:car_waiting_3>",
+          "label": "<label>"
+         },
+         {
+          "arc": "passed",
+          "place": "Passed",
+          "id": "<id:taxi>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "reserved": [
+       {
+        "firing": 13,
+        "transition": "Hold"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
      }
     }
    ]

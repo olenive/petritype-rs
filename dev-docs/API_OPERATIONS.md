@@ -1,9 +1,9 @@
 # Operations and events
 
 The list agreed with Oleg on 2026-12-01, with the reason for each choice at
-the end. It goes with `API_MODEL.md` and `API_DEFINITION.md`. Nothing here
-is built yet, and what each operation takes and answers is still to be
-specified field by field, together with the list of refusals.
+the end. It goes with `API_MODEL.md` and `API_DEFINITION.md`. The "Today"
+column says what the wire has now, specified field by field in
+`PROTOCOL.md`; stage 8 builds the rest.
 
 The same operations exist in three bindings: the wire, and each library's
 own interface under the same names. An operation either succeeds or is
@@ -30,7 +30,7 @@ Every operation on a net names it by its id.
 |---|---|---|---|
 | `get_definition` | A net | Its definition and structure version | Part of `get_state` |
 | `get_drawing`, `set_drawing` | A net; a drawing document | The drawing document | Part of `get_state` |
-| `get_state` | A net | Its marking, each transition's state (switched on, enabled, enabling degree, firable, the instant it is due, in flight), its counts and versions, the clock's reading, whether it is running or waiting | `get_state` |
+| `get_state` | A net | Its marking, each transition's state (switched on, enabled, enabling degree, firable, the instant it is due, reserved, in flight), its counts and versions, the transition that landed last, the clock's reading, whether it is running or waiting | `get_state` |
 | `get_tokens` | A net, a place, a range | Tokens of one place | `get_place_tokens` |
 | `get_token` | A net, a token id | One token | `get_token` |
 | `query`, `distinct` | A net, a filter or a key | Matching tokens; a key's values | Same |
@@ -41,12 +41,14 @@ Every operation on a net names it by its id.
 
 | Operation | Takes | Answers | Today |
 |---|---|---|---|
-| `fire` | A net; a transition if wanted | The firing it launched, or that nothing could fire; with `wait`, its outcome | `step`; fire-by-name is in the libraries only |
-| `step` | A net | The firings it launched, a maximal step; with `wait`, their outcomes | In the libraries only |
+| `fire` | A net; a transition if wanted | The firing it launched, or that nothing could fire; with `wait`, its outcome | Same |
+| `step` | A net | The firings it launched, a maximal step; with `wait`, their outcomes | Same |
+| `launch` | A net; a transition, for its oldest reservation, or a reserved firing; a value if wanted | As `fire` | Same |
+| `cancel` | A net; a transition, for its oldest reservation, or a reserved firing | The firing, failed as cancelled | Same |
 | `start`, `stop` | A net | Done; the net then fires on its own, or stops launching | Same |
 | `advance` | A net with a simulated clock; an instant, or "the next time anything is due" | The clock's new reading | New |
 | `reset` | A net | Done; the net is back at its initial marking | Same |
-| `switch_on`, `switch_off` | A net, a transition | Done | `enable`, `disable` |
+| `switch_on`, `switch_off` | A net, a transition | Done | Same |
 | `set_parameter` | A net, a parameter, a value | Done | `set_param` |
 | `press` | A net, a control, a value if it has one | What the control did | Same |
 
@@ -73,16 +75,18 @@ an inner net is an ordinary event of that net; nothing wraps it.
 
 | Event | Carries | When |
 |---|---|---|
-| `launched` | The firing's id, the transition, each token taken or read with the arc that did it | A firing's tokens are taken |
+| `reserved` | The firing's id, the transition, each token taken or read with the arc that did it | A firing of a transition that waits for its launch is chosen |
+| `launched` | The firing's id, the transition, each token taken or read with the arc that did it; for a reserved firing no tokens, and the value its launch carried | A firing's body starts |
 | `landed` | The firing's id, each token produced with its arc, place, label, fill and keys; the body's note if it gave one; how long the body ran | A firing's outputs are placed |
-| `failed` | The firing's id, the error, the tokens put back | A body failed |
+| `failed` | The firing's id, its kind (the body failed, its result could not be placed, it ran out of time, it was cancelled), the error, the tokens put back | A firing ended without landing |
+| `function_returned` | The firing's id | The function of a failed firing, let run on, returned |
 | `added` | The place, the token, the ids of any nets it carries | A caller injected a token |
 | `removed` | The place, the token id | A caller removed a token |
 | `switched` | The transition, on or off | The switch changed |
 | `parameter_changed` | The parameter | A parameter was set |
-| `enabled` | Each transition whose enabling degree changed, with the new degree and, for a timed one, the instant it is due | After any change that moves one |
-| `firable` | A timed transition whose delay has passed | When it comes due |
-| `started`, `stopped` | For `stopped`, the reason: asked, a failure, or quiescent | The net began or ceased firing on its own |
+| `enabled` | Each transition whose enabling degree, firable or waiting (for a free token or a thread) changed, with the new values and, for a timed one, the instant it is due | After any change that moves one |
+| `firable` | A timed transition whose delay has passed; whether it is still needed is settled with timed transitions | When it comes due |
+| `started`, `stopped` | For `stopped`, the reason: asked, a failure, quiescent, or only reservations left | The net began or ceased firing on its own |
 | `reset` | The new generation | The net returned to its initial marking |
 | `replaced` | The new structure version | The net's definition was replaced |
 | `discarded` | Nothing | The net is gone |
@@ -94,11 +98,32 @@ wrapper), `fireable` (now `enabled`), `distributed` (now `landed`),
 A change through a port is two events, one in each net, with the same
 firing id.
 
+## Refusals
+
+The shared list, opened at stage 1 with the codes both runners answer
+with today; each stage adds its own here before it builds them.
+
+`unknown_method`, `invalid_params`, `not_loaded`, `load_failed`,
+`unknown_net`, `unknown_place`, `unknown_transition`, `unknown_token`,
+`unknown_control`, `invalid_token`, `not_serializable`,
+`encapsulated_net`, `unsupported`, `internal`.
+
+Added at stage 3: `not_enabled`, `outranked`, `tokens_being_read`,
+`carrier_busy`, `waiting_for_thread`, `function_still_running`,
+`thread_unavailable`, `net_function_failed`, `held_by_firing`,
+`net_held`, `not_reserved`.
+
+`not_loaded` and `load_failed` go with `load` at stage 8. `unsupported` is
+never sent by the Python runner.
+
 ## Counts and versions
 
-- **Three counts**, per transition and summed per net: launched, landed,
-  failed. In flight is launched less the other two. `step_count` and
-  `fired_counts` go.
+- **Four counts**, per transition and summed per net, one for each moment
+  of a firing: reserved, launched, landed, failed. For a transition that
+  does not wait for its launch, reserved and launched are equal. What has
+  not ended is reserved less landed and failed; the firings in flight are
+  read from the firings, since a reservation a cancel ends was never
+  launched.
 - **Marking version**: moves once at each event that changes a place.
 - **Structure version**: moves at `replace`.
 - **Generation**: moves at `reset`.
@@ -120,7 +145,9 @@ firing id.
   landed or failed, with what each produced or its error. One answer per
   moment is the model's truth; waiting is a convenience over the same
   events, for scripts, tests and agents. In a library `fire` hands back
-  the firing, and the caller may wait on it.
+  the firing, and the caller may wait on it. A firing they reserve is
+  listed apart, and no answer waits for it: its launch is a person's or
+  a program's to ask for, with `launch`.
 - **Events are per net, and a caller subscribes**
   to a net, with or without the nets inside it; a filter that hides tokens
   from a view is given with the subscription. No wrapper for inner nets.
@@ -142,11 +169,15 @@ firing id.
   is what a failed firing already does to them. So a busy net can be saved
   without stopping it. The cost, stated: a body with effects outside the
   net may run twice after a restore, as after a retry.
-- **Three counts, launched, landed and failed**,
-  per transition and summed per net, replace `step_count` and
-  `fired_counts`. In flight is worked out, not stored. A reset returns
-  them to zero; a save keeps landed and failed and writes launched as
-  their sum, since it holds only landed work.
+- **Four counts, reserved, launched, landed and failed**, one for each
+  moment, replace `step_count` and `fired_counts`. What has not ended is
+  worked out, not stored. A reservation that a reset or a load ends is
+  failed, kind `cancelled`, as a firing cancelled before its body started
+  is. Not taken: a count of its own for an ended reservation, which
+  leaves the first moment uncounted and adds an event. A reset builds the
+  net anew, so they are zero unless its factory fires; a save keeps
+  landed and failed and writes launched as their sum, since it holds only
+  landed work.
 - **A body that fails stops the net that was
   started**, with everything inside it, as today; the stop names the net
   and the firing that failed, firings in flight land, and the failed

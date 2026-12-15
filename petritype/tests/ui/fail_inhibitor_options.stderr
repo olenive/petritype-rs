@@ -1,0 +1,43 @@
+error[E0599]: no method named `at_least` found for struct `InhibitorArc<T>` in the current scope
+  --> tests/ui/fail_inhibitor_options.rs:11:39
+   |
+11 |     let _ = InhibitorArc::new(alarms).at_least(1);
+   |                                       ^^^^^^^^ method not found in `InhibitorArc<u32>`
+
+error[E0277]: only an arc that takes has a reach
+  --> tests/ui/fail_inhibitor_options.rs:12:39
+   |
+12 |     let _ = InhibitorArc::new(alarms).reaching(["In"]);
+   |                                       ^^^^^^^^ this arc does not take
+   |
+   = help: the trait `petritype::sealed::ReachOnTake` is not implemented for `InhibitorArc<u32>`
+   = note: a reach names the ports a body writes at in the nets of the tokens it took: `TakeArc::new(p).reaching([..])` or `ResetArc::new(p).reaching([..])`; a body that reads a token only reads the net it carries, and an inhibitor arc hands it nothing
+   = note: to work on a carried net where its token stands, take the token with the reach and pass it on to its own place, `(token.pass_on(),)`: it keeps its id and its position
+note: required by a bound in `InhibitorArc::<T>::reaching`
+  --> src/arc.rs
+   |
+   |         impl<$t> $name<$t> {
+   |             pub fn reaching<P>(self, _ports: P) -> Self
+   |             where
+   |                 Self: ReachOnTake,
+   |                       ^^^^^^^^^^^ required by this bound in `InhibitorArc::<T>::reaching`
+...
+   | no_reaching!(ReadArc<T>, SurveyArc<T>, InhibitorArc<T>);
+   | ------------------------------------------------------- in this macro invocation
+   = note: this error originates in the macro `no_reaching` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0308]: mismatched types
+  --> tests/ui/fail_inhibitor_options.rs:14:20
+   |
+14 |         .inhibitor(TakeArc::new(alarms).named("taken"));
+   |          --------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `NamedArc<InhibitorArc<_>>`, found `NamedArc<TakeArc<u32>>`
+   |          |
+   |          arguments to this method are incorrect
+   |
+   = note: expected struct `NamedArc<InhibitorArc<_>>`
+              found struct `NamedArc<TakeArc<u32>>`
+note: method defined here
+  --> src/transition.rs
+   |
+   |     pub fn inhibitor<T>(&mut self, arc: crate::NamedArc<crate::InhibitorArc<T>>) -> &mut Self {
+   |            ^^^^^^^^^

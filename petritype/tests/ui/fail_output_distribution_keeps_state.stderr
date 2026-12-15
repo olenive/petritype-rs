@@ -1,0 +1,25 @@
+error[E0277]: transition body parameters do not match its input arcs
+  --> tests/ui/fail_output_distribution_keeps_state.rs:16:7
+   |
+16 |       b.transition(
+   |         ^^^^^^^^^^ this body cannot be called with what `(NamedArc<TakeArc<u32>>,)` produces
+...
+20 | /         (|n: Lent<u32>| *n).output_distribution(move |n: u32| {
+21 | |             turn += 1;
+22 | |             Distribution::new().to(if turn % 2 == 0 { even } else { odd }, n)
+23 | |         }),
+   | |__________- `WithOutputDistribution<{closure@$DIR/tests/ui/fail_output_distribution_keeps_state.rs:20:10: 20:24}, {closure@$DIR/tests/ui/fail_output_distribution_keeps_state.rs:20:49: 20:62}>` doesn't satisfy the trait bound
+   |
+   = help: the trait `TransitionBody<(NamedArc<TakeArc<u32>>,), (OutputArc<u32>, OutputArc<u32>), (Distributed, u32, petritype::Distribution, Plain)>` is not implemented for `WithOutputDistribution<{closure@$DIR/tests/ui/fail_output_distribution_keeps_state.rs:20:10: 20:24}, {closure@$DIR/tests/ui/fail_output_distribution_keeps_state.rs:20:49: 20:62}>`
+   = note: one parameter per input, in order: `TakeArc` gives `Lent<T>`, `ResetArc` gives `Vec<Lent<T>>`, `ReadArc` gives `&T` and `SurveyArc` gives `Vec<&T>`, whatever their filter, least or reach; `Param::<T>::named(..)` gives `T`; a struct of arcs from `#[derive(Inputs)]` gives the struct it was derived from
+   = note: with `.output_distribution(f)`, the output distribution function `f` takes exactly what the body returns (the value inside the `Ok` if that is a `Result`) and returns the outputs in any form, usually a `Distribution`
+   = note: a body must be `Fn` and `Send + Sync + 'static`: it keeps no state between firings, so what it must remember is a token, and it captures an `Arc`, a `Mutex` or an atomic rather than an `Rc` or a `RefCell`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, Body, Marker>(
+...
+   |         Body: TransitionBody<Arcs, Outputs, Marker>,
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`

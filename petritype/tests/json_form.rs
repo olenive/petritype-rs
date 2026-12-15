@@ -1,6 +1,6 @@
-//! A token that holds a `NaN` or an infinity has no JSON form (since
-//! 2026-11-28), as in the Python library: JSON has no number for either.
-//! [`Net::json`], [`Snapshot::json`](petritype::Snapshot::json) and
+//! A token that holds a `NaN` or an infinity has no JSON form, as in the
+//! Python library: JSON has no number for either. [`Net::json`],
+//! [`Snapshot::json`](petritype::Snapshot::json) and
 //! [`Match::json`](petritype::Match::json) say so with [`NoJsonForm`], as
 //! they say it of a token whose `Serialize` refuses, where they wrote `null`
 //! for the number and the refusal's text for the token; a save and
@@ -8,7 +8,7 @@
 #![cfg(feature = "serde")]
 
 use petritype::serde_json::{self, json};
-use petritype::{Command, CommandError, Filter, Net, NetBuilder, NetError, PlaceId, TokenId};
+use petritype::{Command, CommandError, Net, NetBuilder, NetError, PlaceId, Query, TokenId};
 use serde::{Serialize, Serializer};
 
 /// A reading with a number JSON may not be able to write.
@@ -44,8 +44,8 @@ fn readings() -> (Net, PlaceId, Vec<TokenId>, PlaceId) {
     b.serializable(secrets);
     b.port(readings);
     b.port(secrets);
-    b.keys(readings, ["sensor"], |reading: &Reading| {
-        [reading.sensor.as_str().into()]
+    b.key(readings, "sensor", |reading: &Reading| {
+        reading.sensor.clone()
     });
     let seed = |sensor: &str, value: f64| Reading {
         sensor: sensor.to_owned(),
@@ -98,7 +98,7 @@ fn a_token_that_holds_a_nan_or_an_infinity_has_no_json_form() {
     // A snapshot and a query say the same.
     let taken = net.snapshot().expect("every place clones");
     assert_eq!(taken.json(place, tokens[1]), net.json(place, tokens[1]));
-    let matches = net.query(&Filter::new()).expect("a query");
+    let matches = net.query(&Query::new()).expect("a query");
     let json: Vec<bool> = matches
         .iter()
         .filter(|found| found.place == place)

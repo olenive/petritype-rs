@@ -1,6 +1,6 @@
 //! The third output form: the author names the place each token goes to.
 //!
-//! The positional form matches slots to places by order and the routed form
+//! The positional form matches a tuple's elements to places by order and the routed form
 //! matches payloads to places by type. Both decide everything before the net
 //! runs, which is what makes them checkable, and what makes them unable to
 //! answer "which of these three *same-typed* places does *this* value belong
@@ -9,7 +9,7 @@
 //! produced.
 //!
 //! ```
-//! use petritype::{Distribution, NetBuilder, TakeEdge};
+//! use petritype::{Distribution, Launch, Lent, NetBuilder, TakeArc};
 //!
 //! #[derive(Debug, Clone, PartialEq)]
 //! struct Ball { color: String }
@@ -23,10 +23,15 @@
 //!
 //! b.transition(
 //!     "Make a Ball",
-//!     (TakeEdge(paint),),
-//!     (red, blue, other),
-//!     move |color: String| {
-//!         let ball = Ball { color };
+//!     (TakeArc::new(paint).named("paint"),),
+//!     (
+//!         red.named("red").at_most(1),
+//!         blue.named("blue").at_most(1),
+//!         other.named("other").at_most(1),
+//!     ),
+//!     move |color: Lent<String>| {
+//!         // A ball is a new token, made from a copy of the paint's colour.
+//!         let ball = Ball { color: (*color).clone() };
 //!         let target = match ball.color.as_str() {
 //!             "red" => red,
 //!             "blue" => blue,
@@ -37,7 +42,7 @@
 //! );
 //! let mut net = b.build()?;
 //!
-//! net.step()?;
+//! net.fire_with(None, Launch::WAIT)?;
 //! assert_eq!(net.count(blue.id()), 1);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
@@ -52,14 +57,14 @@
 //! them is what the transition is declared with.
 //!
 //! ```
-//! use petritype::{Distribution, NetBuilder, OutputDistribution, TakeEdge};
+//! use petritype::{Distribution, Launch, Lent, NetBuilder, OutputDistribution, TakeArc};
 //!
 //! # #[derive(Debug, Clone, PartialEq)]
 //! # struct Ball { color: String }
 //! /// The domain function: no `PlaceRef` in sight, and unchanged when the
 //! /// net is rewired.
-//! fn make_a_ball(color: String) -> Ball {
-//!     Ball { color }
+//! fn make_a_ball(color: &str) -> Ball {
+//!     Ball { color: color.to_owned() }
 //! }
 //!
 //! # let mut b = NetBuilder::new();
@@ -70,9 +75,13 @@
 //! # b.seed(paint, [String::from("red")]);
 //! b.transition(
 //!     "Make a Ball",
-//!     (TakeEdge(paint),),
-//!     (red, blue, other),
-//!     make_a_ball.output_distribution(move |ball: Ball| {
+//!     (TakeArc::new(paint).named("paint"),),
+//!     (
+//!         red.named("red").at_most(1),
+//!         blue.named("blue").at_most(1),
+//!         other.named("other").at_most(1),
+//!     ),
+//!     (|color: Lent<String>| make_a_ball(&color)).output_distribution(move |ball: Ball| {
 //!         let target = match ball.color.as_str() {
 //!             "red" => red,
 //!             "blue" => blue,
@@ -82,7 +91,7 @@
 //!     }),
 //! );
 //! # let mut net = b.build()?;
-//! # net.step()?;
+//! # net.fire_with(None, Launch::WAIT)?;
 //! # assert_eq!(net.count(red.id()), 1);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
@@ -95,21 +104,24 @@
 //! from data, so nothing static knows which places a firing will name. It is
 //! checked by the engine, before any token is written, and a token addressed
 //! anywhere else fails the whole firing with a [`DistributionError`]
-//! (DESIGN §4.5).
+//! (DESIGN §4.5). Nor is it known how many tokens a firing sends to each
+//! place: that is checked as the firing lands, against what each output arc
+//! declares ([`OutputArc`](crate::OutputArc)), `at_most(1)` above for a
+//! place a ball may or may not go to.
 //!
 //! The same gap means there is **no build-time reachability check** for this
 //! form: a transition may declare an output place that no `Distribution` ever
 //! names, and the net still builds. The routed form's
 //! [`UnreachableOutput`](crate::BuildError::UnreachableOutput) has no
-//! counterpart here, so a diagram drawn from the declaration may show an edge
+//! counterpart here, so a diagram drawn from the declaration may show an arc
 //! this transition never uses.
 
 use std::fmt;
 
 use crate::body::{IntoOutcome, OutputPlaces, marker};
-use crate::erased::{ErasedOutcome, OutputTarget, RouteTable, RoutingProblem};
+use crate::erased::{ErasedOutcome, ErasedOutput, OutputTarget, RouteTable, RoutingProblem};
 use crate::ids::{NetId, PlaceId, PlaceRef, TransitionId};
-use crate::place::ErasedToken;
+use crate::lent::Out;
 use crate::sealed::OutcomeSealed;
 
 /// Tokens addressed to places by name: the output form for decisions that
@@ -121,9 +133,10 @@ use crate::sealed::OutcomeSealed;
 /// erased; the typed handle in [`to`](Distribution::to) is what makes the
 /// token fit the place, so the erasure loses nothing that was checkable.
 ///
-/// Anything a `Vec` of pairs allows is allowed: two tokens to one place, no
-/// tokens at all, the same place named twice, several places of the same type.
-/// Tokens land in the order they were added.
+/// Anything a `Vec` of pairs allows is allowed, within what each output arc
+/// declares: two tokens to one place along an arc that declares two, no
+/// tokens at all along arcs that may carry none, the same place named twice,
+/// several places of the same type. Tokens land in the order they were added.
 ///
 /// ```
 /// # use petritype::{Distribution, NetBuilder};
@@ -149,7 +162,7 @@ pub struct Distribution {
     /// places. The [`NetId`] travels with the id because a handle from
     /// another net must be caught rather than misread as an index into this
     /// one.
-    pairs: Vec<(PlaceId, NetId, ErasedToken)>,
+    pairs: Vec<(PlaceId, NetId, ErasedOutput)>,
 }
 
 impl Distribution {
@@ -164,13 +177,21 @@ impl Distribution {
     }
 
     /// Adds one token for one place and hands the distribution back, so that
-    /// pairs chain: `Distribution::new().to(red, ball).to(count, 1)`.
+    /// pairs chain: `Distribution::new().to(red, ball).to(count, 1)`. The
+    /// token is a new one, or one the body was lent and passes on,
+    /// `.to(red, ball.pass_on())`, along an arc that declares
+    /// [`passing_on`](crate::OutputArc::passing_on): anything that makes an
+    /// [`Out<T>`].
     ///
     /// The handle carries the place's token type, so a token of the wrong
     /// type does not compile. What the handle cannot carry is whether the
     /// place is an output of the transition being declared (see
     /// [`DistributionError`]).
-    pub fn to<T: Send + Sync + 'static>(mut self, place: PlaceRef<T>, token: T) -> Self {
+    pub fn to<T: Send + Sync + 'static>(
+        mut self,
+        place: PlaceRef<T>,
+        token: impl Into<Out<T>>,
+    ) -> Self {
         self.push(place, token);
         self
     }
@@ -178,9 +199,9 @@ impl Distribution {
     /// [`to`](Distribution::to) for a caller that is not chaining: a loop, a
     /// branch that adds a pair sometimes, or a fan-out whose width is known
     /// only at run time.
-    pub fn push<T: Send + Sync + 'static>(&mut self, place: PlaceRef<T>, token: T) {
+    pub fn push<T: Send + Sync + 'static>(&mut self, place: PlaceRef<T>, token: impl Into<Out<T>>) {
         self.pairs
-            .push((place.id(), place.net(), Box::new(token) as ErasedToken));
+            .push((place.id(), place.net(), ErasedOutput::from(token.into())));
     }
 
     /// How many tokens this distribution will produce. Not how many places it
@@ -213,7 +234,7 @@ impl fmt::Debug for Distribution {
 }
 
 /// The place ids of a distribution's pairs, printed as a list.
-struct Addressed<'a>(&'a [(PlaceId, NetId, ErasedToken)]);
+struct Addressed<'a>(&'a [(PlaceId, NetId, ErasedOutput)]);
 
 impl fmt::Debug for Addressed<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -230,13 +251,14 @@ impl fmt::Debug for Addressed<'_> {
 impl<Outputs: OutputPlaces> OutcomeSealed<Outputs, marker::Distributed> for Distribution {
     /// Nothing to resolve, and nothing that *could* be resolved: which places
     /// a firing names is decided by the data, so the table stays empty and
-    /// the check happens at distribution time instead.
+    /// the check happens when the firing lands instead.
     fn routing() -> Result<RouteTable, RoutingProblem> {
         Ok(RouteTable::empty())
     }
 
-    fn positional() -> bool {
-        false
+    /// Nothing told: a firing names its places from data.
+    fn shapes() -> Vec<crate::body::Shape> {
+        Vec::new()
     }
 
     fn into_outcome(self, _routes: &RouteTable) -> ErasedOutcome {
@@ -256,7 +278,7 @@ impl<Outputs: OutputPlaces> IntoOutcome<Outputs, marker::Distributed> for Distri
 ///
 /// Implemented for every type, without bounds: what may be a body and what may
 /// be a distribution function is decided by
-/// [`NetBuilder::transition`](crate::NetBuilder::transition), where the edges
+/// [`NetBuilder::transition`](crate::NetBuilder::transition), where the arcs
 /// and the output places are known, and saying it twice would only move the
 /// error message further from the mistake.
 ///
@@ -266,7 +288,7 @@ impl<Outputs: OutputPlaces> IntoOutcome<Outputs, marker::Distributed> for Distri
 /// late: by then the body's return type has been erased.
 ///
 /// ```
-/// # use petritype::{Distribution, NetBuilder, OutputDistribution, TakeEdge};
+/// # use petritype::{Distribution, Lent, NetBuilder, OutputDistribution, TakeArc};
 /// # let mut b = NetBuilder::new();
 /// # let inbox = b.place::<u32>("Inbox");
 /// # let small = b.place::<u32>("Small");
@@ -277,9 +299,9 @@ impl<Outputs: OutputPlaces> IntoOutcome<Outputs, marker::Distributed> for Distri
 ///
 /// b.transition(
 ///     "Double",
-///     (TakeEdge(inbox),),
-///     (small, large),
-///     double.output_distribution(move |n: u32| {
+///     (TakeArc::new(inbox).named("inbox"),),
+///     (small.named("small").at_most(1), large.named("large").at_most(1)),
+///     (|n: Lent<u32>| double(*n)).output_distribution(move |n: u32| {
 ///         Distribution::new().to(if n < 10 { small } else { large }, n)
 ///     }),
 /// );
@@ -289,8 +311,8 @@ pub trait OutputDistribution: Sized {
     /// the transition's outputs.
     ///
     /// `f` sees the body's result and nothing else (not the inputs, not the
-    /// net), and it runs in stage two, with the body, so in concurrent mode it
-    /// runs wherever the body ran. It may return any output form: a
+    /// net), and it runs with the body, wherever the body runs, while the
+    /// firing is in flight. It may return any output form: a
     /// [`Distribution`], a positional tuple, or a value
     /// [routed](crate::RoutedOutput) by its type.
     ///
@@ -318,7 +340,7 @@ impl<F> OutputDistribution for F {}
 /// it takes a closure. The [`TransitionBody`](crate::TransitionBody) impls
 /// live beside the plain ones, so that one arity macro writes both.
 pub struct WithOutputDistribution<F, G> {
-    /// The domain function, called with one argument per input edge.
+    /// The domain function, called with one argument per input arc.
     pub(crate) body: F,
     /// The author's router, called with what `body` returned.
     pub(crate) distribute: G,
@@ -339,13 +361,11 @@ impl<F, G> fmt::Debug for WithOutputDistribution<F, G> {
 /// this transition may write to. They are found while the firing's targets
 /// are resolved, *before* any of its tokens are written, so a distribution
 /// with a good pair and a bad one writes neither. The firing then fails
-/// exactly as a body returning `Err` does: the consumed tokens are lost (or
-/// put back, for a transition that
-/// [restores them](crate::TransitionBuilder::restore_tokens_on_failure)), an
-/// [`Event::Failed`](crate::Event::Failed) records them, and the error is the
-/// [`source`](std::error::Error::source) of the
-/// [`FiringFailed`](crate::FiringFailed) that comes back from
-/// [`step`](crate::Net::step) or [`fire`](crate::Net::fire).
+/// exactly as a body returning `Err` does: the tokens it took are back in
+/// their places, an [`Event::Failed`](crate::Event::Failed) records them,
+/// and the error is the [`source`](std::error::Error::source) of the
+/// [`FiringFailed`](crate::FiringFailed) in the firing's
+/// [`Outcome`](crate::Outcome).
 ///
 /// Neither can be a compile error, which is the price of this form: the pairs
 /// are built from data, so which places a firing names is not known until it
@@ -361,7 +381,7 @@ impl<F, G> fmt::Debug for WithOutputDistribution<F, G> {
 /// variants carry a name beside each id: the names go in the `Display`
 /// message, and the ids stay as the fields a program matches on.
 ///
-/// `Clone`, `PartialEq` and `Eq` (since 0.4.0), as [`BuildError`](crate::BuildError) is.
+/// `Clone`, `PartialEq` and `Eq`, as [`BuildError`](crate::BuildError) is.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum DistributionError {
@@ -431,6 +451,7 @@ pub(crate) const FOREIGN_PLACE: &str = "<another net>";
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::OutputArc;
 
     fn place<T>(index: u32) -> PlaceRef<T> {
         PlaceRef::new(NetId(0), PlaceId(index))
@@ -438,7 +459,7 @@ mod tests {
 
     /// The pairs of a distribution, as the engine reads them.
     fn targets(distribution: Distribution) -> Vec<OutputTarget> {
-        let outcome = OutcomeSealed::<(PlaceRef<u32>,), marker::Distributed>::into_outcome(
+        let outcome = OutcomeSealed::<(OutputArc<u32>,), marker::Distributed>::into_outcome(
             distribution,
             &RouteTable::empty(),
         );

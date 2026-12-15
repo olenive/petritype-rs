@@ -1,0 +1,771 @@
+//! Where a firing's body runs, and how the net knows what became of it: on
+//! the caller's thread for an inline transition, on another thread for any
+//! other, and in either case watched against its transition's real-time
+//! limit, which counts from the launch, and its net-time deadline, if it
+//! has one.
+
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use crate::clock::{RealTime, SharedClock, SystemTime};
+use crate::control::Value;
+use crate::encapsulated::Hold;
+use crate::erased::{ErasedBody, ErasedOutcome};
+use crate::error::{DeadlineFailed, DeadlinePassed, TimedOut};
+use crate::event::FailureKind;
+use crate::ids::{FiringId, NetId, TransitionId};
+use crate::place::ErasedToken;
+
+use super::{Arg, Holding, call_body, loans};
+
+/// The name of a thread started for one firing's body, which a panic
+/// message and a debugger show.
+const BODY_THREAD: &str = "petritype body";
+
+/// A failure's error, erased.
+pub(crate) type BoxedError = Box<dyn std::error::Error + Send + Sync>;
+
+/// What a firing's body has done, shared by the firing, the net, the
+/// thread the body runs on and the body itself, should it
+/// [ask for its firing](crate::AskFiring): whether it started and
+/// returned, whether in time, and whether the engine abandoned it.
+///
+/// One lock decides each race between them: a body that starts or returns,
+/// and an engine that abandons it, take the lock in turn, so a body never
+/// starts once abandoned, and a function the engine abandons is running,
+/// or has returned, as the lock found it.
+pub(crate) struct BodyWatch {
+    /// The firing's id in its net.
+    pub(crate) firing: FiringId,
+    /// The number of the try it watches: 1 for a firing's first, the next
+    /// for each try after it ([`for_try`](BodyWatch::for_try)).
+    pub(crate) try_number: u32,
+    /// The launch, and the transition's real-time limit after it, as the
+    /// real time `source` has passed: when the firing's real time is up.
+    /// Unset while the firing is reserved, which has no limit; set once,
+    /// at its launch ([`launch`](BodyWatch::launch)).
+    up_at: OnceLock<Duration>,
+    /// The source of real time of the clock the firing's net went by at
+    /// its start, which its limit is counted on.
+    source: RealTime,
+    /// The clock the firing's net went by at its start, which its
+    /// deadline is on.
+    clock: Arc<SharedClock>,
+    /// When it was launched, on its net's clock: set once, with `up_at`.
+    launched_at: OnceLock<SystemTime>,
+    /// For a timed transition, the due instant the firing was chosen for:
+    /// set once, as it is chosen.
+    due_at: OnceLock<SystemTime>,
+    /// For a batch firing, its times: set once, at its first moment.
+    times: OnceLock<u32>,
+    /// Its net-time deadline, worked out at its launch, for a transition
+    /// that declares one: the instant, or why it failed.
+    deadline: OnceLock<Deadline>,
+    /// The transition's real-time limit, for the failure's message.
+    pub(crate) limit: Duration,
+    /// The value its launch handed the body, set once with `up_at`.
+    launch_value: OnceLock<Value>,
+    phase: Mutex<Phase>,
+    /// The note the body set ([`FiringInfo::note`](crate::FiringInfo::note)),
+    /// told with the firing's landing. Set only under the lock of `phase`,
+    /// while the body runs.
+    note: Mutex<Option<String>>,
+    /// What to call on the body's thread once the body has returned and
+    /// its result is with the net ([`Net::wake_on_return`](crate::Net::wake_on_return)).
+    wake: Mutex<Option<Wake>>,
+    /// Who to tell once the body's thread is done with the firing: a run
+    /// or a wait that waits for a function the engine abandoned
+    /// ([`arm_return`](BodyWatch::arm_return)).
+    waiter: Mutex<Option<std::sync::mpsc::Sender<super::Ping>>>,
+}
+
+/// What a net calls on a body's thread when the body of a firing it
+/// launched returns ([`Net::wake_on_return`](crate::Net::wake_on_return)).
+pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// A firing's net-time deadline, worked out at its launch.
+#[derive(Debug, Clone)]
+pub(crate) enum Deadline {
+    /// The instant by which it must have landed: the first at which it is
+    /// late.
+    At(SystemTime),
+    /// The deadline function failed, which fails the firing at its launch.
+    Failed(DeadlineFailed),
+}
+
+/// Which of a firing's two limits it ran out of first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Limit {
+    /// Its transition's real-time limit.
+    RealTime,
+    /// Its net-time deadline.
+    Deadline,
+}
+
+impl std::fmt::Debug for BodyWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BodyWatch")
+            .field("firing", &self.firing)
+            .field("try_number", &self.try_number)
+            .field("up_at", &self.up_at.get())
+            .field("launched_at", &self.launched_at.get())
+            .field("deadline", &self.deadline.get())
+            .field("limit", &self.limit)
+            .field("launch_value", &self.launch_value.get())
+            .field("phase", &self.phase)
+            .field("note", &self.note)
+            .field("wakes", &self.has_wake())
+            .finish()
+    }
+}
+
+/// See [`BodyWatch`].
+#[derive(Debug, Default, Clone, Copy)]
+struct Phase {
+    /// The body was called.
+    started: bool,
+    /// The body returned: `Some(None)` in time, `Some(Some(limit))` once
+    /// it had run out of `limit`, or never started, its deadline having
+    /// failed at its launch, `Some(None)` too.
+    returned: Option<Option<Limit>>,
+    /// The engine abandoned the firing: it failed as out of time, and the
+    /// body, if it runs, runs on with its result and writes refused.
+    abandoned: bool,
+    /// The limit the firing ran out of first, once one is found reached.
+    ran_out: Option<Limit>,
+    /// The body was handed to a thread, which holds the firing's shares of
+    /// its tokens until it is done with the firing.
+    handed: bool,
+    /// The body's thread is done with the firing
+    /// ([`release`](BodyWatch::release)).
+    released: bool,
+}
+
+/// What the net makes of a firing whose result it has not been handed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Overdue {
+    /// Its time is not up, or its body returned in time and the result
+    /// waits to be landed.
+    No,
+    /// It ran out of a limit: it fails, of the kind that limit gives.
+    /// `running` says that its function still runs, abandoned.
+    Yes { running: bool },
+}
+
+impl BodyWatch {
+    /// The watch of firing `firing`, whose transition's limit is `limit`,
+    /// counted on the source of real time of `clock`, the clock of its
+    /// net's tree: its time does not count until its
+    /// [`launch`](BodyWatch::launch).
+    pub(crate) fn new(firing: FiringId, limit: Duration, clock: Arc<SharedClock>) -> BodyWatch {
+        BodyWatch {
+            firing,
+            try_number: 1,
+            up_at: OnceLock::new(),
+            source: clock.real_time(),
+            clock,
+            launched_at: OnceLock::new(),
+            due_at: OnceLock::new(),
+            times: OnceLock::new(),
+            deadline: OnceLock::new(),
+            limit,
+            launch_value: OnceLock::new(),
+            phase: Mutex::default(),
+            note: Mutex::default(),
+            wake: Mutex::default(),
+            waiter: Mutex::default(),
+        }
+    }
+
+    /// The watch of try `try_number` of the firing `before` watched an
+    /// earlier try of: the same limit, clock, due instant and deadline,
+    /// worked out at the firing's first launch, which it keeps to between
+    /// tries too; its time does not count until the try's
+    /// [`launch`](BodyWatch::launch).
+    pub(crate) fn for_try(before: &BodyWatch, try_number: u32) -> BodyWatch {
+        let watch = BodyWatch {
+            try_number,
+            ..BodyWatch::new(before.firing, before.limit, Arc::clone(&before.clock))
+        };
+        if let Some(due_at) = before.due_at() {
+            watch.set_due_at(due_at);
+        }
+        if let Some(times) = before.times() {
+            watch.set_times(times);
+        }
+        if let Some(deadline) = before.deadline.get() {
+            let _ = watch.deadline.set(deadline.clone());
+        }
+        watch
+    }
+
+    /// The firing's launch at `at`, on its net's clock, with its deadline,
+    /// if its transition declares one: its time counts from now, and its
+    /// body is handed `value`. Once; a second call changes nothing.
+    pub(crate) fn launch(&self, value: Value, at: SystemTime, deadline: Option<Deadline>) {
+        let _ = self
+            .up_at
+            .set(self.source.elapsed().saturating_add(self.limit));
+        let _ = self.launched_at.set(at);
+        let _ = self.launch_value.set(value);
+        if let Some(deadline) = deadline {
+            let _ = self.deadline.set(deadline);
+        }
+    }
+
+    /// Sets the due instant the firing was chosen for.
+    pub(crate) fn set_due_at(&self, due_at: SystemTime) {
+        let _ = self.due_at.set(due_at);
+    }
+
+    /// The due instant the firing was chosen for, for a timed transition.
+    pub(crate) fn due_at(&self) -> Option<SystemTime> {
+        self.due_at.get().copied()
+    }
+
+    /// Sets a batch firing's times, at its first moment.
+    pub(crate) fn set_times(&self, times: u32) {
+        let _ = self.times.set(times);
+    }
+
+    /// A batch firing's times; `None` for any other firing.
+    pub(crate) fn times(&self) -> Option<u32> {
+        self.times.get().copied()
+    }
+
+    /// The firing's net-time deadline, on its net's clock: `None` before
+    /// its launch, for a transition that declares none, and for one whose
+    /// deadline failed.
+    pub(crate) fn deadline_at(&self) -> Option<SystemTime> {
+        match self.deadline.get() {
+            Some(Deadline::At(at)) => Some(*at),
+            _ => None,
+        }
+    }
+
+    /// Whether the firing's body never starts, as its launch decides: its
+    /// deadline failed, or is the launch instant, which the clock reads
+    /// already. Such a firing ends in the call that launched it, on
+    /// whatever seat.
+    pub(crate) fn refused_at_launch(&self) -> bool {
+        match self.deadline.get() {
+            Some(Deadline::Failed(_)) => true,
+            Some(Deadline::At(deadline)) => self.launched_at().is_some_and(|at| *deadline <= at),
+            None => false,
+        }
+    }
+
+    /// Why the firing's deadline failed at its launch, if it did: what the
+    /// firing fails with, its body never called.
+    fn deadline_failed(&self) -> Option<DeadlineFailed> {
+        match self.deadline.get() {
+            Some(Deadline::Failed(failed)) => Some(failed.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether the firing was launched.
+    pub(crate) fn is_launched(&self) -> bool {
+        self.up_at.get().is_some()
+    }
+
+    /// When the firing was launched, on its net's clock: `None` before its
+    /// launch.
+    pub(crate) fn launched_at(&self) -> Option<SystemTime> {
+        self.launched_at.get().copied()
+    }
+
+    /// The value its launch handed the body: [`Value::None`] for a launch
+    /// that handed none, and before the launch.
+    pub(crate) fn launch_value(&self) -> &Value {
+        self.launch_value.get().unwrap_or(&Value::None)
+    }
+
+    /// Sets the firing's note to `text`, in place of any before it, and
+    /// clears it for an empty text, until the body returns: a note set
+    /// after that, by a copy of its firing it kept, is dropped. Under the
+    /// lock of the phase, so that the body's return decides the race. The
+    /// note of a firing that fails, an abandoned one among them, is never
+    /// taken.
+    pub(crate) fn set_note(&self, text: &str) {
+        let phase = self.phase();
+        if phase.returned.is_some() {
+            return;
+        }
+        let note = (!text.is_empty()).then(|| text.to_owned());
+        *self.note.lock().unwrap_or_else(PoisonError::into_inner) = note;
+    }
+
+    /// The note the body set, taken for the firing's landing.
+    pub(crate) fn take_note(&self) -> Option<String> {
+        self.note
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    /// What the body's return calls from now on: `wake`, or nothing.
+    pub(crate) fn set_wake(&self, wake: Option<Wake>) {
+        *self.wake.lock().unwrap_or_else(PoisonError::into_inner) = wake;
+    }
+
+    /// Whether the body's return calls anything yet.
+    pub(crate) fn has_wake(&self) -> bool {
+        self.wake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Calls what the body's return calls, if anything: on the body's
+    /// thread, once its result is with the net. Taken out of the lock
+    /// first, so that the call holds nothing.
+    pub(crate) fn wake(&self) {
+        let wake = self
+            .wake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    fn phase(&self) -> std::sync::MutexGuard<'_, Phase> {
+        self.phase.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The real time left before the firing's real-time limit is reached,
+    /// by its source: zero once it is, and the whole limit before its
+    /// launch.
+    pub(crate) fn time_left(&self) -> Duration {
+        self.up_at.get().map_or(self.limit, |up_at| {
+            up_at.saturating_sub(self.source.elapsed())
+        })
+    }
+
+    /// The real time until the firing runs out of either limit, as a wait
+    /// for it wakes: the real time left before its real-time limit, or
+    /// until its net's clock reads its deadline, whichever is sooner; a
+    /// clock that stands still never reaches its deadline by waiting.
+    pub(crate) fn ends_in(&self) -> Duration {
+        let left = self.time_left();
+        match self.deadline_at() {
+            Some(deadline) => self
+                .clock
+                .real_time_until(deadline)
+                .map_or(left, |until| until.min(left)),
+            None => left,
+        }
+    }
+
+    /// The limit the firing has run out of, if it has run out of one by
+    /// now: the one found passed first, kept once found so that the answer
+    /// never changes. Found by the net as it looks at the firing, by the
+    /// body's start and by its return. Never before its launch.
+    pub(crate) fn ran_out(&self) -> Option<Limit> {
+        if let Some(limit) = self.phase().ran_out {
+            return Some(limit);
+        }
+        let passed = self.passed()?;
+        Some(*self.phase().ran_out.get_or_insert(passed))
+    }
+
+    /// The limit the firing has passed by now, found afresh and kept
+    /// nowhere: its real-time limit, counted on its source from its
+    /// launch, or its deadline, once its net's clock reads it. Where both
+    /// are passed, the real-time limit: nothing says which was reached
+    /// first.
+    fn passed(&self) -> Option<Limit> {
+        // Worked out outside the lock of the phase, which is never held
+        // while the clock's lock is taken.
+        if self
+            .up_at
+            .get()
+            .is_some_and(|&up_at| self.source.elapsed() >= up_at)
+        {
+            return Some(Limit::RealTime);
+        }
+        self.deadline_at()
+            .is_some_and(|deadline| self.clock.now() >= deadline)
+            .then_some(Limit::Deadline)
+    }
+
+    /// The limit the firing ran out of, which the engine failed it for:
+    /// the one found first, and its real-time limit where none was, as for
+    /// a firing given up at its limit before the deadline was looked at.
+    pub(crate) fn limit_reached(&self) -> Limit {
+        self.ran_out().unwrap_or(Limit::RealTime)
+    }
+
+    /// The kind of failure of a firing that ran out of a limit, and its
+    /// error: a [`TimedOut`] for its real-time limit, a
+    /// [`DeadlinePassed`] for its deadline. `abandoned` says that its
+    /// function still runs, abandoned; otherwise whether its body had
+    /// begun is read here, the engine having given the firing up
+    /// ([`given_up`](BodyWatch::given_up)) or its body having returned, so
+    /// that the answer is final.
+    pub(crate) fn ran_out_failure(
+        &self,
+        transition: TransitionId,
+        name: String,
+        abandoned: bool,
+    ) -> (FailureKind, BoxedError) {
+        let begun = abandoned || self.phase().started;
+        match self.limit_reached() {
+            Limit::RealTime => (
+                FailureKind::TimedOut,
+                Box::new(TimedOut {
+                    firing: self.firing,
+                    transition,
+                    name,
+                    limit: self.limit,
+                    begun,
+                    abandoned,
+                }),
+            ),
+            Limit::Deadline => (
+                FailureKind::DeadlinePassed,
+                Box::new(DeadlinePassed {
+                    firing: self.firing,
+                    transition,
+                    name,
+                    deadline_at: self
+                        .deadline_at()
+                        .expect("a firing past its deadline has one"),
+                    begun,
+                    abandoned,
+                }),
+            ),
+        }
+    }
+
+    /// Whether the engine has abandoned the firing, or it has run out of a
+    /// limit, which the clocks say before the engine notices: what a body
+    /// that asked for its firing reads. Asking finds no limit for the
+    /// engine: the net's own look decides which ended the firing.
+    pub(crate) fn abandoned(&self) -> bool {
+        // The lock let go of before `passed` is worked out.
+        let phase = *self.phase();
+        phase.abandoned || phase.ran_out.is_some() || self.passed().is_some()
+    }
+
+    /// Marks the body started, and says whether it may start: not once the
+    /// engine has abandoned the firing, nor once it has run out of a
+    /// limit, when it could only be late and the engine abandons it here.
+    fn begin(&self) -> bool {
+        let ran_out = self.ran_out().is_some();
+        let mut phase = self.phase();
+        if phase.abandoned || ran_out {
+            phase.abandoned = true;
+            return false;
+        }
+        phase.started = true;
+        true
+    }
+
+    /// Marks the body returned, late if it has run out of a limit.
+    fn finish(&self) {
+        let late = self.ran_out();
+        self.phase().returned = Some(late);
+    }
+
+    /// Marks a firing whose deadline failed at its launch as returned in
+    /// time, its body never called: it fails as its body would have.
+    fn refuse_start(&self) {
+        self.phase().returned = Some(None);
+    }
+
+    /// For a caller that waited for the body until it ran out of a limit
+    /// and got no result: true if the body has returned meanwhile, its
+    /// result on its way; otherwise the engine abandons the firing here,
+    /// and its function, if it started, runs on.
+    fn give_up(&self) -> bool {
+        let mut phase = self.phase();
+        if phase.returned.is_some() {
+            return true;
+        }
+        phase.abandoned = true;
+        false
+    }
+
+    /// Whether the engine has given the firing up: abandoned it at a
+    /// limit, or refused to start its body once it had run out of one.
+    /// The flag alone, not the clocks.
+    pub(crate) fn given_up(&self) -> bool {
+        self.phase().abandoned
+    }
+
+    /// Whether the body returned after it had run out of a limit. False
+    /// for one that has not returned.
+    pub(crate) fn returned_late(&self) -> bool {
+        matches!(self.phase().returned, Some(Some(_)))
+    }
+
+    /// Whether the function has returned.
+    pub(crate) fn returned(&self) -> bool {
+        self.phase().returned.is_some()
+    }
+
+    /// Marks the body's thread done with the firing: the function has
+    /// returned, and every share of a token it held is let go of or handed
+    /// on.
+    pub(crate) fn release(&self) {
+        self.phase().released = true;
+        let waiter = self
+            .waiter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(waiter) = waiter {
+            // A waiter that has stopped listening has gone.
+            let _ = waiter.send(super::Ping::Home);
+        }
+    }
+
+    /// Tells `tell` once the body's thread is done with the firing, in
+    /// place of whoever was told before: true when it is done already, and
+    /// nothing is sent.
+    pub(crate) fn arm_return(&self, tell: &std::sync::mpsc::Sender<super::Ping>) -> bool {
+        let mut waiter = self.waiter.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.released() {
+            return true;
+        }
+        *waiter = Some(tell.clone());
+        false
+    }
+
+    /// Whether the body's thread is done with the firing
+    /// ([`release`](BodyWatch::release)): what lets a net count an abandoned
+    /// function returned and the tokens it held free.
+    pub(crate) fn released(&self) -> bool {
+        self.phase().released
+    }
+
+    /// Whether a thread the body was handed to may still hold a share of a
+    /// token the firing held: handed one, and not yet done with the firing.
+    pub(crate) fn held_by_thread(&self) -> bool {
+        let phase = self.phase();
+        phase.handed && !phase.released
+    }
+
+    /// The net's verdict on a firing in flight whose result it has not
+    /// been handed: a body that returned late, or one that has run out of
+    /// a limit, fails, and the engine abandons it here.
+    pub(crate) fn overdue(&self) -> Overdue {
+        let ran_out = self.ran_out().is_some();
+        let mut phase = self.phase();
+        match phase.returned {
+            Some(None) => Overdue::No,
+            Some(Some(_)) => Overdue::Yes { running: false },
+            None if phase.abandoned || ran_out => {
+                phase.abandoned = true;
+                Overdue::Yes {
+                    running: phase.started,
+                }
+            }
+            None => Overdue::No,
+        }
+    }
+
+    /// The net abandons a firing whose result it was handed without one:
+    /// whether its function still runs.
+    pub(crate) fn abandon(&self) -> bool {
+        let mut phase = self.phase();
+        phase.abandoned = true;
+        phase.started && phase.returned.is_none()
+    }
+}
+
+/// Whether a clock can count `limit`: what the build asks of every
+/// real-time limit and every interval to ask again after. Half of the
+/// longest length there is, so that the real time a source has passed,
+/// however long it runs, never takes a limit counted from it past what a
+/// length can hold.
+pub(crate) fn countable(limit: Duration) -> bool {
+    limit <= Duration::MAX / 2
+}
+
+/// Where a firing's body runs.
+pub(crate) enum Seat {
+    /// On the thread that runs or starts the firing: an inline transition.
+    Inline,
+    /// On a thread waiting for its job: one started for this firing at its
+    /// launch, or a driver's worker.
+    Thread(Sender<Job>),
+}
+
+/// What starts the thread a launch hands a body to: it runs the work it is
+/// handed on a new thread and returns, or says why no thread could be had.
+/// A net is built with [`start_thread`]; the library's own tests set
+/// another with `Net::set_thread_starter`.
+pub(crate) type ThreadStarter = fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
+
+/// The library's own [`ThreadStarter`]: a thread named `petritype body`.
+///
+/// # Errors
+///
+/// The system's refusal to start a thread, and in a browser, which has no
+/// threads, always.
+pub(crate) fn start_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    thread::Builder::new()
+        .name(String::from(BODY_THREAD))
+        .spawn(work)
+        .map(drop)
+}
+
+impl Seat {
+    /// A thread of its own for one firing's body, started now by `start`
+    /// and waiting for its job, which ends once that job is done or once
+    /// the firing is dropped unstarted.
+    ///
+    /// # Errors
+    ///
+    /// What `start` says when it cannot start one.
+    pub(crate) fn own_thread(start: ThreadStarter) -> std::io::Result<Seat> {
+        let (jobs, queue) = mpsc::channel::<Job>();
+        start(Box::new(move || {
+            for job in queue {
+                job.run();
+            }
+        }))?;
+        Ok(Seat::Thread(jobs))
+    }
+}
+
+/// A body handed to a thread, with everything it is lent and what to do
+/// with what comes back.
+pub(crate) struct Job {
+    pub(crate) work: Work,
+    /// Called with what came back, on the thread that ran the body.
+    pub(crate) then: Box<dyn FnOnce(Returned) + Send>,
+}
+
+impl Job {
+    /// Hands this job to the thread waiting on `jobs`, which holds the
+    /// firing's shares from here until it is done with the firing.
+    pub(crate) fn send(self, jobs: &Sender<Job>) {
+        self.work.watch.phase().handed = true;
+        jobs.send(self).expect(WAITING);
+    }
+
+    /// Runs the body, unless the engine has abandoned the firing or its
+    /// time is up, hands on what came back, and then calls what the body's
+    /// return calls ([`BodyWatch::wake`]).
+    pub(crate) fn run(self) {
+        let Job { work, then } = self;
+        // Done with the firing however `then` ends, a panic of a token's
+        // `Drop` included: a function the engine abandoned keeps its net
+        // from launching until its thread is done with it.
+        let _done = Done(Arc::clone(&work.watch));
+        then(work.run());
+    }
+}
+
+/// Marks a body's thread done with its firing as it goes, and calls what
+/// the body's return calls.
+struct Done(Arc<BodyWatch>);
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        self.0.release();
+        // The program's code is not called while a panic unwinds.
+        if !std::thread::panicking() {
+            self.0.wake();
+        }
+    }
+}
+
+/// A firing's body and what it is lent: what [`Launched::run`](super::Launched::run)
+/// runs here or hands to a thread.
+pub(crate) struct Work {
+    pub(crate) net: NetId,
+    pub(crate) id: FiringId,
+    /// Declared before the tokens, as in [`Launched`](super::Launched).
+    pub(crate) hold: Option<Arc<Hold>>,
+    pub(crate) taken: Vec<Holding>,
+    pub(crate) reads: Vec<ErasedToken>,
+    pub(crate) body: ErasedBody,
+    pub(crate) args: Vec<Arg>,
+    pub(crate) watch: Arc<BodyWatch>,
+}
+
+/// What a body's run gives back: the firing's shares, which go back to it,
+/// and the outcome, `None` for a body that never started.
+pub(crate) struct Returned {
+    /// Declared before the tokens, as in [`Launched`](super::Launched).
+    pub(crate) hold: Option<Arc<Hold>>,
+    pub(crate) taken: Vec<Holding>,
+    pub(crate) reads: Vec<ErasedToken>,
+    pub(crate) outcome: Option<ErasedOutcome>,
+}
+
+impl Work {
+    /// Calls the body here, unless the engine has abandoned the firing or
+    /// it has run out of a limit, and marks when it returned. A firing
+    /// whose deadline failed at its launch fails as its body would have,
+    /// with that failure, and its body is never called.
+    pub(crate) fn run(self) -> Returned {
+        let Work {
+            net,
+            id,
+            hold,
+            taken,
+            reads,
+            body,
+            args,
+            watch,
+        } = self;
+        let outcome = if let Some(failed) = watch.deadline_failed() {
+            watch.refuse_start();
+            Some(ErasedOutcome::Err(Box::new(failed)))
+        } else {
+            watch.begin().then(|| {
+                let args = loans(args, &taken, &reads, net, id, &watch);
+                let outcome = call_body(&body, args, hold.as_deref());
+                watch.finish();
+                outcome
+            })
+        };
+        Returned {
+            hold,
+            taken,
+            reads,
+            outcome,
+        }
+    }
+}
+
+/// Hands `work` to `jobs` and waits for the body until it runs out of a
+/// limit: what came back, or `None` once it has with the body not
+/// returned, the engine having abandoned it.
+pub(crate) fn run_on(jobs: &Sender<Job>, work: Work) -> Option<Returned> {
+    let watch = Arc::clone(&work.watch);
+    let (back, came) = mpsc::channel();
+    let job = Job {
+        work,
+        then: Box::new(move |returned| {
+            // The caller may have stopped waiting: the result goes nowhere.
+            let _ = back.send(returned);
+        }),
+    };
+    job.send(jobs);
+    loop {
+        match came.recv_timeout(watch.ends_in()) {
+            Ok(returned) => return Some(returned),
+            // Woken before either limit is reached: waits on.
+            Err(RecvTimeoutError::Timeout) if watch.ran_out().is_none() => {}
+            // The body returned as the time ran out: its result is on its
+            // way.
+            Err(_) if watch.give_up() => return came.recv().ok(),
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Why a job can always be handed to its thread: a body's thread, and a
+/// driver's worker given to the firing, take jobs for as long as the
+/// sender lives, which the firing holds.
+pub(crate) const WAITING: &str = "a body's thread waits for its job while the firing holds it";

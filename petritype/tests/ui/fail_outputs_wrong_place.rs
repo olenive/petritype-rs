@@ -1,7 +1,7 @@
 //! A field of a returned struct wired to a place of another type: a `Note`
 //! cannot go to a place of orders.
 
-use petritype::{NetBuilder, Outputs, TakeEdge};
+use petritype::{Lent, NetBuilder, Outputs, PassOn, TakeArc};
 
 #[derive(Debug, Clone)]
 struct Order(u32);
@@ -11,13 +11,16 @@ struct Note(String);
 
 #[derive(Outputs)]
 struct Priced {
-    order: Order,
+    order: PassOn<Order>,
     note: Option<Note>,
 }
 
-fn price(order: Order) -> Priced {
+fn price(order: Lent<'_, Order>) -> Priced {
     let note = (order.0 > 100).then(|| Note(String::from("large order")));
-    Priced { order, note }
+    Priced {
+        order: order.pass_on(),
+        note,
+    }
 }
 
 fn main() {
@@ -28,8 +31,8 @@ fn main() {
 
     b.transition(
         "Price Order",
-        (TakeEdge(orders),),
-        PricedEdges { order: priced, note: held },
+        (TakeArc::new(orders).named("orders"),),
+        PricedArcs { order: priced, note: held },
         price,
     );
 }

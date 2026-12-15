@@ -132,6 +132,16 @@ impl Net {
 
     /// [`land`](Net::land), for the library's own callers.
     pub(crate) fn land_handed(&mut self, completed: Completed) -> Result<(), LandError> {
+        self.land_handed_into(completed, &mut Vec::new())
+    }
+
+    /// [`land_handed`](Net::land_handed), appending every firing swept before
+    /// the landing to `swept`.
+    fn land_handed_into(
+        &mut self,
+        completed: Completed,
+        swept: &mut Vec<Firing>,
+    ) -> Result<(), LandError> {
         // The stamp first, exactly as a `PlaceRef` is checked before it is
         // used as an index: a `TransitionId` from another net would otherwise
         // name whatever transition sits at that index here.
@@ -155,14 +165,15 @@ impl Net {
             };
             return Err(LandError::handed_back(grounded, completed));
         }
-        self.sweep_firings_but(Some(completed.id));
+        swept.extend(self.sweep_firings_but(Some(completed.id)));
         self.land_completed(completed).map_err(LandError::failed)
     }
 
     /// Lands every firing of this net whose body has returned and whose
     /// result waits here, in the order the firings were launched: what
     /// every call that lands does first. Hands back what it landed or
-    /// failed, each with its outcome.
+    /// failed, each with its outcome, together with any other firing swept
+    /// while doing so.
     pub(crate) fn land_returned(&mut self) -> Vec<Firing> {
         let mut ready: Vec<FiringId> = self
             .transitions
@@ -175,20 +186,33 @@ impl Net {
             return Vec::new();
         }
         ready.sort_unstable_by_key(|id| id.0);
-        ready
-            .into_iter()
-            .filter_map(|id| self.land_firing(id))
-            .collect()
+        let mut ended = Vec::new();
+        for id in ready {
+            if let Some(handle) = self.land_firing_into(id, &mut ended) {
+                ended.push(handle);
+            }
+        }
+        ended
     }
 
     /// Lands firing `firing` of this net, if its body has returned and its
     /// result waits here: its handle, with its outcome. `None` when it is
     /// not in flight here, or its result does not wait here.
     pub(crate) fn land_firing(&mut self, firing: FiringId) -> Option<Firing> {
+        self.land_firing_into(firing, &mut Vec::new())
+    }
+
+    /// [`land_firing`](Net::land_firing), appending every firing swept before
+    /// the landing to `swept`.
+    pub(crate) fn land_firing_into(
+        &mut self,
+        firing: FiringId,
+        swept: &mut Vec<Firing>,
+    ) -> Option<Firing> {
         let handle = self.firing_in_flight(firing)?;
         let completed = handle.end.take()?;
         // Its failure is kept in its outcome.
-        let _ = self.land_handed(completed);
+        let _ = self.land_handed_into(completed, swept);
         Some(handle)
     }
 

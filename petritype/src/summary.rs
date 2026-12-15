@@ -223,6 +223,12 @@ impl Summary {
                 self.flights, other.flights
             ));
         }
+        if self.between_tries != other.between_tries {
+            return Err(format!(
+                "between_tries kept {}, worked out afresh {}",
+                self.between_tries, other.between_tries
+            ));
+        }
         if longest(self) != longest(other) {
             return Err("the firing in flight longest differs".into());
         }

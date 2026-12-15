@@ -8,10 +8,11 @@
 //! in flight there, cancelled or not.
 
 use std::num::NonZeroUsize;
+use std::time::{Duration, SystemTime};
 
 use petritype::{
-    Event, FailureKind, Firing, FiringId, Launch, Lent, Net, NetBuilder, NetError, Outcome,
-    PathStep, PlaceRef, PlacedToken, TakeArc, TokenId, TransitionId,
+    Clock, Event, FailureKind, Firing, FiringId, Launch, Lent, Net, NetBuilder, NetError, Outcome,
+    PathStep, PlaceRef, PlacedToken, TakeArc, Timing, TokenId, TransitionId,
 };
 
 mod support;
@@ -469,4 +470,149 @@ fn rebuilt() -> Net {
         |n: Lent<u32>| (n.pass_on(),),
     );
     b.build().expect("builds")
+}
+
+/// `cancel_in_flight` returns a firing swept for passing its deadline while
+/// another returned firing lands ahead of cancellation, as well as the
+/// firing it lands and the one it cancels.
+#[test]
+fn cancel_in_flight_hands_back_a_firing_swept_while_landing_another() {
+    let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let gate_done = Gate::new();
+    let gate_overdue = Gate::new();
+    let gate_live = Gate::new();
+    let (h1, h2, h3) = (gate_done.clone(), gate_overdue.clone(), gate_live.clone());
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(start));
+    let p1 = b.place::<u32>("P1");
+    let p2 = b.place::<u32>("P2");
+    let p3 = b.place::<u32>("P3");
+    let out = b.place::<u32>("Out");
+    b.seed(p1, [1]);
+    b.seed(p2, [2]);
+    b.seed(p3, [3]);
+    let t1 = b
+        .transition(
+            "Done",
+            (TakeArc::new(p1).named("x"),),
+            (out.named("out"),),
+            move |x: Lent<u32>| {
+                h1.pass();
+                (*x,)
+            },
+        )
+        .id();
+    let t2 = b
+        .transition(
+            "Overdue",
+            (TakeArc::new(p2).named("x"),),
+            (out.named("out"),),
+            move |x: Lent<u32>| {
+                h2.pass();
+                (*x,)
+            },
+        )
+        .net_time_deadline(Timing::after(Duration::from_millis(1)))
+        .id();
+    let t3 = b
+        .transition(
+            "Live",
+            (TakeArc::new(p3).named("x"),),
+            (out.named("out"),),
+            move |x: Lent<u32>| {
+                h3.pass();
+                (*x,)
+            },
+        )
+        .id();
+    let mut net = b.build().expect("builds");
+    let returns = Returns::of(&mut net);
+    let f1 = net.fire_with(t1, ROOM).unwrap().expect("named");
+    let f2 = net.fire_with(t2, ROOM).unwrap().expect("named");
+    let f3 = net.fire_with(t3, ROOM).unwrap().expect("named");
+    gate_done.arrivals(1);
+    gate_overdue.arrivals(1);
+    gate_live.arrivals(1);
+    gate_done.open();
+    returns.next();
+    net.advance_by(Duration::from_millis(1)).unwrap();
+
+    let ended = net.cancel_in_flight();
+    assert_eq!(ended, [f1.clone(), f2.clone(), f3.clone()]);
+    assert!(f1.outcome().is_some_and(Outcome::landed));
+    assert_eq!(
+        f2.outcome().and_then(Outcome::failure).map(|f| f.kind),
+        Some(FailureKind::DeadlinePassed)
+    );
+    assert_eq!(
+        f3.outcome().and_then(Outcome::failure).map(|f| f.kind),
+        Some(FailureKind::Cancelled)
+    );
+
+    gate_overdue.open();
+    gate_live.open();
+    returns.next();
+    returns.next();
+    net.catch_up();
+}
+
+/// `cancel_in_flight` descends into a nested net whose only active firing is
+/// between tries, cancels it, restores its tokens, and returns it with its
+/// path.
+#[test]
+fn cancel_in_flight_cancels_a_firing_between_tries_inside_a_nested_net() {
+    #[derive(Debug)]
+    struct Nope;
+    impl std::fmt::Display for Nope {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("nope")
+        }
+    }
+    impl std::error::Error for Nope {}
+
+    let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let mut inner_b = NetBuilder::new();
+    let orders = inner_b.place::<u32>("Orders");
+    let paid = inner_b.place::<u32>("Paid");
+    inner_b.seed(orders, [1]);
+    let charge = inner_b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid"),),
+            |_: Lent<u32>| -> Result<(u32,), Nope> { Err(Nope) },
+        )
+        .inline()
+        .tries(3)
+        .wait_between_tries(Timing::after(Duration::from_secs(10)))
+        .id();
+    let inner = inner_b.build().expect("builds");
+
+    let mut outer_b = NetBuilder::new();
+    outer_b.clock(Clock::simulated(start));
+    let sub = outer_b.subnet_place("Sub", inner);
+    let mut outer = outer_b.build().expect("builds");
+
+    let firing = outer
+        .subnet_scope(sub.id(), |inner| inner.fire(charge).unwrap().unwrap())
+        .unwrap();
+    assert!(firing.is_between_tries());
+
+    let ended = outer.cancel_in_flight();
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].id(), firing.id());
+    assert_eq!(ended[0].path(), [PathStep::Subnet { place: sub.id() }]);
+    assert_eq!(
+        firing.outcome().and_then(Outcome::failure).map(|f| f.kind),
+        Some(FailureKind::Cancelled)
+    );
+    let restored = outer.subnet(sub.id()).unwrap().count(orders.id());
+    assert_eq!(restored, 1, "its token is back");
+    assert!(
+        outer
+            .subnet(sub.id())
+            .unwrap()
+            .firings_between_tries()
+            .is_empty()
+    );
 }

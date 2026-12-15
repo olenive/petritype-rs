@@ -15,6 +15,9 @@ use petritype::{
     TransitionBuilder, TransitionId, Waited,
 };
 
+mod support;
+use support::gate::{Gate, Returns};
+
 /// 2027-01-15T08:00:00Z.
 fn nine() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
@@ -1739,4 +1742,290 @@ fn a_run_launches_a_try_in_a_net_no_step_enters() {
         let paid = till.place_named("Paid").unwrap();
         assert_eq!(till.count(paid), 1, "{mode:?}: the try landed");
     }
+}
+
+/// `catch_up` and `catch_up_deep` hand back every firing they end, even when
+/// another firing is swept while landing a returned body or an inline retry.
+#[test]
+fn catch_up_hands_back_firings_swept_while_landing_another() {
+    // 1. Returned firing (lands) alongside a between-tries firing whose
+    //    net-time deadline has passed.
+    let gate = Gate::new();
+    let held = gate.clone();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let a = b.place::<u32>("A");
+    let c = b.place::<u32>("C");
+    let done = b.place::<u32>("Done");
+    b.seed(a, [1]);
+    b.seed(c, [2]);
+    let quick = b
+        .transition(
+            "Quick",
+            (TakeArc::new(a).named("a"),),
+            (done.named("done"),),
+            move |x: Lent<u32>| {
+                held.pass();
+                (*x,)
+            },
+        )
+        .id();
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(c).named("c"),),
+            (done.named("done"),),
+            |_: Lent<u32>| -> Result<(u32,), Declined> { Err(Declined(1)) },
+        )
+        .inline()
+        .tries(3)
+        .wait_between_tries(Timing::after(millis(100)))
+        .net_time_deadline(Timing::after(millis(1)))
+        .id();
+    let mut net = b.build().unwrap();
+    let returns = Returns::of(&mut net);
+    let f1 = net.fire(quick).unwrap().unwrap();
+    gate.arrivals(1);
+    let f2 = net.fire(charge).unwrap().unwrap();
+    assert!(f2.is_between_tries());
+    gate.open();
+    returns.next();
+    net.advance_by(millis(1)).unwrap();
+    let ended = net.catch_up();
+    assert_eq!(ended, [f1.clone(), f2.clone()]);
+    assert!(f1.outcome().is_some_and(Outcome::landed));
+    assert_eq!(
+        f2.outcome().and_then(Outcome::failure).map(|f| f.kind),
+        Some(FailureKind::DeadlinePassed)
+    );
+
+    // 2. Returned firing that fails and goes between tries alongside a
+    //    between-tries firing whose wait failed after a parameter change.
+    let gate = Gate::new();
+    let held = gate.clone();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    b.param("pause", secs(1));
+    let a = b.place::<u32>("A");
+    let c = b.place::<u32>("C");
+    let done = b.place::<u32>("Done");
+    b.seed(a, [1]);
+    b.seed(c, [2]);
+    let retry = b
+        .transition(
+            "Retry",
+            (TakeArc::new(a).named("a"),),
+            (done.named("done"),),
+            move |_: Lent<u32>| -> Result<(u32,), Declined> {
+                held.pass();
+                Err(Declined(1))
+            },
+        )
+        .tries(2)
+        .wait_between_tries(Timing::after(secs(1)))
+        .id();
+    let wait_fail = b
+        .transition(
+            "WaitFail",
+            (TakeArc::new(c).named("c"),),
+            (done.named("done"),),
+            |_: Lent<u32>| -> Result<(u32,), Declined> { Err(Declined(1)) },
+        )
+        .inline()
+        .tries(2)
+        .wait_between_tries(Timing::after(petritype::Parameter::named("pause")))
+        .id();
+    let mut net = b.build().unwrap();
+    let returns = Returns::of(&mut net);
+    let f1 = net.fire(retry).unwrap().unwrap();
+    gate.arrivals(1);
+    let f2 = net.fire(wait_fail).unwrap().unwrap();
+    assert!(f2.is_between_tries());
+    gate.open();
+    returns.next();
+    net.set_param("pause", Duration::MAX).unwrap();
+    let ended = net.catch_up();
+    assert_eq!(ended, std::slice::from_ref(&f2));
+    assert!(f1.is_between_tries());
+    assert!(f1.outcome().is_none());
+    assert_eq!(
+        f2.outcome().and_then(Outcome::failure).map(|f| f.kind),
+        Some(FailureKind::Body)
+    );
+
+    // 3. Two returned firings where the second returned past its deadline.
+    let gate1 = Gate::new();
+    let gate2 = Gate::new();
+    let (h1, h2) = (gate1.clone(), gate2.clone());
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let a = b.place::<u32>("A");
+    let c = b.place::<u32>("C");
+    let done = b.place::<u32>("Done");
+    b.seed(a, [1]);
+    b.seed(c, [2]);
+    let first = b
+        .transition(
+            "First",
+            (TakeArc::new(a).named("a"),),
+            (done.named("done"),),
+            move |x: Lent<u32>| {
+                h1.pass();
+                (*x,)
+            },
+        )
+        .id();
+    let late = b
+        .transition(
+            "Late",
+            (TakeArc::new(c).named("c"),),
+            (done.named("done"),),
+            move |x: Lent<u32>| {
+                h2.pass();
+                (*x,)
+            },
+        )
+        .net_time_deadline(Timing::after(millis(1)))
+        .id();
+    let mut net = b.build().unwrap();
+    let returns = Returns::of(&mut net);
+    let f1 = net.fire(first).unwrap().unwrap();
+    let f2 = net.fire(late).unwrap().unwrap();
+    gate1.arrivals(1);
+    gate2.arrivals(1);
+    net.advance_by(millis(1)).unwrap();
+    gate1.open();
+    gate2.open();
+    returns.next();
+    returns.next();
+    let ended = net.catch_up();
+    assert_eq!(ended, [f1.clone(), f2.clone()]);
+    assert!(f1.outcome().is_some_and(Outcome::landed));
+    assert_eq!(
+        f2.outcome().and_then(Outcome::failure).map(|f| f.kind),
+        Some(FailureKind::DeadlinePassed)
+    );
+
+    // 4. An inline retry whose body moves time past another firing's deadline
+    //    before landing during `catch_up`.
+    let hand = ManualTime::new(nine());
+    let advance_during_retry = hand.clone();
+    let gate = Gate::new();
+    let held = gate.clone();
+    let calls = Arc::new(AtomicU32::new(0));
+    let counted = Arc::clone(&calls);
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
+    let a = b.place::<u32>("A");
+    let c = b.place::<u32>("C");
+    let done = b.place::<u32>("Done");
+    b.seed(a, [1]);
+    b.seed(c, [2]);
+    let inline_retry = b
+        .transition(
+            "InlineRetry",
+            (TakeArc::new(a).named("a"),),
+            (done.named("done"),),
+            move |x: Lent<u32>| -> Result<(u32,), Declined> {
+                if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Err(Declined(1))
+                } else {
+                    advance_during_retry.move_on(millis(50));
+                    Ok((*x,))
+                }
+            },
+        )
+        .inline()
+        .tries(2)
+        .wait_between_tries(Timing::after(millis(1)))
+        .id();
+    let slow = b
+        .transition(
+            "Slow",
+            (TakeArc::new(c).named("c"),),
+            (done.named("done"),),
+            move |x: Lent<u32>| {
+                held.pass();
+                (*x,)
+            },
+        )
+        .net_time_deadline(Timing::after(millis(10)))
+        .id();
+    let mut net = b.build().unwrap();
+    let returns = Returns::of(&mut net);
+    let f1 = net.fire(inline_retry).unwrap().unwrap();
+    assert!(f1.is_between_tries());
+    let f2 = net.fire(slow).unwrap().unwrap();
+    gate.arrivals(1);
+    hand.move_on(millis(1));
+    let ended = net.catch_up();
+    assert_eq!(ended, [f1.clone(), f2.clone()]);
+    assert!(f1.outcome().is_some_and(Outcome::landed));
+    assert_eq!(
+        f2.outcome().and_then(Outcome::failure).map(|f| f.kind),
+        Some(FailureKind::DeadlinePassed)
+    );
+    gate.open();
+    returns.next();
+    net.catch_up();
+
+    // 5. `catch_up_deep` returns swept firings in a nested net alongside a
+    //    returned firing.
+    let gate = Gate::new();
+    let held = gate.clone();
+    let mut inner_b = NetBuilder::new();
+    let a = inner_b.place::<u32>("A");
+    let c = inner_b.place::<u32>("C");
+    let done = inner_b.place::<u32>("Done");
+    inner_b.seed(a, [1]);
+    inner_b.seed(c, [2]);
+    let inner_quick = inner_b
+        .transition(
+            "Quick",
+            (TakeArc::new(a).named("a"),),
+            (done.named("done"),),
+            move |x: Lent<u32>| {
+                held.pass();
+                (*x,)
+            },
+        )
+        .id();
+    let inner_charge = inner_b
+        .transition(
+            "Charge",
+            (TakeArc::new(c).named("c"),),
+            (done.named("done"),),
+            |_: Lent<u32>| -> Result<(u32,), Declined> { Err(Declined(1)) },
+        )
+        .inline()
+        .tries(3)
+        .wait_between_tries(Timing::after(millis(100)))
+        .net_time_deadline(Timing::after(millis(1)))
+        .id();
+    let inner = inner_b.build().unwrap();
+    let mut outer_b = NetBuilder::new();
+    outer_b.clock(Clock::simulated(nine()));
+    let sub = outer_b.subnet_place("Sub", inner);
+    let mut outer = outer_b.build().unwrap();
+    let (returns, f1, f2) = outer
+        .subnet_scope(sub.id(), |inner| {
+            let returns = Returns::of(inner);
+            let f1 = inner.fire(inner_quick).unwrap().unwrap();
+            gate.arrivals(1);
+            let f2 = inner.fire(inner_charge).unwrap().unwrap();
+            (returns, f1, f2)
+        })
+        .unwrap();
+    gate.open();
+    returns.next();
+    outer.advance_by(millis(1)).unwrap();
+    let ended = outer.catch_up_deep();
+    assert_eq!(ended.len(), 2);
+    assert_eq!(ended[0].id(), f1.id());
+    assert_eq!(ended[1].id(), f2.id());
+    assert!(f1.outcome().is_some_and(Outcome::landed));
+    assert_eq!(
+        f2.outcome().and_then(Outcome::failure).map(|f| f.kind),
+        Some(FailureKind::DeadlinePassed)
+    );
 }

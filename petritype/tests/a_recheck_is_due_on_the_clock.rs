@@ -12,7 +12,8 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode, RunSignal};
 use petritype::{
-    Clock, ExternalState, Guard, Lent, ManualTime, Net, NetBuilder, NetError, Stepping, TakeArc,
+    Clock, ExternalState, Guard, Lent, ManualTime, Net, NetBuilder, NetError, Parameter, Stepping,
+    TakeArc, Timing,
 };
 
 mod support;
@@ -200,6 +201,44 @@ fn a_move_of_nothing_is_allowed_whatever_is_due() {
         start() + secs(10),
         "by nothing"
     );
+    assert!(matches!(net.advance(), Err(NetError::DueFirst(_))));
+    assert!(matches!(
+        net.advance_by(Duration::from_nanos(1)),
+        Err(NetError::DueFirst(_))
+    ));
+}
+
+/// Even when a due instant lies strictly before the current reading (for
+/// instance after a parameter change shortens a timed transition's wait),
+/// moving by nothing or to the reading itself is still allowed, while any
+/// move forward or unnamed `advance` is refused with `DueFirst`.
+#[test]
+fn a_move_of_nothing_is_allowed_when_what_is_due_lies_before_now() {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(start()));
+    b.param("delay", Duration::from_millis(500));
+    let inbox = b.place::<u32>("Inbox");
+    b.seed(inbox, [1]);
+    b.transition(
+        "Send",
+        (TakeArc::new(inbox).named("x"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .timing(Timing::after(Parameter::named("delay")));
+    let mut net = b.build().unwrap();
+
+    let now = net.advance().unwrap();
+    assert_eq!(now, start() + Duration::from_millis(500));
+    net.set_param("delay", Duration::ZERO).unwrap();
+    assert_eq!(
+        net.next_due(),
+        Some(start()),
+        "due now lies strictly before now"
+    );
+
+    assert_eq!(net.advance_by(Duration::ZERO).unwrap(), now);
+    assert_eq!(net.advance_to(now).unwrap(), now);
     assert!(matches!(net.advance(), Err(NetError::DueFirst(_))));
     assert!(matches!(
         net.advance_by(Duration::from_nanos(1)),

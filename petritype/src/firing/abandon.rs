@@ -369,9 +369,9 @@ impl Net {
     /// way down to it from the net asked, into `ended`: its own firings
     /// first, landed or cancelled; then, listed once those are cancelled,
     /// so that a carrier a cancelled firing held is looked into where it
-    /// stands again, each net inside it with a firing in flight or reserved
-    /// there or below, in walk order, depth first, each with everything
-    /// inside it before the next.
+    /// stands again, each net inside it with a firing in flight, reserved
+    /// or between tries there or below, in walk order, depth first, each
+    /// with everything inside it before the next.
     fn cancel_in_flight_from(&mut self, way: &[Level], ended: &mut Vec<Firing>) {
         // No try launches here, to be cancelled at once.
         let mut own = self.land_and_fail();
@@ -384,7 +384,7 @@ impl Net {
         let mut inside = Vec::new();
         self.each_net_within(&mut |step, inner| {
             let summary = inner.summary();
-            if summary.flights > 0 || summary.reserved > 0 {
+            if summary.flights > 0 || summary.reserved > 0 || summary.between_tries > 0 {
                 inside.push(Level { step, id: inner.id });
             }
         });

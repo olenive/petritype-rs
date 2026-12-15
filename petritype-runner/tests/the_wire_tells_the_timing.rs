@@ -672,6 +672,33 @@ fn advance_is_refused_due_first_by_a_timed_transition_and_by_a_deadline() {
     gate.open();
 }
 
+/// On a clock that stands still, `advance {by: 0}` and `advance {to: now}`
+/// succeed even when a parameter change moved a due instant strictly before
+/// the current reading, while an unnamed `advance` or any positive move is
+/// still refused `due_first`.
+#[test]
+fn zero_advance_succeeds_over_the_wire_when_what_is_due_lies_before_now() {
+    let mut h = H::over(vec![NetEntry::new("oven", |params: &Params| {
+        oven(params, None)
+    })]);
+    h.load("oven", still());
+    assert_eq!(h.result("advance", json!({})), json!({"now": at(300)}));
+    h.result("set_param", json!({"param": "proof", "value": 0}));
+    assert_eq!(
+        h.result("advance", json!({"by": 0})),
+        json!({"now": at(300)})
+    );
+    assert_eq!(
+        h.result("advance", json!({"to": at(300)})),
+        json!({"now": at(300)})
+    );
+    assert_eq!(h.error("advance", json!({}))["code"], "due_first");
+    assert_eq!(
+        h.error("advance", json!({"by": 0.001}))["code"],
+        "due_first"
+    );
+}
+
 /// A timing that fails is told as a failing priority function is: its
 /// transition is not firable and tells `timing_failed`, with no due
 /// instant; a named `fire` meets it, `net_function_failed`, and a run

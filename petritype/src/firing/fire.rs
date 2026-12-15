@@ -838,12 +838,14 @@ impl Net {
             // An observer that panics as an inline try lands does so once it
             // has landed.
             let (now, told) = self.keeping_panics(|net| {
-                let now = std::mem::take(&mut seats.tried);
+                let mut now = std::mem::take(&mut seats.tried);
+                let mut swept = Vec::new();
                 for firing in &now {
                     if net.lands_at_launch(firing.transition, firing.id) {
-                        net.land_firing(firing.id);
+                        net.land_firing_into(firing.id, &mut swept);
                     }
                 }
+                now.extend(swept);
                 now
             });
             resume(told);
@@ -910,6 +912,7 @@ impl Net {
         ended.retain(|firing| firing.outcome().is_some());
         ended.extend(self.sweep_firings());
         ended.sort_by_key(|firing| firing.id.0);
+        ended.dedup();
         ended
     }
 

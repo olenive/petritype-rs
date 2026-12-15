@@ -16,6 +16,7 @@ petritype = { path = "../petritype", version = "0.5.0" }
 serde = { version = "1", features = ["derive"], optional = true }
 
 [dev-dependencies]
+proptest = { workspace = true }
 # No `version`: path-only dev-dependencies are stripped when the crate is
 # packaged. The tests lay out the protocol's conformance nets, included by
 # path from the runner's `parcel_runner` example, which uses the runner,

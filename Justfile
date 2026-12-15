@@ -14,6 +14,10 @@ test:
     cargo test -p petritype
     cargo test --workspace --features serde,petritype/check-kept-answers
 
+# Run the proptest suites deeply with kept-answer checks on (override cases via PROPTEST_CASES)
+proptest *FLAGS:
+    PROPTEST_CASES=${PROPTEST_CASES:-500} cargo test -p petritype -p petritype-runner -p petritype-layout --features petritype/serde,petritype-layout/serde,petritype/check-kept-answers --test proptest {{FLAGS}}
+
 # Without serde, each crate that has the feature is checked in a run of its own, so that no
 # other crate turns it on. petritype-activity's tests turn on the core's, for the example
 # net they read; its docs run builds it with serde nowhere.

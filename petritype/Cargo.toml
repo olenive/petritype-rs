@@ -25,6 +25,7 @@ serde_json = { version = "1", optional = true }
 web-time = "1.1"
 
 [dev-dependencies]
+proptest = { workspace = true }
 trybuild = "1"
 # No `version`: a path-only dev-dependency is stripped when the crate is
 # packaged, which is what makes this dependency cycle legal. The examples are

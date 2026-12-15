@@ -9,3 +9,13 @@ edition = "2024"
 rust-version = "1.96"
 license = "MIT"
 repository = "https://github.com/olenive/petritype-rs"
+
+# Small debug information, so the build folder stays small: line numbers in
+# backtraces for this repository's own code and none for dependencies. A
+# failed assertion names its file and line either way. Full information for
+# one run: CARGO_PROFILE_DEV_DEBUG=true cargo test ...
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

@@ -130,12 +130,20 @@ impl Wakes {
         Wakes(heard)
     }
 
-    /// Forgets every return heard and not yet waited for: for a test about
-    /// to let a held body go, whose return must be the next one heard. A
-    /// return heard before is that of a body already landed, since an input
-    /// lands whatever has returned.
-    pub fn forget(&self) {
-        while self.0.try_recv().is_ok() {}
+    /// Checks that every return heard so far was waited for: for a test
+    /// about to let a held body go, whose return must be the next one heard.
+    /// A body that ran on a thread within a request, an unnamed `fire` or a
+    /// run's turn that fell to a net inside, was landed by the request, and
+    /// its thread tells of the return after: the test takes it there.
+    ///
+    /// # Panics
+    ///
+    /// When a return was heard and not waited for.
+    pub fn all_taken(&self) {
+        assert!(
+            self.0.try_recv().is_err(),
+            "a return was heard and not waited for: the next one taken would be it"
+        );
     }
 
     /// Waits for the next `bodies` returns not waited for yet.

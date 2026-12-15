@@ -320,7 +320,7 @@ impl H {
     /// Lets the `bodies` held go, the gate shut again for those to come,
     /// and feeds their returns.
     fn let_go(&mut self, bodies: usize) -> Vec<Value> {
-        self.wakes.forget();
+        self.wakes.all_taken();
         for _ in 0..bodies {
             self.gate.let_one();
         }
@@ -672,7 +672,7 @@ fn an_abandoned_function_gives_the_room_back_at_its_failure_and_the_net_at_its_r
     // The body returns on its thread, and a read comes before the runner
     // is told: the read finds the function returned and tells it first, so
     // what it answers agrees with the stream.
-    h.wakes.forget();
+    h.wakes.all_taken();
     h.gate.let_one();
     h.wakes.take(1);
     let returned = h.send("get_state", json!({"nested_id": unit}));

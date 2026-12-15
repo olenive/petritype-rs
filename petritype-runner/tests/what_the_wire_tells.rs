@@ -139,7 +139,7 @@ impl H {
 
     /// Lets the `bodies` held at `gate` go, and feeds their returns.
     fn let_go_at(&mut self, gate: &Gate, bodies: usize) -> Vec<Value> {
-        self.wakes.forget();
+        self.wakes.all_taken();
         gate.open();
         self.wakes.take(bodies);
         settle(&mut self.owner, &self.wakes, Input::Returned, false)

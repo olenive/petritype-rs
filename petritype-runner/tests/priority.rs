@@ -75,7 +75,7 @@ impl H {
     /// Lets the body held at the gate go, waits for its return, and feeds
     /// it: the lines of its landing.
     fn let_go(&mut self) -> Vec<Value> {
-        self.wakes.forget();
+        self.wakes.all_taken();
         self.gate.open();
         self.wakes.take(1);
         self.feed(Input::Returned)

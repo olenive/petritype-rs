@@ -366,7 +366,7 @@ fn start_follows_the_declaration_of_an_abandoned_function() {
                 "{net}: nothing launches while the function runs"
             );
             h.follow = true;
-            h.wakes.forget();
+            h.wakes.all_taken();
             h.gate.open();
             h.wakes.take(1);
             let lines = lines_of(&mut h);
@@ -580,8 +580,11 @@ fn a_try_inside_the_loaded_net_launches_at_the_runners_wake() {
         Some(Duration::from_secs(1)),
         "woken at the next try, not started"
     );
-    // The first try's return was heard and landed within the fire.
-    wakes.forget();
+    // The fire waited for the first try's body and landed its return. The
+    // body's thread tells of the return after handing over its result,
+    // which may be after the fire answered: waited for here, so that the
+    // next return heard is the second try's.
+    wakes.take(1);
     hand.move_on(Duration::from_secs(1));
     let woken = lines(owner.handle(Input::Tick));
     assert_eq!(

@@ -336,7 +336,7 @@ impl H {
 
     /// Lets the bodies held at the gate go, and feeds the `bodies` returns.
     fn let_go(&mut self, bodies: usize) -> Vec<Value> {
-        self.wakes.forget();
+        self.wakes.all_taken();
         self.gate.open();
         self.land(bodies)
     }
@@ -344,7 +344,7 @@ impl H {
     /// Lets one body held at the gate, or the next to come, through, and
     /// feeds its return.
     fn let_one(&mut self) -> Vec<Value> {
-        self.wakes.forget();
+        self.wakes.all_taken();
         self.gate.let_one();
         self.land(1)
     }

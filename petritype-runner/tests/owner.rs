@@ -333,7 +333,7 @@ impl H {
     /// comes to the gate later passes at once, so a test that holds another
     /// lets each through with [`let_one`](H::let_one).
     fn let_go(&mut self, gate: &Gate, bodies: usize) -> Vec<Value> {
-        self.wakes.forget();
+        self.wakes.all_taken();
         gate.open();
         self.wakes.take(bodies);
         self.feed(Input::Returned)
@@ -342,7 +342,7 @@ impl H {
     /// Lets one body through `gate`, waits for it to return, and feeds its
     /// return: the lines of its landing and of what follows it.
     fn let_one(&mut self, gate: &Gate) -> Vec<Value> {
-        self.wakes.forget();
+        self.wakes.all_taken();
         gate.let_one();
         self.wakes.take(1);
         self.feed(Input::Returned)
@@ -1534,6 +1534,11 @@ fn the_status_names_a_body_in_an_inner_net_with_its_address_while_it_runs() {
 
     for (n, transition) in ["Work", "Climb", "Stow"].into_iter().enumerate() {
         let lines = h.send("fire", json!({"wait": true}));
+        // The body ran on a thread of its own within the fire, which landed
+        // it. Its thread tells of the return after handing over its result,
+        // which may be after the fire answered: waited for here, so that the
+        // next return heard is Tally's.
+        h.wakes.take(1);
         let fired = answered(&lines);
         assert_eq!(fired["transition"], transition);
         let sightings = seen.lock().unwrap().clone();
@@ -1605,6 +1610,10 @@ fn the_status_names_each_inner_body_of_a_run_and_is_clear_after_a_failure() {
         ["inside/Work", "inside/Climb", "inside/Stow", "Tally"],
         "the run's turns, inner first, up to Tally, held"
     );
+    // Each inner body ran on a thread of its own within its turn, which
+    // landed it. Their returns are told after, and are waited for here, so
+    // that the next return heard is Tally's.
+    h.wakes.take(3);
     let lines = h.let_go(&gate, 1);
     assert_eq!(tags(&lines).last().unwrap(), "execution_stopped");
     let names: Vec<(String, bool)> = seen
@@ -5385,9 +5394,22 @@ fn a_run_follows_the_loaded_net_s_stepping_rules() {
         if expected[0] == "Spin" {
             assert_eq!(tags(&lines), ["#2", "launched", "enabled"], "{stepping}");
         }
+        // The worker's firings run on a thread of their own within their
+        // turn, which lands them. Each return is told after, and is waited
+        // for once the lines of its turn are in, so that the next return
+        // heard is the Spin's.
+        let inside = |lines: &[Value]| {
+            firings(lines)
+                .iter()
+                .filter(|firing| firing.starts_with("inside/"))
+                .count()
+        };
+        h.wakes.take(inside(&lines));
         while firings(&lines).len() < expected.len() {
             assert!(h.owner.bodies_running(), "{stepping}: a Spin is held");
-            lines.extend(h.let_one(&gate));
+            let more = h.let_one(&gate);
+            h.wakes.take(inside(&more));
+            lines.extend(more);
         }
         assert_eq!(firings(&lines), expected, "{stepping}");
         h.send("stop", json!({}));

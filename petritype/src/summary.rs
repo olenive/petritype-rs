@@ -489,12 +489,12 @@ impl Net {
         // is something to launch, so that a step or a run's pass enters the
         // net to launch it.
         for (at, _, _) in self.next_tries() {
+            readiness.busy = true;
             if at > self.now() {
                 readiness.waits_for_clock = true;
                 readiness.until = Some(readiness.until.map_or(at, |until| until.min(at)));
             } else {
                 readiness.can_launch = true;
-                readiness.busy = true;
             }
             readiness.dues.push(at);
         }
@@ -778,7 +778,7 @@ impl Net {
                 let reached = subnet
                     .through
                     .iter()
-                    .any(|transition| self.transitions[transition.0 as usize].in_flight());
+                    .any(|transition| !self.transitions[transition.0 as usize].flights.is_empty());
                 visit(Inside {
                     step: PathStep::Subnet { place },
                     net: &subnet.net,

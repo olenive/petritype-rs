@@ -146,7 +146,8 @@ impl Net {
 
     /// Ends firing `id` of `transition` as [`end_flight`](Net::end_flight)
     /// does, but for a try that ran out of its real-time limit with tries
-    /// left, which goes between tries: `None` then.
+    /// left, which goes between tries unless its net-time deadline has also
+    /// passed: `None` then.
     fn end_or_try_again(
         &mut self,
         id: FiringId,
@@ -165,13 +166,26 @@ impl Net {
                 match self.next_try_due(transition, id, flight.try_number) {
                     Ok(next_try) => {
                         self.time_out_between_tries(id, transition, next_try);
-                        return None;
+                        return self.end_if_past_deadline(id, transition);
                     }
                     Err(failed) => ending = Ending::WaitFailed(failed),
                 }
             }
         }
         Some(self.end_flight(id, transition, ending))
+    }
+
+    /// Ends firing `id` of `transition` as past its deadline if it is now
+    /// between tries and the net's clock already reads its deadline.
+    pub(super) fn end_if_past_deadline(
+        &mut self,
+        id: FiringId,
+        transition: TransitionId,
+    ) -> Option<Firing> {
+        let overdue = self.transitions[transition.0 as usize]
+            .flight(id)
+            .is_some_and(|flight| flight.watch.overdue() != Overdue::No);
+        overdue.then(|| self.end_flight(id, transition, Ending::RanOut))
     }
 
     /// Keeps firing `id` of `transition`, whose try ran out of its
@@ -194,7 +208,16 @@ impl Net {
         self.mark_transition(transition);
         let watch = Arc::clone(&flight.watch);
         let running = watch.abandon();
-        drop(flight.end.take());
+        let away = flight.end.take().is_none();
+        if !running && away && watch.held_by_thread() {
+            let shares = flight.shares.iter().map(Arc::clone).collect();
+            self.unreleased.push(Unreleased {
+                firing: id,
+                watch: Arc::clone(&watch),
+                held: flight.reading.clone(),
+                shares,
+            });
+        }
         let (kind, error) =
             watch.ran_out_failure(transition, self.transition_name(transition), running);
         let tried = super::tries::Tried {
@@ -727,17 +750,26 @@ impl Net {
         }
     }
 
-    /// Adds to what still holds the tokens of `firing`, `held_by`, the
-    /// net's share of each token it took, `held`, now put back: it stays in
-    /// use, as the function may still read it, or its thread still holds a
-    /// share, until the net finds the function returned or the thread done.
+    /// Adds to what still holds the tokens of `firing`, `held_by` or any
+    /// earlier try of `firing` whose function or thread has not yet let go,
+    /// the net's share of each token it took, `held`, now put back: it stays
+    /// in use, as the function may still read it, or its thread still holds
+    /// a share, until the net finds the function returned or the thread done.
     pub(crate) fn keep_put_back(
         &mut self,
         firing: FiringId,
         held_by: HeldBy,
         held: &[(PlaceId, TokenId)],
     ) {
-        if held_by == HeldBy::Nothing {
+        let own = self.id;
+        let keep_abandoned = held_by == HeldBy::Function
+            || self
+                .abandoned
+                .iter()
+                .any(|each| each.firing == firing && each.net == own);
+        let keep_unreleased =
+            held_by == HeldBy::Thread || self.unreleased.iter().any(|each| each.firing == firing);
+        if !keep_abandoned && !keep_unreleased {
             return;
         }
         let shares: Vec<((PlaceId, TokenId), ErasedToken)> = held
@@ -748,26 +780,28 @@ impl Net {
                 Some(((place, token), Arc::clone(&slot.tokens[at].1)))
             })
             .collect();
-        let own = self.id;
-        let keeper = match held_by {
-            HeldBy::Nothing => None,
-            HeldBy::Function => self
+        if keep_abandoned {
+            for each in self
                 .abandoned
                 .iter_mut()
-                .rev()
-                .find(|each| each.firing == firing && each.net == own)
-                .map(|each| (&mut each.held, &mut each.shares)),
-            HeldBy::Thread => self
+                .filter(|each| each.firing == firing && each.net == own)
+            {
+                for &(token, ref share) in &shares {
+                    each.held.push(token);
+                    each.shares.push(Arc::clone(share));
+                }
+            }
+        }
+        if keep_unreleased {
+            for each in self
                 .unreleased
                 .iter_mut()
-                .rev()
-                .find(|each| each.firing == firing)
-                .map(|each| (&mut each.held, &mut each.shares)),
-        };
-        if let Some((tokens, kept)) = keeper {
-            for (token, share) in shares {
-                tokens.push(token);
-                kept.push(share);
+                .filter(|each| each.firing == firing)
+            {
+                for &(token, ref share) in &shares {
+                    each.held.push(token);
+                    each.shares.push(Arc::clone(share));
+                }
             }
         }
     }

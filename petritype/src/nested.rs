@@ -1412,6 +1412,7 @@ impl Net {
             });
         }
         slot.meta.stepping = stepping;
+        self.kept.forget_summary();
         Ok(())
     }
 

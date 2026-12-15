@@ -277,6 +277,15 @@ impl Net {
                             next_try,
                         };
                         self.go_between_tries(transition, flight, tried);
+                        drop(taken);
+                        drop(reads);
+                        if let Some(ended) = self.end_if_past_deadline(id, transition) {
+                            return Err(ended
+                                .outcome()
+                                .and_then(Outcome::failure)
+                                .cloned()
+                                .expect("a firing past its deadline failed"));
+                        }
                         return Ok(());
                     }
                     Err(failed) => {
@@ -361,6 +370,15 @@ impl Net {
                         next_try,
                     };
                     self.go_between_tries(transition, flight, tried);
+                    drop(taken);
+                    drop(reads);
+                    if let Some(ended) = self.end_if_past_deadline(id, transition) {
+                        return Err(ended
+                            .outcome()
+                            .and_then(Outcome::failure)
+                            .cloned()
+                            .expect("a firing past its deadline failed"));
+                    }
                     return Ok(());
                 }
                 Err(failed) => failure = Some(Box::new(failed)),

@@ -1180,3 +1180,123 @@ fn a_waiting_endless_run_wakes_to_ask_again() {
         assert_eq!(net.now(), last, "{mode:?}");
     }
 }
+
+/// Changing a subnet place's or nested place's stepping rule to or from
+/// `Passive` invalidates the outer net's kept readiness summary so
+/// `is_quiescent_deep`, `waiting`, and `check_kept_answers(true)` agree with
+/// the new rule.
+#[test]
+fn set_stepping_forgets_kept_readiness() {
+    let mut inner_b = NetBuilder::new();
+    let inbox = inner_b.place::<u32>("In");
+    let out = inner_b.place::<u32>("Out");
+    inner_b.seed(inbox, [1]);
+    inner_b
+        .transition(
+            "Work",
+            (TakeArc::new(inbox).named("x"),),
+            (out.named("x").passing_on("x"),),
+            |x: Lent<u32>| (x.pass_on(),),
+        )
+        .inline();
+    let inner = inner_b.build().unwrap();
+
+    let mut outer_b = NetBuilder::new();
+    let sub = outer_b.subnet_place("Sub", inner);
+    let mut outer = outer_b.build().unwrap();
+    outer.check_kept_answers(true);
+
+    // Populate kept readiness while the subnet is stepped.
+    assert!(!outer.is_quiescent_deep());
+    assert_eq!(outer.waiting(), None);
+
+    // Switching to Passive must forget the kept readiness summary.
+    outer
+        .set_stepping(sub.id(), petritype::Stepping::Passive)
+        .unwrap();
+    assert!(outer.is_quiescent_deep());
+    assert_eq!(outer.waiting(), None);
+
+    // Switching back to InnerFirst must reflect the active subnet again.
+    outer
+        .set_stepping(sub.id(), petritype::Stepping::InnerFirst)
+        .unwrap();
+    assert!(!outer.is_quiescent_deep());
+    assert_eq!(outer.waiting(), None);
+}
+
+/// A firing between tries inside a subnet held still by an outer port
+/// reservation already counts as busy before its retry is due, so advancing
+/// the clock past the retry instant does not flip `busy` under an outer
+/// kept readiness summary that did not inherit the held subnet's `until`.
+#[test]
+fn between_tries_in_held_subnet_keeps_readiness_consistent_across_advance() {
+    #[derive(Debug)]
+    struct RetryErr;
+    impl std::fmt::Display for RetryErr {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("retry")
+        }
+    }
+    impl std::error::Error for RetryErr {}
+
+    let hand = ManualTime::new(start());
+    let mut inner_b = NetBuilder::new();
+    let port_in = inner_b.place::<u32>("PortIn");
+    let port_out = inner_b.place::<u32>("PortOut");
+    inner_b.port(port_in);
+    inner_b.port(port_out);
+    inner_b.seed(port_in, [1]);
+    let retry = inner_b
+        .transition(
+            "Retry",
+            (TakeArc::new(port_in).named("x"),),
+            (port_out.named("x").passing_on("x"),),
+            |_: Lent<u32>| -> Result<(petritype::PassOn<u32>,), RetryErr> { Err(RetryErr) },
+        )
+        .inline()
+        .tries(3)
+        .wait_between_tries(petritype::Timing::after(Duration::from_secs(2)))
+        .id();
+    let mut inner = inner_b.build().unwrap();
+    inner.check_kept_answers(true);
+
+    let mut outer_b = NetBuilder::new();
+    outer_b.clock(Clock::simulated(start()).source(hand));
+    let feed = outer_b.place::<u32>("Feed");
+    outer_b.seed(feed, [2]);
+    let sub = outer_b.subnet_place("Sub", inner);
+    let win_in = outer_b.port_of::<u32>(sub, "PortIn");
+    let hold = outer_b
+        .transition(
+            "Hold",
+            (TakeArc::new(feed).named("x"),),
+            (win_in.named("x").passing_on("x"),),
+            |x: Lent<u32>| (x.pass_on(),),
+        )
+        .waits_for_launch()
+        .inline()
+        .id();
+    let mut outer = outer_b.build().unwrap();
+    outer.check_kept_answers(true);
+
+    // Put inner Retry into between-tries (due at start + 2s).
+    outer
+        .subnet_scope(sub.id(), |s| s.fire(retry).unwrap().unwrap())
+        .unwrap();
+    // Reserve Hold on the port window so Sub is held still.
+    outer.fire(hold).unwrap().unwrap();
+    // Populate outer's kept readiness before the retry is due.
+    assert!(!outer.is_quiescent_deep());
+    assert_eq!(
+        outer.waiting().as_deref(),
+        Some(petritype::WAITS_FOR_LAUNCH)
+    );
+    // Advance to start + 2s (when Retry is due): kept readiness must still agree with fresh.
+    outer.advance().unwrap();
+    assert!(!outer.is_quiescent_deep());
+    assert_eq!(
+        outer.waiting().as_deref(),
+        Some(petritype::WAITS_FOR_LAUNCH)
+    );
+}

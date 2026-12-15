@@ -2029,3 +2029,187 @@ fn catch_up_hands_back_firings_swept_while_landing_another() {
         Some(FailureKind::DeadlinePassed)
     );
 }
+
+/// A firing whose try timed out and went between tries with its function
+/// still running, and which is then cancelled while between tries, puts its
+/// taken tokens back held by that abandoned function until the net notices
+/// the function returned: kept answers stay consistent and `token_held_by`
+/// names the abandoned firing until `FunctionReturned`.
+#[test]
+fn a_firing_cancelled_between_tries_while_its_timed_out_try_runs_keeps_its_put_back_tokens_held() {
+    let hand = ManualTime::new(nine());
+    let gate = Gate::new();
+    let held = gate.clone();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()).source(hand.clone()));
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [1, 2]);
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid"),),
+            move |order: Lent<u32>| {
+                held.pass();
+                (*order,)
+            },
+        )
+        .auto_concurrency(2)
+        .tries(3)
+        .real_time_limit(secs(5))
+        .id();
+    let mut net = b.build().unwrap();
+    net.check_kept_answers(true);
+    let returns = Returns::of(&mut net);
+    let first_token = net.tokens(orders.id()).next().unwrap().0;
+
+    let firing = net.fire(charge).unwrap().unwrap();
+    gate.arrivals(1);
+    hand.move_on(secs(5));
+
+    // `cancel_in_flight` sweeps try 1 past its real-time limit into
+    // between-tries (abandoning the running body), then cancels the
+    // between-tries firing and puts `first_token` back into `Orders`.
+    let ended = net.cancel_in_flight();
+    assert_eq!(ended, std::slice::from_ref(&firing));
+    assert_eq!(net.abandoned().len(), 1);
+    assert_eq!(
+        net.token_held_by(orders.id(), first_token)
+            .iter()
+            .map(|h| h.firing)
+            .collect::<Vec<_>>(),
+        [firing.id()],
+        "the abandoned try function still holds the token put back"
+    );
+    // Reading enabling degree caches answers while `first_token` is held.
+    assert_eq!(net.enabling_degree(charge), 1);
+
+    // Once the abandoned body returns and `catch_up` notices it, `first_token`
+    // becomes free inside the net call and kept answers are invalidated.
+    gate.open();
+    returns.next();
+    assert_eq!(
+        net.enabling_degree(charge),
+        1,
+        "still held until a call on the net notices the return"
+    );
+    net.catch_up();
+    assert!(net.abandoned().is_empty());
+    assert!(net.token_held_by(orders.id(), first_token).is_empty());
+    assert_eq!(net.enabling_degree(charge), 2);
+}
+
+/// When one look finds both a firing's real-time limit and its net-time
+/// deadline passed while tries remain, the try fails as timed out and the
+/// firing immediately ends as past its deadline within the same call, never
+/// resting between tries past its deadline.
+#[test]
+fn a_try_past_both_real_time_limit_and_net_time_deadline_ends_in_one_sweep() {
+    // 1. Threaded body still parked when both limits pass: `catch_up` fails
+    //    try 1 as timed out (abandoned) and immediately ends the firing as
+    //    `DeadlinePassed`, handing it back and unblocking subsequent advances.
+    let hand = ManualTime::new(nine());
+    let gate = Gate::new();
+    let held = gate.clone();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()).source(hand.clone()));
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [1]);
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid"),),
+            move |order: Lent<u32>| {
+                held.pass();
+                (*order,)
+            },
+        )
+        .tries(3)
+        .wait_between_tries(Timing::after(millis(500)))
+        .net_time_deadline(Timing::after(secs(3)))
+        .real_time_limit(millis(2_500))
+        .id();
+    let mut net = b.build().unwrap();
+    net.check_kept_answers(true);
+    net.record_events(true);
+    let returns = Returns::of(&mut net);
+
+    let firing = net.fire(charge).unwrap().unwrap();
+    gate.arrivals(1);
+    assert_eq!(net.advance().unwrap(), nine() + secs(3));
+    hand.move_on(millis(2_500));
+
+    let ended = net.catch_up();
+    assert_eq!(ended, std::slice::from_ref(&firing));
+    assert!(net.firings_in_flight().is_empty());
+    assert!(net.firings_between_tries().is_empty());
+    assert_eq!(net.abandoned().len(), 1);
+    assert_eq!(
+        firing
+            .outcome()
+            .and_then(Outcome::failure)
+            .map(|failed| failed.kind),
+        Some(FailureKind::DeadlinePassed)
+    );
+    assert_eq!(net.count(orders.id()), 1, "token returned to Orders");
+    let words = told(&mut net);
+    assert_eq!(words.len(), 3, "{words:?}");
+    assert!(words[0] == "launched", "{words:?}");
+    assert!(
+        words[1].starts_with("try_failed 1 TimedOut") && words[1].ends_with("abandoned"),
+        "{words:?}"
+    );
+    assert!(words[2].starts_with("failed DeadlinePassed"), "{words:?}");
+    // Nothing remains due at the expired deadline, so advancing succeeds.
+    assert_eq!(
+        net.advance_by(secs(1)).unwrap(),
+        nine() + secs(4),
+        "no stale deadline blocks advance"
+    );
+
+    gate.open();
+    returns.next();
+    assert!(net.catch_up().is_empty());
+    assert!(net.abandoned().is_empty());
+
+    // 2. Inline body that runs past both limits on a moving clock ends as
+    //    `DeadlinePassed` within `fire` itself, rather than staying between tries.
+    let hand = ManualTime::new(nine());
+    let move_in_body = hand.clone();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()).rate(1.0).source(hand));
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [1]);
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid"),),
+            move |order: Lent<u32>| {
+                move_in_body.move_on(secs(4));
+                (*order,)
+            },
+        )
+        .inline()
+        .tries(3)
+        .wait_between_tries(Timing::after(millis(500)))
+        .net_time_deadline(Timing::after(secs(3)))
+        .real_time_limit(millis(2_500))
+        .id();
+    let mut net = b.build().unwrap();
+    net.check_kept_answers(true);
+    let firing = net.fire(charge).unwrap().unwrap();
+    assert!(net.firings_between_tries().is_empty());
+    assert_eq!(
+        firing
+            .outcome()
+            .and_then(Outcome::failure)
+            .map(|failed| failed.kind),
+        Some(FailureKind::DeadlinePassed)
+    );
+    assert_eq!(net.count(orders.id()), 1);
+}

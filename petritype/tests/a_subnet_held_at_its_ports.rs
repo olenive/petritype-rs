@@ -105,6 +105,13 @@ fn a_firing_reserved_on_a_port_holds_the_subnet_still_as_a_launched_one_does() {
             net.fire_with(None, Launch::WAIT).unwrap().is_none(),
             "{case}: the level takes no turn"
         );
+        if reserved {
+            assert_eq!(
+                net.waiting().as_deref(),
+                Some(petritype::WAITS_FOR_LAUNCH),
+                "{case}: subnet is held by the reserved port firing, so waiting reports launch"
+            );
+        }
         assert_eq!(lobby_count(&net, level_1), 1, "{case}: nothing changed");
 
         if reserved {

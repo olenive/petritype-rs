@@ -387,13 +387,13 @@ fn a_question_that_panics_mid_sweep_lands_the_firing_in_flight_first() {
                 if indefinitely {
                     drop(drivers::run_indefinitely(
                         &mut net,
-                        Mode::Concurrent,
+                        two_threads(),
                         None,
                         &RunSignal::new(),
                         |_| {},
                     ));
                 } else {
-                    drop(drivers::run(&mut net, Mode::Concurrent, Limits::default()));
+                    drop(drivers::run(&mut net, two_threads(), Limits::default()));
                 }
             });
             assert!(

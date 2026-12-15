@@ -7,13 +7,14 @@
 //! the timing reads changes. Only what holds after a whole change is noted,
 //! and a reading in the middle of one tells what was last noted.
 
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use petritype::{
-    Clock, Guard, Lent, ManualTime, Net, NetBuilder, NetError, PassOn, ReadArc, Stepping, TakeArc,
-    Timing, TransitionId,
+    Clock, Guard, Launch, Lent, ManualTime, Net, NetBuilder, NetError, PassOn, ReadArc, Stepping,
+    TakeArc, Timing, TransitionId,
 };
 
 mod support;
@@ -292,9 +293,14 @@ fn a_reader_of_a_place_whose_only_token_a_firing_took_waits_anew() {
 
 /// Chosen to fire and still enabled, a transition starts again at the
 /// reading then: one firing each time it comes due, whatever its
-/// auto-concurrency. Launched as chosen or reserved alike.
+/// auto-concurrency. Launched as chosen or reserved alike. Two threads,
+/// for two bodies of `Ping` in flight at once.
 #[test]
 fn chosen_and_still_enabled_it_starts_again() {
+    let two = Launch {
+        threads: NonZeroUsize::new(2),
+        wait: false,
+    };
     let gates: Vec<Gate> = (0..2).map(|_| Gate::new()).collect();
     let turn = InTurn::new(&gates);
     let mut b = still();
@@ -312,7 +318,7 @@ fn chosen_and_still_enabled_it_starts_again() {
         .id();
     let mut net = b.build().unwrap();
     assert_eq!(net.advance().unwrap(), nine() + secs(10));
-    let first = net.fire(ping).unwrap().unwrap();
+    let first = net.fire_with(ping, two).unwrap().unwrap();
     assert_eq!(first.due_at(), Some(nine() + secs(10)));
     assert_eq!(
         net.enabled_since(ping),
@@ -321,20 +327,20 @@ fn chosen_and_still_enabled_it_starts_again() {
     );
     assert_eq!(net.due(ping), Some(nine() + secs(20)));
     assert!(matches!(
-        net.fire(ping),
+        net.fire_with(ping, two),
         Err(petritype::NetError::NotDue(_))
     ));
-    let reserved = net.fire(hold).unwrap().unwrap();
+    let reserved = net.fire_with(hold, two).unwrap().unwrap();
     assert!(reserved.is_reserved());
     assert_eq!(net.enabled_since(hold), Some(nine() + secs(10)), "reserved");
     assert_eq!(
-        net.fire(None).unwrap(),
+        net.fire_with(None, two).unwrap(),
         None,
         "one firing each time it comes due"
     );
 
     assert_eq!(net.advance().unwrap(), nine() + secs(20));
-    let second = net.fire(ping).unwrap().unwrap();
+    let second = net.fire_with(ping, two).unwrap().unwrap();
     assert_eq!(net.enabled_since(ping), None, "two in flight: not enabled");
     for gate in &gates {
         gate.open();

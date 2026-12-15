@@ -141,8 +141,8 @@ fn a_fire_or_a_step_lands_what_has_returned_first() {
     net.record_events(true);
     let returns = Returns::of(&mut net);
 
-    net.fire(a).unwrap().unwrap();
-    net.fire(bee).unwrap().unwrap();
+    net.fire_with(a, capped(2)).unwrap().unwrap();
+    net.fire_with(bee, capped(2)).unwrap().unwrap();
     second.open();
     returns.next();
     first.open();
@@ -184,8 +184,8 @@ fn wait_lands_until_each_has_ended_and_refuses_another_nets_firing() {
     let slow = gated(&mut b, "Slow", slow_in, out, held);
     let mut net = b.build().unwrap();
 
-    let quick = net.fire(quick).unwrap().unwrap();
-    let slow = net.fire(slow).unwrap().unwrap();
+    let quick = net.fire_with(quick, capped(2)).unwrap().unwrap();
+    let slow = net.fire_with(slow, capped(2)).unwrap().unwrap();
     let outcomes = net.wait(std::slice::from_ref(&quick)).unwrap();
     assert!(outcomes[0].landed());
     assert!(slow.outcome().is_none(), "still in flight");
@@ -229,7 +229,11 @@ fn fire_and_step_wait_when_asked() {
 
     let fired = net.fire_with(copy, Launch::WAIT).unwrap().unwrap();
     assert!(fired.outcome().unwrap().landed());
-    let firings = net.step_with(Launch::WAIT).unwrap();
+    let two = Launch {
+        threads: threads(2),
+        wait: true,
+    };
+    let firings = net.step_with(two).unwrap();
     assert_eq!(firings.len(), 2, "Copy and Fail, one token each");
     let failed = firings
         .iter()
@@ -1012,9 +1016,9 @@ fn a_hold_goes_on_while_its_transition_waits_for_a_token_a_launched_firing_reads
         let working = inside(&mut net, &mut |inner| inner.fire(work))
             .unwrap()
             .unwrap();
-        let looking = net.fire(look).unwrap().expect("named");
+        let looking = net.fire_with(look, capped(2)).unwrap().expect("named");
         assert_eq!(looking.is_reserved(), reader == Reader::Reserved, "{case}");
-        net.step().unwrap();
+        net.step_with(capped(2)).unwrap();
         let refused = inside(&mut net, &mut |inner| inner.fire(rest));
         assert!(
             matches!(&refused, Err(NetError::NetHeld(held)) if held.transition == eat),
@@ -1037,7 +1041,7 @@ fn a_hold_goes_on_while_its_transition_waits_for_a_token_a_launched_firing_reads
         net.nested_scope(dock.id(), token, |nets| nets[0].1.wait(&[working]))
             .unwrap()
             .unwrap();
-        net.step().unwrap();
+        net.step_with(capped(2)).unwrap();
         let rested = inside(&mut net, &mut |inner| inner.fire(rest));
         match reader {
             Reader::Launched => assert!(
@@ -1051,7 +1055,7 @@ fn a_hold_goes_on_while_its_transition_waits_for_a_token_a_launched_firing_reads
         }
 
         net.switch_off(eat).unwrap();
-        net.step().unwrap();
+        net.step_with(capped(2)).unwrap();
         inside(&mut net, &mut |inner| inner.fire(rest))
             .unwrap_or_else(|refused| panic!("{case}: Eat is no longer firable: {refused}"));
         looked.open();
@@ -1086,10 +1090,13 @@ fn a_run_lands_what_was_in_flight_and_what_its_rounds_fire() {
     let before = net.fire(a).unwrap().unwrap();
     let signal = RunSignal::new();
     let mut fired: Option<Firing> = None;
-    let summary = drivers::run_indefinitely(&mut net, Mode::Concurrent, None, &signal, |net| {
+    let two = Mode::ConcurrentWith {
+        threads: threads(2).expect("two"),
+    };
+    let summary = drivers::run_indefinitely(&mut net, two, None, &signal, |net| {
         if fired.is_none() {
             net.switch_on(bee).unwrap();
-            fired = net.fire(bee).unwrap();
+            fired = net.fire_with(bee, capped(2)).unwrap();
             gate.open();
             signal.stop();
         }

@@ -15,15 +15,16 @@
 //! why the transition is held back.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use petritype::control::Value;
 use petritype::{
-    AskFiring, BuildError, Filter, Firing, FiringId, FiringInfo, LeftBehind, Lent, Limit, Net,
-    NetBuilder, NetError, NetId, NotEnabledReason, Outcome, PassOn, PathStep, PlaceId, PlaceRef,
-    Reach, ResetArc, RoomReserved, TakeArc, TokenId, TransitionId,
+    AskFiring, BuildError, Filter, Firing, FiringId, FiringInfo, Launch, LeftBehind, Lent, Limit,
+    Net, NetBuilder, NetError, NetId, NotEnabledReason, Outcome, PassOn, PathStep, PlaceId,
+    PlaceRef, Reach, ResetArc, RoomReserved, TakeArc, TokenId, TransitionId,
 };
 
 /// The firings whose bodies may return: each body waits until the test
@@ -91,6 +92,14 @@ fn fails(a: u32) -> bool {
 
 const PLACES: usize = 4;
 const TRANSITIONS: usize = 3;
+
+/// What every launching call here states: a thread for each firing the
+/// auto-concurrency lets be in flight at once, up to two of each
+/// transition, so that no launch waits for a thread on any machine.
+const THREADS: Launch = Launch {
+    threads: NonZeroUsize::new(2 * TRANSITIONS),
+    wait: false,
+};
 
 /// What an output arc declares, and how many tokens the body gives it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -681,7 +690,7 @@ impl Case {
         let b: Vec<u32> = bound.b.iter().map(|&at| marking[shape.b][at]).collect();
         let firing = self
             .net
-            .fire(self.transitions[transition])
+            .fire_with(self.transitions[transition], THREADS)
             .expect("enabled")
             .expect("named");
         let (tokens, room, left) = if shape.reserve {
@@ -758,7 +767,10 @@ impl Case {
         if kept.reserved {
             // Launched, it keeps what it holds: put back for the launch.
             kept.reserved = false;
-            let firing = self.net.launch(kept.firing.id(), Value::None).unwrap();
+            let firing = self
+                .net
+                .launch_with(kept.firing.id(), Value::None, THREADS)
+                .unwrap();
             kept.firing = firing;
             self.kept.insert(at, kept);
             return;
@@ -849,7 +861,7 @@ fn the_engine_keeps_to_the_limits_as_a_plain_reckoning_does() {
                         fired += 1;
                     } else {
                         held_back += 1;
-                        let refusal = case.net.fire(case.transitions[transition]);
+                        let refusal = case.net.fire_with(case.transitions[transition], THREADS);
                         assert!(
                             matches!(refusal, Err(NetError::NotEnabled { .. })),
                             "{refusal:?}"
@@ -1433,7 +1445,11 @@ impl BusStop {
             met.passed_over_for_the_least += usize::from(choice.bus != self.order[0] && least > 0);
         }
         met.concurrent += usize::from(!self.boardings.is_empty());
-        let firing = self.net.fire(self.board).expect("enabled").expect("named");
+        let firing = self
+            .net
+            .fire_with(self.board, THREADS)
+            .expect("enabled")
+            .expect("named");
         assert_eq!(firing.is_reserved(), self.reserve);
         let (tokens, room, left) = if self.reserve {
             let each = self
@@ -1530,7 +1546,7 @@ impl BusStop {
             NotEnabledReason::AutoConcurrencyReached { .. } => met.concurrency_reached += 1,
             other => unreachable!("the reckoning gives no {other:?}"),
         }
-        match self.net.fire(self.board) {
+        match self.net.fire_with(self.board, THREADS) {
             Err(NetError::NotEnabled { reason, .. }) => assert_eq!(*reason, why),
             other => panic!("not enabled, not {other:?}"),
         }
@@ -1540,7 +1556,10 @@ impl BusStop {
     /// it held, and tells what it told.
     fn launch(&mut self, at: usize) {
         let boarding = &mut self.boardings[at];
-        let firing = self.net.launch(boarding.firing.id(), Value::None).unwrap();
+        let firing = self
+            .net
+            .launch_with(boarding.firing.id(), Value::None, THREADS)
+            .unwrap();
         let each = self
             .net
             .firings_in_flight()

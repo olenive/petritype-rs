@@ -10,9 +10,9 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
-    BuildError, Clock, Distribution, Event, FailureKind, Lent, ManualTime, Named, Net, NetBuilder,
-    NetError, Outcome, PlaceRef, Reach, TakeArc, Timing, TimingRefusal, TransitionBuilder,
-    TransitionId, Waited,
+    BuildError, Clock, Distribution, Event, FailureKind, Launch, Lent, ManualTime, Named, Net,
+    NetBuilder, NetError, Outcome, PlaceRef, Reach, TakeArc, Timing, TimingRefusal,
+    TransitionBuilder, TransitionId, Waited,
 };
 
 /// 2027-01-15T08:00:00Z.
@@ -795,7 +795,12 @@ fn a_run_names_only_the_functions_it_does_not_wait_for() {
             .switched_off_when_failed(declared);
         }
         let mut net = b.build().unwrap();
-        let firings = net.step().unwrap();
+        // Three threads, for the three bodies at once on any machine.
+        let three = Launch {
+            threads: std::num::NonZeroUsize::new(3),
+            wait: false,
+        };
+        let firings = net.step_with(three).unwrap();
         assert_eq!(firings.len(), 3, "{mode:?}");
         started.wait();
         hand.move_on(millis(60));

@@ -358,7 +358,8 @@ impl Net {
     /// ([`NetHeld`](crate::NetHeld)).
     ///
     /// ```
-    /// # use petritype::{Lent, NetBuilder, TakeArc};
+    /// # use std::num::NonZeroUsize;
+    /// # use petritype::{Launch, Lent, NetBuilder, TakeArc};
     /// # let mut b = NetBuilder::new();
     /// # let left = b.place::<u32>("Left");
     /// # let right = b.place::<u32>("Right");
@@ -369,7 +370,10 @@ impl Net {
     /// b.transition("Halve", (TakeArc::new(right).named("right"),), (out.named("out"),), |n: Lent<u32>| (*n / 2,));
     /// let mut net = b.build()?;
     ///
-    /// let firings = net.step()?;
+    /// // Two threads, so that both bodies can start on any machine: `step()`
+    /// // takes the machine's, which may be one.
+    /// let two = Launch { threads: NonZeroUsize::new(2), wait: false };
+    /// let firings = net.step_with(two)?;
     /// assert_eq!(firings.len(), 2, "both launch in one step");
     /// net.wait(&firings)?;
     /// assert_eq!(net.count(out.id()), 2);
@@ -462,6 +466,8 @@ impl Net {
     /// and fails every one whose time is up.
     ///
     /// ```
+    /// use std::num::NonZeroUsize;
+    ///
     /// use petritype::control::Value;
     /// use petritype::{Launch, Lent, NetBuilder, NetError, TakeArc};
     ///
@@ -482,7 +488,10 @@ impl Net {
     ///
     /// let second = net.launch(reserved[1].id(), Value::None)?;
     /// assert_eq!(second, reserved[1], "the firing named");
-    /// let first = net.launch_with(approve, Value::Bool(true), Launch::WAIT)?;
+    /// // Two threads, so that it can start while `second` is in flight on
+    /// // any machine, and the call waits for it to land.
+    /// let two = Launch { threads: NonZeroUsize::new(2), wait: true };
+    /// let first = net.launch_with(approve, Value::Bool(true), two)?;
     /// assert_eq!(first, reserved[0], "the oldest");
     /// assert!(matches!(net.launch(approve, Value::None), Err(NetError::NotReserved(_))));
     /// net.wait(&[second])?;

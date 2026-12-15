@@ -666,6 +666,8 @@ pub enum DriverError {
 /// False means a limit ended the call and another call continues it.
 ///
 /// ```
+/// use std::num::NonZeroUsize;
+///
 /// use petritype::drivers::{self, Limits, Mode};
 /// use petritype::{Lent, NetBuilder, TakeArc};
 ///
@@ -679,9 +681,11 @@ pub enum DriverError {
 /// b.transition("Halve", (TakeArc::new(right).named("right"),), (out.named("out"),), |n: Lent<u32>| (*n / 2,));
 /// let mut net = b.build()?;
 ///
-/// // Two independent transitions, so both bodies run at once, each on a
-/// // worker thread. Which token lands first is wall-clock order.
-/// let summary = drivers::run(&mut net, Mode::Concurrent, Limits::default())?;
+/// // Two independent transitions and two threads, so both bodies can run
+/// // at once, each on a worker thread, on any machine. Which token lands
+/// // first is wall-clock order.
+/// let two = Mode::ConcurrentWith { threads: NonZeroUsize::new(2).expect("two") };
+/// let summary = drivers::run(&mut net, two, Limits::default())?;
 /// assert!(summary.quiesced);
 /// assert_eq!(summary.counts.landed, 2);
 /// assert!(net.in_flight().is_empty(), "a driver never returns mid-flight");

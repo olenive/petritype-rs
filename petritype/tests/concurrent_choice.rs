@@ -419,7 +419,7 @@ fn a_declining_selector_stops_the_run_with_an_error() {
         )),
     );
 
-    let error = drivers::run(&mut net, Mode::Concurrent, Limits::default())
+    let error = drivers::run(&mut net, enough_threads(), Limits::default())
         .expect_err("the selector declines");
 
     let DriverError::SelectionFailed { summary, error } = error else {
@@ -740,13 +740,13 @@ fn a_choice_that_cannot_be_made_mid_sweep_lands_the_firing_in_flight_first() {
             let error = if indefinitely {
                 drivers::run_indefinitely(
                     &mut net,
-                    Mode::Concurrent,
+                    enough_threads(),
                     None,
                     &RunSignal::new(),
                     |_| {},
                 )
             } else {
-                drivers::run(&mut net, Mode::Concurrent, Limits::default())
+                drivers::run(&mut net, enough_threads(), Limits::default())
             }
             .expect_err("the second choice cannot be made");
 

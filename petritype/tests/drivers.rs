@@ -931,6 +931,14 @@ fn run_indefinitely_counts_from_zero_when_each_round_swaps_the_net() {
 
 // ----- what is in flight when a run starts -----------------------------------
 
+/// A concurrent run of two threads, whatever the machine: one for a body
+/// held in flight, one for the body that lets it go.
+fn two_threads() -> Mode {
+    Mode::ConcurrentWith {
+        threads: NonZeroUsize::new(2).expect("two"),
+    }
+}
+
 /// A net with a firing to have in flight when a run starts: `Double`
 /// doubles each token of `Inbox` into `Out`, its body opening `gate`;
 /// `Wait` passes each token of `Waiting` on to `Out`, its body held at
@@ -1000,7 +1008,7 @@ fn started(inbox: &[u32], waiting: &[u32], bad: &[u32], gate: &Gate) -> Started 
 /// launched where it was.
 #[test]
 fn a_firing_in_flight_as_a_run_starts_lands_in_it_and_counts_as_landed() {
-    for mode in [Mode::Sequential, Mode::Concurrent] {
+    for mode in [Mode::Sequential, two_threads()] {
         let gate = Gate::new();
         let mut s = started(&[1, 2], &[5], &[], &gate);
         let before = s.net.fire(s.wait).expect("enabled").expect("named");
@@ -1319,7 +1327,7 @@ fn a_firing_each_round_launches_that_lands_does_not_stop_the_run() {
 /// fails.
 #[test]
 fn a_stop_on_a_firing_each_round_launched_counts_all_until_then() {
-    for mode in [Mode::Sequential, Mode::Concurrent] {
+    for mode in [Mode::Sequential, two_threads()] {
         let gate = Gate::new();
         let t = tower(&[12], true, &gate);
         let (mut net, rope, peals, ring) = (t.net, t.rope, t.peals, t.ring);
@@ -1329,7 +1337,11 @@ fn a_stop_on_a_firing_each_round_launched_counts_all_until_then() {
         let ran = drivers::run_indefinitely(&mut net, mode, None, &signal, |net| match &rung {
             None => {
                 net.put(rope, 7);
-                rung = net.fire(ring).expect("Rope has a pull");
+                let two = Launch {
+                    threads: NonZeroUsize::new(2),
+                    wait: false,
+                };
+                rung = net.fire_with(ring, two).expect("Rope has a pull");
                 net.switch_off(ring).expect("a transition of this net");
             }
             Some(firing) if firing.outcome().is_some() => signal.stop(),

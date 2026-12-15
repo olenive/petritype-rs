@@ -11,11 +11,14 @@
 //!
 //! The clock runs at rate 1 over a `ManualTime` the test moves by hand, so
 //! that it moves without a sleep; each `step` is one look, and the firing
-//! whose gate opened is waited for, which lands it.
+//! whose gate opened is waited for, which lands it. With auto-concurrency 3
+//! each step states a capacity of three threads, so that three bodies can
+//! be in flight at once on any machine.
 
+use std::num::NonZeroUsize;
 use std::time::{Duration, SystemTime};
 
-use petritype::{Clock, Firing, ManualTime, Net, NetBuilder, Timing, TransitionId};
+use petritype::{Clock, Firing, Launch, ManualTime, Net, NetBuilder, Timing, TransitionId};
 
 mod support;
 use support::gate::{Gate, InTurn};
@@ -87,6 +90,10 @@ fn a_body_slower_than_its_cadence() {
 fn with_auto_concurrency_3_it_keeps_every_grid_point() {
     let gates: Vec<Gate> = (0..9).map(|_| Gate::new()).collect();
     let (mut net, hand, ping) = ping(3, &gates);
+    let three = Launch {
+        threads: NonZeroUsize::new(3),
+        wait: false,
+    };
     let mut flying: Vec<(Firing, usize)> = Vec::new();
     let mut launches = Vec::new();
     for at in 0..gates.len() {
@@ -110,7 +117,7 @@ fn with_auto_concurrency_3_it_keeps_every_grid_point() {
         }
         assert_eq!(net.next_due(), Some(due), "landing moved nothing due");
         move_to(&net, &hand, due);
-        let firings = net.step().unwrap();
+        let firings = net.step_with(three).unwrap();
         assert_eq!(firings.len(), 1, "one firing each time it comes due");
         assert_eq!(firings[0].due_at(), Some(due));
         assert_eq!(firings[0].launched_at(), Some(due), "on time");

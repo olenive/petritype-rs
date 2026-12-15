@@ -8,9 +8,9 @@ use std::time::Duration;
 use petritype::control::{Control, Value};
 use petritype::drivers::{Limits, Mode, run};
 use petritype::{
-    BuildError, Event, FunctionRefusal, Guard, InhibitorArc, Lent, Net, NetBuilder, NetError,
-    Offered, Outranked, PressError, Priority, PriorityInfo, ReadArc, SelectionFault, Selector,
-    Standing, Stepping, TakeArc, TransitionId,
+    BuildError, Event, FunctionRefusal, Guard, InhibitorArc, Launch, Lent, Net, NetBuilder,
+    NetError, Offered, Outranked, PressError, Priority, PriorityInfo, ReadArc, SelectionFault,
+    Selector, Standing, Stepping, TakeArc, TransitionId,
 };
 
 mod support;
@@ -174,9 +174,20 @@ fn an_outranked_transition_is_told_the_first_firable_and_else_the_earliest_firin
     gate.open();
 
     let (mut net, [first, second, low], gate) = two_above_low();
-    let _second_flies = net.fire(second).unwrap().expect("Second is firable");
-    let _first_flies = net.fire(first).unwrap().expect("First is firable");
-    let NetError::Outranked(outranked) = net.fire(low).unwrap_err() else {
+    // Two threads, for two bodies in flight at once on any machine.
+    let two = Launch {
+        threads: std::num::NonZeroUsize::new(2),
+        wait: false,
+    };
+    let _second_flies = net
+        .fire_with(second, two)
+        .unwrap()
+        .expect("Second is firable");
+    let _first_flies = net
+        .fire_with(first, two)
+        .unwrap()
+        .expect("First is firable");
+    let NetError::Outranked(outranked) = net.fire_with(low, two).unwrap_err() else {
         panic!("outranked");
     };
     assert_eq!(

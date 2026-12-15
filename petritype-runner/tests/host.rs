@@ -840,14 +840,25 @@ use Act::{Fire, Land, Launch, PutCrate, Switch};
 use Inside::{PutIn, PutOut, Step};
 
 /// One yard as the program drives it: its bins' ids, in the order they were
-/// made, and the firing it launched, in flight.
+/// made, the firing it launched, in flight, and the capacity in threads its
+/// launches state, the machine's where none.
 #[derive(Default)]
 struct Run {
     ids: Vec<NetId>,
     flight: Option<Firing>,
+    threads: Option<std::num::NonZeroUsize>,
 }
 
 impl Run {
+    /// A run whose launches state two threads, so that nothing enabled
+    /// beside the firing in flight waits for a thread, on any machine.
+    fn of_two_threads() -> Run {
+        Run {
+            threads: std::num::NonZeroUsize::new(2),
+            ..Run::default()
+        }
+    }
+
     fn act(&mut self, net: &mut Net, act: Act) {
         let transition = |net: &Net, name: &str| net.transition_named(name).expect(name);
         match act {
@@ -868,8 +879,12 @@ impl Run {
                 net.put(shelf, packed(items, &mut self.ids));
             }
             Launch(name) => {
+                let launch = petritype::Launch {
+                    threads: self.threads,
+                    wait: false,
+                };
                 let firing = net
-                    .fire(transition(net, name))
+                    .fire_with(transition(net, name), launch)
                     .expect("it is enabled")
                     .expect("named, so launched");
                 assert!(
@@ -1218,7 +1233,7 @@ fn the_first_enabled_line_after_the_switch_follows_what_the_viewer_read() {
 #[test]
 fn a_launched_firing_may_cross_the_switch_either_way() {
     // Launched while quiet, landed after the switch.
-    let mut run = Run::default();
+    let mut run = Run::of_two_threads();
     let mut host = Host::new("yard", yard(&mut run.ids));
     host.set_listening(false);
     for act in [Act::InBin("Shelf", 0, Step), Launch("Ship")] {
@@ -1247,7 +1262,7 @@ fn a_launched_firing_may_cross_the_switch_either_way() {
     assert_eq!(shipped["produced"].as_array().map(Vec::len), Some(1));
 
     // Launched while listening, landed while quiet.
-    let mut run = Run::default();
+    let mut run = Run::of_two_threads();
     let mut host = Host::new("yard", yard(&mut run.ids));
     let lines = parsed(make(&mut host, &mut run, Launch("Ship")));
     // Ship is in flight, holding the bin it took, and not enabled until it

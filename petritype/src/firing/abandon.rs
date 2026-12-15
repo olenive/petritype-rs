@@ -1430,7 +1430,11 @@ mod tests {
                 f.net.wait(&[firing]).expect("its own");
             }),
             ("step", |f, _, _| {
-                let firings = f.net.step().expect("steps");
+                let two = Launch {
+                    threads: std::num::NonZeroUsize::new(2),
+                    wait: false,
+                };
+                let firings = f.net.step_with(two).expect("steps");
                 assert_eq!(firings.len(), 2, "Copy and Other");
                 f.net.wait(&firings).expect("its own");
             }),

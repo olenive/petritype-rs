@@ -2723,9 +2723,8 @@ fn the_firings_inside_encapsulated_nets_are_their_own_moves() {
         // still every net inside fires, lands and is lifted.
         let cap = match mode {
             Mode::ConcurrentWith { threads } => threads.get().min(3),
-            _ => thread::available_parallelism()
-                .map_or(1, NonZeroUsize::get)
-                .min(3),
+            // The default, 16, has room for all three.
+            _ => 3,
         };
         let overlap = Arc::new(Overlap::default());
         let mut m = NetBuilder::new();

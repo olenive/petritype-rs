@@ -585,11 +585,26 @@ fn threads_at_load_is_a_whole_number_of_one_or_more_and_null_is_the_default() {
     }
     let lines = runner.send("load", json!({"net": "yard", "threads": null}));
     assert_eq!(runner.answer(&lines)["result"]["status"], "loaded");
-    let machine = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     assert_eq!(
         runner.state()["capacity"],
-        json!({"threads": machine, "in_use": []})
+        json!({"threads": 16, "in_use": []})
     );
+}
+
+/// A `load` that states no `threads` gives 16 on every machine: the
+/// capacity a net of the library has until a call states another.
+#[test]
+fn a_load_that_states_no_threads_gives_sixteen() {
+    let (_gate, held) = gate();
+    let mut runner = Runner::new(held);
+    let lines = runner.send("load", json!({"net": "yard"}));
+    assert_eq!(runner.answer(&lines)["result"]["status"], "loaded");
+    assert_eq!(
+        runner.state()["capacity"],
+        json!({"threads": 16, "in_use": []})
+    );
+    let fresh = NetBuilder::new().build().expect("an empty net");
+    assert_eq!(fresh.threads().get(), 16, "the library's default");
 }
 
 // ----- a press ---------------------------------------------------------------------

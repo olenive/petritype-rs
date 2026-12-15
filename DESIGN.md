@@ -1072,8 +1072,8 @@ loop:
 ```
 
 - A run has a capacity in threads, the cap, for the whole tree, and so
-  has every `fire`, `step` and `launch`: `available_parallelism()` (1 if
-  unknown), or `threads` of `Mode::ConcurrentWith` or of `Launch`.
+  has every `fire`, `step` and `launch`: `threads` of
+  `Mode::ConcurrentWith` or of `Launch`, else 16 on every machine.
   `Net::step` is one sweep of the loop above, a maximal step of the net's
   own transitions at the priority level fixed as it begins, each launched
   as often as its auto-concurrency, its tokens and the cap allow,

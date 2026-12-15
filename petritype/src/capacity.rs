@@ -53,11 +53,9 @@ impl Capacity {
         }
     }
 
-    /// The cap: [`available_parallelism`](std::thread::available_parallelism),
-    /// 1 where that is unknown, unless the program stated another.
-    pub(crate) fn default_cap() -> NonZeroUsize {
-        std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN)
-    }
+    /// The cap unless the program states another: 16 threads on every
+    /// machine, so that a net launches the same wherever it runs.
+    pub(crate) const DEFAULT_CAP: NonZeroUsize = NonZeroUsize::new(16).expect("16 is not 0");
 
     /// The capacity in threads.
     pub(crate) fn cap(&self) -> NonZeroUsize {

@@ -326,7 +326,7 @@ fn two_in_flight() -> (petritype::Net, [petritype::Firing; 2]) {
     go.auto_concurrency(2);
     let go = go.id();
     let mut net = b.build().expect("the net builds");
-    // Room for both bodies at once, whatever the machine.
+    // Room for both bodies at once.
     let two = Launch {
         threads: NonZeroUsize::new(2),
         wait: false,

@@ -574,16 +574,24 @@ fn a_net_that_leaves_a_tree_goes_by_a_copy_of_the_clock_it_had() {
 /// tree, it enters it as any net does.
 #[test]
 fn a_net_that_left_and_is_moved_first_leaves_the_tree_its_clock() {
-    let (mut outer, _, mut taken) = tree_with_a_traveller(Clock::simulated(start()));
+    // Real time from a source that moves only when told: at a rate of 5 on
+    // the machine's, the traveller's reading moves between two lines on a
+    // busy machine.
+    let source = ManualTime::new(start());
+    let clock = Clock::simulated(start()).source(source.clone());
+    let (mut outer, _, mut taken) = tree_with_a_traveller(clock);
     taken.advance_by(secs(60)).unwrap();
     assert_eq!(outer.now(), start());
     taken.set_clock_rate(5.0).unwrap();
     outer.advance_by(secs(1)).unwrap();
     assert_eq!(taken.now(), start() + secs(60));
+    source.move_on(secs(2));
+    assert_eq!(taken.now(), start() + secs(70), "at its own rate");
+    assert_eq!(outer.now(), start() + secs(1), "the tree's stands still");
     outer
         .set_clock(Clock::simulated(start() + secs(86_400)))
         .unwrap();
-    assert_eq!(taken.now(), start() + secs(60));
+    assert_eq!(taken.now(), start() + secs(70));
     taken.advance_by(secs(1)).unwrap();
     assert_eq!(outer.now(), start() + secs(86_400));
 

@@ -16,8 +16,7 @@ use petritype::{
 mod support;
 use support::gate::Gate;
 
-/// Room for every body a test here holds in flight at once, whatever the
-/// machine's threads.
+/// Room for every body a test here holds in flight at once.
 const ROOM: Launch = Launch {
     threads: NonZeroUsize::new(8),
     wait: false,

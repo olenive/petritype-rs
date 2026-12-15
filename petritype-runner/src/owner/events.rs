@@ -1307,9 +1307,6 @@ impl Owner {
         // Every instant the runner tells is the net's clock's reading as
         // it tells it.
         let now = loaded.net.now();
-        if hosted {
-            loaded.room.set_threads(loaded.net.threads().get() as u64);
-        }
         let running = loaded.running;
         // What may bring tokens into a projection's view, or take them out
         // of it, with no token event (PROTOCOL.md §13.4): a parameter that

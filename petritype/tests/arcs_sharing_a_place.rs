@@ -948,12 +948,12 @@ fn a_panic_before_the_second_token_is_taken_leaves_both_in_place() {
 
 /// Every launch of a sweep takes tokens of its own: each radical ends up in
 /// exactly one molecule or as one stray, whichever transition launched
-/// first, in either mode. In a concurrent run on two threads or more, the
-/// first `Bond` is airborne until `Stray` has run twice: launched beside
-/// it, and again in a later round while its tokens are still out.
+/// first, in either mode. In a concurrent run, of two threads or the
+/// default 16, the first `Bond` is airborne until `Stray` has run twice:
+/// launched beside it, and again in a later round while its tokens are
+/// still out.
 #[test]
 fn the_concurrent_driver_takes_distinct_tokens_for_every_launch() {
-    let two_threads = std::thread::available_parallelism().map_or(1, NonZeroUsize::get) >= 2;
     let modes = [
         Mode::Sequential,
         Mode::Concurrent,
@@ -969,7 +969,7 @@ fn the_concurrent_driver_takes_distinct_tokens_for_every_launch() {
         b.seed(radicals, (1..=9).map(Radical));
         let strays_ran = Arc::new(AtomicUsize::new(0));
         let bond_ends = Gate::new();
-        if mode == Mode::Sequential || (mode == Mode::Concurrent && !two_threads) {
+        if mode == Mode::Sequential {
             bond_ends.open();
         }
         let held = bond_ends.clone();

@@ -662,7 +662,7 @@ fn a_firing_and_its_outcome_can_cross_threads() {
 /// this would never return, so reaching the end is the proof that they
 /// overlapped; `peak` says so in an assertion as well. The capacity in
 /// threads applies to every launch, so the fires ask for
-/// three, whatever the machine: at a capacity of two, the third is refused
+/// three: at a capacity of two, the third is refused
 /// while the other two bodies wait, and takes nothing.
 #[test]
 fn three_firings_run_at_the_same_time_on_three_threads() {

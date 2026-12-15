@@ -144,12 +144,12 @@ marked. It goes when the stage has landed and the code says it.
 - **A transition declares how many of its bodies are counted for each
   of the run's threads**, each running on a thread of its own, 1 unless
   it says otherwise (Oleg, 2026-12-07). The
-  run's cap is then the machine's capacity and each body says how much
-  of it it uses: with 10 to a thread and 2 threads free, 20 such
+  run's cap counts threads and each body says how much of one it
+  uses: with 10 to a thread and 2 threads free, 20 such
   bodies may run, within the transition's auto-concurrency. For
   bodies that mostly wait on the world outside. Not taken: a mark
   that takes a body out of the cap altogether, which leaves a case
-  with no limit from the machine. A large body can be kept waiting by
+  with no limit. A large body can be kept waiting by
   small ones of its own priority; a higher priority is the remedy.
   The number is part of the definition, `per_thread`, a whole number
   of 1 or more, sent and drawn when it is not 1 as the row
@@ -157,10 +157,11 @@ marked. It goes when the stage has landed and the code says it.
   are counted for each thread of the capacity, each running on a thread
   of its own`. Not "weight", the name of the
   pattern elsewhere, which here is an arc's (Oleg, 2026-12-07).
-- **A run's cap is the number of threads the system says can run in
-  parallel**, in both libraries, counted across the net and the nets
-  inside it; the program may state another number for a run, and
-  there is no run without a cap (Oleg, 2026-12-07). An inline body
+- **A run's cap is 16 threads on every machine** unless the program
+  states another, counted across the net and the nets inside it (Oleg,
+  2026-12-15; until then the system's number, under which a program that
+  launched two firings on a laptop had the second refused in a
+  container of one processor: threads are not processors). An inline body
   and a Python async body use no thread and do not count. Reaching
   the cap is the wait above. Where the system refuses a thread while
   the run has bodies in flight, that is a wait too, tried again when
@@ -172,10 +173,6 @@ marked. It goes when the stage has landed and the code says it.
   libraries, where Rust said `workers`; Python's `thread_pool`, a
   pool of the program's own, goes, since a pool does not say how many
   of its threads are free (Oleg, 2026-12-07).
-  In a container the default is the container's limit where that
-  is smaller: Rust's system call reads it, and Python, whose own does
-  not, reads it itself, so that a container limited to 2 processors
-  on a host of 16 gives 2 in both (Oleg, 2026-12-07).
 - **The state and the wire tell the capacity** (Oleg, 2026-12-07): one
   pair for the run, how much is in use and the cap, and on each
   transition `waiting_for_thread`, true while it is enabled and would

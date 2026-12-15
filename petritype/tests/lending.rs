@@ -156,7 +156,7 @@ fn two_firings_failing_out_of_order_put_their_tokens_back_where_they_were() {
     let mut net = b.build().expect("a yard");
     let before = ids(&net, yard);
 
-    // Two bodies on threads at once, whatever the machine.
+    // Two bodies on threads at once.
     let two_threads = Launch {
         threads: NonZeroUsize::new(2),
         wait: false,

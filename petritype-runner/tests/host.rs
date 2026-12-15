@@ -841,7 +841,7 @@ use Inside::{PutIn, PutOut, Step};
 
 /// One yard as the program drives it: its bins' ids, in the order they were
 /// made, the firing it launched, in flight, and the capacity in threads its
-/// launches state, the machine's where none.
+/// launches state, 16 where none.
 #[derive(Default)]
 struct Run {
     ids: Vec<NetId>,
@@ -850,8 +850,9 @@ struct Run {
 }
 
 impl Run {
-    /// A run whose launches state two threads, so that nothing enabled
-    /// beside the firing in flight waits for a thread, on any machine.
+    /// A run whose launches state two threads, another capacity than the
+    /// 16 the host's net starts with, which leaves room for anything enabled
+    /// beside the firing in flight.
     fn of_two_threads() -> Run {
         Run {
             threads: std::num::NonZeroUsize::new(2),
@@ -987,8 +988,9 @@ fn everything(host: &mut Host, ids: &[NetId]) -> Vec<String> {
 /// state: its enabling degree, and whether it waits for a free token.
 ///
 /// In a net with no priorities every enabled transition is firable, so an
-/// entry is firable exactly when its degree is above 0 or it waits. These
-/// nets' bodies always fit the capacity in threads: none waits for one.
+/// entry is firable exactly when its degree is above 0 or it waits. The
+/// tests that use it leave room in the capacity in threads: none waits for
+/// one.
 fn degree(enabling_degree: u32, waiting_for_free_token: bool) -> Value {
     json!({"enabling_degree": enabling_degree, "waiting_for_free_token": waiting_for_free_token,
            "firable": enabling_degree > 0 || waiting_for_free_token,
@@ -1113,7 +1115,7 @@ impl Held {
 
 #[test]
 fn a_host_quiet_for_a_while_tells_what_one_listening_throughout_tells() {
-    let (mut watched_run, mut quiet_run) = (Run::default(), Run::default());
+    let (mut watched_run, mut quiet_run) = (Run::of_two_threads(), Run::of_two_threads());
     let mut watched = Host::new("yard", yard(&mut watched_run.ids));
     let mut quiet = Host::new("yard", yard(&mut quiet_run.ids));
     quiet.set_listening(false);
@@ -1293,6 +1295,58 @@ fn a_launched_firing_may_cross_the_switch_either_way() {
     assert_eq!(landed["firing"], 1);
     assert_eq!(landed["consumed"].as_array().map(Vec::len), Some(1));
     assert_eq!(landed["produced"].as_array().map(Vec::len), Some(1));
+}
+
+/// A launch made while nobody listens that states another capacity than
+/// the host's net had is the host's capacity from then on: `get_state`
+/// tells it once someone listens, and judges by it which transitions wait
+/// for a thread, as a host listening throughout does, and so do the lines
+/// after.
+#[test]
+fn a_host_quiet_while_a_launch_states_a_capacity_tells_that_capacity() {
+    let one = || Run {
+        threads: std::num::NonZeroUsize::new(1),
+        ..Run::default()
+    };
+    let (mut watched_run, mut quiet_run) = (one(), one());
+    let mut watched = Host::new("yard", yard(&mut watched_run.ids));
+    let mut quiet = Host::new("yard", yard(&mut quiet_run.ids));
+    assert_eq!(
+        result(&mut quiet, "get_state", json!({}))["capacity"]["threads"],
+        16
+    );
+    quiet.set_listening(false);
+    // Ship takes the one thread: Double, firable, waits for one.
+    assert!(!make(&mut watched, &mut watched_run, Launch("Ship")).is_empty());
+    assert!(make(&mut quiet, &mut quiet_run, Launch("Ship")).is_empty());
+    quiet.set_listening(true);
+
+    let state = result(&mut quiet, "get_state", json!({}));
+    assert_eq!(state["capacity"], json!({"threads": 1, "in_use": [[1, 1]]}));
+    assert_eq!(state["transitions"]["Double"]["firable"], true);
+    assert_eq!(state["transitions"]["Double"]["waiting_for_thread"], true);
+    assert_eq!(
+        everything(&mut quiet, &quiet_run.ids),
+        everything(&mut watched, &watched_run.ids)
+    );
+
+    // Ship lands: the thread is free, and both hosts tell Double no longer
+    // waiting for it.
+    let told = |lines: Vec<String>, ids: &[NetId]| -> Vec<Value> {
+        lines
+            .iter()
+            .map(|line| serde_json::from_str(&alike(&timeless(line), ids)).expect("JSON"))
+            .collect()
+    };
+    let watched_lines = told(make(&mut watched, &mut watched_run, Land), &watched_run.ids);
+    let quiet_lines = told(make(&mut quiet, &mut quiet_run, Land), &quiet_run.ids);
+    assert_eq!(quiet_lines, watched_lines);
+    let double = enabled_told(&quiet_lines, None).expect("an enabled line")["Double"].clone();
+    assert_eq!(double["waiting_for_thread"], false, "{quiet_lines:#?}");
+    assert_eq!(
+        everything(&mut quiet, &quiet_run.ids),
+        everything(&mut watched, &watched_run.ids)
+    );
 }
 
 #[test]

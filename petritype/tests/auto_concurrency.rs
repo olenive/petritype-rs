@@ -21,8 +21,8 @@ use petritype::{
 mod support;
 use support::gate::Gate;
 
-/// Room for every body a test here holds in flight at once, whatever the
-/// machine's threads: no test here is about the capacity in threads.
+/// Room for every body a test here holds in flight at once: no test here
+/// is about the capacity in threads.
 const ROOM: Launch = Launch {
     threads: NonZeroUsize::new(8),
     wait: false,
@@ -373,7 +373,7 @@ fn the_concurrent_driver_launches_up_to_the_auto_concurrency_before_it_waits() {
         let (mut net, _, plates) = kitchen(cooks, 3);
         net.record_events(true);
         net.drain_events().for_each(drop);
-        // Three threads, whatever the machine, so that three cooks can start.
+        // Three threads, so that three cooks can start.
         let three = Mode::ConcurrentWith {
             threads: std::num::NonZeroUsize::new(3).expect("not zero"),
         };

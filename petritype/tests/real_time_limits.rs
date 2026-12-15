@@ -489,7 +489,7 @@ fn slow_and_quick() -> (Net, TransitionId, PlaceRef<u32>, [Gate; 2]) {
 #[test]
 fn a_concurrent_run_stops_on_a_time_out_and_ends_while_the_function_runs_on() {
     let (mut net, slow, out, [slow_gate, _]) = slow_and_quick();
-    // Two threads, whatever the machine, so that Quick runs beside Slow.
+    // Two threads, so that Quick runs beside Slow.
     let two = Mode::ConcurrentWith {
         threads: std::num::NonZeroUsize::new(2).expect("not zero"),
     };

@@ -795,7 +795,7 @@ fn a_run_names_only_the_functions_it_does_not_wait_for() {
             .switched_off_when_failed(declared);
         }
         let mut net = b.build().unwrap();
-        // Three threads, for the three bodies at once on any machine.
+        // Three threads, for the three bodies at once.
         let three = Launch {
             threads: std::num::NonZeroUsize::new(3),
             wait: false,

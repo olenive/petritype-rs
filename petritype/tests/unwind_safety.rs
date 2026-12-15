@@ -410,7 +410,7 @@ fn a_question_that_panics_mid_sweep_lands_the_firing_in_flight_first() {
     }
 }
 
-/// Two threads, whatever the machine, so that two bodies run at once.
+/// Two threads, so that two bodies run at once.
 fn two_threads() -> Mode {
     Mode::ConcurrentWith {
         threads: std::num::NonZeroUsize::new(2).expect("not zero"),

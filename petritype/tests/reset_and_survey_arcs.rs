@@ -31,8 +31,8 @@ mod support;
 use support::Waiting;
 use support::gate::{Gate, Returns};
 
-/// Room for every body a test here holds in flight at once, whatever the
-/// machine's threads: no test here is about the capacity in threads.
+/// Room for every body a test here holds in flight at once: no test here
+/// is about the capacity in threads.
 const ROOM: Launch = Launch {
     threads: NonZeroUsize::new(8),
     wait: false,

@@ -1900,7 +1900,7 @@ mod tests {
         let cook = cook.id();
         let mut net = b.build().expect("the kitchen builds");
         net.record_events(true);
-        // Room for both cooks' bodies at once, whatever the machine.
+        // Room for both cooks' bodies at once.
         let two = Launch {
             threads: NonZeroUsize::new(2),
             wait: false,

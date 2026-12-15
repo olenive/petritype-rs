@@ -1482,8 +1482,7 @@ mod tests {
         (net, cook, orders.id(), plates.id(), [go_1, go_2])
     }
 
-    /// Launches a cook, with room for both cooks' bodies at once whatever
-    /// the machine.
+    /// Launches a cook, with room for both cooks' bodies at once.
     fn launch_cook(net: &mut Net, cook: TransitionId) -> petritype::Firing {
         let two = Launch {
             threads: NonZeroUsize::new(2),

@@ -8,6 +8,8 @@
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroUsize};
 
+use petritype::control::Value;
+use petritype::drivers::{self, Limits, Mode};
 use petritype::{Launch, Lent, Net, NetBuilder, NetError, PlaceRef, TakeArc, TransitionId};
 
 mod support;
@@ -21,11 +23,9 @@ fn capped(threads: usize) -> Launch {
     }
 }
 
-/// The capacity a launch that states none is judged against: the
-/// machine's.
-fn machine() -> NonZeroUsize {
-    std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN)
-}
+/// The capacity a launch that states none is judged against: 16, on every
+/// machine.
+const DEFAULT: NonZeroUsize = NonZeroUsize::new(16).expect("16 is not 0");
 
 /// A transition `name` taking a `u32` from `from` into `to`, its body
 /// passing `gate` first.
@@ -69,7 +69,7 @@ fn threads_is_the_capacity_the_last_call_that_launched_stated() {
         )
         .id();
     let mut net = b.build().unwrap();
-    assert_eq!(net.threads(), machine(), "the machine's, before any call");
+    assert_eq!(net.threads(), DEFAULT, "16, before any call");
 
     let firing = net.fire_with(work, capped(3)).unwrap().expect("named");
     assert_eq!(net.threads().get(), 3);
@@ -86,11 +86,79 @@ fn threads_is_the_capacity_the_last_call_that_launched_stated() {
     assert_eq!(net.threads().get(), 2, "a step states one too");
     net.wait(&stepped).unwrap();
     net.fire(work).unwrap();
-    assert_eq!(
-        net.threads(),
-        machine(),
-        "a call that states none: the machine's"
-    );
+    assert_eq!(net.threads(), DEFAULT, "a call that states none: 16");
+}
+
+/// Every call that launches and states no capacity takes 16 threads, on
+/// every machine: `fire`, `step`, `launch` and a run in either mode, each
+/// right after a call that stated another.
+#[test]
+fn every_call_that_states_no_capacity_takes_sixteen_threads() {
+    type Call = fn(&mut Net, TransitionId, TransitionId, PlaceRef<u32>);
+    let calls: [(&str, Call); 6] = [
+        ("fire", |net, work, _, _| {
+            let firing = net.fire(work).unwrap().expect("named");
+            net.wait(&[firing]).unwrap();
+        }),
+        ("step", |net, _, _, _| {
+            let firings = net.step().unwrap();
+            net.wait(&firings).unwrap();
+        }),
+        ("fire_with, stating none", |net, work, _, _| {
+            assert!(net.fire_with(work, Launch::WAIT).unwrap().is_some());
+        }),
+        ("launch", |net, _, approve, waiting| {
+            net.put(waiting, 4);
+            let reserved = net.fire_with(approve, capped(3)).unwrap();
+            assert!(reserved.expect("named").is_reserved());
+            assert_eq!(net.threads().get(), 3, "a reservation states one too");
+            net.launch_with(approve, Value::None, Launch::WAIT).unwrap();
+        }),
+        ("a sequential run", |net, _, _, _| {
+            let run = drivers::run(net, Mode::Sequential, Limits::default()).unwrap();
+            assert!(run.quiesced);
+        }),
+        ("a concurrent run", |net, _, _, _| {
+            let run = drivers::run(net, Mode::Concurrent, Limits::default()).unwrap();
+            assert!(run.quiesced);
+        }),
+    ];
+    for (call, make) in calls {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let waiting = b.place::<u32>("Waiting");
+        let out = b.place::<u32>("Out");
+        b.port(waiting);
+        b.seed(inbox, [1, 2, 3]);
+        let work = b
+            .transition(
+                "Work",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out").passing_on("inbox"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
+            .id();
+        let approve = b
+            .transition(
+                "Approve",
+                (TakeArc::new(waiting).named("waiting"),),
+                (out.named("out").passing_on("waiting"),),
+                |n: Lent<u32>| (n.pass_on(),),
+            )
+            .waits_for_launch()
+            .id();
+        let mut net = b.build().unwrap();
+        assert_eq!(net.threads(), DEFAULT, "{call}: before any call");
+        let three = Launch {
+            wait: true,
+            ..capped(3)
+        };
+        assert!(net.fire_with(work, three).unwrap().is_some());
+        assert_eq!(net.threads().get(), 3, "{call}: as stated");
+
+        make(&mut net, work, approve, waiting);
+        assert_eq!(net.threads(), DEFAULT, "{call}: 16 again");
+    }
 }
 
 /// Each body on a thread that has not returned counts at its transition's

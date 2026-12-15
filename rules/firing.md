@@ -77,7 +77,7 @@ Drawn: `waits for launch` in the transition's box.
     needs a thread and the machine gives none, the launch is refused
     before anything is taken.
 14. Every body on a thread counts against a capacity in threads: the
-    caller's number, else the machine's, else 1, counting every body on a
+    caller's number, else 16 on every machine, counting every body on a
     thread in the net and the nets inside it. A firing launches only when
     its body can start at once within it; otherwise a fire that names its
     transition is refused, and in a step or a run the transition waits,

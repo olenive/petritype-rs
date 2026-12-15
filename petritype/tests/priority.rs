@@ -174,7 +174,7 @@ fn an_outranked_transition_is_told_the_first_firable_and_else_the_earliest_firin
     gate.open();
 
     let (mut net, [first, second, low], gate) = two_above_low();
-    // Two threads, for two bodies in flight at once on any machine.
+    // Two threads, for two bodies in flight at once.
     let two = Launch {
         threads: std::num::NonZeroUsize::new(2),
         wait: false,
@@ -861,7 +861,7 @@ fn moves(net: &mut Net) -> Vec<String> {
         .collect()
 }
 
-/// A concurrent run with `n` threads, whatever the machine.
+/// A concurrent run with `n` threads.
 fn threads(n: usize) -> Mode {
     Mode::ConcurrentWith {
         threads: std::num::NonZeroUsize::new(n).expect("not zero"),

@@ -95,7 +95,7 @@ const TRANSITIONS: usize = 3;
 
 /// What every launching call here states: a thread for each firing the
 /// auto-concurrency lets be in flight at once, up to two of each
-/// transition, so that no launch waits for a thread on any machine.
+/// transition, so that no launch waits for a thread.
 const THREADS: Launch = Launch {
     threads: NonZeroUsize::new(2 * TRANSITIONS),
     wait: false,

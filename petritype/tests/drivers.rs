@@ -420,7 +420,7 @@ fn concurrent_runs_independent_bodies_side_by_side() {
         })
     };
 
-    // Four threads whatever the machine, so that four bodies can overlap.
+    // Four threads, so that four bodies can overlap.
     let four = Mode::ConcurrentWith {
         threads: NonZeroUsize::new(4).expect("not zero"),
     };
@@ -628,7 +628,7 @@ fn concurrent_stop_on_failure_drains_everything_first() {
             gate.open();
         }
     });
-    // Four threads, whatever the machine, so that every body is in flight
+    // Four threads, so that every body is in flight
     // when the one fails.
     let four = Mode::ConcurrentWith {
         threads: NonZeroUsize::new(4).expect("not zero"),
@@ -931,7 +931,7 @@ fn run_indefinitely_counts_from_zero_when_each_round_swaps_the_net() {
 
 // ----- what is in flight when a run starts -----------------------------------
 
-/// A concurrent run of two threads, whatever the machine: one for a body
+/// A concurrent run of two threads: one for a body
 /// held in flight, one for the body that lets it go.
 fn two_threads() -> Mode {
     Mode::ConcurrentWith {

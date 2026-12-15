@@ -129,8 +129,7 @@ fn winner(net: &Net, outs: &[PlaceId]) -> Vec<usize> {
         .collect()
 }
 
-/// Enough threads, whatever the machine, for every launch of a sweep to
-/// start at once.
+/// Enough threads for every launch of a sweep to start at once.
 fn enough_threads() -> Mode {
     Mode::ConcurrentWith {
         threads: std::num::NonZeroUsize::new(8).expect("not zero"),

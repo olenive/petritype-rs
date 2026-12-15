@@ -77,11 +77,9 @@
 //!   enabled.
 //! - **A run has a capacity in threads**, one number for the whole call,
 //!   the nets inside the net included ([below](self#nets-inside-the-net)):
-//!   the threads
-//!   [`available_parallelism`](std::thread::available_parallelism) says can
-//!   run in parallel for [`Mode::Concurrent`], one where that is unknown,
-//!   and `threads` for [`Mode::ConcurrentWith`]; the bodies in flight that
-//!   the run takes over use it too. Each body in flight on a
+//!   16 for [`Mode::Concurrent`], on every machine, and `threads` for
+//!   [`Mode::ConcurrentWith`]; the bodies in flight that the run takes over
+//!   use it too. Each body in flight on a
 //!   thread uses `1 / per_thread` of it
 //!   ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)),
 //!   summed exactly, until the body has come home, and an
@@ -383,25 +381,25 @@ pub enum Mode {
     /// one of its inner nets, in the order the
     /// [`Stepping`](crate::Stepping) rules give; the net's own turn is its
     /// [selector](crate::NetBuilder::selector)'s choice, fired to completion before the
-    /// loop asks again. Deterministic given the selectors.
+    /// loop asks again. Deterministic given the selectors. It runs at the
+    /// default capacity, 16 threads, against which the firings in flight it
+    /// takes over count too.
     #[default]
     Sequential,
     /// Launch everything that can launch, one launch after another, each
     /// the net's own choice as a step would make it among what still can,
     /// and run each body on a thread of the run, unless its transition is
-    /// inline, within the run's capacity: the number of threads
-    /// [`available_parallelism`](std::thread::available_parallelism) says
-    /// can run in parallel, one when that is unknown. A body that cannot
-    /// start for want of a thread is not launched. The run goes by
-    /// [rounds](self#rounds), and which body comes home first is wall-clock
-    /// order. The nets inside the net, at any depth, launch beside it in
+    /// inline, within the run's capacity: 16 threads, on every machine. A
+    /// body that cannot start for want of a thread is not launched. The run
+    /// goes by [rounds](self#rounds), and which body comes home first is
+    /// wall-clock order. The nets inside the net, at any depth, launch beside it in
     /// the same way, within the same capacity, as the
     /// [`Stepping`](crate::Stepping) rules let them go; see
     /// [the module docs](self#nets-inside-the-net).
     Concurrent,
     /// [`Concurrent`](Mode::Concurrent), with a capacity of `threads`
     /// threads: the cap for a program that runs several nets side by side,
-    /// or that wants fewer bodies at once than the machine allows. With
+    /// or that wants another number than 16. With
     /// one thread the bodies run one at a time, off the driver's thread.
     /// The cap is for every body of the call, the nets inside the net
     /// included, each body using `1 / per_thread` of it
@@ -666,8 +664,6 @@ pub enum DriverError {
 /// False means a limit ended the call and another call continues it.
 ///
 /// ```
-/// use std::num::NonZeroUsize;
-///
 /// use petritype::drivers::{self, Limits, Mode};
 /// use petritype::{Lent, NetBuilder, TakeArc};
 ///
@@ -681,11 +677,9 @@ pub enum DriverError {
 /// b.transition("Halve", (TakeArc::new(right).named("right"),), (out.named("out"),), |n: Lent<u32>| (*n / 2,));
 /// let mut net = b.build()?;
 ///
-/// // Two independent transitions and two threads, so both bodies can run
-/// // at once, each on a worker thread, on any machine. Which token lands
-/// // first is wall-clock order.
-/// let two = Mode::ConcurrentWith { threads: NonZeroUsize::new(2).expect("two") };
-/// let summary = drivers::run(&mut net, two, Limits::default())?;
+/// // Two independent transitions, so both bodies run at once, each on a
+/// // worker thread. Which token lands first is wall-clock order.
+/// let summary = drivers::run(&mut net, Mode::Concurrent, Limits::default())?;
 /// assert!(summary.quiesced);
 /// assert_eq!(summary.counts.landed, 2);
 /// assert!(net.in_flight().is_empty(), "a driver never returns mid-flight");
@@ -2227,9 +2221,8 @@ type Idle = Mutex<Vec<Sender<Job>>>;
 /// A firing whose body needs a thread is launched only when its body can
 /// start now: its share of the run's [`Capacity`] fits, and a worker is had
 /// for it, an idle one or one spawned for it. So no body ever waits for a
-/// worker. The capacity is the cap of [`Mode::ConcurrentWith`], or
-/// [`available_parallelism`](thread::available_parallelism), one when that
-/// is unknown, for every firing of the net and of the nets inside it,
+/// worker. The capacity is the cap of [`Mode::ConcurrentWith`], else 16,
+/// for every firing of the net and of the nets inside it,
 /// whoever launched it, begun from what is in use when the run starts. A
 /// body's share is free once the body has come home, before its firing
 /// lands. A worker is reused for a later body once its body has returned; a
@@ -2299,8 +2292,8 @@ fn hire(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
 }
 
 impl Crew {
-    /// A crew for a run of `net` of `threads` threads, or of the machine's
-    /// parallelism, that hears `signal` if it has one, and that takes over
+    /// A crew for a run of `net` of `threads` threads, else 16, that hears
+    /// `signal` if it has one, and that takes over
     /// what is in flight in `net` and the nets inside it. The cap is the
     /// net's from now on, until the next call that launches states another.
     fn new(
@@ -2309,7 +2302,7 @@ impl Crew {
         hire: Hire,
         signal: Option<&RunSignal>,
     ) -> Crew {
-        let cap = threads.unwrap_or_else(Capacity::default_cap);
+        let cap = threads.unwrap_or(Capacity::DEFAULT_CAP);
         net.threads = cap;
         let clock = net.clock.shared();
         let mut crew = Crew {

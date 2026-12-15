@@ -191,7 +191,7 @@ fn failure(error: NetError) -> FiringFailed {
 }
 
 /// A capacity of two threads, so that a body held at a gate leaves a
-/// thread for another, whatever the machine.
+/// thread for another.
 const TWO: Launch = Launch {
     threads: NonZeroUsize::new(2),
     wait: false,

@@ -12,8 +12,8 @@
 //!   runs to completion, and the loop asks again (branch A all the way down,
 //!   then branch B). Six stages, so about the **sum**, `6 × STEP`.
 //! - [`Mode::Concurrent`]: everything enabled is launched at once, as far
-//!   as the run's threads allow, the machine's parallelism, each body on a
-//!   worker thread. A run spawns a worker only when no other is free, so
+//!   as the run's threads allow, 16 by default, each body on a worker
+//!   thread. A run spawns a worker only when no other is free, so
 //!   two here, one per branch. The branches advance in lockstep, so about
 //!   the **max**, `3 × STEP`.
 //!
@@ -214,7 +214,7 @@ mod tests {
         );
     }
 
-    /// Two threads, whatever the machine, one for each branch.
+    /// Two threads, one for each branch.
     fn two_threads() -> Mode {
         Mode::ConcurrentWith {
             threads: std::num::NonZeroUsize::new(2).expect("not zero"),

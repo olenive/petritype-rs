@@ -334,7 +334,7 @@ impl Owner {
             }
         };
         let threads = match threads_arg(args) {
-            Ok(threads) => threads.unwrap_or_else(default_threads),
+            Ok(threads) => threads.unwrap_or(DEFAULT_THREADS),
             Err(error) => {
                 respond_error(out, id, error);
                 return;
@@ -606,11 +606,8 @@ impl Owner {
 }
 
 /// The capacity in threads a `load` that states none gives (PROTOCOL.md
-/// §6.2): the threads the system says can run in parallel, one where that
-/// is unknown.
-fn default_threads() -> NonZeroUsize {
-    std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN)
-}
+/// §6.2): 16 on every machine, the library's own default.
+const DEFAULT_THREADS: NonZeroUsize = NonZeroUsize::new(16).expect("16 is not 0");
 
 /// Why [`put_json`] put nothing: an answer of the runner's own, or the
 /// core's error, which [`Owner::not_put`] answers, knowing where the net is.

@@ -1,5 +1,5 @@
-//! A concurrent run has a capacity in threads: at most `available_parallelism`
-//! for `Mode::Concurrent`, `threads` for `Mode::ConcurrentWith`, each body
+//! A concurrent run has a capacity in threads: 16 for `Mode::Concurrent`, on
+//! every machine, `threads` for `Mode::ConcurrentWith`, each body
 //! using `1 / per_thread` of it. A firing is launched only when its body can
 //! start: one that cannot waits unlaunched, firable, with its tokens in their
 //! places, and holds lower transitions back. A worker thread is spawned only
@@ -210,8 +210,8 @@ fn a_run_never_has_more_bodies_running_than_its_cap() {
 }
 
 #[test]
-fn the_default_cap_is_the_machine_s_parallelism() {
-    let cap = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+fn the_default_cap_is_16_on_every_machine() {
+    let cap = 16;
     let (mut net, watch) = independent(2 * cap + 1, cap);
     let summary = run(&mut net, Mode::Concurrent);
     assert_eq!(summary.counts.landed, 2 * cap as u64 + 1);

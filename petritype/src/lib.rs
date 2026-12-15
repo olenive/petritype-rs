@@ -401,8 +401,8 @@
 //!   [`Event`]; a press of a fire control is a fire.
 //! - Every body runs on another thread unless its transition is
 //!   [`inline`](TransitionBuilder::inline), within a capacity in threads
-//!   that every launch is judged against, the machine's unless the call
-//!   states one ([`Launch`]): a body that would exceed it waits for a
+//!   that every launch is judged against, 16 unless the call states
+//!   another ([`Launch`]): a body that would exceed it waits for a
 //!   thread ([`WaitingForThread`]). Every firing keeps to its
 //!   transition's [`real_time_limit`](TransitionBuilder::real_time_limit),
 //!   five minutes unless the net or the transition says otherwise. A firing

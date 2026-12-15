@@ -114,6 +114,9 @@ impl Owner {
         // A token the host put in or a firing produced may carry nets
         // nobody has seen: their enabled sets are taken silently (§7.2).
         let live = loaded.know_new();
+        // The capacity in threads is the program's last call that launched,
+        // whether anyone listens or not.
+        loaded.room.set_threads(loaded.net.threads().get() as u64);
         // Each firing is counted in the progress of the net it was in alone
         // (PROTOCOL.md §5.4), as the events are told or noted.
         if self.listening {
@@ -449,7 +452,7 @@ mod tests {
             .auto_concurrency(2)
             .id();
         let mut net = b.build().unwrap();
-        // Room for both bodies at once, whatever the machine.
+        // Room for both bodies at once.
         let two = petritype::Launch {
             threads: std::num::NonZeroUsize::new(2),
             wait: false,

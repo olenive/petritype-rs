@@ -44,9 +44,7 @@ pub struct Launch {
     /// every net inside it never have more bodies on threads than this
     /// many threads' worth, each body using `1 / per_thread` of one
     /// ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)).
-    /// `None` is the default: the threads
-    /// [`available_parallelism`](std::thread::available_parallelism) says
-    /// can run in parallel, one where that is unknown.
+    /// `None` is the default: 16 threads, on every machine.
     pub threads: Option<NonZeroUsize>,
     /// Whether the call returns only once every firing it launched has
     /// landed or failed, each with its [`Outcome`], as

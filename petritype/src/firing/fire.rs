@@ -358,8 +358,7 @@ impl Net {
     /// ([`NetHeld`](crate::NetHeld)).
     ///
     /// ```
-    /// # use std::num::NonZeroUsize;
-    /// # use petritype::{Launch, Lent, NetBuilder, TakeArc};
+    /// # use petritype::{Lent, NetBuilder, TakeArc};
     /// # let mut b = NetBuilder::new();
     /// # let left = b.place::<u32>("Left");
     /// # let right = b.place::<u32>("Right");
@@ -370,10 +369,7 @@ impl Net {
     /// b.transition("Halve", (TakeArc::new(right).named("right"),), (out.named("out"),), |n: Lent<u32>| (*n / 2,));
     /// let mut net = b.build()?;
     ///
-    /// // Two threads, so that both bodies can start on any machine: `step()`
-    /// // takes the machine's, which may be one.
-    /// let two = Launch { threads: NonZeroUsize::new(2), wait: false };
-    /// let firings = net.step_with(two)?;
+    /// let firings = net.step()?;
     /// assert_eq!(firings.len(), 2, "both launch in one step");
     /// net.wait(&firings)?;
     /// assert_eq!(net.count(out.id()), 2);
@@ -466,8 +462,6 @@ impl Net {
     /// and fails every one whose time is up.
     ///
     /// ```
-    /// use std::num::NonZeroUsize;
-    ///
     /// use petritype::control::Value;
     /// use petritype::{Launch, Lent, NetBuilder, NetError, TakeArc};
     ///
@@ -488,10 +482,7 @@ impl Net {
     ///
     /// let second = net.launch(reserved[1].id(), Value::None)?;
     /// assert_eq!(second, reserved[1], "the firing named");
-    /// // Two threads, so that it can start while `second` is in flight on
-    /// // any machine, and the call waits for it to land.
-    /// let two = Launch { threads: NonZeroUsize::new(2), wait: true };
-    /// let first = net.launch_with(approve, Value::Bool(true), two)?;
+    /// let first = net.launch_with(approve, Value::Bool(true), Launch::WAIT)?;
     /// assert_eq!(first, reserved[0], "the oldest");
     /// assert!(matches!(net.launch(approve, Value::None), Err(NetError::NotReserved(_))));
     /// net.wait(&[second])?;
@@ -925,7 +916,7 @@ impl Net {
     /// The capacity in threads of the last call that launched here: what
     /// a transition is judged [waiting for a
     /// thread](Net::is_waiting_for_thread) against between
-    /// calls. The machine's until a call states another ([`Launch`]).
+    /// calls. 16 until a call states another ([`Launch`]).
     pub fn threads(&self) -> NonZeroUsize {
         self.threads
     }
@@ -1040,7 +1031,7 @@ impl Net {
     pub(crate) fn begin_launching(&mut self, threads: Option<NonZeroUsize>) -> Capacity {
         self.land_returned();
         self.sweep_firings();
-        self.threads = threads.unwrap_or_else(Capacity::default_cap);
+        self.threads = threads.unwrap_or(Capacity::DEFAULT_CAP);
         let capacity = Capacity::with(self.threads, self.in_use_deep());
         // The tries due launch before anything new is chosen.
         self.launch_tries_within(capacity, None).0

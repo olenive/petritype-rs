@@ -18,7 +18,7 @@ mod support;
 use support::Waiting;
 use support::gate::{Gate, Returns};
 
-/// Room for every body a test here holds at once, whatever the machine.
+/// Room for every body a test here holds at once.
 const ROOM: Launch = Launch {
     threads: NonZeroUsize::new(8),
     wait: false,

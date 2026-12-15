@@ -192,9 +192,10 @@ impl Net {
     /// be tested, in this crate's unit tests and in any build inside this
     /// repository's workspace, whose `.cargo/config.toml` sets
     /// `--cfg petritype_workspace`. A program that uses the crate shapes its
-    /// threads with
+    /// threads with the capacity it states,
+    /// [`Launch::threads`](crate::Launch::threads) or
     /// [`Mode::ConcurrentWith`](crate::drivers::Mode::ConcurrentWith)'s
-    /// `threads` and [`per_thread`](crate::TransitionBuilder::per_thread)
+    /// `threads`, and [`per_thread`](crate::TransitionBuilder::per_thread)
     /// alone.
     #[cfg(any(test, petritype_workspace))]
     pub fn set_thread_starter(

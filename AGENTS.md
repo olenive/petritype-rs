@@ -1,6 +1,7 @@
 # Working here
 - Design first: a short spec agreed before code. Examples show a net running its own process.
 - Commit messages: short plain subjects, no attribution trailers.
+- Mind the disk. Rust build output and Linux containers run to hundreds of GB: check free space before heavy or parallel runs (`just housekeeping`), hold subagents to the same, and remove the containers, images, worktrees and scratch copies you made as soon as you are done.
 
 # Code
 - The core crate knows nothing of viewers or runtimes; serde-only things sit behind the `serde` feature.

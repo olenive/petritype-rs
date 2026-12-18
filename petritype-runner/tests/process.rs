@@ -148,27 +148,39 @@ impl Session {
     ///
     /// # Panics
     ///
-    /// When none has come after [`PATIENCE`]: the heartbeat keeps lines
-    /// coming, so the wait for each one alone would never give up.
+    /// When only heartbeats have come for [`PATIENCE`], the heartbeat
+    /// keeping lines coming so that the wait for each one alone would never
+    /// give up; or when it has not come after [`RUN_PATIENCE`] in all, other
+    /// lines still coming.
     fn line_where(&mut self, what: &str, wanted: impl Fn(&Value) -> bool) -> Value {
-        let deadline = Instant::now() + PATIENCE;
+        let started = Instant::now();
+        let mut stalls_at = started + PATIENCE;
         loop {
             let value = self.next_line();
             if wanted(&value) {
                 return value;
             }
+            let now = Instant::now();
+            if value["method"] != "heartbeat" {
+                stalls_at = now + PATIENCE;
+            }
             assert!(
-                Instant::now() < deadline,
+                now < stalls_at && now < started + RUN_PATIENCE,
                 "no {what} within the test's patience, the last line {value}"
             );
         }
     }
 }
 
-/// How long a test waits for a line, or for the line it looks for among the
-/// heartbeats, or for the process to close its output, before it gives up:
-/// far longer than any of them takes.
+/// How long a test waits for a line, or for a line other than a heartbeat
+/// while it looks for one, or for the process to close its output, before
+/// it gives up: far longer than any of them takes.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// How long a test waits in all for the line it looks for while other lines
+/// keep coming: far longer than a run of thousands of bodies takes on a
+/// loaded machine, and short enough that a run which never ends fails.
+const RUN_PATIENCE: Duration = Duration::from_secs(300);
 
 /// The lines the process writes until it closes its output, which it does
 /// as it exits.

@@ -116,6 +116,7 @@ of an arc and of a body. These rules say which types say what;
     launched or for an abandoned body's return, a fire that waits
     included. A step that waits is refused before it launches anything
     where any firable transition's body is async, since which of them it
-    would launch is known only once it has launched. A run that comes to
-    such a wait ends with that error, its firings in flight left for
-    `catch_up`.
+    would launch is known only once it has launched. A call so refused
+    still lands what has returned and launches the tries that are due,
+    as every call does (`firing.md` 2). A run that comes to such a wait
+    ends with that error, its firings in flight left for `catch_up`.

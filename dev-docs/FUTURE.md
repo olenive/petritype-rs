@@ -63,13 +63,13 @@ freely; an entry moves out when it is designed.
   will want a limit of its own in their place.
 - **Killing an abandoned function.** A function on a thread that runs
   past its real-time limit runs on (an async one is stopped), and its net
-  launches nothing until it returns; one that
-  never returns blocks its net until the program ends. Neither language
-  can safely stop a function on a thread, so killing one means running
-  bodies in a process of their own: tokens and results copied across, no
-  memory shared with the program, a dearer firing (Oleg, 2026-12-07). A
-  body can end itself by asking its firing whether it was abandoned, and
-  the viewer says plainly that the net is blocked.
+  launches nothing until it returns; one that never returns blocks its
+  net until the program ends. Neither language can safely stop a function
+  on a thread, so killing one means running bodies in a process of their
+  own: tokens and results copied across, no memory shared with the
+  program, a dearer firing (Oleg, 2026-12-07). A body can end itself by
+  asking its firing whether it was abandoned, and the viewer says plainly
+  that the net is blocked.
 - **More of async functions in Rust** (decided 2026-12-18, not built):
   - a "local" kind, whose future need not be `Send`, launched only on an
     executor that says it runs on the calling thread;
@@ -82,3 +82,7 @@ freely; an entry moves out when it is designed.
     `transition_async`, its fields owned loans: `InputArc` requires the
     borrowing extraction, so it needs async twins of `InputArc` and
     `InputArcs`, `Reads` for the loan types and a second derived impl.
+- **Fewer refusals of a step that waits.** On a calling-thread spawner a
+  step asked to wait is refused wherever a firable transition is async,
+  even one that waits for its launch, which a step only reserves. Left
+  strict for now (2026-12-18); leaving those out is a possible loosening.

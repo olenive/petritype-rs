@@ -2374,6 +2374,7 @@ proptest! {
         mut out_tokens in prop::collection::vec(arb_item(), 0..=6),
         params in arb_params(),
         share_p0 in any::<bool>(),
+        a1_is_read in any::<bool>(),
         w0 in 1u32..=2,
         w1 in 1u32..=2,
         p0_min in 0u32..=3,
@@ -2389,13 +2390,17 @@ proptest! {
         has_guard in any::<bool>(),
         auto_concurrency in 1u32..=5,
     ) {
-        let taken_from_p0 = if share_p0 { w0 + w1 } else { w0 };
+        // What the arcs take from P0, and what must stay there: its minimum,
+        // and what `a1` reads where it reads P0.
+        let taken_from_p0 = if share_p0 && !a1_is_read { w0 + w1 } else { w0 };
+        let left_in_p0 = if share_p0 && a1_is_read { p0_min.max(w1) } else { p0_min };
         let out_most = out_most.min(out_cap);
 
         // Compute valid capacity for P0 if enabled:
-        // must be >= max(p0_min + taken_from_p0, self_loop_most if has_self_loop).
+        // must be >= max(left_in_p0 + taken_from_p0, self_loop_most if has_self_loop).
         let p0_cap: Option<u32> = p0_extra_cap.map(|extra| {
-            let floor = (p0_min + taken_from_p0).max(if has_self_loop { self_loop_most } else { 1 });
+            let floor =
+                (left_in_p0 + taken_from_p0).max(if has_self_loop { self_loop_most } else { 1 });
             floor + extra
         });
         if let Some(cap) = p0_cap {
@@ -2435,11 +2440,25 @@ proptest! {
             }
         };
         let p1_target = if share_p0 { p0 } else { p1 };
-        let a1 = {
+        let take_a1 = || {
             let arc = TakeArc::new(p1_target).list_of(w1);
             match f1.to_filter("f1") {
                 Some(f) => arc.filter(f).named("a1"),
                 None => arc.named("a1"),
+            }
+        };
+        let read_a1 = || {
+            let arc = ReadArc::new(p1_target).list_of(w1);
+            match f1.to_filter("f1") {
+                Some(f) => arc.filter(f).named("a1"),
+                None => arc.named("a1"),
+            }
+        };
+        let produced_out = move || {
+            if out_is_range {
+                vec![dummy_item(1); (out_most as usize).min(1)]
+            } else {
+                vec![dummy_item(1); out_most as usize]
             }
         };
 
@@ -2462,45 +2481,44 @@ proptest! {
             most: OracleOutputMost::Fixed(out_most),
         }];
 
-        let t_id = if has_self_loop {
+        if has_self_loop {
             oracle_outputs.push(OracleOutputArc {
                 place: 0,
                 most: OracleOutputMost::Fixed(self_loop_most),
             });
-            let loop_arc = p0.named("back").at_least(0).at_most(self_loop_most);
-            let mut tb = b.transition(
-                "Limited",
-                (a0, a1),
-                (out_arc, loop_arc),
+        }
+        let loop_arc = || p0.named("back").at_least(0).at_most(self_loop_most);
+        macro_rules! limited {
+            ($a1:expr, $outputs:expr, $body:expr) => {{
+                let mut tb = b.transition("Limited", (a0, $a1), $outputs, $body);
+                tb.inline().auto_concurrency(auto_concurrency);
+                attach_guards(&mut tb, &[], &guards, &names, &shapes, "lim");
+                tb.id()
+            }};
+        }
+        let t_id = match (has_self_loop, a1_is_read) {
+            (true, false) => limited!(
+                take_a1(),
+                (out_arc, loop_arc()),
                 move |_: Vec<Lent<Item>>, _: Vec<Lent<Item>>| {
-                    let produced_out = if out_is_range {
-                        vec![dummy_item(1); (out_most as usize).min(1)]
-                    } else {
-                        vec![dummy_item(1); out_most as usize]
-                    };
-                    (produced_out, vec![dummy_item(2); 1])
-                },
-            );
-            tb.inline().auto_concurrency(auto_concurrency);
-            attach_guards(&mut tb, &[], &guards, &names, &shapes, "lim");
-            tb.id()
-        } else {
-            let mut tb = b.transition(
-                "Limited",
-                (a0, a1),
+                    (produced_out(), vec![dummy_item(2); 1])
+                }
+            ),
+            (true, true) => limited!(
+                read_a1(),
+                (out_arc, loop_arc()),
+                move |_: Vec<Lent<Item>>, _: Vec<&Item>| (produced_out(), vec![dummy_item(2); 1])
+            ),
+            (false, false) => limited!(
+                take_a1(),
                 (out_arc,),
-                move |_: Vec<Lent<Item>>, _: Vec<Lent<Item>>| {
-                    let produced_out = if out_is_range {
-                        vec![dummy_item(1); (out_most as usize).min(1)]
-                    } else {
-                        vec![dummy_item(1); out_most as usize]
-                    };
-                    (produced_out,)
-                },
-            );
-            tb.inline().auto_concurrency(auto_concurrency);
-            attach_guards(&mut tb, &[], &guards, &names, &shapes, "lim");
-            tb.id()
+                move |_: Vec<Lent<Item>>, _: Vec<Lent<Item>>| (produced_out(),)
+            ),
+            (false, true) => limited!(
+                read_a1(),
+                (out_arc,),
+                move |_: Vec<Lent<Item>>, _: Vec<&Item>| (produced_out(),)
+            ),
         };
 
         let mut net = b.build().expect("valid place-limits net");
@@ -2518,9 +2536,16 @@ proptest! {
                 },
                 OracleInputArc {
                     place: if share_p0 { 0 } else { 1 },
-                    kind: OracleArcKind::Take {
-                        count: w1 as usize,
-                        filter: f1,
+                    kind: if a1_is_read {
+                        OracleArcKind::Read {
+                            count: w1 as usize,
+                            filter: f1,
+                        }
+                    } else {
+                        OracleArcKind::Take {
+                            count: w1 as usize,
+                            filter: f1,
+                        }
                     },
                 },
             ],

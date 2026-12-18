@@ -559,6 +559,12 @@ impl Owner {
             let wake = std::sync::Arc::clone(wake);
             net.wake_on_return(move || wake());
         }
+        if !self.hosted
+            && let Some(spawner) = &self.spawner
+        {
+            // A net a factory built is the outermost of its tree.
+            let _ = net.set_spawner(spawner.clone());
+        }
         let topology = net.topology();
         let names = Names::new(&topology);
         let room = Room::new(threads.get() as u64);

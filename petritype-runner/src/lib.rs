@@ -3,7 +3,7 @@
 //! The protocol is newline-delimited JSON, specified once for every runtime
 //! and viewer in
 //! [PROTOCOL.md](https://github.com/olenive/petritype/blob/main/PROTOCOL.md)
-//! (version 3). A host (a server's worker, the Bevy viewer)
+//! (version 4). A host (a server's worker, the Bevy viewer)
 //! spawns a net process, asks it to `describe` and `load` a net, and then
 //! drives and watches it with `get_state`, `fire`, `step`, `start`, `inject`
 //! and the rest, reading the notifications the process writes as the net
@@ -85,8 +85,10 @@
 //!   or launches answer at launch, or, with `wait`, once what they launched
 //!   has ended; a firing of a transition that waits for its launch is
 //!   reserved, listed apart and never waited for, until a `launch`. A body runs
-//!   on a thread of its own unless its transition is inline, and its landing
-//!   is told when it returns. Any number of firings are in flight, and every
+//!   on a thread of its own unless its transition is inline or async, an
+//!   async one as a task of the executor the host gave
+//!   ([`main_with_spawner`], [`Owner::set_spawner`]), and a topology says
+//!   which as its transition's `runs`; its landing is told when it returns. Any number of firings are in flight, and every
 //!   request is handled when it arrives, `reset` and `load`, which cancel
 //!   what is in flight, among them, and a read addressed into a net a
 //!   firing holds, which reads it as it was at that launch. A running net
@@ -175,6 +177,6 @@ mod time;
 mod translate;
 
 pub use host::{Host, HostServer, HostServerConfig};
-pub use io::main;
+pub use io::{main, main_with_spawner};
 pub use owner::{InFlightNow, InnerAddress, Input, LongestNow, Outgoing, Owner, StatusCell};
 pub use registry::{Factory, Hosting, LoadError, NetEntry, ParamSpec, Params};

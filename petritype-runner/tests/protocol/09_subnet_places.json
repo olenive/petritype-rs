@@ -10,7 +10,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -70,7 +70,7 @@
     {
      "id": "3",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "levels",
       "generation": 1,
@@ -133,7 +133,7 @@
         {
          "name": "Enter",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -145,7 +145,7 @@
         {
          "name": "Climb",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -157,7 +157,7 @@
         {
          "name": "Leave",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -380,7 +380,7 @@
     {
      "id": "4",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "Level 1",
       "generation": 1,
@@ -414,7 +414,7 @@
         {
          "name": "Walk In",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -426,7 +426,7 @@
         {
          "name": "Fight",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -438,7 +438,7 @@
         {
          "name": "Win",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -612,7 +612,7 @@
     {
      "id": "5",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "Level 2",
       "generation": 1,
@@ -646,7 +646,7 @@
         {
          "name": "Walk In",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -658,7 +658,7 @@
         {
          "name": "Fight",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -670,7 +670,7 @@
         {
          "name": "Win",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,

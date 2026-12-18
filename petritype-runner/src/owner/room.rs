@@ -108,11 +108,18 @@ impl Room {
     }
 
     /// Whether a transition waits for a thread: `firable`, its tokens free
-    /// (`degree` above 0), and its body, on a thread unless it is `inline`,
+    /// (`degree` above 0), and its body, which needs one unless
+    /// `no_thread` says it runs inline, async or waits for its launch,
     /// does not fit what is left of the cap with `per_thread` bodies to a
     /// thread.
-    pub(super) fn waits(&self, inline: bool, per_thread: u32, firable: bool, degree: u32) -> bool {
-        if inline || !firable || degree == 0 {
+    pub(super) fn waits(
+        &self,
+        no_thread: bool,
+        per_thread: u32,
+        firable: bool,
+        degree: u32,
+    ) -> bool {
+        if no_thread || !firable || degree == 0 {
             return false;
         }
         !self.fits(NonZeroU32::new(per_thread).unwrap_or(NonZeroU32::MIN))
@@ -146,11 +153,11 @@ pub(super) fn fits_beside(
     within(threads, &counts)
 }
 
-/// The `per_thread` of `transition` of `net`, or `None` for an inline one,
-/// whose body runs on no thread of its own.
+/// The `per_thread` of `transition` of `net`, or `None` for an inline or an
+/// async one, whose body runs on no thread of its own.
 pub(super) fn share(net: &Net, transition: TransitionId) -> Option<NonZeroU32> {
     let (_, info) = net.transitions().nth(transition.index() as usize)?;
-    if info.inline {
+    if info.runs != petritype::Runs::Thread {
         return None;
     }
     Some(NonZeroU32::new(info.per_thread).unwrap_or(NonZeroU32::MIN))

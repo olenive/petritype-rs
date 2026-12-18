@@ -11,7 +11,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -105,7 +105,7 @@
     {
      "id": "5",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "parcel-distribution",
       "generation": 1,
@@ -143,7 +143,7 @@
         {
          "name": "Sort",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -155,7 +155,7 @@
         {
          "name": "Stage",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -167,7 +167,7 @@
         {
          "name": "Dispatch Truck",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -179,7 +179,7 @@
         {
          "name": "Dispatch Last Truck",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -453,7 +453,7 @@
     {
      "id": "6",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "parcel-distribution",
       "generation": 1,

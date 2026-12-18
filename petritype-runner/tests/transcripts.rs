@@ -242,7 +242,10 @@ struct Mismatch {
 /// The registry that carries a conformance net of PROTOCOL.md §11 alone, so
 /// that its transcripts may pin `describe` in full, or `None` for any other
 /// net.
-fn conformance_registry(net: &str) -> Option<Vec<petritype_runner::NetEntry>> {
+fn conformance_registry(
+    net: &str,
+    steps: &nets::executor::Steps,
+) -> Option<Vec<petritype_runner::NetEntry>> {
     Some(match net {
         "parcel-distribution" => nets::parcel_distribution_registry(),
         "transit" => nets::transit_registry(),
@@ -252,7 +255,7 @@ fn conformance_registry(net: &str) -> Option<Vec<petritype_runner::NetEntry>> {
         "stepping-rules" => nets::stepping_rules_registry(),
         "levels" => nets::levels_registry(),
         "groups" => nets::groups_registry(),
-        "workshop" => nets::workshop_registry(),
+        "workshop" => nets::workshop_registry(steps),
         "cellar" => nets::cellar_registry(),
         "harbour" => nets::harbour_registry(),
         "odd-names" => nets::odd_names_registry(),
@@ -297,7 +300,7 @@ impl Transcript {
         {
             return Err(whole(format!("{file}: never loads its own net {net:?}")));
         }
-        if conformance_registry(&net).is_none() {
+        if conformance_registry(&net, &nets::executor::Steps::default()).is_none() {
             return Err(whole(format!(
                 "{file}: {net:?} is no conformance net of PROTOCOL.md §11"
             )));
@@ -313,26 +316,31 @@ impl Transcript {
 /// Replays one transcript through a fresh `Owner` carrying its net alone
 /// ([`conformance_registry`]) and returns every mismatch ([`compare`]).
 fn replay(path: &Path) -> Vec<Mismatch> {
-    replay_carrying(path, |net| {
-        conformance_registry(net).expect("checked when read")
+    replay_carrying(path, |net, steps| {
+        conformance_registry(net, steps).expect("checked when read")
     })
 }
 
 /// Replays one transcript as [`replay`] does, through an `Owner` carrying
-/// what `registry` gives for the transcript's net.
+/// what `registry` gives for the transcript's net, told by the steps of the
+/// pool the owner hands the tasks of async functions to, as the example
+/// binary does.
 fn replay_carrying(
     path: &Path,
-    registry: impl FnOnce(&str) -> Vec<petritype_runner::NetEntry>,
+    registry: impl FnOnce(&str, &nets::executor::Steps) -> Vec<petritype_runner::NetEntry>,
 ) -> Vec<Mismatch> {
     let transcript = match Transcript::read(path) {
         Ok(transcript) => transcript,
         Err(mismatch) => return vec![mismatch],
     };
-    let mut replayer = Replayer::new(Owner::new(
-        registry(&transcript.net),
+    let pool = nets::executor::Pool::new(2);
+    let mut owner = Owner::new(
+        registry(&transcript.net, &pool.steps()),
         Default::default(),
         Duration::from_secs(30),
-    ));
+    );
+    owner.set_spawner(pool.spawner());
+    let mut replayer = Replayer::new(owner);
     compare(&transcript, |request, expected| {
         replayer.exchange(request, expected)
     })
@@ -445,9 +453,10 @@ fn a_late_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
 #[test]
 fn the_failures_transcript_holds_however_late_a_body_begins() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/protocol/12_failures.json");
-    let mismatches: Vec<String> = replay_carrying(&path, |_| {
-        nets::workshop_registry_built_by(|params| {
-            let mut net = nets::workshop::workshop(params)?;
+    let mismatches: Vec<String> = replay_carrying(&path, |_, steps| {
+        let steps = steps.clone();
+        nets::workshop_registry_built_by(move |params| {
+            let mut net = nets::workshop::workshop(params, &steps)?;
             net.set_thread_starter(a_late_thread);
             Ok(net)
         })
@@ -862,7 +871,8 @@ fn the_conformance_nets_declare_as_their_twins_do() {
             Some("1".to_owned()),
         )]
     );
-    let workshop = nets::workshop::workshop(&none).expect("workshop builds");
+    let workshop = nets::workshop::workshop(&none, &nets::executor::Steps::default())
+        .expect("workshop builds");
     assert_eq!(
         declared(&workshop, "Mould", "pot"),
         (petritype::OutputCount::ONE.to_string(), None)

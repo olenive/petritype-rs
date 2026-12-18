@@ -548,7 +548,7 @@ impl Owner {
                 // A firing that waits for its launch is reserved, which
                 // takes no thread (PROTOCOL.md §6.3).
                 let waiting_for_thread = room.waits(
-                    t.inline || t.waits_for_launch,
+                    t.runs != petritype::Runs::Thread || t.waits_for_launch,
                     t.per_thread,
                     enabling.firable,
                     enabling.enabling_degree,

@@ -107,6 +107,34 @@ const USAGE: &str = "usage: <binary> [--net <name>]              serve the net p
 /// }
 /// ```
 pub fn main(nets: impl IntoIterator<Item = NetEntry>) -> ExitCode {
+    main_serving(nets, None)
+}
+
+/// [`main`], every net loaded or reset handing the tasks of its async
+/// functions to `spawner`, the executor the binary runs
+/// ([`Owner::set_spawner`]). Without one, as with [`main`], a launch of
+/// an async function is refused `no_spawner`.
+///
+/// ```no_run
+/// # use petritype_runner::{NetEntry, Params, LoadError};
+/// # fn build(_: &Params) -> Result<petritype::Net, LoadError> { unimplemented!() }
+/// # fn executor() -> petritype::Spawner { unimplemented!() }
+/// fn main() -> std::process::ExitCode {
+///     petritype_runner::main_with_spawner([NetEntry::new("my-net", build)], executor())
+/// }
+/// ```
+pub fn main_with_spawner(
+    nets: impl IntoIterator<Item = NetEntry>,
+    spawner: petritype::Spawner,
+) -> ExitCode {
+    main_serving(nets, Some(spawner))
+}
+
+/// [`main`], with the spawner a host gave, if one.
+fn main_serving(
+    nets: impl IntoIterator<Item = NetEntry>,
+    spawner: Option<petritype::Spawner>,
+) -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let Some(command) = parse_args(&args) else {
         eprintln!("{USAGE}");
@@ -135,7 +163,7 @@ pub fn main(nets: impl IntoIterator<Item = NetEntry>) -> ExitCode {
             }
         }
     } else {
-        serve(nets)
+        serve(nets, spawner)
     }
 }
 
@@ -274,7 +302,7 @@ fn spawn<T: Send + 'static>(
     }
 }
 
-fn serve(nets: Vec<NetEntry>) -> ExitCode {
+fn serve(nets: Vec<NetEntry>, spawner: Option<petritype::Spawner>) -> ExitCode {
     let stdout = match guard_stdout() {
         Ok(stdout) => stdout,
         Err(error) => {
@@ -284,6 +312,9 @@ fn serve(nets: Vec<NetEntry>) -> ExitCode {
     };
     let status = StatusCell::default();
     let mut owner = Owner::new(nets, Arc::clone(&status), heartbeat_period());
+    if let Some(spawner) = spawner {
+        owner.set_spawner(spawner);
+    }
     let max_line = max_line_bytes();
     let gauges = owner.gauges();
     let period = owner.heartbeat();

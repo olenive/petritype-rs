@@ -10,7 +10,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -70,7 +70,7 @@
     {
      "id": "3",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "shop",
       "generation": 1,
@@ -109,7 +109,7 @@
         {
          "name": "Price Order",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -685,7 +685,7 @@
     {
      "id": "13",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "shop",
       "generation": 1,
@@ -724,7 +724,7 @@
         {
          "name": "Price Order",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,

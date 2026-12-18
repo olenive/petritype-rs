@@ -10,7 +10,7 @@ use super::{Capacity, Does, FailureKind, Keys, OutrankedBy, PathStep, Topology};
 /// The answer to `get_state` (PROTOCOL.md §5).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct State {
-    /// Always 3 here ([`PROTOCOL_VERSION`](super::PROTOCOL_VERSION)).
+    /// Always 4 here ([`PROTOCOL_VERSION`](super::PROTOCOL_VERSION)).
     pub protocol_version: u32,
     /// `"rust"`.
     pub runtime: String,

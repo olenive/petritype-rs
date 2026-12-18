@@ -345,7 +345,7 @@ mod tests {
             json!({
                 "places": [{"name": "Shelf", "type_name": "Book", "serializable": true}],
                 "transitions": [{"name": "Glance", "detail": {"params": []}, "auto_concurrency": 1,
-                                 "per_thread": 1, "priority": 0.0, "inline": false,
+                                 "per_thread": 1, "priority": 0.0, "runs": "thread",
                                  "waits_for_launch": false, "real_time_limit": 300.0, "tries": 1, "switched_off_when_failed": false}],
                 "tie_break": "first_declared",
                 "arcs": [

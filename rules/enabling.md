@@ -20,7 +20,7 @@
    neither declaring a list, by a key of each. A token that lacks its
    key, or whose partner is not there, waits without holding back the
    tokens behind it. Guards are joined by "all of". On a batch
-   transition (`firing.md` 27) it pairs arcs that take a list of 1, or
+   transition (`firing.md` 29) it pairs arcs that take a list of 1, or
    one such arc with a read arc of one token.
 6. Auto-concurrency is the most firings of a transition that may be
    reserved or in flight at once: a whole number of 1 or more, 1 unless

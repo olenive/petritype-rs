@@ -53,5 +53,8 @@ use std::process::ExitCode;
 mod nets;
 
 fn main() -> ExitCode {
-    petritype_runner::main(nets::registry())
+    // The executor the async functions run on, threads of its own; the
+    // workshop's `Ship` asks it when its step has returned.
+    let pool = nets::executor::Pool::new(2);
+    petritype_runner::main_with_spawner(nets::registry(&pool.steps()), pool.spawner())
 }

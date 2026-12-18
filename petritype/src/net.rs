@@ -440,7 +440,7 @@ impl Net {
                 group: group_name(&self.groups, slot.group),
                 guard: slot.guard.as_ref(),
                 priority: &slot.priority,
-                inline: slot.inline,
+                runs: slot.runs(),
                 waits_for_launch: slot.waits_for_launch,
                 real_time_limit: slot.limit(),
                 reads_external_state: slot.external.as_ref(),

@@ -643,7 +643,7 @@ mod json {
                     "priority": 0.0,
                     "auto_concurrency": 1,
                     "per_thread": 1,
-                    "inline": false,
+                    "runs": "thread",
                     "waits_for_launch": false,
                     "real_time_limit": 300.0,
                 }],

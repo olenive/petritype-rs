@@ -94,7 +94,7 @@ a capacity where tokens are out or coming has a line
 
 ## Batch firings
 
-20. For a batch firing (`firing.md` 27), rules 8, 9 and 14 judge the
+20. For a batch firing (`firing.md` 29), rules 8, 9 and 14 judge the
     whole firing: what its arcs that take and its output arcs carry,
     multiplied by its `times`. Rule 15 judges a batch transition with
     those numbers multiplied by its least. A read arc reads once and is

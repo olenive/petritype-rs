@@ -85,6 +85,10 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // A launch no thread can be had for: its transition is not
             // inline.
             NetError::ThreadUnavailable(_) => ErrorCode::ThreadUnavailable,
+            // A launch of an async body no executor took, and a wait the
+            // owner's thread would block for one: the host's executor.
+            NetError::NoSpawner(_) => ErrorCode::NoSpawner,
+            NetError::WaitWouldBlock(_) => ErrorCode::WaitWouldBlock,
             // The refusals of a launch, in the library's order (§6.3): held
             // still, not enabled, not due, outranked, waiting for a
             // free token, waiting for a thread.
@@ -766,6 +770,40 @@ mod tests {
             press(n.press("away", Value::None).unwrap_err()),
             ErrorCode::ThreadUnavailable
         );
+    }
+
+    /// A launch of an async function no executor takes is `no_spawner`, and
+    /// a fire that would wait for one whose executor runs on the calling
+    /// thread is `wait_would_block`.
+    #[test]
+    fn an_async_launch_with_no_executor_or_a_wait_that_blocks_it_has_its_code() {
+        use petritype::{Launch, Loan, Spawner, TakeArc};
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.seed(inbox, [1]);
+        let fetch = b
+            .transition_async(
+                "Fetch",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out").passing_on("inbox"),),
+                |n: Loan<u32>| async move { (n.pass_on(),) },
+            )
+            .id();
+        let mut n = b.build().unwrap();
+        assert_eq!(net(n.fire(fetch).unwrap_err()), ErrorCode::NoSpawner);
+        let tasks = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = std::sync::Arc::clone(&tasks);
+        n.set_spawner(Spawner::on_calling_thread(move |task| {
+            kept.lock().unwrap().push(task);
+            Ok(())
+        }))
+        .unwrap();
+        assert_eq!(
+            net(n.fire_with(fetch, Launch::WAIT).unwrap_err()),
+            ErrorCode::WaitWouldBlock
+        );
+        assert_eq!(n.count(inbox.id()), 1, "refused before its launch");
     }
 
     /// Each refusal of a named launch, produced the honest way, maps to its

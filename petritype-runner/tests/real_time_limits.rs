@@ -430,9 +430,9 @@ fn an_inline_body_runs_where_the_owner_s_caller_starts_it() {
     let mut h = H::new();
     let state = h.state();
     let transitions = &state["topology"]["transitions"];
-    assert_eq!(transitions[0]["inline"], false);
+    assert_eq!(transitions[0]["runs"], "thread");
     assert_eq!(transitions[0]["real_time_limit"], 0.01);
-    assert_eq!(transitions[1]["inline"], true);
+    assert_eq!(transitions[1]["runs"], "inline");
     assert_eq!(transitions[1]["real_time_limit"], 300.0);
 
     let lines = h.send("press", json!({"control": "pour"}));

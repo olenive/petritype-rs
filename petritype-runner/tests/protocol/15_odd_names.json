@@ -10,7 +10,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -70,7 +70,7 @@
     {
      "id": "3",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "odd-names",
       "generation": 1,
@@ -106,7 +106,7 @@
         {
          "name": "File it #1 / \"now\"",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -223,7 +223,7 @@
     {
      "id": "4",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "Cabinet \"C\" #2/3",
       "generation": 1,
@@ -251,7 +251,7 @@
         {
          "name": "Sort #2 / \"A-Z\"",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -893,7 +893,7 @@
     {
      "id": "16",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "odd-names",
       "generation": 1,
@@ -929,7 +929,7 @@
         {
          "name": "File it #1 / \"now\"",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,

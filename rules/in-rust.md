@@ -17,7 +17,7 @@ of an arc and of a body. These rules say which types say what;
    type than the net's parameter is refused when the net is built.
 2. A `Lent<T>` reads its token through `&T` and compares with `==` and
    `<` as the token does, though it is not `Ord`; neither gives `&mut T`,
-   and a loan lasts the body's call.
+   and a `Lent` lasts the body's call.
 3. At a place of `Vec<U>`, a take that declares no list hands
    `Lent<Vec<U>>` and one with `list_of` hands `Vec<Lent<Vec<U>>>`: the
    arc's type says which, so no value is read two ways.
@@ -71,8 +71,10 @@ of an arc and of a body. These rules say which types say what;
     of the net can see, its marking, switches, firings in flight,
     parameters and counts, taken without changing the net. A body is
     `Fn + Send + Sync + 'static`, so it keeps no state and may run on
-    another thread; a parameter is `Clone + Send + Sync + 'static`. Each
-    bound is settled when the program compiles.
+    another thread, and an async body's future owns all it uses
+    (`'static`) and is `Send`, on every target; a parameter is
+    `Clone + Send + Sync + 'static`. Each bound is settled when the
+    program compiles.
 12. With the `serde` feature, a place's tokens are saved only once it is
     marked `serializable`, which needs `Serialize + DeserializeOwned`
     when the program compiles. A save, an export of the marking or a
@@ -81,9 +83,36 @@ of an arc and of a body. These rules say which types say what;
 
 ## Batch firing
 
-13. On a batch transition (`firing.md` 27) every output position or
+13. On a batch transition (`firing.md` 29) every output position or
     field of the body is a `Vec`, an arc that declares nothing included.
     Refused when the net is built: one token or an `Option` along an
     output arc of a batch transition. `batch_at_most_any` unsets a most.
     The firing a body asks for has `times`, `None` on any other
     transition.
+
+## An async body
+
+14. A body is async where the builder declares it so,
+    `transition_async`, its closure returning a future (`firing.md` 14).
+15. Its executor is a `Spawner` the program hands the net after it is
+    built, made as one of two kinds: one that runs work on threads of its
+    own, or one that runs work only on the thread that calls the net. It
+    is held in memory only, as `wake_on_return` is: the outermost net's
+    serves every net in its tree, and a net rebuilt, restored, duplicated
+    or taken out of its tree has none until given one. `wake_on_return`
+    is called at an async body's return as at a thread's.
+16. An async body is handed an owned loan of each token it takes or
+    reads, `Loan<T>` or `ReadLoan<T>`, read and compared as a `Lent` is;
+    a list of loans where a body on a thread is handed a list (a list
+    arc, a batch firing); a parameter's clone; and its firing. A loan
+    moved out of the future keeps its token in use until it is dropped.
+17. A stopped async body's future is dropped (`firing.md` 18): at once
+    if it is waiting, else as soon as the step it is in returns, the body
+    abandoned until then. None of its code runs after that but its
+    `Drop`.
+18. Where the net's executor runs work only on the calling thread, a
+    call that would block on an async body is refused, nothing changed,
+    saying why: a wait for a firing in flight, for a try not yet
+    launched or for an abandoned body's return, a fire or step that
+    waits included. A run that comes to such a wait ends with that
+    error, its firings in flight left for `catch_up`.

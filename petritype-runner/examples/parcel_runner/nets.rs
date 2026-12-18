@@ -16,6 +16,11 @@ use petritype::Net;
 use petritype_runner::{Hosting, LoadError, NetEntry, ParamSpec};
 use serde::Deserialize;
 
+/// The executor the conformance hosts hand the runner: threads of its own,
+/// and what tells the workshop's `Ship` when its step has returned.
+#[path = "executor.rs"]
+pub mod executor;
+
 /// The protocol's conformance net `parcel-distribution` (PROTOCOL.md §11):
 /// parcels sorted, staged and dispatched, a truck taking the whole platform
 /// through a reset arc with a least of 2 and the last truck held back by
@@ -531,8 +536,13 @@ pub fn groups_registry() -> Vec<NetEntry> {
 /// has run out of time while the body runs, and the body is abandoned. The
 /// body then cools for [`COOLING`](workshop::COOLING) of the machine's
 /// time, so that it still runs while the host asks for the state and fires
-/// again, and returns. So no body can find its limit passed before it
-/// begins, and no limit but `Dry`'s is ever reached.
+/// again, and returns. `Ship`'s async function, for a lost pot, has the
+/// source moved on by [`LOST_FOR`](workshop::LOST_FOR), past its limit of
+/// [`SHIP_LIMIT`](workshop::SHIP_LIMIT), once its first step has returned
+/// and its task waits for what never comes
+/// ([`Steps`](crate::nets::executor::Steps)), so that the call that notices
+/// stops it while it waits. So no body can find its limit passed before it
+/// begins, and no limit but `Dry`'s and `Ship`'s is ever reached.
 pub mod workshop {
     use std::collections::HashSet;
     use std::fmt;
@@ -540,10 +550,12 @@ pub mod workshop {
     use std::time::{Duration, SystemTime};
 
     use petritype::{
-        Clock, Distribution, Lent, ManualTime, Net, NetBuilder, Params, PassOn, PlaceRef, TakeArc,
-        Templates,
+        Clock, Distribution, Lent, Loan, ManualTime, Net, NetBuilder, Params, PassOn, PlaceRef,
+        TakeArc, Templates,
     };
     use petritype_runner::LoadError;
+
+    use super::executor::Steps;
 
     /// How far a drying pot moves the workshop's real time on.
     pub const DRYING: Duration = Duration::from_millis(550);
@@ -554,6 +566,13 @@ pub mod workshop {
     /// How long, in the machine's time, a dried pot cools in its abandoned
     /// body.
     pub const COOLING: Duration = Duration::from_millis(1000);
+
+    /// The most real time a firing of `Ship` may take.
+    pub const SHIP_LIMIT: Duration = Duration::from_millis(50);
+
+    /// How far a lost pot's function has the workshop's real time moved
+    /// on, once it waits.
+    pub const LOST_FOR: Duration = Duration::from_millis(550);
 
     /// Where the workshop's source of real time stands until a pot dries:
     /// 2026-12-14T08:00:00Z.
@@ -656,8 +675,8 @@ pub mod workshop {
     }
 
     /// The net as loaded: `Bench`, `Kiln` (a subnet place holding a
-    /// `Kiln`, inner first), `Shelf`, `Clay`, `Rack`, `Crate` and `Rough`,
-    /// every place empty.
+    /// `Kiln`, inner first), `Shelf`, `Clay`, `Rack`, `Crate`, `Rough` and
+    /// `Sent`, every place empty.
     /// `Dry` takes a pot from the rack, with a real-time limit of
     /// [`DRY_LIMIT`], and, since a pot that dries is waited for, not
     /// worked on, ten of its bodies are counted for each of a run's
@@ -669,7 +688,12 @@ pub mod workshop {
     /// rest, reserves it and leaves the launch to the host. `Polish`, after
     /// it, takes a pot from `Rough` and passes it on to the shelf, its body
     /// inline; it has 2 tries, its wait the default, and is switched off
-    /// when a firing of it fails. `Dry` and
+    /// when a firing of it fails. `Ship`, declared last, takes a pot from
+    /// the crate and passes it on to `Sent`; its function is async, with a
+    /// real-time limit of [`SHIP_LIMIT`], and passes a pot on at once,
+    /// but for one whose text begins with `"Lost"`, which waits for what
+    /// never comes, `steps` having real time moved on by [`LOST_FOR`] once
+    /// its first step has returned. `Dry` and
     /// `Mould` are declared first, so each is the one a step chooses once
     /// its place has a pot.
     ///
@@ -680,7 +704,7 @@ pub mod workshop {
     ///
     /// Its clock is the real one, read from a source of its own that stands
     /// at [`opening`] until a drying pot moves it.
-    pub fn workshop(_: &petritype_runner::Params) -> Result<Net, LoadError> {
+    pub fn workshop(_: &petritype_runner::Params, steps: &Steps) -> Result<Net, LoadError> {
         let templates = templates();
         let the_kiln = templates
             .build("Kiln", &Params::new())
@@ -696,7 +720,8 @@ pub mod workshop {
         let rack = b.place::<String>("Rack");
         let crate_place = b.place::<String>("Crate");
         let rough = b.place::<String>("Rough");
-        for place in [bench, shelf, clay, rack, crate_place, rough] {
+        let sent = b.place::<String>("Sent");
+        for place in [bench, shelf, clay, rack, crate_place, rough, sent] {
             b.serializable(place);
         }
         b.port(bench);
@@ -706,7 +731,7 @@ pub mod workshop {
             "Dry",
             (TakeArc::new(rack).named("pot"),),
             (shelf.named("pot").passing_on("pot"),),
-            dry(source),
+            dry(source.clone()),
         )
         .real_time_limit(DRY_LIMIT)
         .per_thread(10);
@@ -741,7 +766,35 @@ pub mod workshop {
         .inline()
         .tries(2)
         .switched_off_when_failed(true);
+        let steps = steps.clone();
+        b.transition_async(
+            "Ship",
+            (TakeArc::new(crate_place).named("pot"),),
+            (sent.named("pot").passing_on("pot"),),
+            move |pot: Loan<String>| {
+                let (source, steps) = (source.clone(), steps.clone());
+                async move {
+                    if pot.starts_with("Lost") {
+                        // A van that never comes: real time moves on past
+                        // the limit once this step has returned, the task
+                        // waiting.
+                        steps.after_this_step(move || source.move_on(LOST_FOR));
+                        std::future::pending::<()>().await;
+                    }
+                    (pot.pass_on(),)
+                }
+            },
+        )
+        .real_time_limit(SHIP_LIMIT);
         Ok(b.build()?)
+    }
+
+    /// The workshop's factory, its `Ship` told by `steps` when its step has
+    /// returned.
+    pub fn factory(
+        steps: Steps,
+    ) -> impl Fn(&petritype_runner::Params) -> Result<Net, LoadError> + Send + Sync + 'static {
+        move |params| workshop(params, &steps)
     }
 }
 
@@ -763,8 +816,8 @@ fn workshop_entry(
     dead_code,
     reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
 )]
-pub fn workshop_registry() -> Vec<NetEntry> {
-    workshop_registry_built_by(workshop::workshop)
+pub fn workshop_registry(steps: &executor::Steps) -> Vec<NetEntry> {
+    workshop_registry_built_by(workshop::factory(steps.clone()))
 }
 
 /// The `workshop` net alone, as [`workshop_registry`] carries it, built by
@@ -2875,8 +2928,9 @@ pub fn parcel_distribution_registry() -> Vec<NetEntry> {
     vec![parcel_distribution_entry()]
 }
 
-/// Every net the example binary carries.
-pub fn registry() -> Vec<NetEntry> {
+/// Every net the example binary carries, the workshop's `Ship` told by
+/// `steps` when its step has returned.
+pub fn registry(steps: &executor::Steps) -> Vec<NetEntry> {
     vec![
         parcel_distribution_entry(),
         transit_entry(),
@@ -2886,7 +2940,7 @@ pub fn registry() -> Vec<NetEntry> {
         stepping_rules_entry(),
         levels_entry(),
         groups_entry(),
-        workshop_entry(workshop::workshop),
+        workshop_entry(workshop::factory(steps.clone())),
         cellar_entry(),
         harbour_entry(),
         odd_names_entry(),

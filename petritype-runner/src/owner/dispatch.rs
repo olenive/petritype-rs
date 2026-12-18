@@ -18,7 +18,7 @@ use super::placed;
 use super::reads::page;
 use super::{LOG_CAPACITY, Outgoing, Owner, RpcError, path_text, respond, respond_error};
 
-/// A method of protocol version 3, read off a request by its wire name.
+/// A method of protocol version 4, read off a request by its wire name.
 ///
 /// Each question the owner asks of a method is a `match` over every method,
 /// so a new one is placed in each.
@@ -51,7 +51,7 @@ pub(super) enum Method {
 }
 
 impl Method {
-    /// The method of protocol version 3 named `name`, or `None` for a name
+    /// The method of protocol version 4 named `name`, or `None` for a name
     /// it does not have.
     fn parse(name: &str) -> Option<Method> {
         Some(match name {
@@ -617,7 +617,7 @@ impl Owner {
 mod tests {
     use super::*;
 
-    /// Every method of protocol version 3.
+    /// Every method of protocol version 4.
     const NAMES: [&str; 24] = [
         "describe",
         "load",

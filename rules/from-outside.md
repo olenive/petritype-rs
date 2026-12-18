@@ -29,7 +29,7 @@ beside its firings. Firing it is in `firing.md`.
    was declared or built with, and switch its transitions on and off; a
    switched-off transition is not enabled. A body sets neither. A
    transition may also be switched off by a failure of its firing
-   (`firing.md` 26).
+   (`firing.md` 28).
 7. A net may declare controls. A control's function is handed the
    value pressed and the net; it reads what it likes, changes nothing,
    and gives one command or none. The nine commands: put tokens into a
@@ -37,7 +37,7 @@ beside its firings. Firing it is in `firing.md`.
    a token, switch a transition on or off, set a parameter, fire a
    transition, and launch or cancel a reservation, the oldest of a
    transition or one by its firing's id, or cancel a firing between
-   tries by its id (`firing.md` 24). A command is applied whole or
+   tries by its id (`firing.md` 26). A command is applied whole or
    refused whole, as the program's same act is, except that a control is
    inside its net, so what it writes lands at any place.
 

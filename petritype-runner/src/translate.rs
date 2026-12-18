@@ -897,7 +897,7 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
                     .map(|batch| protocol::BatchAtMost::of(batch.at_most)),
                 per_thread: t.per_thread,
                 priority: protocol::Priority::of(&t.priority),
-                inline: t.inline,
+                runs: t.runs,
                 waits_for_launch: t.waits_for_launch,
                 real_time_limit: t.real_time_limit.as_secs_f64(),
                 group: t.group.clone(),

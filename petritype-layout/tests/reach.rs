@@ -34,7 +34,10 @@ fn conformance() -> Vec<(&'static str, Net)> {
         ("levels", nets::levels(&none)),
         ("exposed-levels", nets::exposed_levels(&none)),
         ("groups", nets::groups::groups(&none)),
-        ("workshop", nets::workshop::workshop(&none)),
+        (
+            "workshop",
+            nets::workshop::workshop(&none, &nets::executor::Steps::default()),
+        ),
         ("cellar", nets::cellar::cellar(&none)),
         ("harbour", nets::harbour::harbour(&none)),
         ("odd-names", nets::odd_names::odd_names(&none)),

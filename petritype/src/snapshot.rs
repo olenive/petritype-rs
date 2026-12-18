@@ -138,7 +138,7 @@ impl Net {
                 group: slot.group,
                 guard: slot.guard.clone(),
                 priority: slot.priority.clone(),
-                inline: slot.inline,
+                runs: slot.runs(),
                 waits_for_launch: slot.waits_for_launch,
                 real_time_limit: slot.limit(),
                 external: slot.external.clone(),
@@ -303,8 +303,8 @@ struct SnapshotTransition {
     guard: Option<crate::guard::GuardInfo>,
     /// Its priority, as on the net.
     priority: crate::priority::PriorityInfo,
-    /// Whether its body runs inline, as on the net.
-    inline: bool,
+    /// How its function runs, as on the net.
+    runs: crate::transition::Runs,
     /// Whether its firings wait for their launch, as on the net.
     waits_for_launch: bool,
     /// Its real-time limit, as on the net.
@@ -463,7 +463,7 @@ impl Snapshot {
                 group: group_name(&self.groups, slot.group),
                 guard: slot.guard.as_ref(),
                 priority: &slot.priority,
-                inline: slot.inline,
+                runs: slot.runs,
                 waits_for_launch: slot.waits_for_launch,
                 real_time_limit: slot.real_time_limit,
                 reads_external_state: slot.external.as_ref(),
@@ -758,7 +758,7 @@ impl Clone for Snapshot {
                     group: slot.group,
                     guard: slot.guard.clone(),
                     priority: slot.priority.clone(),
-                    inline: slot.inline,
+                    runs: slot.runs,
                     waits_for_launch: slot.waits_for_launch,
                     real_time_limit: slot.real_time_limit,
                     external: slot.external.clone(),

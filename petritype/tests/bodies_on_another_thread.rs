@@ -9,7 +9,7 @@ use std::thread::{self, ThreadId};
 
 use petritype::control::{Control, Pressed, Value};
 use petritype::drivers::{self, Limits, Mode};
-use petritype::{Firing, Lent, Net, NetBuilder, PlaceRef, TakeArc, TransitionId};
+use petritype::{Firing, Lent, Net, NetBuilder, PlaceRef, Runs, TakeArc, TransitionId};
 
 /// Where each body ran, in the order they ran.
 type Seen = Arc<Mutex<Vec<ThreadId>>>;
@@ -289,9 +289,12 @@ fn a_fire_refused_for_want_of_a_thread_takes_nothing() {
 fn the_definition_says_which_transition_is_inline() {
     let (net, work, _, _) = worker(0, true);
     let (_, info) = net.transitions().next().unwrap();
-    assert!(info.inline);
-    assert!(net.topology().transitions[work.index() as usize].inline);
+    assert_eq!(info.runs, Runs::Inline);
+    assert_eq!(
+        net.topology().transitions[work.index() as usize].runs,
+        Runs::Inline
+    );
     let (net, _, _, _) = worker(0, false);
     let (_, info) = net.transitions().next().unwrap();
-    assert!(!info.inline, "not inline unless declared");
+    assert_eq!(info.runs, Runs::Thread, "not inline unless declared");
 }

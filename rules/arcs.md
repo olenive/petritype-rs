@@ -28,7 +28,7 @@
    the same. An arc of a number hands that many tokens its filter
    accepts, those the search for a binding settles on (`enabling.md`),
    and its transition waits until there are that many. In a batch firing
-   it hands that many for each time (`firing.md` 30).
+   it hands that many for each time (`firing.md` 32).
 6. An arc of all hands its body every token its filter accepts, within
    its place's limits (`places.md`). With `at least` n its transition
    waits until there are n. With none it never keeps its transition from
@@ -89,13 +89,13 @@ with no filter is dotted grey.
     the body returned and nothing else, and reads and changes no net. It
     runs right after the body, where the body ran, as one with it: its
     time counts under the real-time limit and its failure is the body's
-    (`firing.md` 16, 18). What it answers is judged as the firing lands.
+    (`firing.md` 17, 20). What it answers is judged as the firing lands.
     A transition with no output arc returns nothing. A value
     given by type that fits two output places is refused: when the net
     is built where the body's type shows it, else as the firing lands.
 16. An output arc carries exactly one new token per firing unless it
     declares otherwise. In a batch firing its numbers are for one time
-    (`firing.md` 31).
+    (`firing.md` 33).
 17. It may declare an exact count, a number of 1 or more (the arc weight)
     or as many as a named input arc took; or a range, a least (0 unless
     given) and a most: a number, any, or as many as a named input arc

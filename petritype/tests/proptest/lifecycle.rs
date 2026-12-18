@@ -333,7 +333,7 @@ impl Audit {
         for (tid, info) in net.transitions() {
             all_transitions.push(tid);
             initial_counts.insert(tid, net.transition_counts(tid));
-            if info.inline {
+            if info.runs == petritype::Runs::Inline {
                 inline_transitions.insert(tid);
             }
         }

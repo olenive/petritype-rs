@@ -9,7 +9,7 @@ use super::{FailureKind, InnerNet, PathStep, Produced, Token};
 /// The answer to `describe` (PROTOCOL.md §6.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Describe {
-    /// Always 3 here ([`PROTOCOL_VERSION`](super::PROTOCOL_VERSION)).
+    /// Always 4 here ([`PROTOCOL_VERSION`](super::PROTOCOL_VERSION)).
     pub protocol_version: u32,
     /// `"rust"`.
     pub runtime: String,

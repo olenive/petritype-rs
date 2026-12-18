@@ -250,8 +250,9 @@ pub struct TopologyTransition {
     pub batch: Option<crate::transition::Batch>,
     /// [`TransitionInfo::per_thread`].
     pub per_thread: u32,
-    /// [`TransitionInfo::inline`].
-    pub inline: bool,
+    /// [`TransitionInfo::runs`]. With `serde`, `"thread"`, `"inline"` or
+    /// `"async"`, as the protocol writes it.
+    pub runs: crate::transition::Runs,
     /// [`TransitionInfo::waits_for_launch`].
     pub waits_for_launch: bool,
     /// [`TransitionInfo::real_time_limit`]. With `serde`,
@@ -387,7 +388,7 @@ impl Topology {
                     auto_concurrency: info.auto_concurrency,
                     batch: info.batch,
                     per_thread: info.per_thread,
-                    inline: info.inline,
+                    runs: info.runs,
                     waits_for_launch: info.waits_for_launch,
                     real_time_limit: info.real_time_limit,
                     reads_external_state: info.reads_external_state.cloned(),

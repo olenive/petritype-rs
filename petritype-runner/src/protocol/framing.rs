@@ -154,6 +154,13 @@ pub enum ErrorCode {
     /// A launch whose body's thread the system refused with nothing in
     /// flight. Nothing was taken.
     ThreadUnavailable,
+    /// A launch of an async body that no executor took: the runtime has
+    /// none, or its executor refused the task. Nothing was taken.
+    NoSpawner,
+    /// A request that would wait for an async body whose executor runs
+    /// tasks only on the runner's own thread, which the wait would block.
+    /// The wait changed nothing.
+    WaitWouldBlock,
     /// A launch in a net held still (§12.3); no request
     /// reaches one yet.
     NetHeld,
@@ -234,6 +241,8 @@ impl ErrorCode {
             ErrorCode::EncapsulatedNet => "encapsulated_net",
             ErrorCode::FunctionStillRunning => "function_still_running",
             ErrorCode::ThreadUnavailable => "thread_unavailable",
+            ErrorCode::NoSpawner => "no_spawner",
+            ErrorCode::WaitWouldBlock => "wait_would_block",
             ErrorCode::NetHeld => "net_held",
             ErrorCode::NotEnabled => "not_enabled",
             ErrorCode::NotDue => "not_due",
@@ -393,6 +402,8 @@ mod tests {
             ErrorCode::EncapsulatedNet,
             ErrorCode::FunctionStillRunning,
             ErrorCode::ThreadUnavailable,
+            ErrorCode::NoSpawner,
+            ErrorCode::WaitWouldBlock,
             ErrorCode::NetHeld,
             ErrorCode::NotEnabled,
             ErrorCode::NotDue,

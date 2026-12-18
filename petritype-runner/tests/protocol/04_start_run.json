@@ -1412,7 +1412,7 @@
     {
      "id": "3",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "parcel-distribution",
       "generation": 1,

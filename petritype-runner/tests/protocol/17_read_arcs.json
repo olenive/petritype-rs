@@ -11,7 +11,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -72,7 +72,7 @@
     {
      "id": "3",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "roll-call",
       "generation": 1,
@@ -143,7 +143,7 @@
         {
          "name": "Call the Roll",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -155,7 +155,7 @@
         {
          "name": "Check the Front",
          "detail": "<any>",
-         "inline": true,
+         "runs": "inline",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 2,
@@ -180,7 +180,7 @@
            }
           ]
          },
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -192,7 +192,7 @@
         {
          "name": "Dismiss",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -204,7 +204,7 @@
         {
          "name": "Muster",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1174,7 +1174,7 @@
     {
      "id": "10",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "roll-call",
       "generation": 1,
@@ -1245,7 +1245,7 @@
         {
          "name": "Call the Roll",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1257,7 +1257,7 @@
         {
          "name": "Check the Front",
          "detail": "<any>",
-         "inline": true,
+         "runs": "inline",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 2,
@@ -1282,7 +1282,7 @@
            }
           ]
          },
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1294,7 +1294,7 @@
         {
          "name": "Dismiss",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1306,7 +1306,7 @@
         {
          "name": "Muster",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1876,7 +1876,7 @@
     {
      "id": "16",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "roll-call",
       "generation": 1,
@@ -1947,7 +1947,7 @@
         {
          "name": "Call the Roll",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1959,7 +1959,7 @@
         {
          "name": "Check the Front",
          "detail": "<any>",
-         "inline": true,
+         "runs": "inline",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 2,
@@ -1984,7 +1984,7 @@
            }
           ]
          },
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1996,7 +1996,7 @@
         {
          "name": "Dismiss",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -2008,7 +2008,7 @@
         {
          "name": "Muster",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -2597,7 +2597,7 @@
     {
      "id": "18",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "roll-call",
       "generation": 1,
@@ -2668,7 +2668,7 @@
         {
          "name": "Call the Roll",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -2680,7 +2680,7 @@
         {
          "name": "Check the Front",
          "detail": "<any>",
-         "inline": true,
+         "runs": "inline",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 2,
@@ -2705,7 +2705,7 @@
            }
           ]
          },
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -2717,7 +2717,7 @@
         {
          "name": "Dismiss",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -2729,7 +2729,7 @@
         {
          "name": "Muster",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -4166,7 +4166,7 @@
     {
      "id": "29",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "roll-call",
       "generation": 1,
@@ -4237,7 +4237,7 @@
         {
          "name": "Call the Roll",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -4249,7 +4249,7 @@
         {
          "name": "Check the Front",
          "detail": "<any>",
-         "inline": true,
+         "runs": "inline",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 2,
@@ -4274,7 +4274,7 @@
            }
           ]
          },
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -4286,7 +4286,7 @@
         {
          "name": "Dismiss",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -4298,7 +4298,7 @@
         {
          "name": "Muster",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,

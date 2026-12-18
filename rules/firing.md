@@ -14,7 +14,7 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    landed by then, or wait between tries. A net changes only inside a
    call on it or a run. A fire, a step, a launch, a wait and a cancel
    first land what has returned and fail what is out of time, then
-   launch the tries that are due (rule 25), and a run does so in each
+   launch the tries that are due (rule 27), and a run does so in each
    round. A write, a load and a setting land, fail and launch nothing.
 3. A firing by name that cannot launch is refused with the reason, and
    nothing is launched or reserved.
@@ -26,14 +26,14 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    While it goes, a firing that fails there ends it, whoever launched or
    landed the firing, unless a cancel that was asked for, or that an
    arc declares, failed it, or its failure switched its transition off
-   (rule 26): the run launches nothing more, lands what is in flight,
+   (rule 28): the run launches nothing more, lands what is in flight,
    and ends with the first such failure as its error.
 
 ## The life of a firing
 
 5. A firing takes its tokens at its first moment: its reservation, or
    else its launch. It is in flight from its launch until it ends, but
-   for its waits between tries (rule 24), and ends by landing, when its
+   for its waits between tries (rule 26), and ends by landing, when its
    outputs are placed, or by failing; a reserved firing may fail before
    its launch.
 6. Every firing has an id, unique within its net and never reused,
@@ -69,35 +69,64 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
 
 Drawn: `waits for launch` in the transition's box.
 
-## Threads and the real-time limit
+## Threads, tasks and the real-time limit
 
-13. A transition may declare its body inline: each try then runs on the
+13. A body runs on a thread of its own unless it is inline or async. A
+    transition may declare its body inline: each try then runs on the
     thread of the call that launches it, and the firing has landed,
     failed or gone between tries before that call answers. Where a body
     needs a thread and the machine gives none, the launch is refused
     before anything is taken.
-14. Every body on a thread counts against a capacity in threads: the
+14. A body may be async: its call gives work for an executor to run to
+    its end, rather than a value (`in-python.md` 21, `in-rust.md` 14).
+    Each try runs as a new task of the executor in force at its launch,
+    handed its tokens afresh, which it may hold across its waits; the
+    body begins at the task's first step, and the task only hands its
+    result to the net. An async body declared inline is refused when the
+    net is built. A launch with no executor, or whose executor refuses
+    the task, is refused before anything is taken, saying why: a named
+    fire is refused, and an unnamed fire, a step and a run end with that
+    error. A reservation needs none until its launch.
+15. Every body on a thread counts against a capacity in threads: the
     caller's number, else 16 on every machine, counting every body on a
     thread in the net and the nets inside it. A firing launches only when
     its body can start at once within it; otherwise a fire that names its
     transition is refused, and in a step or a run the transition waits,
-    firable, its tokens in their places.
-15. A transition may count each of its bodies as a share of a thread, so
+    firable, its tokens in their places. An async firing takes no thread
+    of the library's and counts against nothing but its transition's
+    auto-concurrency.
+16. A transition may count each of its bodies as a share of a thread, so
     that several run for each thread counted; each still runs on a thread
-    of its own.
-16. Every firing has a real-time limit, its transition's, else its
+    of its own. A share declared for an async body is refused when the
+    net is built.
+17. Every firing has a real-time limit, its transition's, else its
     net's, else five minutes, counted from its launch and afresh from
-    each later try's. One that runs past it fails as timed out, and a
-    body still running is abandoned: its result and its writes are
-    refused. A body that has not begun when its firing ends never runs,
-    and nothing is abandoned. An inline body is never cut off: it fails
-    as timed out when it returns late.
-17. While an abandoned function runs, no firing launches in its net, the
+    each later try's. One that runs past it fails as timed out: a body on
+    a thread still running is abandoned, its result and its writes
+    refused, and an async body is stopped (rule 18). A body that has not
+    begun when its firing ends never runs, and nothing is abandoned. An
+    inline body, and an async body that blocks the thread the net is
+    called on, cannot be cut off: each fails as timed out when it returns
+    late, its result refused.
+18. When a firing ends with its async body unfinished, past its
+    real-time limit or its deadline (`time.md` 17) or cancelled, the call
+    that notices stops the body; no timer of the library's own does
+    (`in-python.md` 22, `in-rust.md` 17). While a stopped body's code may
+    still run it is abandoned; once it cannot, nothing is, and its
+    failure says nothing runs on. The tokens it was handed stay in use
+    until its task has let go of them, also where its try has gone
+    between tries, and come free at a call on the net. An async body
+    stopped by anything but the library, its task cancelled by the
+    program, its executor shut down or letting go of it, or its loop
+    closed, fails its firing as cancelled at the next call that lands,
+    whatever tries remain; no cancel was asked for, so it ends a run
+    (rule 4).
+19. While an abandoned function runs, no firing launches in its net, the
     nets around it or the nets inside any of them, a due try included,
     and a fire, a step or a launch there is refused, saying the function
     still runs. A run that would launch there ends with that error,
     naming each such function whose transition does not declare that a
-    failure switches it off (rule 26); where every one does, the run
+    failure switches it off (rule 28); where every one does, the run
     waits for their return, as for a firing in flight, and carries on. A
     wait for a firing whose try is due there, and a fire that waits for
     its end, do as a run does.
@@ -106,33 +135,34 @@ Drawn: `10 per thread` in the transition's box, where not 1.
 
 ## Failure
 
-18. A firing fails when its body fails or runs past its real-time limit
-    on its last try (rule 23), when its result cannot be placed, when it
+20. A firing fails when its body fails or runs past its real-time limit
+    on its last try (rule 25), when its result cannot be placed, when it
     is cancelled, when it passes its deadline on the net's clock, or when
     its wait between tries fails (`time.md` 23).
-19. A failed firing lands nothing. Every token it took goes back to its
+21. A failed firing lands nothing. Every token it took goes back to its
     place with its id, where it stood in order of arrival.
-20. A failure is the firing's outcome, not an error of a fire, step,
+22. A failure is the firing's outcome, not an error of a fire, step,
     launch or wait; a run it ends (rule 4) ends with it as its error. A
     guard, filter, priority or selector that fails does so before the
     firing it was choosing takes any token: that firing is not recorded,
     and the caller gets the error, while what a step launched before it
     stays in flight.
-21. Cancelling a net's firings, and those of every net inside it, lands
+23. Cancelling a net's firings, and those of every net inside it, lands
     what has returned and fails what is out of time, then fails every
     other firing reserved, between tries or in flight as cancelled; a
-    function still running is abandoned.
+    function still running on a thread is abandoned, and an async body
+    stopped (rule 18).
 
 ## Tries
 
-22. A transition may declare its tries, how many times a firing's body
+24. A transition may declare its tries, how many times a firing's body
     may be started, a whole number of 1 or more; the wait between them
-    (`time.md` 23); and that a failure switches it off (rule 26). Each is
+    (`time.md` 23); and that a failure switches it off (rule 28). Each is
     its own, else its net's, else 1 try, a wait that doubles from 1
     second, and no switch-off. Refused when the net is built: tries that
     are not a whole number of 1 or more, and a wait declared on a
     transition of 1 try or on a net none of whose transitions has more.
-23. A body that fails, or runs past its real-time limit, while tries
+25. A body that fails, or runs past its real-time limit, while tries
     remain fails only its try: the same firing tries again, with its id,
     tokens, binding and launch value. A failed try leaves nothing
     behind: nothing it produced is placed, what it wrote into a carried
@@ -141,7 +171,7 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     fail the firing whatever tries remain, and the last try's failure is
     the firing's. A failed try that another follows is told, and so is
     each later try's launch.
-24. Between tries the firing is as a firing reserved (rules 8, 9): it
+26. Between tries the firing is as a firing reserved (rules 8, 9): it
     holds its tokens and room, takes no thread, runs no body and no
     real-time limit, counts against auto-concurrency, holds back nothing
     of lower priority, is cancelled by its id, and whatever is refused
@@ -150,17 +180,17 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     deadline still holds (`time.md` 17); and it is not launched on
     request: a launch that names it is refused, and a launch or a cancel
     of a transition's oldest reservation passes it by.
-25. Its next try launches in a call that lands (rule 2) and finds it
+27. Its next try launches in a call that lands (rule 2) and finds it
     due, before anything new is chosen: the earliest due first, then the
     lower firing id. It launches as a reservation does (rule 8), the
     parameters its body names read then, and waits, due, while its
-    transition is switched off, while no thread is free for it (rule 14),
-    and while nothing may launch in its net (rule 17,
+    transition is switched off, while no thread is free for it (rule 15),
+    and while nothing may launch in its net (rule 19,
     `nets-inside-nets.md` 21). A wait for the firing's end, and a fire
     that waits for it, wait through its tries on a clock that moves; on
     one that stands still they answer with it between tries, but for a
-    try held by a function that still runs (rule 17).
-26. A transition may declare that a failure switches it off. A firing of
+    try held by a function that still runs (rule 19).
+28. A transition may declare that a failure switches it off. A firing of
     it that fails, a cancel excepted, then switches it off in the same
     change, once the failure is told; that failure counts as failed but
     ends no run (rule 4). The transition stays off until switched on from
@@ -176,7 +206,7 @@ it off.
 
 ## Batch firing
 
-27. A transition may declare that it fires in batches: `batch`, a least
+29. A transition may declare that it fires in batches: `batch`, a least
     `batch_at_least`, 1 unless declared, and a most `batch_at_most`, any
     unless declared, each a whole number of 1 or more and never a net
     parameter. Either bound alone declares it. A batch firing does its
@@ -186,38 +216,38 @@ it off.
     real-time limit, and it counts once against auto-concurrency and in
     the totals (rule 7). A try that fails tries the whole again, with
     the same tokens and the same number of times.
-28. `times`, how many times, is how often the search finds a binding
+30. `times`, how many times, is how often the search finds a binding
     (`enabling.md` 3), each made with what the earlier times take set
     aside and their room reserved, stopping at the most. A guard and a
     filter are asked of each time on its own, handed what a single
     firing would hand them; a priority that is a function is asked of
     the first time's binding. It is reckoned at the firing's first
     moment and fixed from then.
-29. A batch transition whose `times` would be below its least is not
+31. A batch transition whose `times` would be below its least is not
     enabled, in every sense (`places.md` 13). Where a limit holds it
     there, a refusal to fire it names the place and the limit, with the
     numbers of a firing of the least. One whose least fits only with
     tokens in use is enabled and waits for a free token (`enabling.md`
     8).
-30. An arc that takes a number hands the function a list of `times`
+32. An arc that takes a number hands the function a list of `times`
     times its weight, in the order of the times: the first time's
     tokens, then the second's. A read arc reads once for the firing: its
     tokens are those of the first time, every later time is a binding
     with those same tokens, and the function is handed what a single
     firing reads. An arc that reads all reads once, and an inhibitor arc
     is judged once, at the firing's first moment.
-31. An output arc's numbers are for one time, and the firing carries
+33. An output arc's numbers are for one time, and the firing carries
     `times` of them: an exact count c carries `times` times c, a range
     `times` times its least to `times` times its most, and "as many as
     X" or an arc that passes on, what X took in the whole firing. The
     function gives a list along every output arc.
-32. Refused when the net is built, on a batch transition: a bound that
+34. Refused when the net is built, on a batch transition: a bound that
     is not a whole number of 1 or more, and a least above the most; an
     arc that takes all; a reach entry; an arc that takes a number and
     declares no list; no arc that takes a number; and the standard guard
     "same key" on any arcs but two that take a list of 1, or one such
     with a read arc of one token that declares no list.
-33. `times` is told with the firing's first moment, wherever a firing
+35. `times` is told with the firing's first moment, wherever a firing
     reserved, between tries or in flight is listed, in the log, and to
     the function where it asks for its firing (rule 10). A firing of any
     other transition has none.

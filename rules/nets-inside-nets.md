@@ -10,7 +10,7 @@
 3. A net inside another is a net of its own, with its own marking, token
    ids and parameters. What its transitions leave undeclared of their
    real-time limit, tries, wait and switch-off they take from it alone
-   (`firing.md` 16, 22). A net and every net inside it go by one clock
+   (`firing.md` 17, 24). A net and every net inside it go by one clock
    (`time.md`).
 
 ## Ports

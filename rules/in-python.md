@@ -120,7 +120,7 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     checked as the firing lands. With `Results` among the arms, the build
     refuses only an arm, but `Any`, that lands at two output places; the
     rest is checked as the firing lands.
-19. On a batch transition (`firing.md` 27) a body gives a list along
+19. On a batch transition (`firing.md` 29) a body gives a list along
     every output arc. Where a return annotation is checked (rule 18), `T`
     and `Optional[T]` along an arc are refused and `list[T]` or
     `list[PassOn[T]]` asked for, an arc that declares no number
@@ -145,3 +145,18 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     a mismatch fails the firing. Whatever the signature, no two of a
     transition's input arcs, its constants and the net's parameters share
     a name.
+
+## An async body
+
+21. A body is async when it is a coroutine function, or a callable
+    object whose `__call__` is one, alone or within any nesting of
+    `functools.partial`; an async generator function, in any of these
+    ways, is refused when the net is built. Its executor (`firing.md` 14) is the
+    event loop running at its launch, and a launch with none running is
+    refused. Every wait is awaited, so the loop runs the body meanwhile.
+22. A stopped async body (`firing.md` 18) has its task cancelled and,
+    where the call that notices runs on the task's loop, given one turn
+    of it. One whose task has not ended after that turn, having caught
+    the cancel or awaiting as it cleans up, is abandoned until its task
+    ends. A body that raises `CancelledError` itself is stopped by
+    something other than the library.

@@ -701,7 +701,8 @@ fn methods(lines: &[Value]) -> Vec<&str> {
 /// the one its `added` told.
 #[test]
 fn landed_tells_the_label_of_a_token_the_same_call_takes_again() {
-    let mut h = Still::loaded(nets::workshop_registry(), "workshop");
+    let pool = nets::executor::Pool::new(1);
+    let mut h = Still::loaded(nets::workshop_registry(&pool.steps()), "workshop");
     let added = h.send("inject", json!({"place": "Rough", "token": "Bowl"}))[0]["params"].clone();
     assert_eq!(added["label"], "\"Bowl\"");
     h.send("fire", json!({"transition": "Polish"}));

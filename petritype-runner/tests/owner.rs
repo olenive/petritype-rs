@@ -482,7 +482,7 @@ fn launched_at(params: &mut Value) -> String {
 fn describe_works_before_load() {
     let mut h = H::new();
     let d = h.result("describe", json!({}));
-    assert_eq!(d["protocol_version"], 3);
+    assert_eq!(d["protocol_version"], 4);
     assert_eq!(d["runtime"], "rust");
     assert_eq!(d["runtime_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(d["nets"].as_array().unwrap().len(), 6);
@@ -673,7 +673,7 @@ fn generation_and_marking_version_across_load_and_reset() {
 fn get_state_has_the_protocol_shape() {
     let mut h = H::loaded("pipeline");
     let s = h.result("get_state", json!({}));
-    assert_eq!(s["protocol_version"], 3);
+    assert_eq!(s["protocol_version"], 4);
     assert_eq!(s["runtime"], "rust");
     assert_eq!(s["net"], "pipeline");
     assert_eq!(s["running"], false);
@@ -685,7 +685,7 @@ fn get_state_has_the_protocol_shape() {
     assert_eq!(
         s["topology"]["transitions"][0],
         json!({"name": "Double", "detail": {"params": ["owner::Limit"]}, "auto_concurrency": 1,
-               "per_thread": 1, "priority": 0.0, "inline": false, "waits_for_launch": false,
+               "per_thread": 1, "priority": 0.0, "runs": "thread", "waits_for_launch": false,
                "real_time_limit": 300.0, "tries": 1, "switched_off_when_failed": false})
     );
     assert_eq!(s["topology"]["tie_break"], "first_declared");

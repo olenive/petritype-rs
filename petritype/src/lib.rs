@@ -622,7 +622,9 @@ pub use timing::{
     Every, Timing, TimingArgument, TimingFn, TimingFunction, TimingInfo, TimingRefusal, WaitFn,
 };
 pub use topology::{Topology, TopologyPlace, TopologyTransition};
-pub use transition::{Abandoned, Batch, Counts, ExternalState, TransitionBuilder, TransitionInfo};
+pub use transition::{
+    Abandoned, Batch, Counts, ExternalState, Runs, TransitionBuilder, TransitionInfo,
+};
 
 /// The real-time limit of a transition that gives none of its own in a net
 /// that gives no default: five minutes. See

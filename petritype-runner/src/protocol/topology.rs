@@ -352,9 +352,10 @@ pub struct Transition {
     /// Its priority (§5.1): a number, 0 for one that
     /// declares none, or its priority function's name.
     pub priority: Priority,
-    /// Whether its body runs on the thread that runs its firing rather
-    /// than on one of its own (§5.1).
-    pub inline: bool,
+    /// How its body runs (§5.1): `"thread"`, on a thread of its own;
+    /// `"inline"`, on the thread that runs its firing; or `"async"`, as a
+    /// task of the runtime's executor, using no thread (§6.3).
+    pub runs: petritype::Runs,
     /// Whether its firings wait to be launched (§5.1): one chosen is
     /// reserved, its tokens held, and its body starts at a `launch`.
     pub waits_for_launch: bool,
@@ -1173,7 +1174,7 @@ mod tests {
             batch_at_most: None,
             per_thread: 1,
             priority: Priority::Number(0.0),
-            inline: false,
+            runs: petritype::Runs::Thread,
             waits_for_launch: false,
             real_time_limit: 300.0,
             group: None,
@@ -1183,12 +1184,12 @@ mod tests {
         assert_eq!(
             to_value(&weigh),
             json!({"name": "Weigh", "detail": {"params": ["f64"]}, "auto_concurrency": 1,
-                   "per_thread": 1, "priority": 0.0, "inline": false, "waits_for_launch": false, "real_time_limit": 300.0, "tries": 1, "switched_off_when_failed": false})
+                   "per_thread": 1, "priority": 0.0, "runs": "thread", "waits_for_launch": false, "real_time_limit": 300.0, "tries": 1, "switched_off_when_failed": false})
         );
         for detachable in [true, false] {
             let earlier = json!({"name": "Weigh", "detail": {"params": ["f64"], "detachable": detachable},
                                  "auto_concurrency": 1, "per_thread": 1, "priority": 0.0,
-                                 "inline": false, "waits_for_launch": false, "real_time_limit": 300.0, "tries": 1, "switched_off_when_failed": false});
+                                 "runs": "thread", "waits_for_launch": false, "real_time_limit": 300.0, "tries": 1, "switched_off_when_failed": false});
             let read: Transition = serde_json::from_value(earlier).unwrap();
             assert_eq!(read, weigh, "detachable {detachable} is passed over");
         }
@@ -1211,7 +1212,7 @@ mod tests {
             batch_at_most: None,
             per_thread: 1,
             priority: Priority::Number(0.0),
-            inline: false,
+            runs: petritype::Runs::Thread,
             waits_for_launch: true,
             real_time_limit: 300.0,
             group: None,
@@ -1220,7 +1221,7 @@ mod tests {
         };
         let text = serde_json::to_string(&go).unwrap();
         assert!(
-            text.contains(r#""inline":false,"waits_for_launch":true,"real_time_limit":300.0"#),
+            text.contains(r#""runs":"thread","waits_for_launch":true,"real_time_limit":300.0"#),
             "{text}"
         );
         let back: Transition = serde_json::from_str(&text).unwrap();
@@ -1246,7 +1247,7 @@ mod tests {
             batch_at_most: None,
             per_thread: 1,
             priority: Priority::Number(0.0),
-            inline: false,
+            runs: petritype::Runs::Thread,
             waits_for_launch: false,
             real_time_limit: 300.0,
             group: None,
@@ -1254,7 +1255,7 @@ mod tests {
             reads_external_state: None,
         };
         let plain = json!({"name": "Tick", "detail": {"params": []}, "auto_concurrency": 1,
-                           "per_thread": 1, "priority": 0.0, "inline": false, "waits_for_launch": false,
+                           "per_thread": 1, "priority": 0.0, "runs": "thread", "waits_for_launch": false,
                            "real_time_limit": 300.0, "tries": 1, "switched_off_when_failed": false});
         let with = |external: Value| {
             let mut value = plain.clone();
@@ -1313,7 +1314,7 @@ mod tests {
             batch_at_most: None,
             per_thread: 1,
             priority: Priority::Number(0.0),
-            inline: false,
+            runs: petritype::Runs::Thread,
             waits_for_launch: false,
             real_time_limit: 300.0,
             group: None,
@@ -1341,7 +1342,7 @@ mod tests {
             batch_at_most: None,
             per_thread: 10,
             priority: Priority::Number(0.0),
-            inline: false,
+            runs: petritype::Runs::Thread,
             waits_for_launch: false,
             real_time_limit: 300.0,
             group: None,
@@ -1430,7 +1431,7 @@ mod tests {
             batch_at_most: None,
             per_thread: 1,
             priority: Priority::Number(5.0),
-            inline: false,
+            runs: petritype::Runs::Thread,
             waits_for_launch: false,
             real_time_limit: 300.0,
             group: None,
@@ -1483,14 +1484,14 @@ mod tests {
             batch_at_most: None,
             per_thread: 1,
             priority: Priority::Number(0.0),
-            inline: true,
+            runs: petritype::Runs::Inline,
             waits_for_launch: false,
             real_time_limit: 300.0,
             group: None,
             guard: None,
             reads_external_state: None,
         });
-        for field in ["inline", "waits_for_launch", "real_time_limit"] {
+        for field in ["runs", "waits_for_launch", "real_time_limit"] {
             refused_without::<Transition>(plain.clone(), field);
         }
     }
@@ -1515,7 +1516,7 @@ mod tests {
             batch_at_most: None,
             per_thread: 1,
             priority: Priority::Number(0.0),
-            inline: false,
+            runs: petritype::Runs::Thread,
             waits_for_launch: false,
             real_time_limit: 300.0,
             group: None,
@@ -1584,7 +1585,7 @@ mod tests {
             batch_at_most: None,
             per_thread: 1,
             priority: Priority::Number(0.0),
-            inline: true,
+            runs: petritype::Runs::Inline,
             waits_for_launch: false,
             real_time_limit: 0.05,
             group: Some("Sorting".into()),
@@ -1608,7 +1609,7 @@ mod tests {
                                "group": "Sorting"}],
                    "transitions": [{"name": "Sort", "detail": {"params": []},
                                     "auto_concurrency": 1, "per_thread": 1, "priority": 0.0,
-                                    "inline": true, "waits_for_launch": false, "real_time_limit": 0.05, "tries": 1, "switched_off_when_failed": false, "group": "Sorting"}],
+                                    "runs": "inline", "waits_for_launch": false, "real_time_limit": 0.05, "tries": 1, "switched_off_when_failed": false, "group": "Sorting"}],
                    "arcs": [], "groups": ["Sorting", "Packing"],
                    "tie_break": "first_declared"})
         );
@@ -2398,7 +2399,7 @@ mod tests {
     /// `Throw` as the protocol always sends a transition, with `fields`
     /// beside.
     fn throw(fields: Value) -> Value {
-        let mut throw = json!({"name": "Throw", "detail": {"params": []}, "inline": false,
+        let mut throw = json!({"name": "Throw", "detail": {"params": []}, "runs": "thread",
                                "waits_for_launch": false, "real_time_limit": 300.0,
                                "auto_concurrency": 1, "per_thread": 1, "priority": 0.0,
                                "tries": 1, "switched_off_when_failed": false});

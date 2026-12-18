@@ -2319,7 +2319,7 @@ impl ClockLifecycleAudit {
         for (tid, info) in net.transitions() {
             all_transitions.push(tid);
             real_time_limits.insert(tid, info.real_time_limit);
-            if info.inline {
+            if info.runs == petritype::Runs::Inline {
                 inline_transitions.insert(tid);
             }
         }

@@ -60,9 +60,9 @@ pub use topology::{
 pub(crate) use framing::to_value;
 pub(crate) use framing::{HEARTBEAT_WRITES, to_line};
 
-/// The protocol version this crate speaks. A reader of version 3 does not
-/// read version 2 (PROTOCOL.md §10).
-pub const PROTOCOL_VERSION: u32 = 3;
+/// The protocol version this crate speaks. A reader of version 4 does not
+/// read version 3 (PROTOCOL.md §10).
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// What every Rust runner reports as its `runtime`.
 pub const RUNTIME: &str = "rust";

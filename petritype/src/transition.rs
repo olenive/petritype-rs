@@ -314,7 +314,18 @@ impl TransitionSlot {
     /// Whether a firing's function needs a thread, and so a share of the
     /// capacity in threads: neither inline nor async.
     pub(crate) fn needs_thread(&self) -> bool {
-        !self.inline && !self.body.is_async()
+        self.runs() == Runs::Thread
+    }
+
+    /// How its function runs.
+    pub(crate) fn runs(&self) -> Runs {
+        if self.body.is_async() {
+            Runs::Async
+        } else if self.inline {
+            Runs::Inline
+        } else {
+            Runs::Thread
+        }
     }
 
     /// Its `per_thread`, which the build checked is not 0: each body of it
@@ -640,6 +651,22 @@ pub(crate) struct Loaned {
     pub(crate) shares: Vec<crate::place::ErasedToken>,
 }
 
+/// How a transition's function runs ([`TransitionInfo::runs`]), as a
+/// topology on the wire says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
+pub enum Runs {
+    /// On a thread of its own, counted against the capacity in threads.
+    Thread,
+    /// On the thread of the call that launches it
+    /// ([`TransitionBuilder::inline`]).
+    Inline,
+    /// As a task of the program's executor, taking no thread
+    /// ([`NetBuilder::transition_async`](crate::NetBuilder::transition_async)).
+    Async,
+}
+
 /// A function the engine abandoned that still runs, as
 /// [`Net::abandoned`](crate::Net::abandoned) lists it: the firing it ran
 /// for, which failed as timed out or cancelled, its transition, the net
@@ -921,9 +948,11 @@ pub struct TransitionInfo<'a> {
     /// Its priority, as [`TransitionBuilder::priority`] gave it: the
     /// number 0 for one that declared none.
     pub priority: &'a PriorityInfo,
-    /// Whether its body runs on the thread that runs the firing rather than
-    /// on another ([`TransitionBuilder::inline`]).
-    pub inline: bool,
+    /// How its function runs: on a thread of its own, inline on the thread
+    /// of the call that launches it ([`TransitionBuilder::inline`]), or as
+    /// a task of the program's executor, async
+    /// ([`NetBuilder::transition_async`](crate::NetBuilder::transition_async)).
+    pub runs: Runs,
     /// Whether its firings wait to be launched once reserved
     /// ([`TransitionBuilder::waits_for_launch`]).
     pub waits_for_launch: bool,

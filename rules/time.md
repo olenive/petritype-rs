@@ -77,14 +77,14 @@ the largest unit it is whole in, as `90s` or `1500ms`.
 17. A transition may declare a deadline on the net's clock for its
     firings, with the same timing functions handed the instant of the
     first launch, so that one deadline covers every try and the waits
-    between them (`firing.md` 22). A firing whose body has not returned
+    between them (`firing.md` 24). A firing whose body has not returned
     by then, or that waits between tries, fails as past its deadline,
-    and its body is abandoned as for the real-time limit (`firing.md`
-    16, 17); one whose deadline the clock already reads at the launch
-    fails at once, its body never started.
+    its body abandoned or stopped as for the real-time limit
+    (`firing.md` 17 to 19); one whose deadline the clock already reads at
+    the launch fails at once, its body never started.
 18. A firing has both its deadline and its real-time limit. The one the
     net first finds passed fails it, or only its try where another
-    follows (`firing.md` 23), and the real-time limit where one look
+    follows (`firing.md` 25), and the real-time limit where one look
     finds both.
 19. How often a transition that reads external state is asked again is
     counted on the net's clock. On a clock that stands still, an advance
@@ -112,7 +112,7 @@ Drawn: a row in the transition's box, `lands by after 5min`.
 
 ## Waits between tries
 
-23. A transition's wait between tries (`firing.md` 22) is a timing
+23. A transition's wait between tries (`firing.md` 24) is a timing
     handed, as its start, the instant a try was found failed, and the
     number of that try, 1 for the first; it answers the instant the next
     try is due. Any standard timing may be a wait, and ignores the

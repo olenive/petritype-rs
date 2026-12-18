@@ -204,6 +204,9 @@ pub struct Owner {
     /// What the caller gave [`Owner::wake_on_return`], which every net the
     /// owner installs calls when a body returns.
     wake: Option<Wake>,
+    /// What the caller gave [`Owner::set_spawner`], which every net the
+    /// owner installs hands the tasks of its async functions to.
+    spawner: Option<petritype::Spawner>,
     /// Set by a body's return, so that whichever input comes next lands
     /// what has returned first.
     returned: Arc<AtomicBool>,
@@ -617,6 +620,7 @@ impl Owner {
             poke: false,
             hosted: false,
             wake: None,
+            spawner: None,
             returned: Arc::default(),
             listening: true,
         }
@@ -640,6 +644,20 @@ impl Owner {
             loaded.net.wake_on_return(move || call());
         }
         self.wake = Some(wake);
+    }
+
+    /// Has every net this owner loads or resets hand the tasks of its async
+    /// functions to `spawner` (`Net::set_spawner`), the loaded one
+    /// included: the executor the host runs. Without one, a launch of an
+    /// async function is refused `no_spawner`. A host whose spawner runs
+    /// work only on the calling thread has a wait for an async function
+    /// refused `wait_would_block`, since the owner's thread would block it.
+    pub fn set_spawner(&mut self, spawner: petritype::Spawner) {
+        if let Some(loaded) = self.loaded.as_mut().filter(|_| !self.hosted) {
+            // A loaded net is the outermost of its tree.
+            let _ = loaded.net.set_spawner(spawner.clone());
+        }
+        self.spawner = Some(spawner);
     }
 
     /// The heartbeat period this owner was made with.

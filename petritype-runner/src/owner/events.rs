@@ -212,7 +212,7 @@ pub(super) fn enablings(net: &Net, names: &Names, room: &Room) -> Vec<(String, E
             // A firing that waits for its launch is reserved, which takes
             // no thread (PROTOCOL.md §6.3).
             entry.waiting_for_thread = room.waits(
-                info.inline || info.waits_for_launch,
+                info.runs != petritype::Runs::Thread || info.waits_for_launch,
                 info.per_thread,
                 entry.firable,
                 entry.enabling_degree,
@@ -1497,7 +1497,7 @@ impl Loaded {
     }
 
     /// The `per_thread` of `transition` of the inner net `lifted` happened
-    /// in, or `None` for an inline one: by its record, or the net itself.
+    /// in, or `None` for an inline or async one: by its record, or the net itself.
     fn inner_share(&self, lifted: &Lifted<'_>, transition: TransitionId) -> Option<NonZeroU32> {
         let topology = self
             .inner
@@ -1506,7 +1506,7 @@ impl Loaded {
         if let Some(each) =
             topology.and_then(|topology| topology.transitions.get(transition.index() as usize))
         {
-            return (!each.inline)
+            return (each.runs == petritype::Runs::Thread)
                 .then(|| NonZeroU32::new(each.per_thread).unwrap_or(NonZeroU32::MIN));
         }
         match lifted.live(&self.net) {

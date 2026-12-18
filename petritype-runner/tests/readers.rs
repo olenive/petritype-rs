@@ -225,7 +225,7 @@ fn a_reader_takes_a_missing_mode_detail_or_detail_params_as_absent() {
         "and not written"
     );
 
-    let transition = json!({"name": "Sort", "inline": false, "waits_for_launch": false,
+    let transition = json!({"name": "Sort", "runs": "thread", "waits_for_launch": false,
         "real_time_limit": 300.0, "auto_concurrency": 1, "per_thread": 1, "priority": 0.0,
         "tries": 1, "switched_off_when_failed": false});
     for detail in [

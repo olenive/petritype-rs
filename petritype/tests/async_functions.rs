@@ -1740,3 +1740,13 @@ fn a_duplicated_or_restored_net_has_no_spawner() {
         "the original keeps its own"
     );
 }
+
+/// A pool dropped while a worker is between finding nothing to do and going
+/// to sleep still sends that worker home. Many pools dropped at once, since
+/// a worker is in that gap only for a moment as it starts.
+#[test]
+fn a_pool_dropped_at_once_sends_its_workers_home() {
+    for _ in 0..20_000 {
+        drop(Pool::new(2));
+    }
+}

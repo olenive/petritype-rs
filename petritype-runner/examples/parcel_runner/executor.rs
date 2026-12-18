@@ -151,7 +151,13 @@ fn next(queue: &Queue) -> Option<Arc<Entry>> {
 impl Drop for Pool {
     /// Its workers go home, and it lets go of every task it keeps.
     fn drop(&mut self) {
-        self.queue.closed.store(true, Ordering::SeqCst);
+        // Closed under the lock a worker reads it under: a worker that had
+        // read it open and not yet gone to sleep would miss the wake and
+        // never come home.
+        {
+            let _ready = lock(&self.queue.ready);
+            self.queue.closed.store(true, Ordering::SeqCst);
+        }
         self.queue.changed.notify_all();
         for thread in self.threads.drain(..) {
             let _ = thread.join();

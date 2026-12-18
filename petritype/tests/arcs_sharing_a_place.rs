@@ -26,9 +26,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     ArcInfo, ArcKind, BuildError, Count, Distribution, Does, EncapsulatedRefusal, Event,
-    FailureKind, Filter, FiringFailed, FiringId, Guard, GuardRefusal, InputToken, Inputs, Lent,
-    Net, NetBuilder, NetError, Outputs, PassOn, PlaceId, PlaceRef, PlacedToken, Query, ReadArc,
-    ResetArc, Routed, SurveyArc, TakeArc, TokenId, TransitionId,
+    FailureKind, Filter, FiringFailed, FiringId, Guard, GuardRefusal, InputToken, Inputs, Launch,
+    Lent, Net, NetBuilder, NetError, Outputs, PassOn, PlaceId, PlaceRef, PlacedToken, Query, Reach,
+    ReadArc, ResetArc, Routed, SurveyArc, TakeArc, TokenId, TransitionId,
 };
 
 mod support;
@@ -1531,4 +1531,59 @@ fn two_output_arcs_to_one_place_are_refused_at_build() {
     drivers::run(&mut net, Mode::Sequential, Limits::default()).unwrap();
     assert_eq!(values(&net, out), [1, 2, 5]);
     assert_eq!(values(&net, also), [3]);
+}
+
+// ----- the search and the limits ------------------------------------------------------
+
+/// A taxi: a net whose port `Driver` has room for one, holding `driver`.
+fn taxi(driver: &[&str]) -> Net {
+    let mut b = NetBuilder::new();
+    let place = b.place::<String>("Driver");
+    b.port(place);
+    b.capacity(place, 1);
+    b.seed(place, driver.iter().map(|name| (*name).to_owned()));
+    b.build().unwrap()
+}
+
+/// The two taxis: `Rank` holds a taxi with room in its `Driver`, then one
+/// whose `Driver` is full. `a` takes either; `b` reaches into `Driver` with
+/// at most 1, so only the taxi with room fits it. A binding that fits
+/// exists whatever the order the arcs are declared in, and the search finds
+/// it: a limit that refuses a choice of token sends the search back.
+#[test]
+fn a_limit_in_a_carried_net_sends_the_search_back_whatever_the_declared_order() {
+    for b_first in [false, true] {
+        let (with_room, full) = (taxi(&[]), taxi(&["Ann"]));
+        let with_room_id = with_room.id();
+        let mut b = NetBuilder::new();
+        let rank = b.place_nested::<Net>("Rank");
+        b.exposed();
+        b.seed(rank, [with_room, full]);
+        let a = TakeArc::new(rank).named("a");
+        let reaching = TakeArc::new(rank)
+            .reaching([Reach::new("Driver").at_most(1)])
+            .named("b");
+        let got = Arc::new(std::sync::Mutex::new(None));
+        let t = if b_first {
+            let got = Arc::clone(&got);
+            b.transition("T", (reaching, a), (), move |b: Lent<Net>, _: Lent<Net>| {
+                *got.lock().unwrap() = Some(b.id());
+            })
+        } else {
+            let got = Arc::clone(&got);
+            b.transition("T", (a, reaching), (), move |_: Lent<Net>, b: Lent<Net>| {
+                *got.lock().unwrap() = Some(b.id());
+            })
+        }
+        .id();
+        let mut net = b.build().unwrap();
+        assert!(
+            net.is_enabled(t),
+            "b first: {b_first}: {:?}",
+            net.why_held_back(t)
+        );
+        net.fire_with(t, Launch::WAIT).unwrap();
+        let got = *got.lock().unwrap();
+        assert_eq!(got, Some(with_room_id), "b first: {b_first}");
+    }
 }

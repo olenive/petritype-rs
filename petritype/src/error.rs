@@ -191,8 +191,8 @@ pub enum BuildError {
     /// give one of the places a newtype of its own so that the types differ
     /// again.
     #[error(
-        "transition {transition:?} has more than one output arc of type {type_name}, {}; a result \
-         given by type goes along exactly one",
+        "transition {transition:?} routes type {type_name} to more than one of its output arcs, \
+         {}; a result given by type goes along exactly one",
         names_and(.arcs)
     )]
     AmbiguousOutput {

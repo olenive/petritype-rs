@@ -672,8 +672,8 @@ fn a_result_by_type_that_fits_two_output_arcs_into_one_place_is_refused_naming_t
     assert_eq!(
         error.to_string(),
         format!(
-            "transition \"T\" has more than one output arc of type {type_name}, \"a\" and \"b\"; \
-             a result given by type goes along exactly one"
+            "transition \"T\" routes type {type_name} to more than one of its output arcs, \"a\" \
+             and \"b\"; a result given by type goes along exactly one"
         )
     );
 

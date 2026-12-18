@@ -339,10 +339,8 @@ fn owed_refusal(shapes: &[Shape], limits: &[Limits]) -> Option<(usize, String)> 
             "o0"
         } else if carries_too_many(shape.outs[1]) {
             "o1"
-        } else if let Some(first) = together {
-            first
         } else {
-            return None;
+            together?
         };
         Some((t, arc.to_owned()))
     })

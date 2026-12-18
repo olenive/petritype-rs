@@ -2071,7 +2071,7 @@ fn a_limit_in_a_carried_net_sends_the_search_back_whatever_the_declared_order() 
 /// `a` = 1 leave it 0.
 #[test]
 fn the_search_goes_back_to_an_arc_whose_token_would_spare_a_reset_arc_the_token_in_use() {
-    let even = || Filter::function("even", |n: &u32| n % 2 == 0);
+    let even = || Filter::function("even", |n: &u32| n.is_multiple_of(2));
     let mut b = NetBuilder::new();
     let p = b.place::<u32>("P");
     let seen = b.place::<(u32, u32, Vec<u32>)>("Seen");

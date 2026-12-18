@@ -1,5 +1,6 @@
 //! Property-based and stateful tests for `petritype`, organized by stage.
 
+mod asynchronous;
 mod clock;
 mod common;
 mod lifecycle;

@@ -219,8 +219,8 @@ impl Net {
         let watch = Arc::clone(&flight.watch);
         let running = watch.abandon();
         if watch.loans_out() > 0 {
-            let places: Vec<PlaceId> = flight.places_held().collect();
-            self.watch_loans(&watch, places);
+            let held: Vec<(PlaceId, TokenId)> = flight.held().collect();
+            self.watch_loans(&watch, held);
         }
         let away = flight.end.take().is_none();
         if !running && away && watch.held_by_thread() {
@@ -291,10 +291,12 @@ impl Net {
         // returned or was given up at a limit, which is told as out of time.
         // Asked all the same.
         let running = watch.abandon();
-        if watch.loans_out() > 0 {
-            let places = consumed.iter().chain(&reading).map(|&(place, _)| place);
-            self.watch_loans(&watch, places.collect::<Vec<_>>());
-        }
+        let loan_watch = Arc::clone(&watch);
+        let loaned: Vec<(PlaceId, TokenId)> = if watch.loans_out() > 0 {
+            consumed.iter().chain(&reading).copied().collect()
+        } else {
+            Vec::new()
+        };
         let name = self.transitions[transition.0 as usize].name.clone();
         // A dropped firing's mark has lapsed: every share of a token it held
         // is let go of.
@@ -344,6 +346,9 @@ impl Net {
             &*failed.error,
             || None,
         );
+        // Its tokens are where they will stay: the loans still out keep
+        // them in use.
+        self.watch_loans(&loan_watch, loaned);
         self.tell_listeners(&failed);
         self.switch_off_for(transition, &failed);
         Firing::own(self.id, id, transition, end)
@@ -770,26 +775,40 @@ impl Net {
         }
     }
 
-    /// Watches the loans of the try `watch` watches, whose tokens were in
-    /// `places`, while any is still out, the net being done with the try:
-    /// the tokens they are of come free at a call once the last is dropped
-    /// ([`let_go_loaned`](Net::let_go_loaned)). A try that handed out no
+    /// Watches the loans of the try `watch` watches while any is still out,
+    /// the net being done with the try, with the net's own share of each
+    /// token of `held` it took or read that is still in the net: the tokens
+    /// stay in use until the net finds the last loan dropped
+    /// ([`let_go_loaned`](Net::let_go_loaned)), and never as it is dropped,
+    /// as for a thread not yet done with a firing. A try that handed out no
     /// loan, or whose loans are all back, is not watched.
-    pub(crate) fn watch_loans(
-        &mut self,
-        watch: &Arc<BodyWatch>,
-        places: impl IntoIterator<Item = PlaceId>,
-    ) {
-        if watch.loans_out() > 0 {
-            self.loaned.push(crate::transition::Loaned {
-                watch: Arc::clone(watch),
-                places: places.into_iter().collect(),
-            });
+    pub(crate) fn watch_loans(&mut self, watch: &Arc<BodyWatch>, held: Vec<(PlaceId, TokenId)>) {
+        if watch.loans_out() == 0 {
+            return;
         }
+        let shares = held
+            .iter()
+            .filter_map(|&(place, token)| {
+                let slot = slot_of(&self.places, place)?;
+                match slot.position(token) {
+                    Some(at) => Some(Arc::clone(&slot.tokens[at].1)),
+                    None => slot
+                        .taken
+                        .iter()
+                        .find(|taken| taken.token == token)
+                        .map(|taken| Arc::clone(&taken.value)),
+                }
+            })
+            .collect();
+        self.loaned.push(crate::transition::Loaned {
+            watch: Arc::clone(watch),
+            held,
+            shares,
+        });
     }
 
-    /// Marks the places of the tokens of each try whose loans are now all
-    /// back: free from here, and no sooner.
+    /// Lets go of what the net kept for each try whose loans are now all
+    /// back: the tokens are free from here, and no sooner.
     fn let_go_loaned(&mut self) {
         if self.loaned.iter().all(|each| each.watch.loans_out() > 0) {
             return;
@@ -798,10 +817,9 @@ impl Net {
             .into_iter()
             .partition(|each| each.watch.loans_out() == 0);
         self.loaned = out;
-        for each in back {
-            for place in each.places {
-                self.touch(place);
-            }
+        for crate::transition::Loaned { held, shares, .. } in back {
+            drop(shares);
+            self.touch_all(&held);
         }
     }
 

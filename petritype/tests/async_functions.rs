@@ -137,7 +137,10 @@ fn an_async_function_runs_as_a_task_on_the_executor_given() {
     let firings = net.step().unwrap();
     assert_eq!(firings.len(), 3);
     net.wait(&firings).unwrap();
-    assert_eq!(values(&net, out), [10, 20, 30]);
+    // Landed as they came home, in wall-clock order.
+    let mut landed = values(&net, out);
+    landed.sort_unstable();
+    assert_eq!(landed, [10, 20, 30]);
     let ran = std::mem::take(&mut *ran_on.lock().unwrap());
     assert_eq!(ran.len(), 3, "once per launch");
     let polled = pool.polled_on();
@@ -1321,5 +1324,128 @@ fn a_wait_for_a_try_not_yet_launched_is_refused_on_the_calling_thread() {
     assert!(
         matches!(&refused, Err(NetError::WaitWouldBlock(WaitWouldBlock { firing: Some(id), .. })) if *id == firing.id()),
         "{refused:?}"
+    );
+}
+
+/// An executor that lets go of a task before its job comes, taking it and
+/// dropping it: the launch goes ahead, and the next call fails the firing
+/// as cancelled, its token back.
+#[test]
+fn a_task_let_go_of_before_its_job_comes_fails_its_firing_as_cancelled() {
+    let signal = Signal::new();
+    let mut k = shop(&[7], &signal);
+    k.net
+        .set_spawner(Spawner::on_own_threads(|task| {
+            drop(task);
+            Ok(())
+        }))
+        .unwrap();
+    let firing = k.net.fire(k.fetch).unwrap().unwrap();
+    assert_eq!(k.net.catch_up(), std::slice::from_ref(&firing));
+    let failed = failure(&firing);
+    assert_eq!(failed.kind, FailureKind::Cancelled);
+    assert!(failed.error.to_string().contains("let go of its task"));
+    assert_eq!(values(&k.net, k.inbox), [7]);
+}
+
+/// A seat the launch never uses ends its task: here a firing whose
+/// net-time deadline failed at its launch, which ends in that call, its
+/// function never called.
+#[test]
+fn a_task_its_launch_never_uses_ends() {
+    let called = Arc::new(AtomicBool::new(false));
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(start()));
+    let inbox = b.place::<u32>("Inbox");
+    b.seed(inbox, [7]);
+    let calls = Arc::clone(&called);
+    let fetch = b
+        .transition_async(
+            "Fetch",
+            (TakeArc::new(inbox).named("n"),),
+            (),
+            move |_: Loan<u32>| {
+                calls.store(true, Ordering::SeqCst);
+                async {}
+            },
+        )
+        .net_time_deadline(Timing::after(Duration::ZERO))
+        .id();
+    let mut net = b.build().unwrap();
+    let by_hand = ByHand::new();
+    net.set_spawner(by_hand.spawner()).unwrap();
+    let firing = net.fire(fetch).unwrap().unwrap();
+    assert_eq!(failure(&firing).kind, FailureKind::DeadlinePassed);
+    assert_eq!(by_hand.tasks(), 1);
+    by_hand.run_until_stalled();
+    assert_eq!(by_hand.tasks(), 0, "the task ended at its first step");
+    assert!(!called.load(Ordering::SeqCst));
+}
+
+/// A `BodyTask` is a `Send` future an executor can box, and a net that
+/// holds a spawner is still `Send + Sync`.
+#[test]
+fn a_body_task_is_send_and_a_net_stays_send_and_sync() {
+    const fn assert_send<T: Send + Unpin + 'static>() {}
+    const fn assert_send_sync<T: Send + Sync + 'static>() {}
+    assert_send::<petritype::BodyTask>();
+    assert_send_sync::<Spawner>();
+    assert_send_sync::<Net>();
+}
+
+/// A duplicated or restored net has no spawner: its async launch is refused
+/// until it is given one.
+#[cfg(feature = "serde")]
+#[test]
+fn a_duplicated_or_restored_net_has_no_spawner() {
+    use petritype::{Params, Templates};
+
+    let signal = Signal::new();
+    signal.give();
+    let mut templates = Templates::new();
+    let made = signal.clone();
+    templates.register("Shop", move |_: &Params| {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.serializable(inbox);
+        b.serializable(out);
+        b.seed(inbox, [1, 2, 3]);
+        let signal = made.clone();
+        b.transition_async(
+            "Fetch",
+            (TakeArc::new(inbox).named("n"),),
+            (out.named("out"),),
+            move |n: Loan<u32>| {
+                let signal = signal.clone();
+                async move {
+                    signal.wait().await;
+                    (*n,)
+                }
+            },
+        );
+        b.build()
+    });
+    let mut net = templates.build("Shop", &Params::new()).unwrap();
+    let fetch = net.transition_named("Fetch").unwrap();
+    let pool = Pool::new(1);
+    net.set_spawner(pool.spawner()).unwrap();
+    net.fire_with(fetch, Launch::WAIT).unwrap();
+
+    let duplicate = net.duplicate().unwrap();
+    let restored = templates.restore(net.to_json().unwrap()).unwrap();
+    for mut copy in [duplicate, restored] {
+        let fetch = copy.transition_named("Fetch").unwrap();
+        let refused = copy.fire(fetch);
+        assert!(
+            matches!(refused, Err(NetError::NoSpawner(_))),
+            "{refused:?}"
+        );
+        copy.set_spawner(pool.spawner()).unwrap();
+        assert!(copy.fire_with(fetch, Launch::WAIT).unwrap().is_some());
+    }
+    assert!(
+        net.fire_with(fetch, Launch::WAIT).unwrap().is_some(),
+        "the original keeps its own"
     );
 }

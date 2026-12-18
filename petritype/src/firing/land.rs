@@ -223,16 +223,16 @@ impl Net {
     /// watched ([`watch_loans`](Net::watch_loans)).
     pub(super) fn land_completed(&mut self, completed: Completed) -> Result<(), FiringFailed> {
         let watch = Arc::clone(&completed.watch);
-        let places: Vec<PlaceId> = if watch.loans_out() > 0 {
+        let held: Vec<(PlaceId, TokenId)> = if watch.loans_out() > 0 {
             self.transitions[completed.transition.0 as usize]
                 .flight(completed.id)
-                .map(|flight| flight.places_held().collect())
+                .map(|flight| flight.held().collect())
                 .unwrap_or_default()
         } else {
             Vec::new()
         };
         let landed = self.land_completed_now(completed);
-        self.watch_loans(&watch, places);
+        self.watch_loans(&watch, held);
         landed
     }
 

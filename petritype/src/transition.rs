@@ -505,12 +505,9 @@ impl fmt::Debug for Flight {
 }
 
 impl Flight {
-    /// The places of every token it took or reads.
-    pub(crate) fn places_held(&self) -> impl Iterator<Item = PlaceId> + '_ {
-        self.consumed
-            .iter()
-            .chain(&self.reading)
-            .map(|&(place, _)| place)
+    /// Every token it took or reads, by place and id.
+    pub(crate) fn held(&self) -> impl Iterator<Item = (PlaceId, TokenId)> + '_ {
+        self.consumed.iter().chain(&self.reading).copied()
     }
 
     /// Whether it is reserved, waiting for its launch.
@@ -637,9 +634,10 @@ pub(crate) struct Unreleased {
 pub(crate) struct Loaned {
     /// The try's watch, which counts its loans out.
     pub(crate) watch: Arc<BodyWatch>,
-    /// The places of the tokens the try took or read, marked once its loans
-    /// are all back.
-    pub(crate) places: Vec<PlaceId>,
+    /// The tokens of this net the try took or read, and the net's own share
+    /// of each still in it, kept until its loans are all back.
+    pub(crate) held: Vec<(PlaceId, TokenId)>,
+    pub(crate) shares: Vec<crate::place::ErasedToken>,
 }
 
 /// A function the engine abandoned that still runs, as
@@ -1252,6 +1250,12 @@ impl TransitionBuilder<'_> {
     /// assert_eq!(net.token(out.id(), ran), Some(&std::thread::current().id()));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::AsyncRefused`](crate::BuildError::AsyncRefused) from
+    /// [`build`](crate::NetBuilder::build) on an async function, which is
+    /// never inline.
     pub fn inline(&mut self) -> &mut Self {
         self.builder.transition_slot(self.id).inline = true;
         self
@@ -1750,7 +1754,9 @@ impl TransitionBuilder<'_> {
     /// from [`build`](crate::NetBuilder::build) for 0, and
     /// [`BuildError::PerThreadInline`](crate::BuildError::PerThreadInline)
     /// for a number other than 1 on an [inline](TransitionBuilder::inline)
-    /// transition, whose body uses no thread.
+    /// transition, whose body uses no thread;
+    /// [`BuildError::AsyncRefused`](crate::BuildError::AsyncRefused) for
+    /// one on an async function, which uses none either.
     pub fn per_thread(&mut self, bodies: u32) -> &mut Self {
         self.builder.transition_slot(self.id).per_thread = bodies;
         self

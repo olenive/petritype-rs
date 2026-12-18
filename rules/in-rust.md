@@ -113,6 +113,9 @@ of an arc and of a body. These rules say which types say what;
 18. Where the net's executor runs work only on the calling thread, a
     call that would block on an async body is refused, nothing changed,
     saying why: a wait for a firing in flight, for a try not yet
-    launched or for an abandoned body's return, a fire or step that
-    waits included. A run that comes to such a wait ends with that
-    error, its firings in flight left for `catch_up`.
+    launched or for an abandoned body's return, a fire that waits
+    included. A step that waits is refused before it launches anything
+    where any firable transition's body is async, since which of them it
+    would launch is known only once it has launched. A run that comes to
+    such a wait ends with that error, its firings in flight left for
+    `catch_up`.

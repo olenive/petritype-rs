@@ -1031,10 +1031,10 @@ fn an_async_batch_firing_is_one_task_handed_lists_of_loans() {
 
 /// Where the executor runs tasks only on the calling thread, a call that
 /// would block on an async function is refused, saying so: a `wait` for a
-/// firing in flight, a fire, named or the net's choice, that waits (before
-/// it launches), a step that waits, and a run that comes to such a wait,
-/// which leaves its firing in flight for `catch_up`. A wait for one whose
-/// result is home lands it.
+/// firing in flight, a fire, named or the net's choice, and a step, that
+/// wait (before they launch), and a run that comes to such a wait, which
+/// leaves its firing in flight for `catch_up`. A wait for one whose result
+/// is home lands it.
 #[test]
 fn a_wait_that_would_block_a_calling_thread_executor_is_refused() {
     let signal = Signal::new();
@@ -1107,8 +1107,8 @@ fn a_wait_that_would_block_a_calling_thread_executor_is_refused() {
     );
     assert_eq!(
         k.net.firings_in_flight().len(),
-        4,
-        "the step's firings are left in flight"
+        1,
+        "the step launched nothing"
     );
 
     signal.give();
@@ -1116,7 +1116,7 @@ fn a_wait_that_would_block_a_calling_thread_executor_is_refused() {
     let waited = k.net.wait(std::slice::from_ref(&firing)).unwrap();
     assert!(matches!(&waited[..], [Waited::Ended(outcome)] if outcome.landed()));
     k.net.catch_up();
-    assert_eq!(k.net.count(k.out.id()), 4);
+    assert_eq!(k.net.count(k.out.id()), 1);
 
     // A run comes to it: the sequential one at the fire it would wait for,
     // before it launches; the concurrent one once it has launched, leaving
@@ -1163,6 +1163,239 @@ fn a_wait_on_an_executor_of_its_own_waits_for_the_return() {
     let waited = k.net.wait(&[firing]).unwrap();
     assert!(waited[0].landed());
     assert_eq!(values(&k.net, k.out), [8]);
+}
+
+// ----- a step that waits ------------------------------------------------------------------
+
+/// A net of one token in `Inbox`, on a clock that stands still, and two
+/// transitions that take it: `Copy`, on a thread and declared first, so a
+/// step's first choice, and `Fetch`, async, which `declare` says more of.
+struct CopyOrFetch {
+    net: Net,
+    inbox: PlaceRef<u32>,
+    copy: TransitionId,
+    fetch: TransitionId,
+}
+
+fn copy_or_fetch(declare: impl FnOnce(&mut petritype::TransitionBuilder<'_>)) -> CopyOrFetch {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(start()));
+    let inbox = b.place::<u32>("Inbox");
+    let out = b.place::<u32>("Out");
+    b.seed(inbox, [7]);
+    let copy = b
+        .transition(
+            "Copy",
+            (TakeArc::new(inbox).named("n"),),
+            (out.named("out"),),
+            |n: Lent<u32>| (*n,),
+        )
+        .id();
+    let mut fetch = b.transition_async(
+        "Fetch",
+        (TakeArc::new(inbox).named("n"),),
+        (out.named("out"),),
+        |n: Loan<u32>| async move { (*n,) },
+    );
+    declare(&mut fetch);
+    let fetch = fetch.id();
+    CopyOrFetch {
+        net: b.build().expect("a well-formed net"),
+        inbox,
+        copy,
+        fetch,
+    }
+}
+
+fn transitions(firings: &[Firing]) -> Vec<TransitionId> {
+    firings.iter().map(Firing::transition).collect()
+}
+
+/// Where the executor runs tasks only on the calling thread, a step that
+/// waits is refused before its first choice wherever an async transition
+/// is firable, one it would not have launched included: here `Copy` takes
+/// the token first, as the same step not asked to wait shows. Nothing
+/// changed: no task, no firing, the token where it was.
+#[test]
+fn a_step_that_waits_is_refused_where_an_async_transition_is_firable() {
+    let mut k = copy_or_fetch(|_| {});
+    let by_hand = ByHand::new();
+    k.net.set_spawner(by_hand.spawner()).unwrap();
+    assert_eq!(k.net.firable().unwrap(), [k.copy, k.fetch]);
+    let (counts, version) = (k.net.counts(), k.net.state_counter());
+
+    let refused = k.net.step_with(Launch::WAIT);
+    assert!(
+        matches!(
+            &refused,
+            Err(NetError::WaitWouldBlock(WaitWouldBlock { firing: None, transition, .. }))
+                if *transition == k.fetch
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        (k.net.counts(), k.net.state_counter()),
+        (counts, version),
+        "nothing changed"
+    );
+    assert_eq!(values(&k.net, k.inbox), [7]);
+    assert!(k.net.in_flight().is_empty());
+    assert_eq!(by_hand.tasks(), 0, "no task spawned");
+
+    let launched = k.net.step().unwrap();
+    assert_eq!(transitions(&launched), [k.copy], "Copy alone");
+    k.net.wait(&launched).unwrap();
+}
+
+/// Firable takes in a transition that waits for a free token, which no
+/// step could launch: async `Fetch`, whose token `Look`, on a thread, is
+/// reading. A step that waits is refused all the same.
+#[test]
+fn a_step_that_waits_is_refused_where_an_async_transition_waits_for_a_free_token() {
+    let gate = Gate::new();
+    let mut b = NetBuilder::new();
+    let inbox = b.place::<u32>("Inbox");
+    let out = b.place::<u32>("Out");
+    b.seed(inbox, [7]);
+    let held = gate.clone();
+    let look = b
+        .transition(
+            "Look",
+            (ReadArc::new(inbox).named("n"),),
+            (),
+            move |_: &u32| held.pass(),
+        )
+        .id();
+    let fetch = b
+        .transition_async(
+            "Fetch",
+            (TakeArc::new(inbox).named("n"),),
+            (out.named("out"),),
+            |n: Loan<u32>| async move { (*n,) },
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    let by_hand = ByHand::new();
+    net.set_spawner(by_hand.spawner()).unwrap();
+    let reading = net.fire(look).unwrap().unwrap();
+    assert!(net.is_waiting_for_free_token(fetch));
+    assert!(net.firable().unwrap().contains(&fetch));
+
+    let refused = net.step_with(Launch::WAIT);
+    assert!(
+        matches!(
+            &refused,
+            Err(NetError::WaitWouldBlock(WaitWouldBlock { transition, .. })) if *transition == fetch
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(net.in_flight(), [look], "nothing launched");
+    assert_eq!(by_hand.tasks(), 0);
+
+    gate.open();
+    net.wait(&[reading]).unwrap();
+}
+
+/// Where no async transition is firable, a step that waits launches and
+/// waits as ever: here `Fetch` is enabled and not firable, outranked by
+/// `Copy`, or not yet due.
+#[test]
+fn a_step_with_no_async_transition_firable_launches_and_waits() {
+    let outranked = copy_or_fetch(|fetch| {
+        fetch.priority(-1.0);
+    });
+    let not_due = copy_or_fetch(|fetch| {
+        fetch.timing(Timing::after(secs(60)));
+    });
+    for mut k in [outranked, not_due] {
+        let by_hand = ByHand::new();
+        k.net.set_spawner(by_hand.spawner()).unwrap();
+        assert!(k.net.enabled().contains(&k.fetch));
+        assert_eq!(k.net.firable().unwrap(), [k.copy]);
+
+        let stepped = k.net.step_with(Launch::WAIT).unwrap();
+        assert_eq!(transitions(&stepped), [k.copy]);
+        assert!(
+            stepped[0].outcome().is_some_and(Outcome::landed),
+            "waited for"
+        );
+        assert!(values(&k.net, k.inbox).is_empty());
+        assert_eq!(by_hand.tasks(), 0);
+    }
+}
+
+/// A step launches only its own net's transitions. Asked of a net inside,
+/// which goes by its tree's executor, one that waits is refused where an
+/// async transition there is firable; asked of the net around, it is not,
+/// and launches and waits for its own.
+#[test]
+fn a_step_that_waits_goes_by_its_own_net_s_async_transitions() {
+    let signal = Signal::new();
+    let mut b = NetBuilder::new();
+    let desks = b.place_nested::<Net>("Desks");
+    let jobs = b.place::<u32>("Jobs");
+    let done = b.place::<u32>("Done");
+    b.seed(desks, [desk(&signal)]);
+    b.seed(jobs, [1]);
+    // Only the program steps the desk, so `Tidy` need not wait for it.
+    b.stepping(desks, petritype::Stepping::Passive);
+    b.exposed();
+    b.transition(
+        "Tidy",
+        (TakeArc::new(jobs).named("job"),),
+        (done.named("done"),),
+        |n: Lent<u32>| (*n,),
+    );
+    let mut net = b.build().unwrap();
+    let by_hand = ByHand::new();
+    net.set_spawner(by_hand.spawner()).unwrap();
+
+    let (token, _) = net.tokens(desks.id()).next().unwrap();
+    let inside = net
+        .nested_scope(desks.id(), token, |nets| {
+            nets[0]
+                .1
+                .step_with(Launch::WAIT)
+                .map(|firings| firings.len())
+        })
+        .unwrap();
+    assert!(
+        matches!(&inside, Err(NetError::WaitWouldBlock(refused)) if refused.name == "Work"),
+        "{inside:?}"
+    );
+    assert_eq!(by_hand.tasks(), 0);
+    assert_eq!(net.summary_in_flight(), 0, "nothing launched inside");
+
+    let around = net.step_with(Launch::WAIT).unwrap();
+    assert_eq!(around.len(), 1, "Tidy");
+    assert!(around[0].outcome().is_some_and(Outcome::landed));
+    assert_eq!(net.count(done.id()), 1);
+    assert_eq!(by_hand.tasks(), 0, "nothing launched inside");
+}
+
+/// On an executor with threads of its own, a step that waits launches and
+/// waits as ever: the net refused on the calling thread's executor above,
+/// and one whose step launches its async function.
+#[test]
+fn a_step_that_waits_on_an_executor_of_its_own_launches_and_waits() {
+    let pool = Pool::new(1);
+    let mut k = copy_or_fetch(|_| {});
+    k.net.set_spawner(pool.spawner()).unwrap();
+    let stepped = k.net.step_with(Launch::WAIT).unwrap();
+    assert_eq!(transitions(&stepped), [k.copy]);
+    assert!(stepped[0].outcome().is_some_and(Outcome::landed));
+
+    let signal = Signal::new();
+    signal.give();
+    let mut k = shop(&[1], &signal);
+    k.net.set_spawner(pool.spawner()).unwrap();
+    let stepped = k.net.step_with(Launch::WAIT).unwrap();
+    assert_eq!(transitions(&stepped), [k.fetch]);
+    assert!(
+        stepped[0].outcome().is_some_and(Outcome::landed),
+        "waited for"
+    );
+    assert_eq!(values(&k.net, k.out), [2]);
 }
 
 // ----- the tree's spawner -----------------------------------------------------------------

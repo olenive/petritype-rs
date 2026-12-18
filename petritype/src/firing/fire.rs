@@ -59,6 +59,16 @@ pub(crate) trait Seats {
     /// flight, and [`NoSpawner`] when no executor took an async function's
     /// task.
     fn seat(&mut self, net: &Net, transition: TransitionId) -> Result<Option<Seat>, Unseated>;
+    /// Asked once before the first choice, with the step's `members`, the
+    /// transitions it may launch: an error ends the step there, nothing
+    /// launched and no hold set.
+    fn before_choices(
+        &self,
+        _net: &Net,
+        _members: &[TransitionId],
+    ) -> Result<(), crate::error::StepError> {
+        Ok(())
+    }
     /// Asked before each choice: false ends the step there, cut short,
     /// with no hold set.
     fn more(&mut self) -> bool {
@@ -113,9 +123,23 @@ struct OwnSeats {
     /// What a try it launches calls when its body returns, where its own
     /// net gives it nothing: that of the net a deep catch-up was asked of.
     wake: Option<Wake>,
+    /// Whether the step waits for what it launches.
+    wait: bool,
 }
 
 impl Seats for OwnSeats {
+    fn before_choices(
+        &self,
+        net: &Net,
+        members: &[TransitionId],
+    ) -> Result<(), crate::error::StepError> {
+        if self.wait {
+            net.refuse_step_that_would_block(members)
+        } else {
+            Ok(())
+        }
+    }
+
     fn can_start(&self, net: &Net, transition: TransitionId) -> bool {
         let slot = &net.transitions[transition.0 as usize];
         !slot.needs_thread() || self.capacity.fits(slot.share())
@@ -394,9 +418,12 @@ impl Net {
     /// cannot be made, the firings launched before it in flight;
     /// [`NetError::ThreadUnavailable`] when the step launched nothing;
     /// [`NetError::NoSpawner`] for an async function no executor takes;
-    /// and, with `launch.wait`, [`NetError::WaitWouldBlock`] as for
-    /// [`wait`](Net::wait), what it launched left in flight. A body that
-    /// fails is its firing's [`Outcome`](super::Outcome).
+    /// and, with `launch.wait`, [`NetError::WaitWouldBlock`] before its
+    /// first choice, where the tree's executor runs on the calling thread
+    /// and any of this net's firable transitions is async, one the step
+    /// would not have launched included: which of them it launches is
+    /// known only as it launches. A body that fails is its firing's
+    /// [`Outcome`](super::Outcome).
     ///
     /// # Panics
     ///
@@ -422,6 +449,7 @@ impl Net {
             launched: Vec::new(),
             tried: Vec::new(),
             wake: None,
+            wait: launch.wait,
         };
         // An observer's panic goes on once the step is whole.
         let (stepped, told) = self.keeping_panics(|net| {
@@ -791,6 +819,39 @@ impl Net {
             .collect())
     }
 
+    /// The refusal of a step that waits, asked before its first choice,
+    /// where any of this net's firable transitions, the only ones a step
+    /// launches, is async and the tree's executor runs on the calling
+    /// thread ([`waits_on_calling_thread`](Net::waits_on_calling_thread)):
+    /// which of them it launches is known only as it launches. Firable as
+    /// the step read it when it started: its `members`, or, in a net of one
+    /// priority, whose members are those that can launch now, every enabled
+    /// transition, those that wait for a free token included.
+    fn refuse_step_that_would_block(
+        &self,
+        members: &[TransitionId],
+    ) -> Result<(), crate::error::StepError> {
+        if !self
+            .spawner()
+            .is_some_and(|spawner| spawner.on_the_calling_thread())
+        {
+            return Ok(());
+        }
+        let firable = match self.uniform_priority() {
+            Some(_) => self.ranking()?.firable(),
+            None => members.to_vec(),
+        };
+        match firable
+            .into_iter()
+            .find(|&transition| self.waits_on_calling_thread(transition))
+        {
+            Some(transition) => Err(crate::error::StepError::WaitWouldBlock(
+                self.wait_would_block(transition, None),
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// What a wait that would block now for `awaited` and the returns of
     /// `functions` would block on, if anything: an async function whose
     /// executor runs tasks only on this thread, of a firing in flight, a
@@ -904,6 +965,7 @@ impl Net {
             launched: Vec::new(),
             tried: Vec::new(),
             wake: wake.cloned(),
+            wait: false,
         };
         let mut tried = Vec::new();
         if !self.has_between_tries() {
@@ -1297,12 +1359,16 @@ impl Net {
     /// [`StepError::ThreadUnavailable`](crate::error::StepError::ThreadUnavailable)
     /// when the system refuses a thread with no body in flight on one; the
     /// firings launched before either are handed on all the same, and no
-    /// hold is set.
+    /// hold is set. A refusal of `seats` before the first choice
+    /// ([`before_choices`](Seats::before_choices)) ends it with nothing
+    /// launched.
     pub(crate) fn maximal_step(
         &mut self,
         seats: &mut dyn Seats,
     ) -> Result<(), crate::error::StepError> {
-        let Some((members, level)) = self.step_members()? else {
+        let stepping = self.step_members()?;
+        seats.before_choices(self, stepping.as_ref().map_or(&[], |(members, _)| members))?;
+        let Some((members, level)) = stepping else {
             self.set_holds(&[], &|net: &Net, transition| {
                 net.needs_no_seat(transition) || seats.can_start(net, transition)
             });

@@ -2812,11 +2812,12 @@ fn no_spawner_words(refused: Option<&crate::firing::SpawnRefused>) -> String {
 /// not yet launched, or the return of a function the engine abandoned. A
 /// fire, named or the net's choice, and a launch, that would wait for an
 /// async function are refused before they launch, and so is an unnamed
-/// fire whose turn falls to one inside a net; a step and a run that come
-/// to such a wait leave what they launched in flight, for
-/// [`catch_up`](crate::Net::catch_up) to land once the executor has run it:
-/// a step's launches are chosen one after another, so what it would launch
-/// is not known before it begins.
+/// fire whose turn falls to one inside a net. A step that waits is refused
+/// before its first choice where any of its net's firable transitions is
+/// async, since which of them it launches is known only as it launches. A
+/// run that comes to such a wait leaves what it launched in flight, for
+/// [`catch_up`](crate::Net::catch_up) to land once the executor has run
+/// it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(

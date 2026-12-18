@@ -448,13 +448,20 @@ from a queue and read the rest.
   (`ArcCannotSharePlace`): they would split what both accept by the order
   declared. Arcs that never fit their place's capacity together
   (`InvalidCount`, `InvalidAtLeast`).
-- **Outputs.** Two output arcs of one transition to one place are
-  `DuplicateOutputPlace`, checked before routing; one arc with a count or
-  a range carries several tokens.
+- **Outputs** (2026-12-18, `rules/arcs.md` 21). Output arcs of one
+  transition may share a place where each carries something else: at most
+  one of new tokens, and at most one passing on each input arc. Two that
+  carry the same are `DuplicateOutputPlace`, checked before routing. Their
+  tokens arrive in declaration order, one passed back to its own place
+  where it stood. A firing reserves room for the sum of their mosts less
+  what it takes there; a reset arc feeding the place shares what the others
+  leave among the arcs that follow it (`places.md` 8, 11).
 - **Drawn.** Each arc is drawn: `petritype-dot` writes two `p -> t` lines,
   which Graphviz draws apart, and `petritype-layout` fans them
-  (`Layout::fan`). The wire names each arc, and each token a firing lists
-  names its arc.
+  (`Layout::fan`). `petritype-dot` writes an arc's name at it where it
+  shares its place with another arc of its transition in the same
+  direction, an inhibitor arc neither counted nor named. The wire names
+  each arc, and each token a firing lists names its arc.
 
 **Arcs on empty places, 2026-10-14** (slice 22, shared with the Python
 track). An arc that holds its transition back until its
@@ -686,7 +693,7 @@ positional 1-tuple `(value,)`; a bare user type derives `Routed`.
 ```
 
 Build-time checks for routed bodies (`BuildError` naming transition and type):
-- every payload type has exactly one output place of that type
+- every payload type fits exactly one output arc, its place of that type
   (`UnroutableOutput` / `AmbiguousOutput`: use positional or a newtype);
 - every output place is reachable by some payload type (the diagram must not
   lie).
@@ -2940,11 +2947,11 @@ Always:
 - The net's clock given a rate it cannot run at, or the real clock given
   one (`InvalidClockRate`), or a simulated one to start before 1970 or
   after 9999 (`InvalidClockStart`, §6.5).
-- Two or more input arcs of one transition on one place, unless each is a
-  take arc or an inhibitor arc (`ArcCannotSharePlace { transition, place, kind }`, §4.4),
-  checked for each transition before its arcs one by one; two output
-  arcs of one transition to one place (`DuplicateOutputPlace`), after its
-  guard.
+- Two reset arcs, or two survey arcs, of one transition on one place
+  (`ArcCannotSharePlace { transition, place, kind }`, §4.4), checked for
+  each transition before its arcs one by one; two output arcs of one
+  transition into one place that both carry new tokens, or both pass on
+  one input arc (`DuplicateOutputPlace`), after its guard.
 - A filter that asks what its arc's place cannot answer
   (`FilterRefused { transition, arc, refusal }`, §8.3). Checked arc by arc
   with the counts and shared places above, the first offender in

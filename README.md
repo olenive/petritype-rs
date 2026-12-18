@@ -476,9 +476,12 @@ The arcs of a number choose in the order they are declared, each the oldest toke
 oldest its filter accepts); when a later arc finds none, an earlier one gives its token up and tries its next, so the
 order decides which tokens go together, never whether the transition is enabled. A reset arc then takes what they
 leave, and a survey arc reads what is left. An inhibitor arc counts what is there before the firing. Two reset arcs
-or two survey arcs on one place are a build error, `BuildError::ArcCannotSharePlace`, and so is a second output arc of
-one transition to one place, `BuildError::DuplicateOutputPlace`: one arc with a count or a range puts several tokens
-there.
+or two survey arcs on one place are a build error, `BuildError::ArcCannotSharePlace`.
+
+Output arcs of one transition may share a place where each carries something else: one of new tokens, and one passing
+on each input arc, so that a transition may pass a token back and put a new one beside it. Their tokens arrive in the
+order the arcs are declared, a token passed back to its own place where it stood. Two that carry the same are
+`BuildError::DuplicateOutputPlace`: one arc with a count or a range puts several tokens there.
 
 An arc that takes from a place whose tokens carry nets names every place in them its body changes, a put, a removal
 or a token moved in: `TakeArc::new(field).reaching([Reach::new("Orders In").passing_on("order"), "Notes".into()])
@@ -773,8 +776,9 @@ chosen by the return type of the body or of its output distribution function:
   output places share a type.
 - **Named**: a struct deriving `Outputs`; each field goes to the arc named for
   it. Use for a library function several nets wire.
-- **Routed**: any other value; each payload goes to the one output place of its
-  type (two of one type are `AmbiguousOutput`). Use when types are distinct.
+- **Routed**: any other value; each payload goes along the one output arc whose
+  place has its type (two such arcs are `AmbiguousOutput`). Use when types are
+  distinct.
 - **Distribution**: (place, token) pairs, a place naming its one arc. Use for
   data-dependent routing among same-typed places, or dynamic fan-out.
 

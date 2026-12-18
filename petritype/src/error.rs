@@ -93,10 +93,12 @@ pub enum BuildError {
     /// where each firing reserves room for its most, no most at all, or an
     /// exact count or a most above the capacity: a number, as many as an
     /// input arc that takes a number above it, or as many as a
-    /// [reset arc](crate::ResetArc) whose least is above it, so that its
-    /// transition could never be enabled. Reported for the first such arc in
-    /// transition order and then arc order; `why` says what it declares and
-    /// why it is refused.
+    /// [reset arc](crate::ResetArc) whose least is above it, or, with the
+    /// other output arcs of its transition into that place, mosts above the
+    /// capacity together, so that its transition could never be enabled.
+    /// Reported for the first such arc in transition order and then arc
+    /// order, of arcs refused together the first declared; `why` says what
+    /// it declares and why it is refused.
     #[error("output arc {arc:?} of transition {transition:?} {why}")]
     InvalidOutputCount {
         /// The transition whose arc it is.

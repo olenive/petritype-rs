@@ -160,7 +160,8 @@ impl NetBuilder {
     /// [`BuildError::CancelsReservedInNoNets`] for an arc that cancels what is
     /// reserved and reads, or takes from a place that holds no nets; then [`BuildError::GuardRefused`] for what its guard cannot ask
     /// of its arcs; then [`BuildError::DuplicateOutputPlace`] if two of its
-    /// output arcs go to one place; then, output arc by output arc,
+    /// output arcs into one place both carry new tokens or both pass on one
+    /// input arc; then, output arc by output arc,
     /// [`BuildError::InvalidOutputCount`] for a count, a least or a most no
     /// firing can keep to,
     /// [`BuildError::OutputNamesNoTakingArc`] for an
@@ -179,8 +180,10 @@ impl NetBuilder {
     /// capacity that has no most, or an exact count or a most above the
     /// capacity: a number, as many as an input arc that takes a number above
     /// it, or as many as a reset arc whose least is above it, which no
-    /// firing could reserve room for. An inhibitor arc is not judged against
-    /// a capacity.
+    /// firing could reserve room for; and then, place by place, the same for
+    /// its output arcs into one place whose mosts are above the capacity
+    /// together, the first declared of them named. An inhibitor arc is not
+    /// judged against a capacity.
     /// Then, over the net,
     /// [`BuildError::StandardFunctionName`] for a designer's filter or guard
     /// named as a standard function is, and

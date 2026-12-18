@@ -170,8 +170,8 @@ marked: **model** (decided with the model, 2026-12-01), **decided**
    - Proposed: the body still says which tokens it passes on where it
      chooses among several. A token moved into a carried net's port
      goes along no output arc, so the reach declares it in the same
-     words. No net sends old and new tokens to one place (a few tests
-     and a README sample do), so one output arc per place stands.
+     words. Output arcs of one transition may share a place where each
+     carries something else (decided 2026-12-18, `rules/arcs.md` 21).
 
 7. **A net without limits pays nothing.** Proposed: the engine looks at
    the output side of a transition only for places that declare a

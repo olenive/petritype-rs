@@ -3,9 +3,9 @@
 //! filled in.
 //!
 //! It is also where the net is checked. Most checks always run (duplicate
-//! names, an arc's name repeated, an input arc other than a take on a
-//! place another arc of its transition reads, two output arcs to one place,
-//! a copy or a restore of a place that cannot clone, an output no payload
+//! names, an arc's name repeated, two reset or two survey arcs of one
+//! transition on one place, two output arcs of one transition into one place
+//! that carry the same, a copy or a restore of a place that cannot clone, an output no payload
 //! type can reach), because each one is a wiring mistake with no sensible
 //! reading. Two more are opt-in, because what they forbid is legitimate in
 //! many nets: [`assert_acyclic`](NetBuilder::assert_acyclic) and

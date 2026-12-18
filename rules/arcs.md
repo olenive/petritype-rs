@@ -34,7 +34,9 @@
    waits until there are n. With none it never keeps its transition from
    being enabled, so a reset arc is enabled on an empty place and a
    survey arc needs no token. A survey arc leaves out a token in use, and
-   a reset arc cannot launch while a token it would take is in use.
+   a reset arc cannot launch while a token it would take is in use, or,
+   where its filter is handed the tokens (rule 11), while any token the
+   other arcs leave is.
 7. A taken token is out of its place from the firing's first moment, its
    reservation or else its launch. It is gone once the firing lands,
    unless it is passed on. If the firing fails it is back in its place,
@@ -64,14 +66,16 @@ for all, hollow for a least of 0 and filled for more, a least above 1
 written in or beside it. An arc that cancels what is reserved writes
 `cancels reserved` there, on a line above any number. An arc that takes
 is a solid line, dashed where it has a filter; a read or inhibitor arc
-with no filter is dotted grey.
+with no filter is dotted grey. An arc that takes or reads has its name
+written at it where another arc of its transition takes or reads at its
+place; an inhibitor arc is neither named nor counted.
 
 ## Filters
 
 11. A filter is a function. On an arc of a number it is asked of one
     token and says yes or no. On an arc of all it may instead be handed
-    every token free to the arc, oldest first, and return those to use;
-    that form is allowed only there.
+    every token free to the arc, none in use, oldest first, and return
+    those to use; that form is allowed only there.
 12. The standard filters compare a key with a fixed value or a net
     parameter (equal, not equal, less than, at most, greater than, at
     least), ask for one of a set of values, join several filters (all
@@ -87,15 +91,15 @@ with no filter is dotted grey.
 ## Output arcs
 
 15. A body may return its results by output arc name, or by type, each
-    value then going to the one output place it fits; or a distribution
-    function may say what goes to which output place. It is handed what
-    the body returned and nothing else, and reads and changes no net. It
-    runs right after the body, where the body ran, as one with it: its
-    time counts under the real-time limit and its failure is the body's
-    (`firing.md` 17, 20). What it answers is judged as the firing lands.
-    A transition with no output arc returns nothing. A value
-    given by type that fits two output places is refused: when the net
-    is built where the body's type shows it, else as the firing lands.
+    value then going along the one output arc whose place it fits; or a
+    distribution function may say what goes along which output arc. It is
+    handed what the body returned and nothing else, and reads and changes
+    no net. It runs right after the body, where the body ran, as one with
+    it: its time counts under the real-time limit and its failure is the
+    body's (`firing.md` 17, 20). What it answers is judged as the firing
+    lands. A transition with no output arc returns nothing. A value given
+    by type that fits two output arcs is refused: when the net is built
+    where the body's type shows it, else as the firing lands.
 16. An output arc carries exactly one new token per firing unless it
     declares otherwise. In a batch firing its numbers are for one time
     (`firing.md` 33).
@@ -116,17 +120,22 @@ with no filter is dotted grey.
     net, it is the newest. Passed on through a port into another net, it
     takes an id of that net. Every other token an output arc carries is
     new, with a new id.
-21. Refused when the net is built: a count or a most below 1; a least
+21. Output arcs of one transition may share a place where each carries
+    something else: one of new tokens, and one passing on each input arc.
+    Their tokens arrive in the order the arcs are declared, a token passed
+    back to its own place in its old position (rule 20).
+22. Refused when the net is built: a count or a most below 1; a least
     above a fixed most; a count together with a range; a least with no
     most on an arc that does not pass on; a name that is not an input arc
     of the same transition that takes; on an arc that passes on, a fixed
     number above what its input arc takes, or a number that follows
-    another input arc; and two output arcs of one transition to one place.
-22. A firing that produces along an arc a number the arc does not allow,
+    another input arc; and two output arcs of one transition into one
+    place that both carry new tokens, or that pass on one input arc.
+23. A firing that produces along an arc a number the arc does not allow,
     a new token along an arc that passes on, or a passed-on token along
     one that does not, fails as it lands: nothing is produced and its
     tokens go back.
-23. A list a body gives along an output arc is a token per element, none
+24. A list a body gives along an output arc is a token per element, none
     for an empty list. At a place whose tokens are lists it may be one
     token instead, an empty list included, as each language reads it
     (`in-python.md` 9, `in-rust.md` 7). An
@@ -134,7 +143,7 @@ with no filter is dotted grey.
     along an arc that must carry a token it is the token where the
     place's type admits it, and where it does not the net is refused
     when built or the firing fails.
-24. The body's type, where it shows how many tokens an arc gets, needs
+25. The body's type, where it shows how many tokens an arc gets, needs
     an arc of exactly 1 for one token, of 0 to 1 for none or one, one
     that declares how many for a list of the place's elements, one that
     passes on for tokens passed on, and one that does not for new
@@ -145,4 +154,6 @@ Drawn: at the arc's head, nothing for one new token; otherwise the
 number, `3`, `as many as parcels`, `0..1`, `2..12`, `1..any` or
 `0..as many as parcels`. An arc that passes on writes `passes on parcels`
 on a line above, and leaves the number out where it is the default: as
-many as that arc took, or 1 where that arc takes a fixed 1.
+many as that arc took, or 1 where that arc takes a fixed 1. An arc that
+shares its place with another output arc of its transition has its name
+written at it.

@@ -36,9 +36,9 @@ library reads each, and when it checks; `in-rust.md` is its twin.
 ## What a body returns
 
 6. A body returns `Results(arc=value, ...)`, by output arc name, or any
-   other value, given by type to the one output place it lands in. A
-   `Results` is never a token. Where the transition has an output
-   distribution function, what the body returns is handed to it as its
+   other value, given by type along the one output arc whose place it
+   lands in. A `Results` is never a token. Where the transition has an
+   output distribution function, what the body returns is handed to it as its
    one argument, and the `Results` it answers is the result. One that
    names any other argument, a default or not, or that is async, is
    refused when the net is built. A reading of a net is refused it with `NotCarriedError` and
@@ -107,7 +107,7 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     class alone.
 18. A return annotation is checked when the net is built, each arm of a
     union alone: each output place must be one an arm but `None` lands
-    in, and an arm but `Any` landing at two is refused. Where the arms
+    in, and an arm but `Any` landing along two output arcs is refused. Where the arms
     land along one arc and name a class but `object`, `T` needs an arc of
     exactly 1; `Optional[T]` one of 0 to 1, or of exactly 1 into a place
     that admits `None`; `list[T]` one that declares how many, into a place
@@ -118,7 +118,7 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     `list` at a place not of lists, is refused. With no annotation (but
     rule 13), `Any` or an output distribution function the result is
     checked as the firing lands. With `Results` among the arms, the build
-    refuses only an arm, but `Any`, that lands at two output places; the
+    refuses only an arm, but `Any`, that lands along two output arcs; the
     rest is checked as the firing lands.
 19. On a batch transition (`firing.md` 29) a body gives a list along
     every output arc. Where a return annotation is checked (rule 18), `T`

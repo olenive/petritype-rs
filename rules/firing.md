@@ -221,8 +221,8 @@ it off.
     aside and their room reserved, stopping at the most. A guard and a
     filter are asked of each time on its own, handed what a single
     firing would hand them; a priority that is a function is asked of
-    the first time's binding. It is reckoned at the firing's first
-    moment and fixed from then.
+    the first time's binding, an arc that reads all as the firing reads
+    it. It is reckoned at the firing's first moment and fixed from then.
 31. A batch transition whose `times` would be below its least is not
     enabled, in every sense (`places.md` 13). Where a limit holds it
     there, a refusal to fire it names the place and the limit, with the

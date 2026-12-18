@@ -38,9 +38,9 @@ a capacity where tokens are out or coming has a line
 
 ## A transition is enabled only if its firing fits
 
-8. Each output arc into a place with a capacity needs room there for the
-   arc's most less what the firing takes from that place, "as many as X"
-   read as what X takes in this firing.
+8. The output arcs of a firing into a place with a capacity need room
+   there for the sum of their mosts, less what the firing takes from that
+   place, "as many as X" read as what X takes in this firing.
 9. After everything the firing takes from a place has left, at least the
    minimum must remain there. From a place at or below its minimum, an
    arc that takes all with no `at least` takes none, and does not hold
@@ -49,10 +49,11 @@ a capacity where tokens are out or coming has a line
     place or the room is too small.
 11. An arc that takes all takes the oldest tokens its filter accepts that
     may leave: no more than the tokens present less the minimum and less
-    what the firing's arcs of a number take there. It takes
-    no more than the room in a place fed by an output arc whose number
-    follows it, plus what the firing's arcs of a number take from that
-    place, nor than the room in a carried net's place that a reach entry
+    what the firing's arcs of a number take there. It takes no more than
+    the room in a place fed by output arcs whose number follows it, plus
+    what the firing's arcs of a number take from that place, less what
+    its other output arcs carry there, shared among the arcs that follow
+    it; nor than the room in a carried net's place that a reach entry
     whose number follows it names, plus the least that entry removes
     there. An output arc back into its own place sets no bound. With
     `at least` n its transition waits until n can be taken.
@@ -70,14 +71,14 @@ a capacity where tokens are out or coming has a line
     at once. So landing never waits, a failed firing's tokens always fit
     back, and no place goes over its capacity.
 15. Refused when the net is built, since no firing could ever fit: an
-    output arc into a place with a capacity whose most is any, or whose
-    exact count or most is above the capacity, a fixed number or as many
-    as an arc that takes a fixed number, or whose number follows an arc
-    that takes all with `at least` above the capacity; and the arcs of one
-    transition that take fixed numbers from a place, n in all, or an arc
-    that takes all with `at least` n beside them, where n plus the larger
-    of the minimum and what its arcs read there is above the capacity. An
-    inhibitor arc is not judged.
+    output arc into a place with a capacity whose most is any; the output
+    arcs of one transition into such a place whose mosts are above the
+    capacity in all, each a fixed number, as many as an arc that takes a
+    fixed number, or, following an arc that takes all, that arc's
+    `at least`; and the arcs of one transition that take fixed numbers
+    from a place, n in all, or an arc that takes all with `at least` n
+    beside them, where n plus the larger of the minimum and what its arcs
+    read there is above the capacity. An inhibitor arc is not judged.
 
 ## Writes from outside a firing
 

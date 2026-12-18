@@ -260,7 +260,7 @@ impl Net {
         let mut capacity = self.begin_launching(launch.threads);
         let fired = match transition.into() {
             Some(transition) => Some(self.fire_named(transition, &mut capacity, launch.wait)?),
-            None => self.fire_choice(capacity, None)?,
+            None => self.fire_choice(capacity, launch.wait, None)?,
         };
         if launch.wait
             && let Some(firing) = &fired
@@ -326,7 +326,7 @@ impl Net {
         mut at_inner_launch: impl FnMut(&Firing, &Net),
     ) -> Result<Option<Firing>, NetError> {
         let capacity = self.begin_launching(launch.threads);
-        let fired = self.fire_choice(capacity, Some(&mut at_inner_launch))?;
+        let fired = self.fire_choice(capacity, launch.wait, Some(&mut at_inner_launch))?;
         if launch.wait
             && let Some(firing) = &fired
         {

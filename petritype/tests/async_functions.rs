@@ -1031,8 +1031,8 @@ fn an_async_batch_firing_is_one_task_handed_lists_of_loans() {
 
 /// Where the executor runs tasks only on the calling thread, a call that
 /// would block on an async function is refused, saying so: a `wait` for a
-/// firing in flight, a named fire or launch that waits (before it
-/// launches), a step that waits, and a run that comes to such a wait,
+/// firing in flight, a fire, named or the net's choice, that waits (before
+/// it launches), a step that waits, and a run that comes to such a wait,
 /// which leaves its firing in flight for `catch_up`. A wait for one whose
 /// result is home lands it.
 #[test]
@@ -1080,8 +1080,24 @@ fn a_wait_that_would_block_a_calling_thread_executor_is_refused() {
     );
     assert_eq!(
         (values(&k.net, k.inbox), k.net.counts()),
-        (inbox, counts),
+        (inbox.clone(), counts),
         "nothing launched"
+    );
+    let unnamed = k.net.fire_with(None, Launch::WAIT);
+    assert!(
+        matches!(
+            unnamed,
+            Err(NetError::WaitWouldBlock(WaitWouldBlock {
+                firing: None,
+                ..
+            }))
+        ),
+        "{unnamed:?}"
+    );
+    assert_eq!(
+        (values(&k.net, k.inbox), k.net.counts()),
+        (inbox, counts),
+        "the net's choice is refused before it launches"
     );
 
     let stepped = k.net.step_with(Launch::WAIT);
@@ -1102,26 +1118,31 @@ fn a_wait_that_would_block_a_calling_thread_executor_is_refused() {
     k.net.catch_up();
     assert_eq!(k.net.count(k.out.id()), 4);
 
-    // A run comes to it.
+    // A run comes to it: the sequential one at the fire it would wait for,
+    // before it launches; the concurrent one once it has launched, leaving
+    // its firing in flight for catch_up.
     let blocked = Signal::new();
     let mut k2 = shop(&[5], &blocked);
     k2.net.set_spawner(by_hand.spawner()).unwrap();
-    for mode in [Mode::Sequential, Mode::Concurrent] {
-        let run = drivers::run(&mut k2.net, mode, Limits::default());
-        assert!(
-            matches!(&run, Err(DriverError::WaitWouldBlock { error, .. }) if error.transition == k2.fetch),
-            "{mode:?}: {run:?}"
-        );
-        assert_eq!(
-            k2.net.in_flight(),
-            [k2.fetch],
-            "left in flight for catch_up"
-        );
-        blocked.give();
-        by_hand.run_until_stalled();
-        assert_eq!(k2.net.catch_up().len(), 1);
-        k2.net.put(k2.inbox, 5);
-    }
+    let run = drivers::run(&mut k2.net, Mode::Sequential, Limits::default());
+    assert!(
+        matches!(&run, Err(DriverError::WaitWouldBlock { error, .. }) if error.transition == k2.fetch),
+        "{run:?}"
+    );
+    assert!(k2.net.in_flight().is_empty(), "nothing launched");
+    let run = drivers::run(&mut k2.net, Mode::Concurrent, Limits::default());
+    assert!(
+        matches!(&run, Err(DriverError::WaitWouldBlock { error, .. }) if error.transition == k2.fetch),
+        "{run:?}"
+    );
+    assert_eq!(
+        k2.net.in_flight(),
+        [k2.fetch],
+        "left in flight for catch_up"
+    );
+    blocked.give();
+    by_hand.run_until_stalled();
+    assert_eq!(k2.net.catch_up().len(), 1);
     let _ = &mut k;
 }
 

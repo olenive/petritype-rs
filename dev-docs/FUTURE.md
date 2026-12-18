@@ -71,8 +71,14 @@ freely; an entry moves out when it is designed.
   body can end itself by asking its firing whether it was abandoned, and
   the viewer says plainly that the net is blocked.
 - **More of async functions in Rust** (decided 2026-12-18, not built):
-  a "local" kind, whose future need not be `Send`, launched only on an
-  executor that says it runs on the calling thread; a wait that is itself
-  awaited, for a program whose executor runs on the calling thread; and
-  an async function that reaches into the nets its tokens carry, which the
-  build refuses for now.
+  - a "local" kind, whose future need not be `Send`, launched only on an
+    executor that says it runs on the calling thread;
+  - a wait that is itself awaited, for a program whose executor runs on
+    the calling thread;
+  - an async function that reaches into the nets its tokens carry, or on
+    a transition with an arc that cancels what is reserved there, both
+    refused when the net is built for now;
+  - a struct of arcs from `#[derive(Inputs)]` taken by
+    `transition_async`, its fields owned loans: `InputArc` requires the
+    borrowing extraction, so it needs async twins of `InputArc` and
+    `InputArcs`, `Reads` for the loan types and a second derived impl.

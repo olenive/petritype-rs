@@ -518,6 +518,9 @@ struct Watch {
     above: Vec<NetId>,
     capacity: Capacity,
     seat_own: bool,
+    /// Whether the call waits for the firing of the net stepped, as one
+    /// inside is always run within the call.
+    wait: bool,
     launched: Option<LaunchedInside>,
     /// A firing the step reserved down there, its handle with the way down
     /// to its net: nothing runs it at the top.
@@ -541,14 +544,16 @@ struct LaunchedInside {
 
 impl Watch {
     /// A watch at the top of a deep step judged against `capacity`, which
-    /// seats the choice of the net stepped when `seat_own` says so.
-    fn new(net: &Net, capacity: Capacity, seat_own: bool) -> Watch {
+    /// seats the choice of the net stepped when `seat_own` says so, and
+    /// waits for it when `wait` does.
+    fn new(net: &Net, capacity: Capacity, seat_own: bool, wait: bool) -> Watch {
         Watch {
             path: Vec::new(),
             nested_ids: Vec::new(),
             above: net.held_from_around(),
             capacity,
             seat_own,
+            wait,
             launched: None,
             reserved: None,
             wake: net.wake.clone(),
@@ -1119,15 +1124,18 @@ impl Net {
     ///
     /// `at_inner_launch`, if given, is called with the inner firing once it
     /// has launched, before its body runs, and this net as the launch left
-    /// it ([`fire_choice_with`](Net::fire_choice_with)).
+    /// it ([`fire_choice_with`](Net::fire_choice_with)). With `wait`, a choice
+    /// of this net's own whose async function's executor runs on the calling
+    /// thread is refused before it launches, as one inside always is.
     pub(crate) fn fire_choice(
         &mut self,
         capacity: Capacity,
+        wait: bool,
         at_inner_launch: Option<AtInnerLaunch<'_>>,
     ) -> Result<Option<Firing>, NetError> {
         self.refuse_while_abandoned()?;
         self.refuse_while_held()?;
-        let mut watch = Watch::new(self, capacity, true);
+        let mut watch = Watch::new(self, capacity, true, wait);
         let stepped = catch_unwind(AssertUnwindSafe(|| self.step_deep_or_choose(&mut watch)));
         if let Some(launched) = watch.launched.take() {
             return Ok(Some(self.run_inside(launched, stepped, at_inner_launch)?));
@@ -1358,9 +1366,12 @@ impl Net {
             if !seated || self.needs_no_seat(chosen.transition) {
                 break Some((chosen, None));
             }
-            // A firing inside is run within the call: an async one whose
-            // executor runs on the calling thread would block it.
-            if !watch.path.is_empty() && self.waits_on_calling_thread(chosen.transition) {
+            // A firing inside is run within the call, and the net stepped's
+            // waited for when the call waits: an async one whose executor
+            // runs on the calling thread would block it.
+            if (!watch.path.is_empty() || watch.wait)
+                && self.waits_on_calling_thread(chosen.transition)
+            {
                 (self.last_pick, self.ring_cursor) = before;
                 return Err(StepError::WaitWouldBlock(
                     self.wait_would_block(chosen.transition, None),

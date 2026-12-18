@@ -41,8 +41,9 @@
 //! | a place that holds nets, which an arc that reaches takes from | `shape=Mrecord`, its fill, style and outline as a place's: one box with rounded corners, its label a record with the place's label as the title and a cell for each place of the carried nets that a reach of any arc at that place names, in the order first named, showing that place's name; the cells are named `reach0`, `reach1`, ... by position, and for a port of a subnet place that holds nets, inside the port's cell, `port<k>reach0`, ... |
 //! | a reach entry: what the body puts | an arrow from the transition to the entry's cell, `color=black, penwidth=1, headport=reach<k>`, with `headlabel` as an output arc of the same numbers writes it: `passes on <arc>` where it passes on, then its count where it is not the default; a name alone, which puts any number, `0..any`; none for an entry that states a removal alone, which puts none |
 //! | a reach entry: what the body removes | an arrow from the entry's cell to the transition, `color=black, penwidth=1, tailport=reach<k>`, with `taillabel` its number where it is not exactly one, `2`, `0..2`, `1..any`; none for an entry that states no removal |
-//! | output arc | `color=black, penwidth=1`; its name is the inspector's to show |
+//! | output arc | `color=black, penwidth=1`; its name is the inspector's to show, but where it shares its place (below) |
 //! | output arc, the head at the place: how many, and whose | nothing for an arc of one new token; for an arc that [passes on](petritype::OutputArc::passing_on), `headlabel="passes on <arc>"`; under it, on a line of its own, the [count](petritype::OutputCount) where it is not the default (for an arc that passes on, as many as its input arc took, or 1 where that arc takes 1): `3`, `as many as parcels`, `0..1`, `2..12`, `1..any`, `0..as many as parcels` |
+//! | an arc that shares its place with another arc of its transition in the same direction | its name written at it, `label="<name>"`: an arc that takes or reads beside another that takes or reads, an output arc beside another output arc into the place; an inhibitor arc is neither counted nor named, and every other arc carries no `label` |
 //! | highlighted arc | both its ends highlighted: the kind's shape is kept and its `color` and `penwidth` become `magenta`/`red` and `2` |
 //! | [subnet place](petritype::NetBuilder::subnet_place) | `shape=Mrecord, style=filled, fillcolor=lightskyblue, color=black, penwidth=1`: one box with rounded corners, its label a record with the place's name as the title and a cell per port, in the subnet's order, showing the port's name, its limits as a place writes them, and its count; the cells are named `port0`, `port1`, ... by position, and the ports are not drawn as nodes of their own |
 //! | highlighted subnet place | when the firing touched one of its ports, `color=magenta` (`red` for a failure) and `penwidth=2`, as a place |
@@ -684,11 +685,43 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
             _ => None,
         })
         .collect();
+    // Of each transition, the arcs that take or read on each place, and the
+    // output arcs into it: an arc that shares its place with another of its
+    // transition in the same direction has its name written at it. An
+    // inhibitor arc is neither counted nor named.
+    let mut sharing: HashMap<(TransitionId, PlaceId, bool), usize> = HashMap::new();
+    for arc in source.arcs() {
+        match arc {
+            ArcInfo::Input {
+                place,
+                transition,
+                kind,
+                ..
+            } if matches!(kind.does, Does::Take | Does::Read) => {
+                *sharing.entry((transition, place, true)).or_default() += 1;
+            }
+            ArcInfo::Output {
+                transition, place, ..
+            } => *sharing.entry((transition, place, false)).or_default() += 1,
+            _ => {}
+        }
+    }
+    let named = |transition: TransitionId, place: PlaceId, input: bool, name: &str| {
+        if sharing
+            .get(&(transition, place, input))
+            .is_some_and(|&arcs| arcs > 1)
+        {
+            format!(", label=\"{}\"", escape(name))
+        } else {
+            String::new()
+        }
+    };
     for arc in source.arcs() {
         // The arrows of an input arc's reach, drawn after the arc itself.
         let mut arrows: Vec<(String, String, String)> = Vec::new();
         let drawn = match arc {
             ArcInfo::Input {
+                name,
                 place,
                 transition,
                 kind,
@@ -709,6 +742,9 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
                 };
                 let highlight = lit.then(|| style.colour());
                 let mut attrs = input_attrs(kind, (filter.as_ref(), cancels_reserved), highlight);
+                if matches!(kind.does, Does::Take | Does::Read) {
+                    attrs.push_str(&named(transition, place, true, &name));
+                }
                 if let Some(cell) = cell {
                     attrs.push_str(&format!(", tailport=port{cell}"));
                 }
@@ -731,6 +767,7 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
                 Some((format!("p{node}"), format!("t{to}"), attrs))
             }
             ArcInfo::Output {
+                name,
                 transition,
                 place,
                 count,
@@ -753,6 +790,7 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
                     passes_on_one,
                     lit.then(|| style.colour()),
                 );
+                attrs.push_str(&named(transition, place, false, &name));
                 if let Some(cell) = cell {
                     attrs.push_str(&format!(", headport=port{cell}"));
                 }

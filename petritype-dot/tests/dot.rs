@@ -560,8 +560,9 @@ fn a_keyed_arc_is_dashed_with_no_words_on_it() {
 }
 
 /// Two take arcs of one transition on one place are two
-/// arrows, each drawn as itself: a take arc with its own filter, and both
-/// outlined by a firing that took a token through each.
+/// arrows, each drawn as itself: a take arc with its own filter and its
+/// name, since it shares its place, and both outlined by a firing that took
+/// a token through each.
 #[test]
 fn two_arcs_on_one_place_are_two_arrows() {
     let mut b = NetBuilder::new();
@@ -594,8 +595,8 @@ fn two_arcs_on_one_place_are_two_arrows() {
     assert_eq!(
         arrows(&dot(&net)),
         [
-            "  p0 -> t0 [style=dashed, color=black, penwidth=1];",
-            "  p0 -> t0 [style=dashed, color=black, penwidth=1];",
+            "  p0 -> t0 [style=dashed, color=black, penwidth=1, label=\"hall\"];",
+            "  p0 -> t0 [style=dashed, color=black, penwidth=1, label=\"hall_2\"];",
         ]
     );
 
@@ -611,6 +612,103 @@ fn two_arcs_on_one_place_are_two_arrows() {
     assert!(
         lit.iter().all(|line| line.contains("color=magenta")),
         "{lit:?}"
+    );
+}
+
+/// `Dance` takes a lady and a gentleman from `Ballroom` and passes both
+/// back: the two take arcs and the two output arcs share the place, each
+/// with another of its transition in the same direction, so each has its
+/// name written at it.
+#[test]
+fn the_drawing_of_dance_writes_the_name_of_each_arc_that_shares_its_place() {
+    let mut b = NetBuilder::new();
+    let hall = b.place::<(String, String)>("Ballroom");
+    b.key(hall, "role", |(_, role): &(String, String)| role.clone());
+    b.transition(
+        "Dance",
+        (
+            TakeArc::new(hall)
+                .filter(Filter::equal("role", "lady"))
+                .named("lady"),
+            TakeArc::new(hall)
+                .filter(Filter::equal("role", "gentleman"))
+                .named("gentleman"),
+        ),
+        (
+            hall.named("lady_back").passing_on("lady"),
+            hall.named("gentleman_back").passing_on("gentleman"),
+        ),
+        |a: Lent<(String, String)>, c: Lent<(String, String)>| (a.pass_on(), c.pass_on()),
+    );
+    let text = dot(&b.build().unwrap());
+    assert_eq!(
+        lines_for(&text, "p0 -> t0"),
+        [
+            "  p0 -> t0 [style=dashed, color=black, penwidth=1, label=\"lady\"];",
+            "  p0 -> t0 [style=dashed, color=black, penwidth=1, label=\"gentleman\"];",
+        ]
+    );
+    assert_eq!(
+        lines_for(&text, "t0 -> p0"),
+        [
+            "  t0 -> p0 [color=black, penwidth=1, headlabel=\"passes on lady\", label=\"lady_back\"];",
+            "  t0 -> p0 [color=black, penwidth=1, headlabel=\"passes on gentleman\", \
+             label=\"gentleman_back\"];",
+        ]
+    );
+}
+
+/// An arc is named only beside another arc of its transition in the same
+/// direction: `T` takes from `P` and `Q` and puts into `Q` and `P`, and `U`
+/// takes from `P` too, and no arc carries a `label`. A take beside two
+/// inhibitor arcs on one place is not named either, and a take and a read
+/// beside an inhibitor arc are named, the inhibitor arc not.
+#[test]
+fn an_arc_is_named_only_beside_another_of_its_transition_that_takes_or_reads() {
+    let mut b = NetBuilder::new();
+    let p = b.place::<u32>("P");
+    let q = b.place::<u32>("Q");
+    b.transition(
+        "T",
+        (TakeArc::new(p).named("x"), TakeArc::new(q).named("y")),
+        (q.named("a"), p.named("b").passing_on("y")),
+        |x: Lent<u32>, y: Lent<u32>| (*x, y.pass_on()),
+    );
+    b.transition("U", (TakeArc::new(p).named("u"),), (), |_: Lent<u32>| ());
+    let text = dot(&b.build().unwrap());
+    let arcs = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|line| line.contains(" -> ") && line.contains(" label=\""))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert!(arcs(&text).is_empty(), "{text}");
+
+    let mut b = NetBuilder::new();
+    let p = b.place::<u32>("P");
+    let q = b.place::<u32>("Q");
+    let out = b.place::<u32>("Out");
+    b.transition(
+        "T",
+        (
+            TakeArc::new(p).named("x"),
+            ReadArc::new(p).named("y"),
+            TakeArc::new(q).named("z"),
+        ),
+        (out.named("out"),),
+        |x: Lent<u32>, _: &u32, _: Lent<u32>| (*x,),
+    )
+    .inhibitor(InhibitorArc::new(p).count(3).named("stop"))
+    .inhibitor(InhibitorArc::new(q).count(2).named("full"))
+    .inhibitor(InhibitorArc::new(q).count(3).named("fuller"));
+    let text = dot(&b.build().unwrap());
+    assert_eq!(
+        arcs(&text),
+        [
+            "  p0 -> t0 [color=black, penwidth=1, label=\"x\"];",
+            "  p0 -> t0 [style=dotted, color=dimgray, arrowhead=normal, penwidth=1, label=\"y\"];",
+        ],
+        "{text}"
     );
 }
 

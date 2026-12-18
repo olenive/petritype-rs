@@ -703,6 +703,9 @@ struct WorkbenchHarness {
     /// FIFO of `(owner_gate, shadow_gate)` for every launched `SlowWork` body
     /// that has not yet been released.
     held_slow: Vec<(Gate, Gate)>,
+    /// `SlowWork` bodies launched on the current gates, each of which has
+    /// come to its gate on both sides.
+    slow_launched: usize,
     gate_guard: GateGuard,
     next_id: u64,
 }
@@ -750,6 +753,7 @@ impl WorkbenchHarness {
             current_owner_gate,
             current_shadow_gate: shadow_gate,
             held_slow: Vec::new(),
+            slow_launched: 0,
             gate_guard,
             next_id: 0,
         };
@@ -785,6 +789,11 @@ impl WorkbenchHarness {
         Ok(resp["result"].clone())
     }
 
+    /// Holds each `SlowWork` body launched since `before` was counted, and
+    /// waits until it has come to its gate on both sides. A firing that ends
+    /// before its body has begun abandons nothing, and whether a body has
+    /// begun is decided on its own thread: without the wait, a reset or a
+    /// passed deadline could find it begun on one side and not the other.
     fn record_slow_launches(&mut self, before: usize) {
         let after = self
             .shadow
@@ -799,6 +808,9 @@ impl WorkbenchHarness {
         for _ in before..after {
             let og = self.current_owner_gate.lock().unwrap().clone();
             let sg = self.current_shadow_gate.clone();
+            self.slow_launched += 1;
+            og.arrivals(self.slow_launched);
+            sg.arrivals(self.slow_launched);
             self.held_slow.push((og, sg));
         }
     }
@@ -967,6 +979,7 @@ impl WorkbenchHarness {
                 self.gate_guard.track(new_shadow_gate.clone());
                 *self.current_owner_gate.lock().unwrap() = new_owner_gate;
                 self.current_shadow_gate = new_shadow_gate.clone();
+                self.slow_launched = 0;
 
                 let resp = self.send("reset", json!({}))?;
                 prop_assert_eq!(

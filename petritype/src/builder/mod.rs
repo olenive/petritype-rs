@@ -54,8 +54,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::arc::{InputArcs, InputSpec, OutputSpec};
-use crate::body::{OutputPlaces, TransitionBody};
+use crate::body::{AsyncTransitionBody, OutputPlaces, TransitionBody};
 use crate::control::Control;
+use crate::erased::Function;
 use crate::erased::RoutingProblem;
 use crate::error::BuildError;
 use crate::firing::TieBreak;
@@ -70,7 +71,7 @@ use crate::place::{
     CloneFn, DebugFn, ErasedToken, PlaceMeta, PlaceSlot, Queue, SUBNET_TYPE_NAME, Subnet,
     SubnetMarker, Window, clone_of, debug_of,
 };
-use crate::sealed::{ArcTupleSealed, BodySealed, PlaceTupleSealed};
+use crate::sealed::{ArcTupleSealed, AsyncBodySealed, BodySealed, PlaceTupleSealed};
 use crate::style::{PlaceStyle, Style, TokenStyle, style_fn};
 use crate::transition::{ArgSource, TransitionBuilder, TransitionSlot};
 
@@ -1405,8 +1406,118 @@ impl NetBuilder {
         Outputs: OutputPlaces,
         Body: TransitionBody<Arcs, Outputs, Marker>,
     {
+        let shapes = <Body as BodySealed<Arcs, Outputs, Marker>>::shapes();
+        // Wrapping the body also resolves its routing, if it has any; the
+        // problem it may find is kept until `build`.
+        let (body, problem) = BodySealed::into_erased(body);
+        self.declare(
+            name.into(),
+            &inputs,
+            &outputs,
+            shapes,
+            (Function::Called(body), problem),
+        )
+    }
+
+    /// Declares a transition whose function is async: its call gives a
+    /// future, which a task of the program's executor runs to its end,
+    /// taking no thread of the library's. Otherwise it is declared as
+    /// [`transition`](NetBuilder::transition) declares one, and its
+    /// firings are launched, waited for and landed as any.
+    ///
+    /// The function is handed what a function on a thread is handed, owned,
+    /// so that its future may hold it across its waits: a
+    /// [`Loan`](crate::Loan) for each token it takes and a
+    /// [`ReadLoan`](crate::ReadLoan) for each it reads, a list of them where
+    /// a function on a thread is handed a list (a list arc, a batch
+    /// firing), a parameter's clone, and its firing
+    /// ([`AskFiring`](crate::AskFiring)). The closure keeps no state, and
+    /// its future owns all it uses and is `Send`
+    /// ([`AsyncTransitionBody`](crate::AsyncTransitionBody)). An
+    /// [output distribution function](crate::OutputDistribution) after it is
+    /// never async, and runs in the same task once the future's value is
+    /// ready.
+    ///
+    /// Its firings launch through the [`Spawner`](crate::Spawner) of the
+    /// outermost net of the tree ([`Net::set_spawner`]): a launch with
+    /// none, or one its spawner refuses, is refused before anything is
+    /// taken ([`NetError::NoSpawner`](crate::NetError::NoSpawner)). The
+    /// function begins at its task's first step, and never begins if its
+    /// firing has ended or run out of time by then. A firing that ends
+    /// with its function unfinished, past its real-time limit or its
+    /// deadline, or cancelled, stops it at the call that notices: the net
+    /// drops its future, at once if it is waiting, else as soon as the step
+    /// it is in returns, and it is abandoned only until then. Its firings
+    /// count against nothing but its auto-concurrency, and use none of the
+    /// capacity in threads.
+    ///
+    /// ```
+    /// use petritype::{Loan, NetBuilder, TakeArc};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let urls = b.place::<String>("Urls");
+    /// let pages = b.place::<String>("Pages");
+    /// b.transition_async(
+    ///     "Fetch",
+    ///     (TakeArc::new(urls).named("url"),),
+    ///     (pages.named("page"),),
+    ///     |url: Loan<String>| async move { (format!("the page at {}", *url),) },
+    /// )
+    /// .auto_concurrency(8);
+    /// let net = b.build()?;
+    /// # Ok::<(), petritype::BuildError>(())
+    /// ```
+    ///
+    /// Refused when the net is built
+    /// ([`BuildError::AsyncRefused`](crate::BuildError::AsyncRefused)): one
+    /// declared [inline](crate::TransitionBuilder::inline), one whose
+    /// [`per_thread`](crate::TransitionBuilder::per_thread) is not 1, and
+    /// one with an arc that reaches into the nets of the tokens it takes or
+    /// cancels what is reserved there, which an async function does not do
+    /// yet.
+    ///
+    /// # Panics
+    ///
+    /// If any arc or output place came from another net.
+    ///
+    /// [`Net::set_spawner`]: crate::Net::set_spawner
+    pub fn transition_async<Arcs, Outputs, Body, Marker>(
+        &mut self,
+        name: impl Into<String>,
+        inputs: Arcs,
+        outputs: Outputs,
+        function: Body,
+    ) -> TransitionBuilder<'_>
+    where
+        Arcs: InputArcs,
+        Outputs: OutputPlaces,
+        Body: AsyncTransitionBody<Arcs, Outputs, Marker>,
+    {
+        let shapes = <Body as AsyncBodySealed<Arcs, Outputs, Marker>>::shapes();
+        let (function, problem) = AsyncBodySealed::into_erased_async(function);
+        self.declare(
+            name.into(),
+            &inputs,
+            &outputs,
+            shapes,
+            (Function::Awaited(function), problem),
+        )
+    }
+
+    /// The declaration of a transition, written once for both forms of its
+    /// function: its arcs, parameters and outputs read off `inputs` and
+    /// `outputs`, beside its function, wrapped, and what the type of its
+    /// outcome tells of its outputs.
+    fn declare<Arcs: InputArcs, Outputs: OutputPlaces>(
+        &mut self,
+        name: String,
+        inputs: &Arcs,
+        outputs: &Outputs,
+        shapes: Vec<crate::body::Shape>,
+        (body, problem): (Function, Option<crate::erased::RoutingProblem>),
+    ) -> TransitionBuilder<'_> {
         let mut described = Vec::new();
-        ArcTupleSealed::describe(&inputs, &mut described);
+        ArcTupleSealed::describe(inputs, &mut described);
         let mut arcs = Vec::with_capacity(described.len());
         let mut input_names = Vec::with_capacity(described.len());
         let mut filters = Vec::with_capacity(described.len());
@@ -1454,7 +1565,7 @@ impl NetBuilder {
         }
 
         let mut described = Vec::new();
-        PlaceTupleSealed::describe(&outputs, &mut described);
+        PlaceTupleSealed::describe(outputs, &mut described);
         let mut targets = Vec::with_capacity(described.len());
         let mut output_names = Vec::with_capacity(described.len());
         let mut declared = Vec::with_capacity(described.len());
@@ -1470,18 +1581,13 @@ impl NetBuilder {
             output_names.push(name);
             declared.push(declares);
         }
-        let shapes = <Body as BodySealed<Arcs, Outputs, Marker>>::shapes();
-
-        // Wrapping the body also resolves its routing, if it has any; the
-        // problem it may find is kept until `build`.
-        let (body, problem) = BodySealed::into_erased(body);
         let id = TransitionId::of(self.net, self.transitions.len());
         self.routing.push(problem);
         self.declared.push(declared);
         self.shapes.push(shapes);
         let outputs = targets.len();
         self.transitions.push(TransitionSlot {
-            name: name.into(),
+            name,
             shared: crate::sharing::shared_arcs(&arcs),
             inputs: arcs,
             input_names,

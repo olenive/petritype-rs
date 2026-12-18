@@ -143,6 +143,8 @@ impl Said {
                 StepError::SelectionFailed(failed) => selection(failed),
                 StepError::FunctionStillRunning(_)
                 | StepError::ThreadUnavailable(_)
+                | StepError::NoSpawner(_)
+                | StepError::WaitWouldBlock(_)
                 | StepError::NetHeld(_) => plain(error, &[]),
             });
         }

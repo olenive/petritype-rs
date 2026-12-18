@@ -11,13 +11,14 @@ use std::time::Duration;
 use crate::capacity::Capacity;
 use crate::control::Value;
 use crate::error::{
-    NetError, NetHeld, NotEnabledReason, NotReserved, ThreadUnavailable, WaitingForThread,
+    NetError, NetHeld, NoSpawner, NotEnabledReason, NotReserved, ThreadUnavailable, WaitWouldBlock,
+    WaitingForThread,
 };
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::net::Net;
 use crate::observe::resume;
 
-use super::{Firing, Launch, Ping, Reservation, Seat, Waited, Wake};
+use super::{Firing, Launch, Ping, Reservation, Seat, Unseated, Waited, Wake};
 
 /// Why a body has no seat for now.
 pub(crate) enum NoSeat {
@@ -26,6 +27,19 @@ pub(crate) enum NoSeat {
     Waiting(WaitingForThread),
     /// The system refused a thread with none in flight: an error.
     Unavailable(ThreadUnavailable),
+    /// No executor took an async function's task: an error.
+    NoSpawner(NoSpawner),
+}
+
+impl NoSeat {
+    /// The refusal of a launch named, for want of a seat.
+    fn refusal(self) -> NetError {
+        match self {
+            NoSeat::Waiting(waiting) => NetError::WaitingForThread(waiting),
+            NoSeat::Unavailable(refused) => NetError::ThreadUnavailable(refused),
+            NoSeat::NoSpawner(refused) => NetError::NoSpawner(refused),
+        }
+    }
 }
 
 /// Where the firings of a maximal step get their seats and go: a `step`'s
@@ -42,12 +56,9 @@ pub(crate) trait Seats {
     /// # Errors
     ///
     /// [`ThreadUnavailable`] when the system refused one with none in
-    /// flight.
-    fn seat(
-        &mut self,
-        net: &Net,
-        transition: TransitionId,
-    ) -> Result<Option<Seat>, ThreadUnavailable>;
+    /// flight, and [`NoSpawner`] when no executor took an async function's
+    /// task.
+    fn seat(&mut self, net: &Net, transition: TransitionId) -> Result<Option<Seat>, Unseated>;
     /// Asked before each choice: false ends the step there, cut short,
     /// with no hold set.
     fn more(&mut self) -> bool {
@@ -107,18 +118,15 @@ struct OwnSeats {
 impl Seats for OwnSeats {
     fn can_start(&self, net: &Net, transition: TransitionId) -> bool {
         let slot = &net.transitions[transition.0 as usize];
-        slot.inline || self.capacity.fits(slot.share())
+        !slot.needs_thread() || self.capacity.fits(slot.share())
     }
 
-    fn seat(
-        &mut self,
-        net: &Net,
-        transition: TransitionId,
-    ) -> Result<Option<Seat>, ThreadUnavailable> {
+    fn seat(&mut self, net: &Net, transition: TransitionId) -> Result<Option<Seat>, Unseated> {
         match net.seat_within(transition, &mut self.capacity) {
             Ok(seat) => Ok(Some(seat)),
             Err(NoSeat::Waiting(_)) => Ok(None),
-            Err(NoSeat::Unavailable(refused)) => Err(refused),
+            Err(NoSeat::Unavailable(refused)) => Err(Unseated::Thread(refused)),
+            Err(NoSeat::NoSpawner(refused)) => Err(Unseated::Spawner(refused)),
         }
     }
 
@@ -248,7 +256,7 @@ impl Net {
     ) -> Result<Option<Firing>, NetError> {
         let mut capacity = self.begin_launching(launch.threads);
         let fired = match transition.into() {
-            Some(transition) => Some(self.fire_named(transition, &mut capacity)?),
+            Some(transition) => Some(self.fire_named(transition, &mut capacity, launch.wait)?),
             None => self.fire_choice(capacity, None)?,
         };
         if launch.wait
@@ -526,7 +534,7 @@ impl Net {
             return Err(NetError::LaunchValueNotFinite { value: number });
         }
         let mut capacity = self.begin_launching(launch.threads);
-        let firing = self.launch_named(reserved.into(), value, &mut capacity)?;
+        let firing = self.launch_named(reserved.into(), value, &mut capacity, launch.wait)?;
         if launch.wait {
             self.wait(std::slice::from_ref(&firing))?;
         }
@@ -535,12 +543,15 @@ impl Net {
 
     /// A launch of `reserved`, the net caught up: launched with its body
     /// started, an inline one landed, or refused with the first reason that
-    /// applies, the reservation standing.
+    /// applies, the reservation standing. One the caller would `wait` for,
+    /// of an async function whose executor runs on the calling thread, is
+    /// refused last of all.
     pub(crate) fn launch_named(
         &mut self,
         reserved: Reservation,
         value: Value,
         capacity: &mut Capacity,
+        wait: bool,
     ) -> Result<Firing, NetError> {
         if let Reservation::Oldest(transition) = reserved
             && !self.knows(transition)
@@ -558,11 +569,14 @@ impl Net {
                 reason: Box::new(NotEnabledReason::SwitchedOff { reserved: Some(id) }),
             });
         }
-        let seat = match self.seat_within(transition, capacity) {
-            Ok(seat) => seat,
-            Err(NoSeat::Waiting(waiting)) => return Err(NetError::WaitingForThread(waiting)),
-            Err(NoSeat::Unavailable(refused)) => return Err(NetError::ThreadUnavailable(refused)),
-        };
+        if wait && self.waits_on_calling_thread(transition) {
+            return Err(NetError::WaitWouldBlock(
+                self.wait_would_block(transition, Some(id)),
+            ));
+        }
+        let seat = self
+            .seat_within(transition, capacity)
+            .map_err(NoSeat::refusal)?;
         // An observer that panics at the launch does so once the firing is
         // in flight, and an inline one has landed.
         let (firing, told) = self.keeping_panics(|net| {
@@ -682,15 +696,20 @@ impl Net {
             // when its firing fails, and is the wait's error otherwise.
             let mut functions = Vec::new();
             let mut waits = false;
+            let mut awaited = Vec::new();
             for firing in firings {
                 if firing.outcome().is_some() || firing.is_reserved() {
                     continue;
                 }
                 match self.waits_for_try(firing) {
                     TryWait::No => {}
-                    TryWait::Yes => waits = true,
+                    TryWait::Yes => {
+                        waits = true;
+                        awaited.push(firing);
+                    }
                     TryWait::ForReturns(watches) => {
                         waits = true;
+                        awaited.push(firing);
                         functions.extend(watches);
                     }
                     TryWait::Refused(refused) => {
@@ -741,6 +760,11 @@ impl Net {
             if returned {
                 continue;
             }
+            // Nothing runs an async function whose executor runs on this
+            // thread while the wait blocks it.
+            if let Some(refused) = self.would_block(&awaited, &functions) {
+                return Err(NetError::WaitWouldBlock(refused));
+            }
             // A body that has returned and not yet handed its result over
             // tells the wait when it does; one still out has a limit.
             assert!(
@@ -756,6 +780,49 @@ impl Net {
                 None => Waited::Reserved(firing.clone()),
             })
             .collect())
+    }
+
+    /// What a wait that would block now for `awaited` and the returns of
+    /// `functions` would block on, if anything: an async function whose
+    /// executor runs tasks only on this thread, of a firing in flight, a
+    /// try not yet launched, or a function the engine abandoned.
+    fn would_block(
+        &self,
+        awaited: &[&Firing],
+        functions: &[Arc<super::BodyWatch>],
+    ) -> Option<WaitWouldBlock> {
+        for firing in awaited.iter().filter(|firing| firing.net == self.id) {
+            let Some((slot, flight)) = self
+                .transitions
+                .get(firing.transition.0 as usize)
+                .and_then(|slot| Some((slot, slot.flight(firing.id)?)))
+            else {
+                continue;
+            };
+            let blocks = if flight.is_between_tries() {
+                self.waits_on_calling_thread(firing.transition)
+            } else {
+                slot.body.is_async() && flight.watch.would_block()
+            };
+            if blocks {
+                return Some(self.wait_would_block(firing.transition, Some(firing.id)));
+            }
+        }
+        self.abandoned_everywhere()
+            .into_iter()
+            .find(|each| {
+                each.watch.would_block()
+                    && functions
+                        .iter()
+                        .any(|watch| Arc::ptr_eq(watch, &each.watch))
+            })
+            .map(|each| WaitWouldBlock {
+                firing: Some(each.firing),
+                transition: each.transition,
+                name: each.name,
+                path: Vec::new(),
+                names: None,
+            })
     }
 
     /// Whether a wait waits for `firing`, not reserved and not ended: one
@@ -1041,24 +1108,33 @@ impl Net {
     }
 
     /// A named fire, the net caught up: launched with its body started, an
-    /// inline one landed, or refused with the first reason that applies.
+    /// inline one landed, or refused with the first reason that applies. One
+    /// the caller would `wait` for, of an async function whose executor runs
+    /// on the calling thread, is refused last of all, before it launches.
     pub(crate) fn fire_named(
         &mut self,
         transition: TransitionId,
         capacity: &mut Capacity,
+        wait: bool,
     ) -> Result<Firing, NetError> {
         let priority = self.may_fire(transition)?;
+        if wait
+            && !self.transitions[transition.0 as usize].waits_for_launch
+            && self.waits_on_calling_thread(transition)
+        {
+            return Err(NetError::WaitWouldBlock(
+                self.wait_would_block(transition, None),
+            ));
+        }
         if self.transitions[transition.0 as usize].waits_for_launch {
             // Reserved: no thread is taken, and its body waits.
             let (firing, told) = self.keeping_panics(|net| net.reserve_now(transition, priority));
             resume(told);
             return Ok(firing);
         }
-        let seat = match self.seat_within(transition, capacity) {
-            Ok(seat) => seat,
-            Err(NoSeat::Waiting(waiting)) => return Err(NetError::WaitingForThread(waiting)),
-            Err(NoSeat::Unavailable(refused)) => return Err(NetError::ThreadUnavailable(refused)),
-        };
+        let seat = self
+            .seat_within(transition, capacity)
+            .map_err(NoSeat::refusal)?;
         // An observer that panics at the launch does so once the firing is
         // in flight, and an inline one has landed.
         let (firing, told) = self.keeping_panics(|net| {
@@ -1112,8 +1188,9 @@ impl Net {
     }
 
     /// Where the body of a firing of `transition` runs, judged against
-    /// `capacity`: here for an inline transition; else on a thread of its
-    /// own, started now, when its share fits, counted in.
+    /// `capacity`: here for an inline transition; in a task of the tree's
+    /// executor for an async function, which takes no thread; else on a
+    /// thread of its own, started now, when its share fits, counted in.
     pub(crate) fn seat_within(
         &self,
         transition: TransitionId,
@@ -1122,6 +1199,9 @@ impl Net {
         let slot = &self.transitions[transition.0 as usize];
         if slot.inline {
             return Ok(Seat::Inline);
+        }
+        if slot.body.is_async() {
+            return self.task_seat(transition).map_err(NoSeat::NoSpawner);
         }
         let waiting = |capacity: &Capacity| WaitingForThread {
             transition,
@@ -1142,7 +1222,8 @@ impl Net {
                 capacity.refuse();
                 Err(NoSeat::Waiting(waiting(capacity)))
             }
-            Err(refused) => Err(NoSeat::Unavailable(refused)),
+            Err(Unseated::Thread(refused)) => Err(NoSeat::Unavailable(refused)),
+            Err(Unseated::Spawner(refused)) => Err(NoSeat::NoSpawner(refused)),
         }
     }
 
@@ -1154,7 +1235,7 @@ impl Net {
         let Some(slot) = self.transitions.get(index) else {
             return false;
         };
-        if slot.inline || slot.waits_for_launch || capacity.fits(slot.share()) {
+        if !slot.needs_thread() || slot.waits_for_launch || capacity.fits(slot.share()) {
             return false;
         }
         if self.uniform_priority().is_some() {

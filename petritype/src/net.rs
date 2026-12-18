@@ -151,6 +151,10 @@ pub struct Net {
     /// them, not yet found done, in the order they failed. Never saved,
     /// duplicated or copied.
     pub(crate) unreleased: Vec<crate::transition::Unreleased>,
+    /// The tries of async functions whose loans were still out when the
+    /// net was done with them, not yet found all back. Never saved,
+    /// duplicated or copied.
+    pub(crate) loaned: Vec<crate::transition::Loaned>,
     /// The functions abandoned in a net this one replaced, which still keep
     /// it from launching ([`continue_abandoned`](Net::continue_abandoned)).
     /// Never saved, duplicated or copied.

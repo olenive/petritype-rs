@@ -890,6 +890,7 @@ impl NetBuilder {
                     per_thread: slot.per_thread,
                 });
             }
+            async_refused(slot)?;
         }
         let default = self
             .real_time_limit
@@ -1022,6 +1023,7 @@ impl NetBuilder {
             inside: false,
             abandoned: Vec::new(),
             unreleased: Vec::new(),
+            loaned: Vec::new(),
             elsewhere: Vec::new(),
             around: None,
             stand_in: false,
@@ -1587,6 +1589,45 @@ fn starts_without_most(place: &str, refusal: NetError) -> BuildError {
         },
         other => unreachable!("only a reach with no most is refused here: {other}"),
     }
+}
+
+/// Why an async function is refused when its net is built: declared
+/// inline, a `per_thread` other than 1, or an arc that reaches into the nets
+/// of the tokens it takes or cancels what is reserved there, which an async
+/// function does not do yet. The first such arc in declaration order is
+/// named.
+fn async_refused(slot: &crate::transition::TransitionSlot) -> Result<(), BuildError> {
+    if !slot.body.is_async() {
+        return Ok(());
+    }
+    let refused = |arc: Option<&String>, why: &str| BuildError::AsyncRefused {
+        transition: slot.name.clone(),
+        arc: arc.cloned(),
+        why: why.to_owned(),
+    };
+    if slot.inline {
+        return Err(refused(
+            None,
+            "an async function is never inline: its task runs on the executor its net is handed",
+        ));
+    }
+    if slot.per_thread != 1 {
+        return Err(refused(
+            None,
+            "an async function takes no thread and counts for none of the capacity in threads: \
+             leave per_thread at 1",
+        ));
+    }
+    let reaching = (0..slot.inputs.len())
+        .find(|&arc| !slot.reaches[arc].is_empty() || slot.cancels_reserved[arc]);
+    if let Some(arc) = reaching {
+        return Err(refused(
+            Some(&slot.input_names[arc]),
+            "an async function does not yet reach into the nets of the tokens it takes, nor \
+             cancel what is reserved there",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

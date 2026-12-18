@@ -485,6 +485,23 @@ impl End {
         false
     }
 
+    /// Tells whoever armed this that something became of the firing though
+    /// no result came: its async function's task was let go of, unfinished,
+    /// which the net's next call finds.
+    pub(crate) fn nudge(&self) {
+        let tell = {
+            let came = self.came();
+            if came.returned {
+                return;
+            }
+            came.tell.clone()
+        };
+        if let Some(tell) = tell {
+            // A caller that has stopped listening has gone.
+            let _ = tell.send(Ping::Home);
+        }
+    }
+
     /// The net started the body: its result comes here.
     pub(crate) fn mind(&self) {
         self.came().minded = true;

@@ -34,8 +34,8 @@ use crate::arc::{InputArc, OutputArc, OutputSpec};
 use crate::arity::for_each_arity;
 use crate::distribution::WithOutputDistribution;
 use crate::erased::{
-    ErasedBody, ErasedInputs, ErasedOutcome, ErasedOutput, OutputTarget, Produced, RouteTable,
-    RoutingProblem,
+    ErasedAsyncBody, ErasedBody, ErasedFuture, ErasedInputs, ErasedOutcome, ErasedOutput,
+    OutputTarget, OwnedInputs, Produced, RouteTable, RoutingProblem,
 };
 use crate::ids::PlaceRef;
 use crate::lent::{CarryOn, Out, PassOn};
@@ -884,6 +884,223 @@ macro_rules! impl_body {
 }
 
 for_each_arity!(impl_body);
+
+/// A closure that can be a transition's async function, given those input
+/// arcs and those output places: what
+/// [`NetBuilder::transition_async`](crate::NetBuilder::transition_async)
+/// takes.
+///
+/// Implemented for every `Fn` of arity 0 to 16 whose parameters are what
+/// the arcs hand an async function, owned, and that returns a future whose
+/// output is an [`IntoOutcome`], and for such a closure with an
+/// [output distribution function](crate::OutputDistribution) composed
+/// after it, which is never async and runs in the same task once the
+/// future's value is ready. The closure is `Fn + Send + Sync + 'static`, so
+/// it keeps no state, and its future owns all it uses (`'static`) and is
+/// `Send`, on every target.
+///
+/// `Marker` is inferred; see [`marker`].
+#[diagnostic::on_unimplemented(
+    message = "an async function's parameters or its future do not fit its arcs",
+    label = "this cannot be the async function of `{Arcs}`",
+    note = "one parameter per input, in order, each owned: `TakeArc` gives `Loan<T>`, \
+            `ResetArc` and `TakeArc::list_of` give `Vec<Loan<T>>`, `ReadArc` gives \
+            `ReadLoan<T>`, `SurveyArc` and `ReadArc::list_of` give `Vec<ReadLoan<T>>`, \
+            `Param::<T>::named(..)` gives `T` and `AskFiring` gives `FiringInfo`; a struct of \
+            arcs is not taken",
+    note = "the closure returns a future, usually `async move {{ .. }}`, that owns all it uses and \
+            is `Send`, and whose output is the transition's outputs, or a `Result` of them",
+    note = "the closure is `Fn + Send + Sync + 'static`: it keeps no state between firings"
+)]
+pub trait AsyncTransitionBody<Arcs, Outputs, Marker>:
+    crate::sealed::AsyncBodySealed<Arcs, Outputs, Marker>
+{
+}
+
+/// The async twin of [`impl_body`]: three impls per input arity, a bare
+/// closure and a closure with an output distribution function after it,
+/// plain or fallible. The future's type and its output are in the marker,
+/// as the body's return type is in [`impl_body`]'s.
+macro_rules! impl_async_body {
+    ($(($t:ident, $r:ident, $i:tt)),*) => {
+        impl<F, Fut, R, M, Outputs, $($t,)*>
+            crate::sealed::AsyncBodySealed<($($t,)*), Outputs, (M, R, Fut)> for F
+        where
+            $($t: InputArc + crate::sealed::AsyncArcSealed,)*
+            F: Fn($(<$t as crate::sealed::AsyncArcSealed>::Owned,)*) -> Fut
+                + Send + Sync + 'static,
+            Fut: std::future::Future<Output = R> + Send + 'static,
+            R: IntoOutcome<Outputs, M>,
+        {
+            #[allow(unused_mut, unused_variables)]
+            fn into_erased_async(self) -> (ErasedAsyncBody, Option<RoutingProblem>) {
+                let (routes, problem) = match <R as OutcomeSealed<Outputs, M>>::routing() {
+                    Ok(routes) => (routes, None),
+                    Err(problem) => (RouteTable::empty(), Some(problem)),
+                };
+                let routes = Arc::new(routes);
+                let body: ErasedAsyncBody = Arc::new(move |mut inputs: OwnedInputs| {
+                    let mut cursor = inputs.cursor();
+                    let future = (self)(
+                        $(<$t as crate::sealed::AsyncArcSealed>::extract_owned(&mut cursor),)*
+                    );
+                    cursor.finish();
+                    let routes = Arc::clone(&routes);
+                    let erased: ErasedFuture = Box::pin(async move {
+                        OutcomeSealed::into_outcome(future.await, &routes)
+                    });
+                    erased
+                });
+                (body, problem)
+            }
+
+            fn shapes() -> Vec<Shape> {
+                <R as OutcomeSealed<Outputs, M>>::shapes()
+            }
+        }
+
+        impl<F, Fut, R, M, Outputs, $($t,)*>
+            AsyncTransitionBody<($($t,)*), Outputs, (M, R, Fut)> for F
+        where
+            $($t: InputArc + crate::sealed::AsyncArcSealed,)*
+            F: Fn($(<$t as crate::sealed::AsyncArcSealed>::Owned,)*) -> Fut
+                + Send + Sync + 'static,
+            Fut: std::future::Future<Output = R> + Send + 'static,
+            R: IntoOutcome<Outputs, M>,
+        {
+        }
+
+        impl<F, G, Fut, R, R2, M, Outputs, $($t,)*>
+            crate::sealed::AsyncBodySealed<($($t,)*), Outputs, (M, R, Fut, R2, marker::Plain)>
+            for WithOutputDistribution<F, G>
+        where
+            $($t: InputArc + crate::sealed::AsyncArcSealed,)*
+            F: Fn($(<$t as crate::sealed::AsyncArcSealed>::Owned,)*) -> Fut
+                + Send + Sync + 'static,
+            Fut: std::future::Future<Output = R> + Send + 'static,
+            G: Fn(R) -> R2 + Send + Sync + 'static,
+            R2: IntoOutcome<Outputs, M>,
+        {
+            #[allow(unused_mut, unused_variables)]
+            fn into_erased_async(self) -> (ErasedAsyncBody, Option<RoutingProblem>) {
+                let (routes, problem) = match <R2 as OutcomeSealed<Outputs, M>>::routing() {
+                    Ok(routes) => (routes, None),
+                    Err(problem) => (RouteTable::empty(), Some(problem)),
+                };
+                let routes = Arc::new(routes);
+                let WithOutputDistribution { body, distribute } = self;
+                let distribute = Arc::new(distribute);
+                let erased: ErasedAsyncBody = Arc::new(move |mut inputs: OwnedInputs| {
+                    let mut cursor = inputs.cursor();
+                    let future = (body)(
+                        $(<$t as crate::sealed::AsyncArcSealed>::extract_owned(&mut cursor),)*
+                    );
+                    cursor.finish();
+                    let (routes, distribute) = (Arc::clone(&routes), Arc::clone(&distribute));
+                    // The distribution function runs in the same task, right
+                    // after the function's value is ready.
+                    let erased: ErasedFuture = Box::pin(async move {
+                        let value = future.await;
+                        OutcomeSealed::into_outcome((distribute)(value), &routes)
+                    });
+                    erased
+                });
+                (erased, problem)
+            }
+
+            fn shapes() -> Vec<Shape> {
+                <R2 as OutcomeSealed<Outputs, M>>::shapes()
+            }
+        }
+
+        #[diagnostic::do_not_recommend]
+        impl<F, G, Fut, R, R2, M, Outputs, $($t,)*>
+            AsyncTransitionBody<($($t,)*), Outputs, (M, R, Fut, R2, marker::Plain)>
+            for WithOutputDistribution<F, G>
+        where
+            $($t: InputArc + crate::sealed::AsyncArcSealed,)*
+            F: Fn($(<$t as crate::sealed::AsyncArcSealed>::Owned,)*) -> Fut
+                + Send + Sync + 'static,
+            Fut: std::future::Future<Output = R> + Send + 'static,
+            G: Fn(R) -> R2 + Send + Sync + 'static,
+            R2: IntoOutcome<Outputs, M>,
+        {
+        }
+
+        impl<F, G, Fut, R, E, R2, M, Outputs, $($t,)*>
+            crate::sealed::AsyncBodySealed<
+                ($($t,)*),
+                Outputs,
+                (M, Result<R, E>, Fut, R2, marker::Fallible),
+            >
+            for WithOutputDistribution<F, G>
+        where
+            $($t: InputArc + crate::sealed::AsyncArcSealed,)*
+            F: Fn($(<$t as crate::sealed::AsyncArcSealed>::Owned,)*) -> Fut
+                + Send + Sync + 'static,
+            Fut: std::future::Future<Output = Result<R, E>> + Send + 'static,
+            G: Fn(R) -> R2 + Send + Sync + 'static,
+            E: Error + Send + Sync + 'static,
+            R2: IntoOutcome<Outputs, M>,
+        {
+            #[allow(unused_mut, unused_variables)]
+            fn into_erased_async(self) -> (ErasedAsyncBody, Option<RoutingProblem>) {
+                let (routes, problem) = match <R2 as OutcomeSealed<Outputs, M>>::routing() {
+                    Ok(routes) => (routes, None),
+                    Err(problem) => (RouteTable::empty(), Some(problem)),
+                };
+                let routes = Arc::new(routes);
+                let WithOutputDistribution { body, distribute } = self;
+                let distribute = Arc::new(distribute);
+                let erased: ErasedAsyncBody = Arc::new(move |mut inputs: OwnedInputs| {
+                    let mut cursor = inputs.cursor();
+                    let future = (body)(
+                        $(<$t as crate::sealed::AsyncArcSealed>::extract_owned(&mut cursor),)*
+                    );
+                    cursor.finish();
+                    let (routes, distribute) = (Arc::clone(&routes), Arc::clone(&distribute));
+                    let erased: ErasedFuture = Box::pin(async move {
+                        match future.await {
+                            Ok(value) => {
+                                OutcomeSealed::into_outcome((distribute)(value), &routes)
+                            }
+                            // No result to distribute: the function is not
+                            // called.
+                            Err(error) => ErasedOutcome::Err(Box::new(error)),
+                        }
+                    });
+                    erased
+                });
+                (erased, problem)
+            }
+
+            fn shapes() -> Vec<Shape> {
+                <R2 as OutcomeSealed<Outputs, M>>::shapes()
+            }
+        }
+
+        #[diagnostic::do_not_recommend]
+        impl<F, G, Fut, R, E, R2, M, Outputs, $($t,)*>
+            AsyncTransitionBody<
+                ($($t,)*),
+                Outputs,
+                (M, Result<R, E>, Fut, R2, marker::Fallible),
+            >
+            for WithOutputDistribution<F, G>
+        where
+            $($t: InputArc + crate::sealed::AsyncArcSealed,)*
+            F: Fn($(<$t as crate::sealed::AsyncArcSealed>::Owned,)*) -> Fut
+                + Send + Sync + 'static,
+            Fut: std::future::Future<Output = Result<R, E>> + Send + 'static,
+            G: Fn(R) -> R2 + Send + Sync + 'static,
+            E: Error + Send + Sync + 'static,
+            R2: IntoOutcome<Outputs, M>,
+        {
+        }
+    };
+}
+
+for_each_arity!(impl_async_body);
 
 /// One impl per output arity, for both the place tuple and the value tuple
 /// that fills it.

@@ -258,6 +258,134 @@ impl fmt::Debug for ErasedOutcome {
 /// whatever tokens this firing found in the places.
 pub(crate) type ErasedBody = Arc<dyn for<'a> Fn(ErasedInputs<'a>) -> ErasedOutcome + Send + Sync>;
 
+/// What an async function's call gives, its type erased: the work its task
+/// runs to its end, the output distribution function after it, giving
+/// what the firing produced or its failure. `Send`, on every target.
+pub(crate) type ErasedFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = ErasedOutcome> + Send>>;
+
+/// An async function with its types erased, as the net stores it: called
+/// with owned arguments, so that its future owns all it uses.
+pub(crate) type ErasedAsyncBody = Arc<dyn Fn(OwnedInputs) -> ErasedFuture + Send + Sync>;
+
+/// A transition's function, as its slot keeps it: one called on a thread
+/// or inline, or an async one, whose call gives work for an executor.
+#[derive(Clone)]
+pub(crate) enum Function {
+    /// Called, and its value is the firing's outcome.
+    Called(ErasedBody),
+    /// Called, and its future, run to its end by a task, is.
+    Awaited(ErasedAsyncBody),
+}
+
+impl Function {
+    /// Whether it is async.
+    pub(crate) fn is_async(&self) -> bool {
+        matches!(self, Function::Awaited(_))
+    }
+}
+
+/// One argument to an async function, owned, as the engine hands it over:
+/// [`ErasedInput`] with a share of each token in place of a borrow.
+pub(crate) enum OwnedInput {
+    /// One owned value: a parameter's clone, or the function's firing.
+    Token(ErasedToken),
+    /// A token a take arc took, a share of the firing's.
+    Taken(OwnedTaken),
+    /// The tokens a reset arc or a take that declares a list took.
+    TakenMany(Vec<OwnedTaken>),
+    /// A share of a token a read arc reads.
+    Lent(OwnedRead),
+    /// A share of each token a survey arc, or a read that declares a list,
+    /// reads.
+    LentMany(Vec<OwnedRead>),
+    /// What an extractor leaves behind.
+    Extracted,
+}
+
+/// A token a firing took, as an async function is lent it to own: a share
+/// of it, the ticket that names it for [`PassOn`](crate::PassOn), and a
+/// share of what tells the net when its loans are all back.
+pub(crate) struct OwnedTaken {
+    pub(crate) value: ErasedToken,
+    pub(crate) ticket: Ticket,
+    pub(crate) loaned: Arc<()>,
+}
+
+/// A token a firing reads, as an async function is lent it to own.
+pub(crate) struct OwnedRead {
+    pub(crate) value: ErasedToken,
+    pub(crate) loaned: Arc<()>,
+}
+
+impl fmt::Debug for OwnedInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OwnedInput::Token(_) => f.write_str("Token(..)"),
+            OwnedInput::Taken(_) => f.write_str("Taken(..)"),
+            OwnedInput::TakenMany(tokens) => write!(f, "TakenMany(x{})", tokens.len()),
+            OwnedInput::Lent(_) => f.write_str("Lent(..)"),
+            OwnedInput::LentMany(tokens) => write!(f, "LentMany(x{})", tokens.len()),
+            OwnedInput::Extracted => f.write_str("Extracted"),
+        }
+    }
+}
+
+/// An async function's arguments, one per input arc, in declaration order,
+/// as [`ErasedInputs`] are a function's on a thread.
+#[derive(Debug)]
+pub struct OwnedInputs(Vec<OwnedInput>);
+
+impl OwnedInputs {
+    /// Collects the arguments for one firing, in declaration order.
+    pub(crate) fn new(inputs: Vec<OwnedInput>) -> Self {
+        OwnedInputs(inputs)
+    }
+
+    /// A cursor over the arguments, for the generated wrapper to hand to
+    /// each input position in turn.
+    pub(crate) fn cursor(&mut self) -> OwnedCursor<'_> {
+        OwnedCursor {
+            inputs: self.0.iter_mut(),
+        }
+    }
+}
+
+/// A cursor over one firing's [`OwnedInputs`], as [`ErasedCursor`] is over
+/// [`ErasedInputs`].
+pub struct OwnedCursor<'s> {
+    inputs: std::slice::IterMut<'s, OwnedInput>,
+}
+
+impl OwnedCursor<'_> {
+    /// The next argument, taken, for the next arc in declaration order.
+    ///
+    /// Panics if there is none, as [`ErasedCursor::next`] does.
+    pub(crate) fn take(&mut self) -> OwnedInput {
+        let next = self
+            .inputs
+            .next()
+            .expect("an input position takes one argument per arc it described");
+        std::mem::replace(next, OwnedInput::Extracted)
+    }
+
+    /// Checks that every argument was taken, as [`ErasedCursor::finish`]
+    /// does.
+    pub(crate) fn finish(self) {
+        assert_eq!(
+            self.inputs.len(),
+            0,
+            "an input position took fewer arguments than it described arcs"
+        );
+    }
+}
+
+impl fmt::Debug for OwnedCursor<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "OwnedCursor({} left)", self.inputs.len())
+    }
+}
+
 /// Where each routed payload type goes: the `TypeId -> output index` table a
 /// transition with a routed body resolves when it is declared.
 ///

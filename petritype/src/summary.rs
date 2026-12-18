@@ -385,7 +385,7 @@ impl Net {
                     });
                 }
             }
-            if !slot.inline {
+            if slot.needs_thread() {
                 for flight in slot.flights.iter().filter(|flight| !flight.is_waiting()) {
                     summary
                         .on_threads

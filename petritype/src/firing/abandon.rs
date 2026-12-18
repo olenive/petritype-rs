@@ -44,6 +44,12 @@ pub(crate) struct Elsewhere {
 /// What the [`Failed`](Event::Failed) of a firing cancelled in flight says.
 pub(super) const CANCELLED: &str = "the firing was cancelled in flight";
 
+/// What a firing whose async function's executor let go of its task fails
+/// with, as cancelled: no cancel was asked for, so it ends a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the executor of its async function let go of its task before the function returned")]
+pub(crate) struct LetGo;
+
 /// What still holds the tokens a failed firing held, read or taken and put
 /// back, beside their places: what keeps them in use until the net finds
 /// it done.
@@ -62,6 +68,8 @@ pub(crate) enum HeldBy {
 /// How a firing found by a sweep, or cancelled, ends.
 enum Ending {
     Dropped,
+    /// The executor of its async function let go of its task.
+    LetGo,
     /// It ran out of its real-time limit or its deadline: its watch says
     /// which.
     RanOut,
@@ -117,6 +125,8 @@ impl Net {
                 // out of time; dropped otherwise, it was cancelled.
                 let ending = if flight.watch.given_up() {
                     Ending::RanOut
+                } else if flight.mark.strong_count() == 0 && flight.watch.let_go() {
+                    Ending::LetGo
                 } else if flight.mark.strong_count() == 0 {
                     Ending::Dropped
                 } else if flight.watch.overdue() != Overdue::No {
@@ -208,6 +218,10 @@ impl Net {
         self.mark_transition(transition);
         let watch = Arc::clone(&flight.watch);
         let running = watch.abandon();
+        if watch.loans_out() > 0 {
+            let places: Vec<PlaceId> = flight.places_held().collect();
+            self.watch_loans(&watch, places);
+        }
         let away = flight.end.take().is_none();
         if !running && away && watch.held_by_thread() {
             let shares = flight.shares.iter().map(Arc::clone).collect();
@@ -277,12 +291,17 @@ impl Net {
         // returned or was given up at a limit, which is told as out of time.
         // Asked all the same.
         let running = watch.abandon();
+        if watch.loans_out() > 0 {
+            let places = consumed.iter().chain(&reading).map(|&(place, _)| place);
+            self.watch_loans(&watch, places.collect::<Vec<_>>());
+        }
         let name = self.transitions[transition.0 as usize].name.clone();
         // A dropped firing's mark has lapsed: every share of a token it held
         // is let go of.
-        let dropped = matches!(ending, Ending::Dropped);
+        let dropped = matches!(ending, Ending::Dropped | Ending::LetGo);
         let (kind, error): (FailureKind, BoxedError) = match ending {
             Ending::Dropped => (FailureKind::Cancelled, DROPPED.into()),
+            Ending::LetGo => (FailureKind::Cancelled, Box::new(LetGo)),
             Ending::Cancelled => (FailureKind::Cancelled, CANCELLED.into()),
             Ending::RanOut => watch.ran_out_failure(transition, name.clone(), running),
             Ending::WaitFailed(failed) => (FailureKind::Body, Box::new(failed)),
@@ -648,6 +667,7 @@ impl Net {
     fn tell_returned(&mut self) {
         self.elsewhere.retain(|other| !other.watch.released());
         self.let_go_released();
+        self.let_go_loaned();
         if self.abandoned.iter().all(|each| !each.watch.released()) {
             return;
         }
@@ -747,6 +767,41 @@ impl Net {
         for Unreleased { held, shares, .. } in done {
             drop(shares);
             self.touch_all(&held);
+        }
+    }
+
+    /// Watches the loans of the try `watch` watches, whose tokens were in
+    /// `places`, while any is still out, the net being done with the try:
+    /// the tokens they are of come free at a call once the last is dropped
+    /// ([`let_go_loaned`](Net::let_go_loaned)). A try that handed out no
+    /// loan, or whose loans are all back, is not watched.
+    pub(crate) fn watch_loans(
+        &mut self,
+        watch: &Arc<BodyWatch>,
+        places: impl IntoIterator<Item = PlaceId>,
+    ) {
+        if watch.loans_out() > 0 {
+            self.loaned.push(crate::transition::Loaned {
+                watch: Arc::clone(watch),
+                places: places.into_iter().collect(),
+            });
+        }
+    }
+
+    /// Marks the places of the tokens of each try whose loans are now all
+    /// back: free from here, and no sooner.
+    fn let_go_loaned(&mut self) {
+        if self.loaned.iter().all(|each| each.watch.loans_out() > 0) {
+            return;
+        }
+        let (back, out): (Vec<_>, Vec<_>) = std::mem::take(&mut self.loaned)
+            .into_iter()
+            .partition(|each| each.watch.loans_out() == 0);
+        self.loaned = out;
+        for each in back {
+            for place in each.places {
+                self.touch(place);
+            }
         }
     }
 

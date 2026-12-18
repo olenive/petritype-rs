@@ -101,6 +101,7 @@ mod land;
 mod launch;
 mod outcome;
 mod selection;
+mod task;
 mod tries;
 
 use std::fmt;
@@ -109,7 +110,8 @@ use std::sync::Arc;
 
 use crate::encapsulated::Hold;
 use crate::erased::{
-    ErasedBody, ErasedInput, ErasedInputs, ErasedOutcome, TakenToken as ErasedTaken,
+    ErasedBody, ErasedInput, ErasedInputs, ErasedOutcome, Function, OwnedInput, OwnedRead,
+    OwnedTaken, TakenToken as ErasedTaken,
 };
 use crate::error::PathStep;
 use crate::error::{BodyPanicked, NetError};
@@ -120,7 +122,7 @@ use crate::net::{Net, slot_of};
 use crate::place::{ErasedToken, is_read};
 use crate::transition::FlightMark;
 
-pub(crate) use abandon::Elsewhere;
+pub(crate) use abandon::{Elsewhere, LetGo};
 pub(crate) use fire::{NoSeat, Seats};
 pub(crate) use hand_over::{
     BodyWatch, Job, Seat, ThreadStarter, Wake, Work, countable, start_thread,
@@ -130,6 +132,8 @@ pub(crate) use outcome::{End, Ping};
 pub use outcome::{Firing, Launch, Outcome, Reservation, Waited};
 pub(crate) use selection::Choice;
 pub use selection::{Standing, TieBreak};
+pub(crate) use task::Unseated;
+pub use task::{BodyTask, SpawnRefused, Spawner};
 pub use tries::FiringBetweenTries;
 
 use hand_over::{Returned, run_on};
@@ -373,8 +377,9 @@ pub(crate) struct Launched {
     /// which stay in their places: what its body is lent to look at, and
     /// what holds each token from takers until the firing ends.
     reads: Vec<ErasedToken>,
-    /// A share of the body, called by [`run`](Launched::run).
-    body: ErasedBody,
+    /// A share of the function, called by [`run`](Launched::run), or by a
+    /// task for an async one.
+    body: Function,
     /// The body's arguments, which own what they hold or name the firing's
     /// own shares, never a borrow into a place, which is what makes a
     /// `Launched` `Send`.
@@ -488,6 +493,7 @@ impl Launched {
         let returned = match seat {
             Seat::Inline => Some(work.run()),
             Seat::Thread(jobs) => run_on(&jobs, work),
+            Seat::Task(task) => task::run_task(task, work),
         };
         head.completed(returned)
     }
@@ -531,6 +537,10 @@ impl Launched {
                 };
                 job.send(&jobs);
             }
+            Seat::Task(task) => task.hand(Job {
+                work,
+                then: Box::new(move |returned| deliver(head.completed(Some(returned)))),
+            }),
         }
     }
 
@@ -763,6 +773,47 @@ pub(crate) fn loans<'a>(
             Arg::Read => ErasedInput::Lent(read.next().expect(PACKED)),
             Arg::ReadMany(count) => ErasedInput::LentMany(read.by_ref().take(count).collect()),
             Arg::Firing => ErasedInput::Token(Arc::new(crate::FiringInfo {
+                watch: Arc::clone(watch),
+            })),
+        })
+        .collect();
+    debug_assert!(held.next().is_none() && read.next().is_none(), "{PACKED}");
+    args
+}
+
+/// An async function's arguments, owned, in the order the launch packed
+/// them: a share of each token the firing took, with the ticket that names
+/// it, or reads, as [`loans`] lends them to a function on a thread.
+pub(crate) fn owned_loans(
+    args: Vec<Arg>,
+    taken: &[Holding],
+    reads: &[ErasedToken],
+    net: NetId,
+    firing: FiringId,
+    watch: &Arc<BodyWatch>,
+) -> Vec<OwnedInput> {
+    let mut held = taken.iter().enumerate().map(|(token, holding)| OwnedTaken {
+        value: Arc::clone(&holding.value),
+        ticket: Ticket { net, firing, token },
+        loaned: watch.loan_guard(),
+    });
+    let mut read = reads.iter().map(|value| OwnedRead {
+        value: Arc::clone(value),
+        loaned: watch.loan_guard(),
+    });
+    let args = args
+        .into_iter()
+        .map(|arg| match arg {
+            Arg::Ready(ErasedInput::Token(token)) => OwnedInput::Token(token),
+            Arg::Ready(_) => unreachable!("an argument in hand is a parameter's clone"),
+            Arg::Param => {
+                unreachable!("a firing's launch reads its parameters before its body starts")
+            }
+            Arg::Take => OwnedInput::Taken(held.next().expect(PACKED)),
+            Arg::TakeMany(count) => OwnedInput::TakenMany(held.by_ref().take(count).collect()),
+            Arg::Read => OwnedInput::Lent(read.next().expect(PACKED)),
+            Arg::ReadMany(count) => OwnedInput::LentMany(read.by_ref().take(count).collect()),
+            Arg::Firing => OwnedInput::Token(Arc::new(crate::FiringInfo {
                 watch: Arc::clone(watch),
             })),
         })

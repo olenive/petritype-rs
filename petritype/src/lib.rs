@@ -522,6 +522,7 @@ mod kept;
 mod keys;
 mod lent;
 mod limits;
+mod loan;
 #[cfg(feature = "serde")]
 mod marking;
 mod nested;
@@ -553,7 +554,8 @@ pub use arc::{
     OutputArc, OutputCount, ReadArc, Reads, ResetArc, SurveyArc, TakeArc,
 };
 pub use body::{
-    Accepts, IntoOutcome, IntoTokens, OutputPlaces, PositionalOutputs, TransitionBody, marker,
+    Accepts, AsyncTransitionBody, IntoOutcome, IntoTokens, OutputPlaces, PositionalOutputs,
+    TransitionBody, marker,
 };
 pub use builder::NetBuilder;
 pub use carried::CarriedNet;
@@ -571,18 +573,18 @@ pub use distribution::{
 pub use error::{
     BodyPanicked, BuildError, CarrierNames, CommandError, ControlError, DeadlineFailed,
     DeadlinePassed, DueFirst, EncapsulatedRefusal, FilterRefusal, FiringFailed, FunctionRefusal,
-    FunctionStillRunning, GuardRefusal, KeyFault, KeyRefused, Named, NetError, NetHeld, NotDue,
-    NotEnabledReason, NotReserved, OutputFault, OutputRefused, Outranked, PassOnFault,
+    FunctionStillRunning, GuardRefusal, KeyFault, KeyRefused, Named, NetError, NetHeld, NoSpawner,
+    NotDue, NotEnabledReason, NotReserved, OutputFault, OutputRefused, Outranked, PassOnFault,
     PassOnRefused, PathStep, PressError, ReachRefused, SelectionFailed, SelectionFault,
-    ThreadUnavailable, TimedOut, WaitFailed, WaitingForThread,
+    ThreadUnavailable, TimedOut, WaitFailed, WaitWouldBlock, WaitingForThread,
 };
 #[cfg(feature = "serde")]
 pub use error::{NoJsonForm, TemplateError};
 pub use event::{Event, FailureKind, InputToken, PlacedToken};
 pub use filter::{Comparison, Filter, FilterFunction, FilterOverAll, Operand, Parameter, Query};
 pub use firing::{
-    Firing, FiringBetweenTries, FiringInFlight, FiringReserved, Holder, Launch, Outcome, Outranker,
-    Reservation, Standing, TakenToken, TieBreak, Waited,
+    BodyTask, Firing, FiringBetweenTries, FiringInFlight, FiringReserved, Holder, Launch, Outcome,
+    Outranker, Reservation, SpawnRefused, Spawner, Standing, TakenToken, TieBreak, Waited,
 };
 pub use firing_info::{AskFiring, FiringInfo};
 pub use guard::{ArcKey, Guard, GuardFn, GuardFunction, GuardInfo};
@@ -592,6 +594,7 @@ pub use ids::{
 pub use keys::{KeyInfo, KeyKind, KeyType, KeyValue, Keys, Match};
 pub use lent::{CarryOn, Lent, Out, PassOn, PassOnAll};
 pub use limits::{Holding, LeftBehind, Limit, RoomReserved};
+pub use loan::{Loan, ReadLoan};
 #[cfg(feature = "serde")]
 pub use marking::Marking;
 pub use nested::{Nested, Stepping};

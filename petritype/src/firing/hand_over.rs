@@ -12,12 +12,13 @@ use std::time::Duration;
 use crate::clock::{RealTime, SharedClock, SystemTime};
 use crate::control::Value;
 use crate::encapsulated::Hold;
-use crate::erased::{ErasedBody, ErasedOutcome};
+use crate::erased::{ErasedOutcome, Function};
 use crate::error::{DeadlineFailed, DeadlinePassed, TimedOut};
 use crate::event::FailureKind;
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::place::ErasedToken;
 
+use super::task::{Stopped, TaskCell, TaskSeat};
 use super::{Arg, Holding, call_body, loans};
 
 /// The name of a thread started for one firing's body, which a panic
@@ -79,6 +80,12 @@ pub(crate) struct BodyWatch {
     /// or a wait that waits for a function the engine abandoned
     /// ([`arm_return`](BodyWatch::arm_return)).
     waiter: Mutex<Option<std::sync::mpsc::Sender<super::Ping>>>,
+    /// For an async function, the task its job was handed to: what the
+    /// engine stops it through. Set once, as the job is handed.
+    task: OnceLock<Arc<TaskCell>>,
+    /// What every loan an async function is handed holds a share of: the
+    /// loans still out are its shares but this one.
+    loans: Arc<()>,
 }
 
 /// What a net calls on a body's thread when the body of a firing it
@@ -141,6 +148,9 @@ struct Phase {
     /// The body's thread is done with the firing
     /// ([`release`](BodyWatch::release)).
     released: bool,
+    /// The executor of an async function let go of its task unfinished:
+    /// the firing fails as cancelled, whatever tries remain.
+    let_go: bool,
 }
 
 /// What the net makes of a firing whose result it has not been handed.
@@ -176,6 +186,8 @@ impl BodyWatch {
             note: Mutex::default(),
             wake: Mutex::default(),
             waiter: Mutex::default(),
+            task: OnceLock::new(),
+            loans: Arc::new(()),
         }
     }
 
@@ -259,7 +271,7 @@ impl BodyWatch {
 
     /// Why the firing's deadline failed at its launch, if it did: what the
     /// firing fails with, its body never called.
-    fn deadline_failed(&self) -> Option<DeadlineFailed> {
+    pub(super) fn deadline_failed(&self) -> Option<DeadlineFailed> {
         match self.deadline.get() {
             Some(Deadline::Failed(failed)) => Some(failed.clone()),
             _ => None,
@@ -413,7 +425,15 @@ impl BodyWatch {
         name: String,
         abandoned: bool,
     ) -> (FailureKind, BoxedError) {
-        let begun = abandoned || self.phase().started;
+        let (begun, stopped) = {
+            let phase = self.phase();
+            let begun = abandoned || phase.started;
+            // An async function the engine stopped before it returned, its
+            // code not running on.
+            let stopped =
+                !abandoned && phase.started && phase.returned.is_none() && self.is_async();
+            (begun, stopped)
+        };
         match self.limit_reached() {
             Limit::RealTime => (
                 FailureKind::TimedOut,
@@ -424,6 +444,7 @@ impl BodyWatch {
                     limit: self.limit,
                     begun,
                     abandoned,
+                    stopped,
                 }),
             ),
             Limit::Deadline => (
@@ -437,6 +458,7 @@ impl BodyWatch {
                         .expect("a firing past its deadline has one"),
                     begun,
                     abandoned,
+                    stopped,
                 }),
             ),
         }
@@ -455,7 +477,7 @@ impl BodyWatch {
     /// Marks the body started, and says whether it may start: not once the
     /// engine has abandoned the firing, nor once it has run out of a
     /// limit, when it could only be late and the engine abandons it here.
-    fn begin(&self) -> bool {
+    pub(super) fn begin(&self) -> bool {
         let ran_out = self.ran_out().is_some();
         let mut phase = self.phase();
         if phase.abandoned || ran_out {
@@ -467,14 +489,14 @@ impl BodyWatch {
     }
 
     /// Marks the body returned, late if it has run out of a limit.
-    fn finish(&self) {
+    pub(super) fn finish(&self) {
         let late = self.ran_out();
         self.phase().returned = Some(late);
     }
 
     /// Marks a firing whose deadline failed at its launch as returned in
     /// time, its body never called: it fails as its body would have.
-    fn refuse_start(&self) {
+    pub(super) fn refuse_start(&self) {
         self.phase().returned = Some(None);
     }
 
@@ -482,7 +504,7 @@ impl BodyWatch {
     /// and got no result: true if the body has returned meanwhile, its
     /// result on its way; otherwise the engine abandons the firing here,
     /// and its function, if it started, runs on.
-    fn give_up(&self) -> bool {
+    pub(super) fn give_up(&self) -> bool {
         let mut phase = self.phase();
         if phase.returned.is_some() {
             return true;
@@ -571,11 +593,73 @@ impl BodyWatch {
     }
 
     /// The net abandons a firing whose result it was handed without one:
-    /// whether its function still runs.
+    /// whether its function still runs. An async function is stopped here
+    /// ([`TaskCell::stop`]): its future dropped at once when its task is
+    /// between steps, the task done with the firing, and it runs on,
+    /// abandoned, only while the step it is in has not returned.
     pub(crate) fn abandon(&self) -> bool {
-        let mut phase = self.phase();
-        phase.abandoned = true;
-        phase.started && phase.returned.is_none()
+        let running = {
+            let mut phase = self.phase();
+            phase.abandoned = true;
+            phase.started && phase.returned.is_none()
+        };
+        let Some(task) = self.task.get() else {
+            return running;
+        };
+        match task.stop() {
+            Stopped::InStep => true,
+            Stopped::Dropped => {
+                self.release();
+                false
+            }
+            Stopped::Over => false,
+        }
+    }
+
+    /// What a loan an async function is handed holds, so that the net can
+    /// tell when every one of them is dropped.
+    pub(crate) fn loan_guard(&self) -> Arc<()> {
+        Arc::clone(&self.loans)
+    }
+
+    /// How many loans an async function was handed are still out: held by
+    /// its future, or moved out of it.
+    pub(crate) fn loans_out(&self) -> usize {
+        Arc::strong_count(&self.loans) - 1
+    }
+
+    /// Whether the firing's function is async and its job was handed to
+    /// its task.
+    pub(crate) fn is_async(&self) -> bool {
+        self.task.get().is_some()
+    }
+
+    /// The job of an async function was handed to `task`, which holds the
+    /// firing's shares from here until it is done with the firing.
+    pub(crate) fn handed_to(&self, task: Arc<TaskCell>) {
+        let _ = self.task.set(task);
+        self.phase().handed = true;
+    }
+
+    /// The executor of an async function let go of its task unfinished.
+    pub(crate) fn let_go_by_executor(&self) {
+        self.phase().let_go = true;
+    }
+
+    /// Whether the executor of an async function let go of its task
+    /// unfinished: the firing fails as cancelled, whatever tries remain.
+    pub(crate) fn let_go(&self) -> bool {
+        self.phase().let_go
+    }
+
+    /// Whether a wait for this function would block the only thread that
+    /// can run it: it is async, its executor runs tasks only on the calling
+    /// thread, and its task is not done with the firing.
+    pub(crate) fn would_block(&self) -> bool {
+        self.task
+            .get()
+            .is_some_and(|task| task.on_the_calling_thread())
+            && !self.released()
     }
 }
 
@@ -595,6 +679,9 @@ pub(crate) enum Seat {
     /// On a thread waiting for its job: one started for this firing at its
     /// launch, or a driver's worker.
     Thread(Sender<Job>),
+    /// For an async function, in a task of the program's executor, spawned
+    /// at its launch and waiting for its job.
+    Task(TaskSeat),
 }
 
 /// What starts the thread a launch hands a body to: it runs the work it is
@@ -664,9 +751,9 @@ impl Job {
     }
 }
 
-/// Marks a body's thread done with its firing as it goes, and calls what
-/// the body's return calls.
-struct Done(Arc<BodyWatch>);
+/// Marks a body's thread, or an async function's task, done with its
+/// firing as it goes, and calls what the body's return calls.
+pub(super) struct Done(pub(super) Arc<BodyWatch>);
 
 impl Drop for Done {
     fn drop(&mut self) {
@@ -687,7 +774,7 @@ pub(crate) struct Work {
     pub(crate) hold: Option<Arc<Hold>>,
     pub(crate) taken: Vec<Holding>,
     pub(crate) reads: Vec<ErasedToken>,
-    pub(crate) body: ErasedBody,
+    pub(crate) body: Function,
     pub(crate) args: Vec<Arg>,
     pub(crate) watch: Arc<BodyWatch>,
 }
@@ -723,8 +810,14 @@ impl Work {
             Some(ErasedOutcome::Err(Box::new(failed)))
         } else {
             watch.begin().then(|| {
+                let Function::Called(body) = &body else {
+                    unreachable!(
+                        "an async function runs in a task, and its firing ends without it \
+                         where it starts in place"
+                    )
+                };
                 let args = loans(args, &taken, &reads, net, id, &watch);
-                let outcome = call_body(&body, args, hold.as_deref());
+                let outcome = call_body(body, args, hold.as_deref());
                 watch.finish();
                 outcome
             })

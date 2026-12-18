@@ -196,6 +196,15 @@ impl ArcSealed for AskFiring {
 
 impl InputArc for AskFiring {}
 
+/// An async function is handed its firing as a function on a thread is.
+impl crate::sealed::AsyncArcSealed for AskFiring {
+    type Owned = FiringInfo;
+
+    fn extract_owned(inputs: &mut crate::erased::OwnedCursor<'_>) -> FiringInfo {
+        crate::arc::owned_value::<FiringInfo>(inputs.take())
+    }
+}
+
 /// `AskFiring` fills a field of type [`FiringInfo`] in a struct of inputs.
 impl Reads<FiringInfo> for AskFiring {}
 

@@ -20,6 +20,7 @@ use crate::search::{Chosen, Found};
 use crate::transition::{ArgSource, Flight, FlightMark, Stage, TransitionSlot};
 
 use super::hand_over::Deadline;
+use super::task::Unseated;
 use super::{Arg, BodyWatch, End, Firing, Holding, Launched, Seat};
 
 /// Why an input place is never empty once the launch starts, for an arc
@@ -33,6 +34,16 @@ const NON_EMPTY: &str = "an enabled transition's input places all hold a token";
 /// same tokens.
 const MATCHING: &str = "an enabled transition has a binding: its filters and its guard give \
                         the same answer for the same tokens";
+
+/// What delivers a firing's result to its [`End`], which nudges whoever
+/// waits for it when it is dropped with no result delivered.
+struct Delivers(Arc<End>);
+
+impl Drop for Delivers {
+    fn drop(&mut self) {
+        self.0.nudge();
+    }
+}
 
 /// What the launch hands [`Net::launch_now`]: the body's arguments, what
 /// the firing took and read, its hold on the nets it handed its body, and
@@ -169,7 +180,7 @@ impl Net {
         &mut self,
         transition: TransitionId,
         priority: f64,
-    ) -> Result<Launched, ThreadUnavailable> {
+    ) -> Result<Launched, Unseated> {
         let seat = self.seat_for(transition)?;
         Ok(self.launch_seated(transition, seat, priority))
     }
@@ -206,25 +217,32 @@ impl Net {
     }
 
     /// Where the body of a firing of `transition` will run: here, for an
-    /// inline transition, else on a thread the net's thread starter
-    /// (`Net::set_thread_starter`, for the tests) starts now for it, which
+    /// inline transition; in a task the tree's spawner takes now, for an
+    /// async function; else on a thread the net's thread starter
+    /// (`Net::set_thread_starter`, for the tests) starts now for it. Each
     /// waits for its job. Asked before anything moves.
     ///
     /// # Errors
     ///
     /// [`ThreadUnavailable`] when no thread can be started, and in a
-    /// browser, which has no threads, always.
-    pub(crate) fn seat_for(&self, transition: TransitionId) -> Result<Seat, ThreadUnavailable> {
+    /// browser, which has no threads, always; [`NoSpawner`](crate::NoSpawner)
+    /// when no executor takes an async function's task.
+    pub(crate) fn seat_for(&self, transition: TransitionId) -> Result<Seat, Unseated> {
         let slot = &self.transitions[transition.0 as usize];
         if slot.inline {
             return Ok(Seat::Inline);
         }
-        Seat::own_thread(self.thread_starter).map_err(|error| ThreadUnavailable {
-            transition,
-            name: slot.name.clone(),
-            reason: error.to_string(),
-            path: Vec::new(),
-            names: None,
+        if slot.body.is_async() {
+            return self.task_seat(transition).map_err(Unseated::Spawner);
+        }
+        Seat::own_thread(self.thread_starter).map_err(|error| {
+            Unseated::Thread(ThreadUnavailable {
+                transition,
+                name: slot.name.clone(),
+                reason: error.to_string(),
+                path: Vec::new(),
+                names: None,
+            })
         })
     }
 
@@ -403,7 +421,7 @@ impl Net {
             id,
             taken,
             reads,
-            body: Arc::clone(&slot.body),
+            body: slot.body.clone(),
             args,
             hold,
             seat: None,
@@ -667,7 +685,10 @@ impl Net {
             Arc::clone(&end),
         );
         end.mind();
-        launched.start(move |completed| end.home(completed));
+        // Should what delivers the result be dropped uncalled, with the
+        // job of a task its executor let go of, a wait is told to look.
+        let delivers = Delivers(end);
+        launched.start(move |completed| delivers.0.home(completed));
         firing
     }
 
@@ -1523,7 +1544,11 @@ mod tests {
         net.set_thread_starter(no_thread);
         let (counts, next, version) = (net.counts(), net.next_firing_id(), net.state_counter());
 
-        let refused = net.launch_now(away, 0.0).expect_err("no thread");
+        let crate::firing::Unseated::Thread(refused) =
+            net.launch_now(away, 0.0).expect_err("no thread")
+        else {
+            panic!("refused for want of a thread");
+        };
         assert_eq!(
             (
                 refused.transition,

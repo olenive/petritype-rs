@@ -148,6 +148,16 @@ impl<T: Clone + Send + Sync + 'static> ArcSealed for Param<T> {
 
 impl<T: Clone + Send + Sync + 'static> InputArc for Param<T> {}
 
+/// An async function is handed the parameter's clone as a function on a
+/// thread is.
+impl<T: Clone + Send + Sync + 'static> crate::sealed::AsyncArcSealed for Param<T> {
+    type Owned = T;
+
+    fn extract_owned(inputs: &mut crate::erased::OwnedCursor<'_>) -> T {
+        crate::arc::owned_value::<T>(inputs.take())
+    }
+}
+
 /// A parameter fills a field of its own type in a struct of inputs, as a
 /// [`TakeArc`](crate::TakeArc) does: `prices: Param::named("prices")`.
 impl<T: Clone + Send + Sync + 'static> Reads<T> for Param<T> {}

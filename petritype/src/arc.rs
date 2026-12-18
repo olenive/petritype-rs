@@ -90,15 +90,16 @@ use std::fmt;
 
 use crate::arity::for_each_arity;
 use crate::erased::TakenToken;
-use crate::erased::{ErasedCursor, ErasedInput};
+use crate::erased::{ErasedCursor, ErasedInput, OwnedCursor, OwnedInput};
 use crate::filter::{Filter, FilterOverAll};
 use crate::ids::{NetId, PlaceId, PlaceRef, TransitionId};
 use crate::lent::Lent;
+use crate::loan::{Loan, ReadLoan};
 use crate::place::into_value;
 use crate::reach::Reach;
 use crate::sealed::{
-    ArcSealed, ArcTupleSealed, CancelsOnTake, CountOnInhibitorOrOutput, FilterAllOnAll,
-    ListOfOnTakeOrRead, NameWrittenLast, ReachOnTake,
+    ArcSealed, ArcTupleSealed, AsyncArcSealed, CancelsOnTake, CountOnInhibitorOrOutput,
+    FilterAllOnAll, ListOfOnTakeOrRead, NameWrittenLast, ReachOnTake,
 };
 use crate::wiring::Extract;
 
@@ -2146,6 +2147,115 @@ impl<A: ArcSealed> ArcSealed for NamedArc<A> {
 /// Only an arc with its name is an input of a tuple: a [`NamedArc`] is
 /// made by the arcs' `named`, so `A` is always an arc.
 impl<A: ArcSealed> InputArc for NamedArc<A> {}
+
+// What each arc hands an async function, owned: a `Loan` for a token
+// taken, a `ReadLoan` for one read, and a list of either where the arc
+// hands a function on a thread a list. The panics cannot happen, as in
+// `taken_token`: the engine builds the variant from the arc's own kind.
+
+/// The token a take arc took, as an owned loan.
+fn loaned<T>(input: OwnedInput) -> Loan<T> {
+    match input {
+        OwnedInput::Taken(taken) => Loan::new(taken.value, taken.ticket, taken.loaned),
+        other => panic!("expected one taken token for this arc, got {other:?}"),
+    }
+}
+
+/// Every token a reset arc or a take of a list took, oldest first, as owned
+/// loans.
+fn loaned_all<T>(input: OwnedInput) -> Vec<Loan<T>> {
+    match input {
+        OwnedInput::TakenMany(taken) => taken
+            .into_iter()
+            .map(|taken| Loan::new(taken.value, taken.ticket, taken.loaned))
+            .collect(),
+        other => panic!("expected every taken token for this arc, got {other:?}"),
+    }
+}
+
+/// The token a read arc reads, as an owned loan.
+fn read_loaned<T>(input: OwnedInput) -> ReadLoan<T> {
+    match input {
+        OwnedInput::Lent(token) => ReadLoan::new(token.value, token.loaned),
+        other => panic!("expected a lent token for this arc, got {other:?}"),
+    }
+}
+
+/// Every token a survey arc or a read of a list reads, oldest first, as
+/// owned loans.
+fn read_loaned_all<T>(input: OwnedInput) -> Vec<ReadLoan<T>> {
+    match input {
+        OwnedInput::LentMany(tokens) => tokens
+            .into_iter()
+            .map(|token| ReadLoan::new(token.value, token.loaned))
+            .collect(),
+        other => panic!("expected every token lent for this arc, got {other:?}"),
+    }
+}
+
+/// The value a parameter's input cloned, or the function's firing, owned.
+pub(crate) fn owned_value<T: Send + Sync + 'static>(input: OwnedInput) -> T {
+    match input {
+        OwnedInput::Token(token) => into_value::<T>(token),
+        other => panic!("expected an owned value, got {other:?}"),
+    }
+}
+
+impl<T: Send + Sync + 'static> AsyncArcSealed for TakeArc<T> {
+    type Owned = Loan<T>;
+
+    fn extract_owned(inputs: &mut OwnedCursor<'_>) -> Loan<T> {
+        loaned(inputs.take())
+    }
+}
+
+impl<T: Send + Sync + 'static> AsyncArcSealed for ResetArc<T> {
+    type Owned = Vec<Loan<T>>;
+
+    fn extract_owned(inputs: &mut OwnedCursor<'_>) -> Vec<Loan<T>> {
+        loaned_all(inputs.take())
+    }
+}
+
+impl<T: Send + Sync + 'static> AsyncArcSealed for ReadArc<T> {
+    type Owned = ReadLoan<T>;
+
+    fn extract_owned(inputs: &mut OwnedCursor<'_>) -> ReadLoan<T> {
+        read_loaned(inputs.take())
+    }
+}
+
+impl<T: Send + Sync + 'static> AsyncArcSealed for SurveyArc<T> {
+    type Owned = Vec<ReadLoan<T>>;
+
+    fn extract_owned(inputs: &mut OwnedCursor<'_>) -> Vec<ReadLoan<T>> {
+        read_loaned_all(inputs.take())
+    }
+}
+
+impl<T: Send + Sync + 'static> AsyncArcSealed for ListOf<TakeArc<T>> {
+    type Owned = Vec<Loan<T>>;
+
+    fn extract_owned(inputs: &mut OwnedCursor<'_>) -> Vec<Loan<T>> {
+        loaned_all(inputs.take())
+    }
+}
+
+impl<T: Send + Sync + 'static> AsyncArcSealed for ListOf<ReadArc<T>> {
+    type Owned = Vec<ReadLoan<T>>;
+
+    fn extract_owned(inputs: &mut OwnedCursor<'_>) -> Vec<ReadLoan<T>> {
+        read_loaned_all(inputs.take())
+    }
+}
+
+impl<A: AsyncArcSealed> AsyncArcSealed for NamedArc<A> {
+    type Owned = A::Owned;
+
+    fn extract_owned(inputs: &mut OwnedCursor<'_>) -> A::Owned {
+        A::extract_owned(inputs)
+    }
+}
 
 // What each arc reads, for a field of a struct of inputs: the public
 // `Reads` and its engine half `Extract`, one pair per arc, with the bounds

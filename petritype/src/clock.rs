@@ -394,8 +394,12 @@ struct Link {
     outermost: bool,
 }
 
-/// The clock of a tree of nets, shared by every net in it.
-pub(crate) struct SharedClock(Mutex<Reading>);
+/// The clock of a tree of nets, shared by every net in it, and the
+/// spawner its outermost net was given, which serves every net in the tree
+/// as its clock does ([`Net::set_spawner`](crate::Net::set_spawner)). A net
+/// that leaves the tree, or one built, restored or duplicated, has a clock
+/// of its own, and so no spawner until given one.
+pub(crate) struct SharedClock(Mutex<Reading>, Mutex<Option<crate::firing::Spawner>>);
 
 /// A clock's state: its source, its kind, and the last reading it told,
 /// which the next never goes below.
@@ -420,9 +424,10 @@ enum Kind {
 impl NetClock {
     /// The clock of an outermost net, made from `setting`, a valid one.
     pub(crate) fn new(setting: &Clock) -> NetClock {
-        NetClock::of(Arc::new(SharedClock(Mutex::new(
-            setting.made(RealTime::machine()),
-        ))))
+        NetClock::of(Arc::new(SharedClock(
+            Mutex::new(setting.made(RealTime::machine())),
+            Mutex::new(None),
+        )))
     }
 
     fn of(shared: Arc<SharedClock>) -> NetClock {
@@ -466,7 +471,10 @@ impl NetClock {
     /// reading, rate and source: the copy, for the nets inside it.
     fn leave(&self) -> Arc<SharedClock> {
         let mut link = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let copy = Arc::new(SharedClock(Mutex::new(link.shared.lock().clone())));
+        let copy = Arc::new(SharedClock(
+            Mutex::new(link.shared.lock().clone()),
+            Mutex::new(None),
+        ));
         link.shared = Arc::clone(&copy);
         link.outermost = true;
         copy
@@ -511,6 +519,19 @@ impl std::fmt::Debug for NetClock {
 impl SharedClock {
     fn lock(&self) -> MutexGuard<'_, Reading> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The spawner of the tree, if its outermost net was given one.
+    pub(crate) fn spawner(&self) -> Option<crate::firing::Spawner> {
+        self.1
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Gives the tree `spawner`, or takes its spawner off.
+    pub(crate) fn set_spawner(&self, spawner: Option<crate::firing::Spawner>) {
+        *self.1.lock().unwrap_or_else(PoisonError::into_inner) = spawner;
     }
 
     /// The reading the clock tells: a whole millisecond, the exact one

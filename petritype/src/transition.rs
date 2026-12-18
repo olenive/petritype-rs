@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::arc::{ArcKind, OutputCount};
 use crate::clock::SystemTime;
-use crate::erased::ErasedBody;
+use crate::erased::Function;
 use crate::event::FailureKind;
 use crate::filter::Filter;
 use crate::firing::BodyWatch;
@@ -150,9 +150,10 @@ pub(crate) struct TransitionSlot {
     /// built: only then does its landing mark that place, for the room its
     /// tokens out with the firing gave back.
     pub(crate) frees_room: bool,
-    /// The erased body. It stays here while a firing runs: the launch
-    /// carries a share of it to wherever the body is called.
-    pub(crate) body: ErasedBody,
+    /// The erased function, called on a thread or inline, or async. It
+    /// stays here while a firing runs: the launch carries a share of it to
+    /// wherever it is called.
+    pub(crate) body: Function,
     /// The firings of this transition reserved or in flight, oldest first:
     /// each pushed when its tokens are taken and taken out, by its id, as it
     /// lands or fails, or as the net finds it dropped. The transition is
@@ -308,6 +309,12 @@ impl TransitionSlot {
             .filter(|flight| flight.is_reserved())
             .map(|flight| flight.id)
             .min_by_key(|id| id.0)
+    }
+
+    /// Whether a firing's function needs a thread, and so a share of the
+    /// capacity in threads: neither inline nor async.
+    pub(crate) fn needs_thread(&self) -> bool {
+        !self.inline && !self.body.is_async()
     }
 
     /// Its `per_thread`, which the build checked is not 0: each body of it
@@ -498,6 +505,14 @@ impl fmt::Debug for Flight {
 }
 
 impl Flight {
+    /// The places of every token it took or reads.
+    pub(crate) fn places_held(&self) -> impl Iterator<Item = PlaceId> + '_ {
+        self.consumed
+            .iter()
+            .chain(&self.reading)
+            .map(|&(place, _)| place)
+    }
+
     /// Whether it is reserved, waiting for its launch.
     pub(crate) fn is_reserved(&self) -> bool {
         matches!(self.stage, Stage::Reserved(_))
@@ -613,6 +628,18 @@ pub(crate) struct Unreleased {
     /// back, and the net's own share of each.
     pub(crate) held: Vec<(PlaceId, TokenId)>,
     pub(crate) shares: Vec<crate::place::ErasedToken>,
+}
+
+/// The loans an async function was handed that are still out once the net
+/// is done with its try: held by a future its task has not let go of, or
+/// moved out of it. The tokens they are of stay in use until the last is
+/// dropped, and come free at a call on the net.
+pub(crate) struct Loaned {
+    /// The try's watch, which counts its loans out.
+    pub(crate) watch: Arc<BodyWatch>,
+    /// The places of the tokens the try took or read, marked once its loans
+    /// are all back.
+    pub(crate) places: Vec<PlaceId>,
 }
 
 /// A function the engine abandoned that still runs, as

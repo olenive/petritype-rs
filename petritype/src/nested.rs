@@ -619,10 +619,10 @@ impl Watch {
 }
 
 /// Whether a body of `transition` of `net` can start within `capacity`: an
-/// inline one always, one on a thread when its share fits.
+/// inline or an async one always, one on a thread when its share fits.
 fn fits(net: &Net, transition: TransitionId, capacity: &Capacity) -> bool {
     let slot = &net.transitions[transition.0 as usize];
-    slot.inline || slot.waits_for_launch || capacity.fits(slot.share())
+    !slot.needs_thread() || slot.waits_for_launch || capacity.fits(slot.share())
 }
 
 /// One of the two parts of a net's round on either side of its own turn
@@ -1358,14 +1358,26 @@ impl Net {
             if !seated || self.needs_no_seat(chosen.transition) {
                 break Some((chosen, None));
             }
+            // A firing inside is run within the call: an async one whose
+            // executor runs on the calling thread would block it.
+            if !watch.path.is_empty() && self.waits_on_calling_thread(chosen.transition) {
+                (self.last_pick, self.ring_cursor) = before;
+                return Err(StepError::WaitWouldBlock(
+                    self.wait_would_block(chosen.transition, None),
+                ));
+            }
             match self.seat_within(chosen.transition, &mut watch.capacity) {
                 Ok(seat) => break Some((chosen, Some(seat))),
                 Err(NoSeat::Waiting(_)) => (self.last_pick, self.ring_cursor) = before,
+                // Its path is filled in one level at a time on the way back
+                // up.
                 Err(NoSeat::Unavailable(refused)) => {
-                    // Its path is filled in one level at a time on the way
-                    // back up.
                     (self.last_pick, self.ring_cursor) = before;
                     return Err(StepError::ThreadUnavailable(refused));
+                }
+                Err(NoSeat::NoSpawner(refused)) => {
+                    (self.last_pick, self.ring_cursor) = before;
+                    return Err(StepError::NoSpawner(refused));
                 }
             }
         };

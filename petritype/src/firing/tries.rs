@@ -193,7 +193,7 @@ impl Net {
             hold,
             taken,
             reads,
-            body: Arc::clone(&self.transitions[index].body),
+            body: self.transitions[index].body.clone(),
             args: Arg::shape_of(&flight.shape),
             seat: None,
             watch: next,

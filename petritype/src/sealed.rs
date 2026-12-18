@@ -27,7 +27,8 @@ use std::sync::Arc;
 use crate::arc::{InputSpec, OutputSpec};
 use crate::body::Shape;
 use crate::erased::{
-    ErasedBody, ErasedCursor, ErasedOutcome, Produced, RouteTable, RoutingProblem,
+    ErasedAsyncBody, ErasedBody, ErasedCursor, ErasedOutcome, OwnedCursor, Produced, RouteTable,
+    RoutingProblem,
 };
 use crate::ids::{NetId, PlaceId};
 
@@ -263,6 +264,33 @@ pub trait BodySealed<E, O, M> {
 
     /// What the type of the outcome tells of each output arc's tokens:
     /// [`OutcomeSealed::shapes`] of the form the outputs are read from.
+    fn shapes() -> Vec<Shape>;
+}
+
+/// What an input position hands an async function: the owned argument in
+/// place of [`ArcSealed::Arg`], which borrows for one call. Written for
+/// the arcs, a parameter and [`AskFiring`](crate::AskFiring), and not for
+/// a struct of arcs.
+pub trait AsyncArcSealed {
+    /// The owned argument: a [`Loan`](crate::Loan) for a take,
+    /// [`ReadLoan`](crate::ReadLoan) for a read, a list of either where a
+    /// function on a thread is handed a list, a parameter's clone, or the
+    /// firing.
+    type Owned;
+
+    /// Takes this position's argument out of the owned inputs.
+    fn extract_owned(inputs: &mut OwnedCursor<'_>) -> Self::Owned;
+}
+
+/// The engine half of [`AsyncTransitionBody`](crate::AsyncTransitionBody):
+/// wrapping a typed async function into an erased one, as
+/// [`BodySealed`] wraps a function on a thread.
+pub trait AsyncBodySealed<E, O, M> {
+    /// Wraps this function, once, at declaration time, its routing
+    /// resolved as [`BodySealed::into_erased`] resolves it.
+    fn into_erased_async(self) -> (ErasedAsyncBody, Option<RoutingProblem>);
+
+    /// What the type of the outcome tells of each output arc's tokens.
     fn shapes() -> Vec<Shape>;
 }
 

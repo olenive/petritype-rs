@@ -117,10 +117,7 @@ impl<'a, T> Lent<'a, T> {
     /// A loan is passed on once, which the compiler checks: `pass_on` takes
     /// it by value.
     pub fn pass_on(self) -> PassOn<T> {
-        PassOn {
-            ticket: self.ticket,
-            token: PhantomData,
-        }
+        PassOn::of(self.ticket)
     }
 
     /// The ticket that names the token, for a move into a port.
@@ -396,6 +393,15 @@ pub struct PassOn<T> {
 }
 
 impl<T> PassOn<T> {
+    /// The token `ticket` names, passed on: what an async function's
+    /// [`Loan`](crate::Loan) gives.
+    pub(crate) fn of(ticket: Ticket) -> PassOn<T> {
+        PassOn {
+            ticket,
+            token: PhantomData,
+        }
+    }
+
     /// The token it names.
     pub(crate) fn ticket(&self) -> Ticket {
         self.ticket

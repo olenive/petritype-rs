@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::deep::Level;
 use crate::error::{FiringFailed, PathStep};
-use crate::event::{Event, FailureKind};
+use crate::event::Event;
 use crate::ids::{NetId, PlaceId, TokenId};
 use crate::net::{Logged, Net};
 use crate::place::exclusive;
@@ -172,9 +172,9 @@ impl FailureListener {
     /// last [`take`](FailureListener::take) and no cancel.
     fn hear(&self, failed: FiringFailed) {
         self.failed.fetch_add(1, Ordering::Relaxed);
-        // A cancel ends no run, nor a failure that switched its transition
-        // off.
-        if failed.kind == FailureKind::Cancelled || failed.switched_off {
+        // A cancel asked for ends no run, nor a failure that switched its
+        // transition off.
+        if failed.cancel_asked() || failed.switched_off {
             return;
         }
         self.first

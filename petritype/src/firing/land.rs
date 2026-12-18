@@ -219,7 +219,25 @@ impl Net {
     // ----- the landing, written once --------------------------------------
 
     /// The landing, with the stamp and the in-flight slot already checked.
+    /// The loans of an async function still out once it lands or fails are
+    /// watched ([`watch_loans`](Net::watch_loans)).
     pub(super) fn land_completed(&mut self, completed: Completed) -> Result<(), FiringFailed> {
+        let watch = Arc::clone(&completed.watch);
+        let places: Vec<PlaceId> = if watch.loans_out() > 0 {
+            self.transitions[completed.transition.0 as usize]
+                .flight(completed.id)
+                .map(|flight| flight.places_held().collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let landed = self.land_completed_now(completed);
+        self.watch_loans(&watch, places);
+        landed
+    }
+
+    /// [`land_completed`](Net::land_completed), its loans not looked at.
+    fn land_completed_now(&mut self, completed: Completed) -> Result<(), FiringFailed> {
         let Completed {
             transition,
             id,
@@ -263,8 +281,13 @@ impl Net {
             Some(_) => None,
         };
         if let Some(running) = late {
-            let (mut kind, mut error) =
-                watch.ran_out_failure(transition, self.transition_name(transition), running);
+            // A task its executor let go of, waited for here, came back with
+            // nothing: cancelled, whatever tries remain.
+            let (mut kind, mut error) = if watch.let_go() {
+                (FailureKind::Cancelled, Box::new(super::LetGo) as BoxedError)
+            } else {
+                watch.ran_out_failure(transition, self.transition_name(transition), running)
+            };
             if kind == FailureKind::TimedOut && tries_left {
                 match self.next_try_due(transition, id, flight.try_number) {
                     Ok(next_try) => {

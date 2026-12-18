@@ -550,6 +550,21 @@ pub enum BuildError {
         /// Why, in words.
         why: String,
     },
+    /// A transition whose function is async
+    /// ([`NetBuilder::transition_async`](crate::NetBuilder::transition_async))
+    /// declares what such a function cannot be: inline, a `per_thread`
+    /// other than 1, or an arc that reaches into the nets of the tokens it
+    /// takes or cancels what is reserved there. Reported for the first such
+    /// transition in declaration order, and of its arcs the first.
+    #[error("transition {transition:?} is async, and {why}")]
+    AsyncRefused {
+        /// The transition.
+        transition: String,
+        /// The input arc refused, by its name; `None` where no arc is.
+        arc: Option<String>,
+        /// Why, in words.
+        why: String,
+    },
     /// A `per_thread` of 0, which would give one body more than
     /// every thread a run has
     /// ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)).
@@ -2362,6 +2377,15 @@ pub enum NetError {
     /// inline: see [`ThreadUnavailable`]. Nothing changed.
     #[error(transparent)]
     ThreadUnavailable(#[from] ThreadUnavailable),
+    /// A launch of an async function found no spawner, or its spawner
+    /// refused the task: see [`NoSpawner`]. Nothing changed.
+    #[error(transparent)]
+    NoSpawner(#[from] NoSpawner),
+    /// A call would have waited for an async function whose executor runs
+    /// tasks only on the calling thread, which the wait would block: see
+    /// [`WaitWouldBlock`]. The wait changed nothing.
+    #[error(transparent)]
+    WaitWouldBlock(#[from] WaitWouldBlock),
     /// A write into a net a body was lent, by the body of a firing the
     /// engine abandoned once its time was up: refused,
     /// as its result is. The body runs on, but nothing it does lands.
@@ -2728,6 +2752,86 @@ pub struct ThreadUnavailable {
     pub name: String,
     /// What the system said.
     pub reason: String,
+    /// The way down to its net from the net asked, as
+    /// [`FiringFailed::path`] names it; empty for the net's own.
+    pub path: Vec<PathStep>,
+    /// The way's places and nets by name, for the message; `None` for the
+    /// net's own.
+    pub names: Option<Box<CarrierNames>>,
+}
+
+/// A launch of an async function
+/// ([`NetBuilder::transition_async`](crate::NetBuilder::transition_async))
+/// that no executor would take, so it did not launch: no token was taken,
+/// no firing made and no id spent. The outermost net of its tree had no
+/// [`Spawner`](crate::Spawner) ([`Net::set_spawner`](crate::Net::set_spawner)),
+/// or its spawner refused the task. A firing reserved needs none until its
+/// launch.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error(
+    "transition {name:?}{}{} cannot launch: {}",
+    way_words(.path, .names.as_deref()),
+    if .path.is_empty() { "" } else { "," },
+    no_spawner_words(.refused.as_ref())
+)]
+pub struct NoSpawner {
+    /// The transition that did not launch.
+    pub transition: TransitionId,
+    /// Its name, for the message.
+    pub name: String,
+    /// What the spawner said as it refused the task; `None` where the tree
+    /// has no spawner.
+    pub refused: Option<crate::firing::SpawnRefused>,
+    /// The way down to its net from the net asked, as
+    /// [`FiringFailed::path`] names it; empty for the net's own.
+    pub path: Vec<PathStep>,
+    /// The way's places and nets by name, for the message; `None` for the
+    /// net's own.
+    pub names: Option<Box<CarrierNames>>,
+}
+
+/// Why an async function's task found no executor, in words.
+fn no_spawner_words(refused: Option<&crate::firing::SpawnRefused>) -> String {
+    match refused {
+        None => "its function is async, and its tree has no spawner to hand its task to: give \
+                 the outermost net one with Net::set_spawner"
+            .to_owned(),
+        Some(refused) => {
+            format!("its function is async, and its spawner refused its task: {refused}")
+        }
+    }
+}
+
+/// A call that would have waited for an async function whose executor runs
+/// tasks only on the calling thread
+/// ([`Spawner::on_calling_thread`](crate::Spawner::on_calling_thread)):
+/// nothing would run the function while the call waited, so the wait is
+/// refused, and it changed nothing. A [`wait`](crate::Net::wait), a fire, a
+/// step or a launch that waits, and a run, for a firing in flight, a try
+/// not yet launched, or the return of a function the engine abandoned. A
+/// fire or a launch that names an async transition is refused before it
+/// launches; a step, an unnamed fire and a run that come to such a wait
+/// leave what they launched in flight, for
+/// [`catch_up`](crate::Net::catch_up) to land once the executor has run it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error(
+    "a wait for {} of transition {name:?}{}{} would block: its function is async, and its \
+     executor runs tasks only on the calling thread; land it with catch_up once the executor \
+     has run it",
+    match .firing { Some(firing) => format!("firing {firing}"), None => "a firing".to_owned() },
+    way_words(.path, .names.as_deref()),
+    if .path.is_empty() { "" } else { "," }
+)]
+pub struct WaitWouldBlock {
+    /// The firing the call would have waited for: in flight, between
+    /// tries, or abandoned; `None` for one refused before its launch.
+    pub firing: Option<FiringId>,
+    /// Its transition.
+    pub transition: TransitionId,
+    /// Its name, for the message.
+    pub name: String,
     /// The way down to its net from the net asked, as
     /// [`FiringFailed::path`] names it; empty for the net's own.
     pub path: Vec<PathStep>,
@@ -3163,9 +3267,11 @@ fn thread_words(
 
 /// The end of the words of a [`TimedOut`] or a [`DeadlinePassed`]: what
 /// became of the firing's body.
-fn body_after_its_time(begun: bool, abandoned: bool) -> &'static str {
+fn body_after_its_time(begun: bool, abandoned: bool, stopped: bool) -> &'static str {
     if abandoned {
         "its function still runs, abandoned, and no net launches beside it until it returns"
+    } else if stopped {
+        "its async function was stopped, and nothing runs on"
     } else if begun {
         "it ended late, and its result is refused"
     } else {
@@ -3187,7 +3293,7 @@ fn body_after_its_time(begun: bool, abandoned: bool) -> &'static str {
     "firing {firing} of transition {} ran past its real_time_limit of {} s: {}",
     python_repr(.name),
     seconds_g(*.limit),
-    body_after_its_time(*.begun, *.abandoned)
+    body_after_its_time(*.begun, *.abandoned, *.stopped)
 )]
 pub struct TimedOut {
     /// The firing that ran out of time.
@@ -3204,6 +3310,10 @@ pub struct TimedOut {
     /// ([`Net::abandoned`](crate::Net::abandoned)); false when it had
     /// returned, late, or had not begun.
     pub abandoned: bool,
+    /// Whether it was an async function the engine stopped before it
+    /// returned, between the steps of its task, so that nothing runs on:
+    /// what the words say.
+    pub(crate) stopped: bool,
 }
 
 /// What a firing that had not landed when its net's clock read its
@@ -3221,7 +3331,7 @@ pub struct TimedOut {
     "firing {firing} of transition {} ran past its net_time_deadline of {}: {}",
     python_repr(.name),
     crate::clock::written(*.deadline_at),
-    body_after_its_time(*.begun, *.abandoned)
+    body_after_its_time(*.begun, *.abandoned, *.stopped)
 )]
 pub struct DeadlinePassed {
     /// The firing that ran past its deadline.
@@ -3239,6 +3349,10 @@ pub struct DeadlinePassed {
     /// ([`Net::abandoned`](crate::Net::abandoned)); false when it had
     /// returned, late, or had not begun.
     pub abandoned: bool,
+    /// Whether it was an async function the engine stopped before it
+    /// returned, between the steps of its task, so that nothing runs on:
+    /// what the words say.
+    pub(crate) stopped: bool,
 }
 
 /// What a firing fails with at its launch when its transition's
@@ -4393,6 +4507,14 @@ pub enum StepError {
     /// nothing. See [`ThreadUnavailable`].
     #[error(transparent)]
     ThreadUnavailable(#[from] ThreadUnavailable),
+    /// No executor would take the task of the async function the step
+    /// chose, and it fired nothing. See [`NoSpawner`].
+    #[error(transparent)]
+    NoSpawner(#[from] NoSpawner),
+    /// The step, or the run, came to a wait that would block an async
+    /// function's executor. See [`WaitWouldBlock`].
+    #[error(transparent)]
+    WaitWouldBlock(#[from] WaitWouldBlock),
     /// The net is held still, and the step fired nothing. See
     /// [`NetHeld`].
     #[error(transparent)]
@@ -4438,6 +4560,8 @@ impl StepError {
             StepError::SelectionFailed(failed) => &failed.path,
             StepError::FunctionStillRunning(refused) => &refused.path,
             StepError::ThreadUnavailable(refused) => &refused.path,
+            StepError::NoSpawner(refused) => &refused.path,
+            StepError::WaitWouldBlock(refused) => &refused.path,
             StepError::NetHeld(refused) => &refused.path,
         }
     }
@@ -4462,6 +4586,8 @@ impl StepError {
             }
             StepError::FunctionStillRunning(refused) => refused.path.insert(0, step),
             StepError::ThreadUnavailable(refused) => refused.path.insert(0, step),
+            StepError::NoSpawner(refused) => refused.path.insert(0, step),
+            StepError::WaitWouldBlock(refused) => refused.path.insert(0, step),
             // The way down from the net that holds it, which a level out
             // does not change.
             StepError::NetHeld(_) => {}
@@ -4481,6 +4607,8 @@ impl StepError {
             StepError::ThreadUnavailable(refused) => {
                 refused.names = net.way_names(&refused.path);
             }
+            StepError::NoSpawner(refused) => refused.names = net.way_names(&refused.path),
+            StepError::WaitWouldBlock(refused) => refused.names = net.way_names(&refused.path),
             // Named from the net that holds it, as it was made.
             StepError::NetHeld(_) => {}
         }
@@ -4489,6 +4617,14 @@ impl StepError {
 }
 
 impl FiringFailed {
+    /// Whether it is a cancel asked for: a failure as cancelled but for an
+    /// async function whose executor let go of its task, which no cancel
+    /// asked for, and which ends a run as any other failure does.
+    pub(crate) fn cancel_asked(&self) -> bool {
+        self.kind == crate::event::FailureKind::Cancelled
+            && !self.error.is::<crate::firing::LetGo>()
+    }
+
     /// The failure of the firing `watch` watches, of `transition`, named
     /// `name`, that ran out of a limit, its real-time limit or its
     /// deadline, as the net that ended it reported it.
@@ -4540,6 +4676,8 @@ impl From<StepError> for NetError {
             StepError::SelectionFailed(failed) => NetError::SelectionFailed(failed),
             StepError::FunctionStillRunning(refused) => NetError::FunctionStillRunning(refused),
             StepError::ThreadUnavailable(refused) => NetError::ThreadUnavailable(refused),
+            StepError::NoSpawner(refused) => NetError::NoSpawner(refused),
+            StepError::WaitWouldBlock(refused) => NetError::WaitWouldBlock(refused),
             StepError::NetHeld(refused) => NetError::NetHeld(refused),
         }
     }

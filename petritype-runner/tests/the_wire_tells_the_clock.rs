@@ -161,10 +161,15 @@ fn simulated(rate: Option<Value>) -> Value {
 // ----- E1, E2: load, reset and the state ----------------------------------------
 
 /// Without a `clock`, or with `{"kind": "real"}`, the clock is real; a
-/// simulated one starts where it is told, at rate 0 unless given one.
+/// simulated one starts where it is told, at rate 0 unless given one. Real
+/// time is a `ManualTime` that never moves, so a clock at rate 2 still
+/// reads its start when the state is asked for.
 #[test]
 fn a_load_names_the_clock() {
-    let mut h = H::lookout();
+    let hand = ManualTime::new(start());
+    let mut h = H::over(vec![NetEntry::new("lookout", move |_: &Params| {
+        lookout_on(Some(&hand))
+    })]);
     h.load("lookout", None);
     let clock = h.clock();
     assert_eq!(clock["kind"], "real");

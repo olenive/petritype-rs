@@ -34,7 +34,8 @@
 //!    conflict between two transitions that wanted the same token. The
 //!    body starts at once, on a thread of its own unless its transition is
 //!    [inline](crate::TransitionBuilder::inline), when it runs within the
-//!    launch.
+//!    launch, or async, when a task of the program's executor runs it
+//!    ([`Spawner`]).
 //! 2. In flight, the body runs, and its result waits with the net once it
 //!    has returned. **The net changes only inside a call the program makes
 //!    on it**: there is no thread of the library's own that lands.
@@ -88,10 +89,12 @@
 //! Every transition has a real-time limit
 //! ([`TransitionBuilder::real_time_limit`](crate::TransitionBuilder::real_time_limit)),
 //! counted from the launch until the body returns. A firing past it fails as
-//! [timed out](crate::FailureKind::TimedOut), its tokens back. A body cannot be
-//! stopped: one still running is abandoned and runs on, its result and writes
-//! refused, and until it returns the net and every net inside it launch nothing
-//! ([`Net::abandoned`], [`FunctionStillRunning`](crate::FunctionStillRunning)).
+//! [timed out](crate::FailureKind::TimedOut), its tokens back. A body on a
+//! thread cannot be stopped: one still running is abandoned and runs on, its
+//! result and writes refused, and until it returns the net and every net inside
+//! it launch nothing ([`Net::abandoned`], [`FunctionStillRunning`](crate::FunctionStillRunning)).
+//! An async function is stopped, its future dropped, and is abandoned only
+//! while the step it was in has not returned.
 
 mod abandon;
 mod fire;

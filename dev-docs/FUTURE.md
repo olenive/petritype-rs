@@ -61,11 +61,18 @@ freely; an entry moves out when it is designed.
   2026-12-07). Today an inline or async body already uses none, and
   `per_thread` counts many bodies for each thread; work sent elsewhere
   will want a limit of its own in their place.
-- **Killing an abandoned function.** A body that runs past its real-time
-  limit runs on, and its net launches nothing until it returns; one that
+- **Killing an abandoned function.** A function on a thread that runs
+  past its real-time limit runs on (an async one is stopped), and its net
+  launches nothing until it returns; one that
   never returns blocks its net until the program ends. Neither language
   can safely stop a function on a thread, so killing one means running
   bodies in a process of their own: tokens and results copied across, no
   memory shared with the program, a dearer firing (Oleg, 2026-12-07). A
   body can end itself by asking its firing whether it was abandoned, and
   the viewer says plainly that the net is blocked.
+- **More of async functions in Rust** (decided 2026-12-18, not built):
+  a "local" kind, whose future need not be `Send`, launched only on an
+  executor that says it runs on the calling thread; a wait that is itself
+  awaited, for a program whose executor runs on the calling thread; and
+  an async function that reaches into the nets its tokens carry, which the
+  build refuses for now.

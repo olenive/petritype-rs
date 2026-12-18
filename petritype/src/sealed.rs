@@ -2,7 +2,8 @@
 //!
 //! Each public trait in [`crate::arc`], [`crate::body`] and [`crate::guard`]
 //! (`InputArc`, `InputArcs`, `OutputPlaces`, `PositionalOutputs`,
-//! `IntoOutcome`, `TransitionBody`, `GuardFn`) has a supertrait here, named
+//! `IntoOutcome`, `TransitionBody`, `AsyncTransitionBody`, `GuardFn`) has a
+//! supertrait here, named
 //! after it with a `Sealed` suffix, which is also what a reader of the
 //! public documentation sees in the trait's header. The split does two jobs at once:
 //!

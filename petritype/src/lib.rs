@@ -400,7 +400,7 @@
 //!   [`Command`] it gives, whole or not at all, every effect an ordinary
 //!   [`Event`]; a press of a fire control is a fire.
 //! - Every body runs on another thread unless its transition is
-//!   [`inline`](TransitionBuilder::inline), within a capacity in threads
+//!   [`inline`](TransitionBuilder::inline) or async, within a capacity in threads
 //!   that every launch is judged against, 16 unless the call states
 //!   another ([`Launch`]): a body that would exceed it waits for a
 //!   thread ([`WaitingForThread`]). Every firing keeps to its
@@ -409,6 +409,13 @@
 //!   past it fails; a body still running is abandoned, and the net and every
 //!   net inside it launch nothing until it returns ([`Net::abandoned`]). A
 //!   body may ask for its firing with [`AskFiring`].
+//! - A function may be async ([`NetBuilder::transition_async`]): handed
+//!   owned loans ([`Loan`], [`ReadLoan`]), it returns a `Send` future that
+//!   a task of the program's executor runs, through the [`Spawner`] given
+//!   to the outermost net ([`Net::set_spawner`]). It takes no thread, and
+//!   a firing that ends before it does stops it by dropping its future. A
+//!   wait that would block an executor of the calling thread is refused
+//!   ([`WaitWouldBlock`]).
 //! - Every tree of nets goes by one [`Clock`], real or simulated, which
 //!   [`NetBuilder::clock`] chooses and [`Net::advance`] moves: every
 //!   instant a net tells is on it, and every real time the engine counts

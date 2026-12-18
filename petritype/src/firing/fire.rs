@@ -222,8 +222,11 @@ impl Net {
     /// As above: the refusals of a named fire, and for an unnamed one
     /// [`NetError::FunctionStillRunning`], [`NetError::NetHeld`],
     /// [`NetError::SelectionFailed`] and [`NetError::ThreadUnavailable`].
-    /// A body that fails is not an error of the call: it is its firing's
-    /// [`Outcome`](super::Outcome).
+    /// Either way [`NetError::NoSpawner`] for an async function no executor
+    /// takes, and [`NetError::WaitWouldBlock`] for a firing inside, run
+    /// within the call, or a fire that waits, whose async function's
+    /// executor runs on the calling thread. A body that fails is not an
+    /// error of the call: it is its firing's [`Outcome`](super::Outcome).
     ///
     /// # Panics
     ///
@@ -388,9 +391,12 @@ impl Net {
     ///
     /// [`NetError::FunctionStillRunning`] and [`NetError::NetHeld`], which
     /// stop the whole net; [`NetError::SelectionFailed`] for a choice that
-    /// cannot be made, the firings launched before it in flight; and
-    /// [`NetError::ThreadUnavailable`] when the step launched nothing. A
-    /// body that fails is its firing's [`Outcome`](super::Outcome).
+    /// cannot be made, the firings launched before it in flight;
+    /// [`NetError::ThreadUnavailable`] when the step launched nothing;
+    /// [`NetError::NoSpawner`] for an async function no executor takes;
+    /// and, with `launch.wait`, [`NetError::WaitWouldBlock`] as for
+    /// [`wait`](Net::wait), what it launched left in flight. A body that
+    /// fails is its firing's [`Outcome`](super::Outcome).
     ///
     /// # Panics
     ///
@@ -662,7 +668,10 @@ impl Net {
     /// try is due and a function the engine abandoned keeps from
     /// launching, where that function's transition is not
     /// [switched off when its firing fails](crate::TransitionBuilder::switched_off_when_failed):
-    /// one whose transition is, the wait waits for.
+    /// one whose transition is, the wait waits for. [`NetError::WaitWouldBlock`]
+    /// when it would block for an async function whose executor runs tasks
+    /// only on the calling thread, in flight, abandoned, or due to try
+    /// again: nothing would run it meanwhile.
     pub fn wait(&mut self, firings: &[Firing]) -> Result<Vec<Waited>, NetError> {
         if let Some(foreign) = firings.iter().find(|firing| {
             firing.net != self.id

@@ -17,8 +17,8 @@ rules how a net behaves, in the same words as the Python library.
 
 ## Not built yet
 
-- Async functions as bodies, which the Python library has: a body here is a plain function, on a thread or inline.
 - Quantitative places, for the quantitative Petri nets of systems biology.
+- A ready-made spawner for Tokio, and async functions in the protocol runner.
 
 ## Installation
 
@@ -581,6 +581,30 @@ A firing that runs past its real-time limit, counted in real time from its launc
 thread cannot be stopped: it is abandoned, its result and writes refused, and until it returns nothing launches in its
 net, the nets around it or the nets inside them (`net.abandoned()`). An inline body is never cut off: it fails as
 timed out when it returns late.
+
+## Async functions
+
+`transition_async` declares a function that returns a future. It is handed owned loans (`Loan<T>` for a take,
+`ReadLoan<T>` for a read, a list of either where a function on a thread gets a list), so the future may hold them
+across its waits; it is `Send`. Each launch hands a task to the executor the program gave the outermost net, a
+`Spawner` that says whether it runs work on threads of its own or only on the calling thread. An async function takes
+no thread: auto-concurrency alone limits it.
+
+```rust
+b.transition_async("Fetch", (TakeArc::new(urls).named("url"),), (pages.named("page"),), |url: Loan<String>| async move {
+    (get(&url).await,)
+})
+.auto_concurrency(100);
+let mut net = b.build()?;
+net.set_spawner(Spawner::on_own_threads(move |task| { pool.spawn(task); Ok(()) }))?;
+```
+
+A launch with no spawner, or one it refuses, is refused before anything is taken. A firing that ends with its function
+unfinished, past a limit or cancelled, stops it at the call that notices: its future is dropped, at once if it waits,
+else when the step it is in returns, and only until then is it abandoned. A task the executor drops fails its firing as
+cancelled, which ends a run. With an executor of the calling thread, a wait that would block it is refused
+(`WaitWouldBlock`): the program polls its executor and lands with `catch_up`, woken by `wake_on_return` if it likes.
+An async function does not yet reach into the nets its tokens carry.
 
 ## Firings that wait for their launch
 

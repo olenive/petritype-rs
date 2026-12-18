@@ -168,6 +168,7 @@ pub struct SpawnRefused {
 /// unfinished stops the function: the executor has let go of it, and its
 /// firing fails as [cancelled](crate::FailureKind::Cancelled) at the net's
 /// next call, whatever tries remain, which ends a run.
+/// [`Net::set_spawner`](crate::Net::set_spawner) shows tasks polled by hand.
 pub struct BodyTask {
     cell: Arc<TaskCell>,
 }

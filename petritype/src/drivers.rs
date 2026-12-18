@@ -85,6 +85,11 @@
 //!   summed exactly, until the body has come home, and an
 //!   [inline](crate::TransitionBuilder::inline) body, which runs on the
 //!   driver's thread as it launches, uses none.
+//! - **An async function takes no thread**: its task goes to the
+//!   [`Spawner`](crate::Spawner) of the net run, and the run lands it as any
+//!   other. A run that comes to a wait an executor of the calling thread
+//!   would be blocked by ends with [`DriverError::WaitWouldBlock`], leaving
+//!   such firings in flight for [`Net::catch_up`].
 //! - **A firing launches only when its body can start**. One whose share
 //!   does not fit is *waiting for a thread*: it is firable, holds lower
 //!   transitions back and is not offered, as one that waits for a free
@@ -720,6 +725,9 @@ pub enum DriverError {
 /// [`DriverError::ThreadUnavailable`] when it could not launch. Each carries
 /// a [`RunSummary`] of what the call managed first, and each leaves the net
 /// consistent with nothing of the run's in flight.
+/// [`DriverError::NoSpawner`] and [`DriverError::WaitWouldBlock`] end a
+/// run with an async function no executor takes, and one that would block
+/// an executor of the calling thread.
 /// [`DriverError::NetHeld`] refuses a run of a net held still as it starts.
 ///
 /// # Panics

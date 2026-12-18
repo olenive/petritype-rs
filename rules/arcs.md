@@ -48,10 +48,13 @@
    accepts. It counts a token being read and a token its own transition
    would take or read, not a token out with a firing. It hands the body
    nothing and holds nothing.
-10. Two input arcs of one transition share a place only if both take a
-    number of tokens, or one of them is an inhibitor arc. Arcs that share
-    a place choose in declaration order, and a token an earlier arc chose
-    is no candidate for a later one.
+10. Input arcs of one transition may share a place, each with tokens of
+    its own (`enabling.md` 1). The arcs of a number choose by the search.
+    Then a reset arc takes every token its filter accepts that none of
+    them chose and that may leave (`places.md` 11), and then a survey arc
+    reads every such token that is left, whatever the order declared. An
+    `at least` counts what its arc gets. Refused when the net is built:
+    two reset arcs, or two survey arcs, of one transition on one place.
 
 Drawn: at the transition, an arrowhead for an arc that takes or reads and
 a small circle for an inhibitor arc. At the place, nothing for one token;

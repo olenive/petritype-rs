@@ -232,10 +232,11 @@ it off.
 32. An arc that takes a number hands the function a list of `times`
     times its weight, in the order of the times: the first time's
     tokens, then the second's. A read arc reads once for the firing: its
-    tokens are those of the first time, every later time is a binding
-    with those same tokens, and the function is handed what a single
-    firing reads. An arc that reads all reads once, and an inhibitor arc
-    is judged once, at the firing's first moment.
+    tokens are those of the first time, which no later time takes, every
+    later time is a binding with those same tokens, and the function is
+    handed what a single firing reads. An arc that reads all reads once,
+    what is left after every time has taken, and its `at least` holds
+    then. An inhibitor arc is judged once, at the firing's first moment.
 33. An output arc's numbers are for one time, and the firing carries
     `times` of them: an exact count c carries `times` times c, a range
     `times` times its least to `times` times its most, and "as many as

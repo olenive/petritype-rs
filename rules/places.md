@@ -48,7 +48,8 @@ a capacity where tokens are out or coming has a line
 10. An arc that takes a number waits while too few tokens may leave its
     place or the room is too small.
 11. An arc that takes all takes the oldest tokens its filter accepts that
-    may leave: no more than the tokens present less the minimum. It takes
+    may leave: no more than the tokens present less the minimum and less
+    what the firing's arcs of a number take there. It takes
     no more than the room in a place fed by an output arc whose number
     follows it, plus what the firing's arcs of a number take from that
     place, nor than the room in a carried net's place that a reach entry
@@ -72,11 +73,11 @@ a capacity where tokens are out or coming has a line
     output arc into a place with a capacity whose most is any, or whose
     exact count or most is above the capacity, a fixed number or as many
     as an arc that takes a fixed number, or whose number follows an arc
-    that takes all with `at least` above the capacity; the arcs of one
+    that takes all with `at least` above the capacity; and the arcs of one
     transition that take fixed numbers from a place, n in all, or an arc
-    that takes all with `at least` n, where n plus the minimum is above
-    the capacity; and an arc that reads n tokens, or all with `at least`
-    n, where n is above the capacity. An inhibitor arc is not judged.
+    that takes all with `at least` n beside them, where n plus the larger
+    of the minimum and what its arcs read there is above the capacity. An
+    inhibitor arc is not judged.
 
 ## Writes from outside a firing
 

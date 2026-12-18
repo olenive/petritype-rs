@@ -10,9 +10,10 @@
    are reserved or in flight than its auto-concurrency.
 3. The engine searches for a binding with the arcs in declaration order
    and each arc's tokens oldest first, going back to an earlier arc's next
-   token where a later arc or the guard finds nothing. It takes the first
-   binding it finds. A token in use is passed over for as long as it
-   stays in use.
+   token where a later arc or the guard finds nothing, or a limit that
+   depends on the tokens chosen refuses them (`places.md`). It takes the
+   first binding it finds. A token in use is passed over for as long as
+   it stays in use.
 4. A guard is a function handed the tokens of the input arcs it names, as
    each hands its body (`arcs.md`), and the net parameters it names, never
    the net.
@@ -21,14 +22,16 @@
    key, or whose partner is not there, waits without holding back the
    tokens behind it. Guards are joined by "all of". On a batch
    transition (`firing.md` 29) it pairs arcs that take a list of 1, or
-   one such arc with a read arc of one token.
+   one such arc with a read arc of one token. The two arcs may share a
+   place.
 6. Auto-concurrency is the most firings of a transition that may be
    reserved or in flight at once: a whole number of 1 or more, 1 unless
    declared. Above 1 no order is promised between them.
 7. The enabling degree is how many more firings its tokens, its places'
    limits and its auto-concurrency allow now, whatever its priority,
    delay or threads: the search made again with what each firing found
-   would take set aside. A batch firing counts as one.
+   would take set aside, and what it would read in use to an arc that
+   takes. A batch firing counts as one.
 8. A transition whose every binding needs a token in use is enabled with
    degree 0, waiting for a free token. A token is in use to an arc that
    takes while a reserved or launched firing reads it. It is in use to

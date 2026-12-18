@@ -1004,23 +1004,34 @@ fn key_not_declared(transition: &str, arc: &str, place: &str, key: &str) -> Buil
     }
 }
 
+/// A keyed arc shares its place like any other: the take has the first
+/// bird, and the read the first animal left beside it.
 #[test]
 fn a_keyed_arc_reads_its_place_like_any_other_arc() {
-    let Farm { mut b, barn, yard } = farm(&[]);
-    b.transition(
-        "Twice",
-        (
-            TakeArc::new(barn).filter(birds()).named("barn"),
-            ReadArc::new(barn).named("barn_2"),
-        ),
-        (yard.named("yard").passing_on("barn"),),
-        |a: Lent<Animal>, _: &Animal| (a.pass_on(),),
-    );
-    assert!(matches!(
-        b.build(),
-        Err(BuildError::ArcCannotSharePlace { transition, place, kind: READ })
-            if transition == "Twice" && place == "Barn"
-    ));
+    let Farm { mut b, barn, yard } = farm(&[("Daisy", "Mammal", 4), ("Hen", "Bird", 2)]);
+    let twice = b
+        .transition(
+            "Twice",
+            (
+                TakeArc::new(barn).filter(birds()).named("barn"),
+                ReadArc::new(barn).named("barn_2"),
+            ),
+            (yard.named("yard").passing_on("barn"),),
+            |a: Lent<Animal>, seen: &Animal| {
+                assert_eq!(seen.name, "Daisy", "the animal the take left");
+                (a.pass_on(),)
+            },
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    net.fire_and_wait(twice).unwrap();
+    let names = |place: PlaceRef<Animal>| -> Vec<String> {
+        net.tokens(place.id())
+            .map(|(_, value)| value.downcast_ref::<Animal>().unwrap().name.clone())
+            .collect()
+    };
+    assert_eq!(names(yard), ["Hen"]);
+    assert_eq!(names(barn), ["Daisy"]);
 }
 
 /// A `TakeArc` with a filter on a place that cannot clone builds, as a

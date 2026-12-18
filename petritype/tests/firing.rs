@@ -7,19 +7,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use petritype::{
-    ArcKind, BuildError, Count, Does, Event, FailureKind, FiringId, Guard, InputToken, Lent, Net,
-    NetBuilder, NetError, NotEnabledReason, Offered, Outcome, PlaceId, PlaceRef, PlacedToken,
-    ReadArc, ResetArc, SelectionFault, Selector, TakeArc, TokenId, TransitionId, Waited,
+    Does, Event, FailureKind, FiringId, Guard, InputToken, Lent, Net, NetBuilder, NetError,
+    NotEnabledReason, Offered, Outcome, PlaceId, PlaceRef, PlacedToken, ReadArc, ResetArc,
+    SelectionFault, Selector, TakeArc, TokenId, TransitionId, Waited,
 };
 
 mod support;
 use support::{UNTIMED, Waiting, timeless};
-
-/// A read arc of one token, lent where it lies.
-const READ: ArcKind = ArcKind {
-    does: Does::Read,
-    count: Count::One,
-};
 
 #[derive(Debug, Clone, PartialEq)]
 struct Parcel {
@@ -1004,11 +998,10 @@ fn a_quiescent_net_fires_nothing() {
     assert_eq!(net.drain_events().count(), 0);
 }
 
-/// Two takes on one place take a token each; a take beside an arc that
-/// lends the token where it lies is refused. `tests/arcs_sharing_a_place.rs`
-/// holds the rest.
+/// Two takes on one place take a token each, and so do a take and a read:
+/// the read token stays. `tests/arcs_sharing_a_place.rs` holds the rest.
 #[test]
-fn two_takes_share_a_place_and_a_take_and_a_read_do_not() {
+fn two_takes_share_a_place_and_so_do_a_take_and_a_read() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
@@ -1036,6 +1029,7 @@ fn two_takes_share_a_place_and_a_take_and_a_read_do_not() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
+    b.port(inbox);
     b.transition(
         "Take and read",
         (
@@ -1045,18 +1039,19 @@ fn two_takes_share_a_place_and_a_take_and_a_read_do_not() {
         (out.named("out"),),
         |a: Lent<u32>, seen: &u32| (*a + *seen,),
     );
-    match b.build() {
-        Err(BuildError::ArcCannotSharePlace {
-            transition,
-            place,
-            kind,
-        }) => {
-            assert_eq!(transition, "Take and read");
-            assert_eq!(place, "Inbox");
-            assert_eq!(kind, READ);
-        }
-        other => panic!("expected a refusal of the shared place, got {other:?}"),
-    }
+    let mut net = b.build().expect("a take and a read share a place");
+    net.put(inbox, 1);
+    assert!(!net.is_enabled(net.transition_named("Take and read").unwrap()));
+    net.put(inbox, 2);
+    net.fire_and_wait(net.transition_named("Take and read").unwrap())
+        .unwrap();
+    let left: Vec<u32> = net
+        .tokens(inbox.id())
+        .map(|(_, value)| *value.downcast_ref::<u32>().unwrap())
+        .collect();
+    assert_eq!(left, [2], "the read token stays");
+    let (_, value) = net.tokens(out.id()).next().unwrap();
+    assert_eq!(value.downcast_ref::<u32>(), Some(&3));
 }
 
 /// DESIGN §6.6: a body keeps no state between firings, so a net that does

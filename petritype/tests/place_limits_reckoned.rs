@@ -5,10 +5,11 @@
 //! from outside, every transition's standing (enabled, its enabling degree),
 //! every place's holding, the tokens each firing takes, the room it reserves
 //! and what it leaves behind are what the rules say, and no place goes over
-//! its capacity or, once it has reached it, under its minimum. A net is
-//! refused at build exactly where the rules say: an arc that no firing could
-//! meet, its transition never enabled, and the net drawn again; or two arcs
-//! on one place, and the net skipped. Likewise for an arc that takes a bus,
+//! its capacity or, once it has reached it, under its minimum. A take and a
+//! reset arc may share a place, the reset taking what the take leaves. A net
+//! is refused at build exactly where the rules say: an arc that no firing
+//! could meet, its transition never enabled, and the net drawn again.
+//! Likewise for an arc that takes a bus,
 //! a token carrying a net, and reaches a place there with a capacity or
 //! none: which bus it takes and how many riders beside it, the room it
 //! reserves in that bus and what it leaves behind, every bus's holding, and
@@ -224,36 +225,27 @@ struct Case {
 /// A net drawn: built, or refused at build as the rules say.
 enum Drawn {
     Built(Box<Case>),
-    /// Two arcs of one transition share a place, and one of them is not a
-    /// take arc.
-    Shared,
     /// A transition could never be enabled.
     NeverEnabled,
 }
 
-/// The first refusal the build owes the net, if any: by transition, two
-/// arcs on one place where arc `b` is a reset arc, then each arc a limit
-/// makes one no firing could meet, the input arcs and then the output
-/// arcs. `Ok` names a transition whose arcs share a place, `Err` the
-/// transition and the arc no firing could meet.
-fn owed_refusal(shapes: &[Shape], limits: &[Limits]) -> Option<Result<usize, (usize, String)>> {
+/// The first refusal the build owes the net, if any: by transition, each
+/// arc a limit makes one no firing could meet, the input arcs and then the
+/// output arcs: the transition and the arc.
+fn owed_refusal(shapes: &[Shape], limits: &[Limits]) -> Option<(usize, String)> {
     shapes.iter().enumerate().find_map(|(t, shape)| {
-        if shape.a == shape.b && matches!(shape.b_kind, B::All { .. }) {
-            return Some(Ok(t));
-        }
         // A take arc of `n`, or a reset arc of a least of `n`, leaves the
         // minimum, out of no more than the capacity.
         let takes_too_many = |place: usize, n: u32| {
             let Limits { capacity, minimum } = limits[place];
             capacity.is_some_and(|capacity| n + minimum > capacity)
         };
-        // What arc `b` needs to take: its two, with arc `a`'s one where
-        // they take from one place, or its least.
+        // What arc `b` needs to take: its two, or its least, with arc `a`'s
+        // one where they take from one place.
         let b_takes = match shape.b_kind {
-            B::Two if shape.a == shape.b => 3,
             B::Two => 2,
             B::All { at_least } => at_least,
-        };
+        } + u32::from(shape.a == shape.b);
         // A fixed count or most above the capacity has no room ever, as
         // many as an arc that takes a number being that number, and as many
         // as an arc of every token at least its least.
@@ -279,7 +271,7 @@ fn owed_refusal(shapes: &[Shape], limits: &[Limits]) -> Option<Result<usize, (us
         } else {
             return None;
         };
-        Some(Err((t, arc.to_owned())))
+        Some((t, arc.to_owned()))
     })
 }
 
@@ -409,11 +401,6 @@ fn case(random: &mut Seeded) -> Drawn {
     let built = b.build();
     let net = match (built, owed_refusal(&shapes, &limits)) {
         (Ok(net), None) => net,
-        (Err(BuildError::ArcCannotSharePlace { transition, .. }), Some(Ok(t)))
-            if transition == format!("T{t}") =>
-        {
-            return Drawn::Shared;
-        }
         (
             Err(
                 BuildError::InvalidCount {
@@ -426,7 +413,7 @@ fn case(random: &mut Seeded) -> Drawn {
                     transition, arc, ..
                 },
             ),
-            Some(Err((t, owed))),
+            Some((t, owed)),
         ) if transition == format!("T{t}") && arc == owed => return Drawn::NeverEnabled,
         (built, owed) => panic!(
             "the build gave {:?} where the rules owe {owed:?}: {shapes:?} {limits:?}",
@@ -543,10 +530,13 @@ impl Case {
                 B::Two => (candidates.len() >= 2).then(|| (candidates[..2].to_vec(), None)),
                 B::All { at_least } => {
                     let mut limit: Option<(u32, usize, Limit)> = None;
+                    // The minimum is kept after arc `a` takes there too.
                     let minimum = self.limits[shape.b].minimum;
                     if minimum > 0 {
                         limit = Some((
-                            present(shape.b).saturating_sub(minimum),
+                            present(shape.b)
+                                .saturating_sub(minimum)
+                                .saturating_sub(u32::from(shape.a == shape.b)),
                             shape.b,
                             Limit::Minimum,
                         ));
@@ -829,7 +819,7 @@ impl Case {
 fn the_engine_keeps_to_the_limits_as_a_plain_reckoning_does() {
     let mut random = Seeded(0x0000_11ac_e50f_be55);
     let (mut built, mut fired, mut landed, mut held_back, mut refused) = (0, 0, 0, 0, 0);
-    let (mut with_room, mut left_behind, mut never_enabled) = (0, 0, 0);
+    let (mut with_room, mut left_behind, mut never_enabled, mut beside) = (0, 0, 0, 0);
     for _ in 0..3000 {
         // A net the build refuses for a transition that could never be
         // enabled is drawn again.
@@ -855,6 +845,10 @@ fn the_engine_keeps_to_the_limits_as_a_plain_reckoning_does() {
                         random.below(TRANSITIONS as u64) as usize
                     };
                     if case.enabled(transition) {
+                        let shape = &case.shapes[transition];
+                        beside += usize::from(
+                            shape.a == shape.b && matches!(shape.b_kind, B::All { .. }),
+                        );
                         let (room, left) = case.fire(transition);
                         with_room += usize::from(room);
                         left_behind += usize::from(left);
@@ -898,7 +892,8 @@ fn the_engine_keeps_to_the_limits_as_a_plain_reckoning_does() {
     }
     eprintln!(
         "{built} built, {never_enabled} never enabled, {fired} fired, {with_room} with room, \
-         {left_behind} left behind, {landed} landed, {held_back} held back, {refused} refused"
+         {left_behind} left behind, {landed} landed, {held_back} held back, {refused} refused, \
+         {beside} beside a take"
     );
     // Enough of each that the comparison means something.
     assert!(built > 1500, "{built} nets built");
@@ -912,6 +907,7 @@ fn the_engine_keeps_to_the_limits_as_a_plain_reckoning_does() {
         left_behind > 500,
         "{left_behind} arcs of every token held back"
     );
+    assert!(beside > 200, "{beside} reset arcs beside a take fired");
     assert!(landed > 2500, "{landed} landings and launches");
     assert!(held_back > 5000, "{held_back} transitions held back");
     assert!(refused > 1000, "{refused} puts refused");

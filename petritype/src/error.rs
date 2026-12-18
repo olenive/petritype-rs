@@ -35,33 +35,27 @@ pub enum BuildError {
         /// The name used more than once.
         name: String,
     },
-    /// One transition reads one place through two or more input arcs, and
-    /// one of them is of a kind that cannot share its place.
+    /// One transition reads one place through two reset arcs, or through
+    /// two survey arcs.
     ///
-    /// Several arcs of one transition may read one place when each takes
-    /// tokens of its own: [`TakeArc`](crate::TakeArc)s, with or without a
-    /// filter or a [list](crate::TakeArc::list_of). An
-    /// [`InhibitorArc`](crate::InhibitorArc) takes nothing and may stand
-    /// beside any arc. Every other arc is refused beside another arc on its
-    /// place:
-    /// a read or a survey arc lends the body tokens where they lie, and a
-    /// [`ResetArc`](crate::ResetArc) takes every token, each a token that
-    /// another arc of the same firing may take. Take two tokens through two
-    /// take arcs, every token through one reset arc, or split the work between
-    /// two transitions. Reported for the first place in arc order that a
-    /// second arc reads, with the first kind there that cannot share.
+    /// Input arcs of one transition may share a place, each with tokens of
+    /// its own: the arcs of a number choose first, then a
+    /// [`ResetArc`](crate::ResetArc) takes what they leave, and then a
+    /// [`SurveyArc`](crate::SurveyArc) reads what is left. Two arcs of all
+    /// of one kind would split the tokens both accept by the order they are
+    /// declared in. Reported for the first place in arc order that has a
+    /// second.
     #[error(
-        "transition {transition:?} reads place {place:?} through a {} and another input arc; \
-         only TakeArcs share a place, each taking tokens of its own, and InhibitorArcs, \
-         which take none",
+        "transition {transition:?} reads place {place:?} through two {}s; a transition has at \
+         most one ResetArc and one SurveyArc on a place",
         .kind.written()
     )]
     ArcCannotSharePlace {
         /// The transition whose arcs they are.
         transition: String,
-        /// The place read through more than one arc.
+        /// The place read through both.
         place: String,
-        /// The kind of the first arc on the place that cannot share it.
+        /// The kind of the two arcs.
         kind: crate::arc::ArcKind,
     },
     /// Two output arcs of one transition go to one place.
@@ -1293,15 +1287,6 @@ pub enum GuardRefusal {
         first: String,
         /// The second.
         second: String,
-    },
-    /// `same_key` names an arc whose place another arc of the transition
-    /// reads, an inhibitor arc aside.
-    #[error("same_key names arc {arc:?}, whose place {place:?} another arc reads too")]
-    SharedPlace {
-        /// The arc.
-        arc: String,
-        /// Its place.
-        place: String,
     },
     /// An arc paired on through one `same_key` and paired from through
     /// another: the later arc of one pair and the earlier of another.

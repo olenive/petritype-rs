@@ -413,10 +413,11 @@ pub(crate) fn minimum_kept(
         if kind.count.weight().is_none() {
             continue;
         }
+        // Once per place, at its first arc that takes a fixed number.
         if !kind.consumes()
-            || transition.inputs[..arc]
-                .iter()
-                .any(|&(other, kind)| other == place && kind.consumes())
+            || transition.inputs[..arc].iter().any(|&(other, kind)| {
+                other == place && kind.consumes() && kind.count.weight().is_some()
+            })
         {
             continue;
         }
@@ -427,13 +428,7 @@ pub(crate) fn minimum_kept(
         if minimum == 0 {
             continue;
         }
-        let taking: u32 = transition
-            .inputs
-            .iter()
-            .filter(|&&(other, kind)| other == place && kind.consumes())
-            .map(|&(_, kind)| kind.count.weight().unwrap_or_default())
-            .sum::<u32>()
-            .saturating_mul(times);
+        let taking = fixed_taken(transition, place).saturating_mul(times);
         let present = present(slot, aside(place));
         if present < minimum.saturating_add(taking) {
             return Err(Unfit::Keeps {
@@ -450,12 +445,13 @@ pub(crate) fn minimum_kept(
 
 /// The most tokens the arc of every token at `arc` may take, and the place
 /// and limit that set it, the minimum where the two give the same: no more
-/// than leave its place's minimum, and no more than the room in each other
-/// place an output arc that takes its number from it feeds, together with
-/// what the firing's arcs of a number take from there. Its own place needs
-/// no room: a firing holds the larger of what it took and what it may
-/// produce. `None` for an arc no limit bounds. `aside` is the tokens set
-/// aside in its place, `reserved` the room set aside, by place.
+/// than leave its place's minimum once the firing's arcs of a number have
+/// taken there, and no more than the room in each other place an output arc
+/// that takes its number from it feeds, together with what the firing's
+/// arcs of a number take from there. Its own place needs no room: a firing
+/// holds the larger of what it took and what it may produce. `None` for an
+/// arc no limit bounds. `aside` is the tokens set aside in its place,
+/// `reserved` the room set aside, by place.
 pub(crate) fn take_all_limit(
     places: &[PlaceSlot],
     transition: &TransitionSlot,
@@ -474,7 +470,9 @@ pub(crate) fn take_all_limit(
         && slot.meta.minimum > 0
     {
         bound(
-            present(slot, aside).saturating_sub(slot.meta.minimum),
+            present(slot, aside)
+                .saturating_sub(slot.meta.minimum)
+                .saturating_sub(fixed_taken(transition, own)),
             own,
             Limit::Minimum,
         );
@@ -486,15 +484,24 @@ pub(crate) fn take_all_limit(
         let Some(room) = room(places, place, reserved) else {
             continue;
         };
-        let fixed: u32 = transition
-            .inputs
-            .iter()
-            .filter(|&&(other, kind)| other == place && kind.consumes())
-            .map(|&(_, kind)| kind.count.weight().unwrap_or_default())
-            .sum();
-        bound(room.saturating_add(fixed), place, Limit::Room);
+        bound(
+            room.saturating_add(fixed_taken(transition, place)),
+            place,
+            Limit::Room,
+        );
     }
     limit
+}
+
+/// What the arcs of `transition` that take a fixed number take from `place`
+/// together, for one time.
+fn fixed_taken(transition: &TransitionSlot, place: PlaceId) -> u32 {
+    transition
+        .inputs
+        .iter()
+        .filter(|&&(other, kind)| other == place && kind.consumes())
+        .map(|&(_, kind)| kind.count.weight().unwrap_or_default())
+        .sum()
 }
 
 /// How many tokens an arc chose.
@@ -755,7 +762,7 @@ pub(crate) fn held_back(
                 place: own,
                 minimum: slot.meta.minimum,
                 present: count_u32(slot.tokens.len()),
-                taking: at_least,
+                taking: at_least.saturating_add(fixed_taken(transition, own)),
             },
             Limit::Room => {
                 let room = room(places, place, reserved).unwrap_or(0);

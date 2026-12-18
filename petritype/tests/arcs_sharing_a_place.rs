@@ -26,20 +26,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     ArcInfo, ArcKind, BuildError, Count, Distribution, Does, EncapsulatedRefusal, Event,
-    FailureKind, Filter, FiringFailed, FiringId, Guard, GuardRefusal, InputToken, Inputs, Launch,
-    Lent, Net, NetBuilder, NetError, Outputs, PassOn, PlaceId, PlaceRef, PlacedToken, Query, Reach,
-    ReadArc, ResetArc, Routed, SurveyArc, TakeArc, TokenId, TransitionId,
+    FailureKind, Filter, FiringFailed, FiringId, Guard, InputToken, Inputs, Launch, Lent, Limit,
+    Net, NetBuilder, NetError, NotEnabledReason, Outputs, PassOn, PlaceId, PlaceRef, PlacedToken,
+    Query, Reach, ReadArc, ResetArc, Routed, SurveyArc, TakeArc, TokenId, TransitionId,
 };
 
 mod support;
 use support::gate::Gate;
 use support::{UNTIMED, Waiting, timeless};
 
-/// A read arc of one token.
-const READ: ArcKind = ArcKind {
-    does: Does::Read,
-    count: Count::One,
-};
 /// A reset arc with no least.
 const RESET: ArcKind = ArcKind {
     does: Does::Take,
@@ -527,165 +522,6 @@ fn a_later_arc_that_finds_no_token_sends_the_search_back() {
     }
 }
 
-// ----- what is refused --------------------------------------------------------------
-
-/// Declares a transition over `P`.
-type Declare = fn(&mut NetBuilder, PlaceRef<u32>);
-
-/// A transition over `P`, a place of numbers keyed by `n`, declared by
-/// `declare`; the build's answer.
-fn built(declare: Declare) -> Result<Net, BuildError> {
-    let mut b = NetBuilder::new();
-    let p = b.place::<u32>("P");
-    b.key(p, "n", |n: &u32| i64::from(*n));
-    declare(&mut b, p);
-    b.build()
-}
-
-fn refused_as(declare: Declare) -> ArcKind {
-    match built(declare) {
-        Err(BuildError::ArcCannotSharePlace {
-            transition,
-            place,
-            kind,
-        }) => {
-            assert_eq!((transition.as_str(), place.as_str()), ("T", "P"));
-            kind
-        }
-        other => panic!("a refusal of the shared place, not {other:?}"),
-    }
-}
-
-#[test]
-fn every_other_kind_beside_another_arc_on_its_place_is_refused_at_build() {
-    let beside_a_take: [(ArcKind, Declare); 5] = [
-        (RESET_AT_LEAST_1, |b, p| {
-            b.transition(
-                "T",
-                (
-                    TakeArc::new(p).named("p"),
-                    ResetArc::new(p).at_least(1).named("p_2"),
-                ),
-                (),
-                |_: Lent<u32>, _: Vec<Lent<u32>>| {},
-            );
-        }),
-        (RESET, |b, p| {
-            b.transition(
-                "T",
-                (TakeArc::new(p).named("p"), ResetArc::new(p).named("p_2")),
-                (),
-                |_: Lent<u32>, _: Vec<Lent<u32>>| {},
-            );
-        }),
-        (READ, |b, p| {
-            b.transition(
-                "T",
-                (TakeArc::new(p).named("p"), ReadArc::new(p).named("p_2")),
-                (),
-                |_: Lent<u32>, _: &u32| {},
-            );
-        }),
-        (READ, |b, p| {
-            let arc = ReadArc::new(p).filter(Filter::present("n")).named("p_2");
-            b.transition(
-                "T",
-                (TakeArc::new(p).named("p"), arc),
-                (),
-                |_: Lent<u32>, _: &u32| {},
-            );
-        }),
-        (SURVEY, |b, p| {
-            b.transition(
-                "T",
-                (TakeArc::new(p).named("p"), SurveyArc::new(p).named("p_2")),
-                (),
-                |_: Lent<u32>, _: Vec<&u32>| {},
-            );
-        }),
-    ];
-    for (kind, declare) in beside_a_take {
-        assert_eq!(refused_as(declare), kind);
-    }
-
-    // Whichever comes first, and two of one kind, and beside a take with a filter.
-    assert_eq!(
-        refused_as(|b, p| {
-            b.transition(
-                "T",
-                (ReadArc::new(p).named("p"), TakeArc::new(p).named("p_2")),
-                (),
-                |_: &u32, _: Lent<u32>| {},
-            );
-        }),
-        READ
-    );
-    assert_eq!(
-        refused_as(|b, p| {
-            b.transition(
-                "T",
-                (ReadArc::new(p).named("p"), ReadArc::new(p).named("p_2")),
-                (),
-                |_: &u32, _: &u32| {},
-            );
-        }),
-        READ
-    );
-    assert_eq!(
-        refused_as(|b, p| {
-            let arcs = (
-                TakeArc::new(p).filter(Filter::present("n")).named("p"),
-                TakeArc::new(p).named("p_2"),
-                ResetArc::new(p).named("p_3"),
-            );
-            b.transition(
-                "T",
-                arcs,
-                (),
-                |_: Lent<u32>, _: Lent<u32>, _: Vec<Lent<u32>>| {},
-            );
-        }),
-        RESET
-    );
-
-    let error = built(|b, p| {
-        b.transition(
-            "T",
-            (TakeArc::new(p).named("p"), ReadArc::new(p).named("p_2")),
-            (),
-            |_: Lent<u32>, _: &u32| {},
-        );
-    })
-    .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "transition \"T\" reads place \"P\" through a ReadArc and another input arc; \
-         only TakeArcs share a place, each taking tokens of its own, and InhibitorArcs, which \
-         take none"
-    );
-
-    // Two arcs on two places, and three takes on one, build.
-    built(|b, p| {
-        let q = b.place::<u32>("Q");
-        b.transition(
-            "T",
-            (TakeArc::new(p).named("p"), ReadArc::new(q).named("q")),
-            (),
-            |_: Lent<u32>, _: &u32| {},
-        );
-    })
-    .unwrap();
-    built(|b, p| {
-        let arcs = (
-            TakeArc::new(p).named("p"),
-            TakeArc::new(p).filter(Filter::present("n")).named("p_2"),
-            TakeArc::new(p).named("p_3"),
-        );
-        b.transition("T", arcs, (), |_: Lent<u32>, _: Lent<u32>, _: Lent<u32>| {});
-    })
-    .unwrap();
-}
-
 // ----- arcs that pair tokens ----------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
@@ -717,26 +553,803 @@ fn named_by(order: &str, unit: &str) -> Guard {
     Guard::same_key((order.to_owned(), "unit"), (unit.to_owned(), "name"))
 }
 
-/// Each arc of a `same_key` reads a place of its own, as Python petritype
-/// asks: a second arc on either place is refused, since it could take the
-/// token the pair was found with. A pairing beside takes that share another
-/// place fires.
-#[test]
-fn an_arc_of_a_same_key_on_a_shared_place_is_refused() {
-    let shared = |result: Result<Net, BuildError>| match result {
-        Err(BuildError::GuardRefused {
+// ----- what builds, and what is refused ------------------------------------------------
+
+/// Declares a transition over `P`.
+type Declare = fn(&mut NetBuilder, PlaceRef<u32>);
+
+/// A transition over `P`, a place of numbers keyed by `n`, declared by
+/// `declare`; the build's answer.
+fn built(declare: Declare) -> Result<Net, BuildError> {
+    let mut b = NetBuilder::new();
+    let p = b.place::<u32>("P");
+    b.key(p, "n", |n: &u32| i64::from(*n));
+    declare(&mut b, p);
+    b.build()
+}
+
+fn refused_as(declare: Declare) -> ArcKind {
+    match built(declare) {
+        Err(BuildError::ArcCannotSharePlace {
             transition,
-            refusal,
+            place,
+            kind,
         }) => {
-            assert_eq!(transition, "T");
-            match *refusal {
-                GuardRefusal::SharedPlace { arc, place } => (arc, place),
-                other => panic!("a refusal of the pair's shared place, not {other:?}"),
-            }
+            assert_eq!((transition.as_str(), place.as_str()), ("T", "P"));
+            kind
         }
-        other => panic!("a refused guard, not {other:?}"),
+        other => panic!("a refusal of the shared place, not {other:?}"),
+    }
+}
+
+/// Any input arcs of one transition may share a place: a take beside a
+/// reset, a read, a survey, in either order, two reads, and takes beside a
+/// reset. Two arcs on two places, and three takes on one, build as before.
+#[test]
+fn any_input_arcs_may_share_a_place() {
+    let declared: [Declare; 9] = [
+        |b, p| {
+            b.transition(
+                "T",
+                (
+                    TakeArc::new(p).named("p"),
+                    ResetArc::new(p).at_least(1).named("p_2"),
+                ),
+                (),
+                |_: Lent<u32>, _: Vec<Lent<u32>>| {},
+            );
+        },
+        |b, p| {
+            b.transition(
+                "T",
+                (TakeArc::new(p).named("p"), ResetArc::new(p).named("p_2")),
+                (),
+                |_: Lent<u32>, _: Vec<Lent<u32>>| {},
+            );
+        },
+        |b, p| {
+            b.transition(
+                "T",
+                (TakeArc::new(p).named("p"), ReadArc::new(p).named("p_2")),
+                (),
+                |_: Lent<u32>, _: &u32| {},
+            );
+        },
+        |b, p| {
+            let arc = ReadArc::new(p).filter(Filter::present("n")).named("p_2");
+            b.transition(
+                "T",
+                (TakeArc::new(p).named("p"), arc),
+                (),
+                |_: Lent<u32>, _: &u32| {},
+            );
+        },
+        |b, p| {
+            b.transition(
+                "T",
+                (TakeArc::new(p).named("p"), SurveyArc::new(p).named("p_2")),
+                (),
+                |_: Lent<u32>, _: Vec<&u32>| {},
+            );
+        },
+        |b, p| {
+            b.transition(
+                "T",
+                (ReadArc::new(p).named("p"), TakeArc::new(p).named("p_2")),
+                (),
+                |_: &u32, _: Lent<u32>| {},
+            );
+        },
+        |b, p| {
+            b.transition(
+                "T",
+                (ReadArc::new(p).named("p"), ReadArc::new(p).named("p_2")),
+                (),
+                |_: &u32, _: &u32| {},
+            );
+        },
+        |b, p| {
+            let arcs = (
+                TakeArc::new(p).filter(Filter::present("n")).named("p"),
+                TakeArc::new(p).named("p_2"),
+                ResetArc::new(p).named("p_3"),
+            );
+            b.transition(
+                "T",
+                arcs,
+                (),
+                |_: Lent<u32>, _: Lent<u32>, _: Vec<Lent<u32>>| {},
+            );
+        },
+        |b, p| {
+            let q = b.place::<u32>("Q");
+            b.transition(
+                "T",
+                (TakeArc::new(p).named("p"), ReadArc::new(q).named("q")),
+                (),
+                |_: Lent<u32>, _: &u32| {},
+            );
+        },
+    ];
+    for (at, declare) in declared.into_iter().enumerate() {
+        if let Err(error) = built(declare) {
+            panic!("declaration {at} builds, not {error}");
+        }
+    }
+    built(|b, p| {
+        let arcs = (
+            TakeArc::new(p).named("p"),
+            TakeArc::new(p).filter(Filter::present("n")).named("p_2"),
+            TakeArc::new(p).named("p_3"),
+        );
+        b.transition("T", arcs, (), |_: Lent<u32>, _: Lent<u32>, _: Lent<u32>| {});
+    })
+    .unwrap();
+}
+
+/// Two reset arcs, or two survey arcs, of one transition on one place are
+/// refused when the net is built, whatever stands between them; a reset
+/// and a survey beside a take build.
+#[test]
+fn two_resets_or_two_surveys_on_one_place_are_refused_at_build() {
+    assert_eq!(
+        refused_as(|b, p| {
+            b.transition(
+                "T",
+                (
+                    ResetArc::new(p).named("p"),
+                    ResetArc::new(p).at_least(1).named("p_2"),
+                ),
+                (),
+                |_: Vec<Lent<u32>>, _: Vec<Lent<u32>>| {},
+            );
+        }),
+        RESET
+    );
+    assert_eq!(
+        refused_as(|b, p| {
+            b.transition(
+                "T",
+                (
+                    SurveyArc::new(p).named("p"),
+                    TakeArc::new(p).named("p_2"),
+                    SurveyArc::new(p).at_least(1).named("p_3"),
+                ),
+                (),
+                |_: Vec<&u32>, _: Lent<u32>, _: Vec<&u32>| {},
+            );
+        }),
+        SURVEY
+    );
+    let error = built(|b, p| {
+        b.transition(
+            "T",
+            (
+                ResetArc::new(p).at_least(1).named("p"),
+                ResetArc::new(p).named("p_2"),
+            ),
+            (),
+            |_: Vec<Lent<u32>>, _: Vec<Lent<u32>>| {},
+        );
+    })
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "transition \"T\" reads place \"P\" through two ResetArcs; a transition has at most one \
+         ResetArc and one SurveyArc on a place"
+    );
+    assert_eq!(
+        refused_as(|b, p| {
+            b.transition(
+                "T",
+                (
+                    ResetArc::new(p).at_least(1).named("p"),
+                    ResetArc::new(p).named("p_2"),
+                ),
+                (),
+                |_: Vec<Lent<u32>>, _: Vec<Lent<u32>>| {},
+            );
+        }),
+        RESET_AT_LEAST_1,
+        "the first of the two"
+    );
+    built(|b, p| {
+        b.transition(
+            "T",
+            (
+                SurveyArc::new(p).named("p"),
+                TakeArc::new(p).named("p_2"),
+                ResetArc::new(p).named("p_3"),
+            ),
+            (),
+            |_: Vec<&u32>, _: Lent<u32>, _: Vec<Lent<u32>>| {},
+        );
+    })
+    .unwrap();
+}
+
+/// A take of 1 and a read of 2 on a place with a capacity of 2 are refused
+/// when the net is built, whichever is declared first: the place never
+/// holds the 3 they need together. With a capacity of 3 it builds.
+#[test]
+fn a_take_and_a_read_that_never_fit_their_place_together_are_refused() {
+    fn build(capacity: u32, read_first: bool) -> Result<Net, BuildError> {
+        let mut b = NetBuilder::new();
+        let p = b.place::<u32>("P");
+        b.capacity(p, capacity);
+        let take = TakeArc::new(p).named("k");
+        let read = ReadArc::new(p).list_of(2).named("r");
+        if read_first {
+            b.transition("T", (read, take), (), |_: Vec<&u32>, _: Lent<u32>| {});
+        } else {
+            b.transition("T", (take, read), (), |_: Lent<u32>, _: Vec<&u32>| {});
+        }
+        b.build()
+    }
+    match build(2, false) {
+        Err(error @ BuildError::InvalidCount { .. }) => assert_eq!(
+            error.to_string(),
+            "arc \"r\" of transition \"T\" has a weight of 2: together with arc \"k\" (takes 1) \
+             the transition takes 1 from place \"P\" and needs 2 left there to read, but the \
+             place has a capacity of 2, so it never holds 3, and the transition could never be \
+             enabled"
+        ),
+        other => panic!("a refused count, not {other:?}"),
+    }
+    match build(2, true) {
+        Err(BuildError::InvalidCount { arc, count, .. }) => {
+            assert_eq!((arc.as_str(), count), ("k", 1))
+        }
+        other => panic!("a refused count, not {other:?}"),
+    }
+    build(3, false).unwrap();
+    build(3, true).unwrap();
+}
+
+// ----- arcs of a number and arcs of all on one place -----------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+struct Staff {
+    name: &'static str,
+    senior: bool,
+}
+
+/// `Review` reads a senior and anyone else from `Staff`, whichever arc is
+/// declared first: each arc its own token, the search going back where the
+/// first arc took the only senior. Both stay in their place, ids kept.
+#[test]
+fn two_read_arcs_on_one_place_each_read_a_token_of_their_own() {
+    for senior_first in [true, false] {
+        let mut b = NetBuilder::new();
+        let staff = b.place::<Staff>("Staff");
+        let reviews = b.place::<(&'static str, &'static str)>("Reviews");
+        b.key(staff, "senior", |s: &Staff| s.senior);
+        b.seed(
+            staff,
+            [
+                Staff {
+                    name: "Ada",
+                    senior: true,
+                },
+                Staff {
+                    name: "Bo",
+                    senior: false,
+                },
+            ],
+        );
+        let senior = ReadArc::new(staff)
+            .filter(Filter::equal("senior", true))
+            .named("senior");
+        let other = ReadArc::new(staff).named("other");
+        let review = if senior_first {
+            b.transition(
+                "Review",
+                (senior, other),
+                (reviews.named("reviews"),),
+                |s: &Staff, o: &Staff| ((s.name, o.name),),
+            )
+        } else {
+            b.transition(
+                "Review",
+                (other, senior),
+                (reviews.named("reviews"),),
+                |o: &Staff, s: &Staff| ((s.name, o.name),),
+            )
+        }
+        .id();
+        let mut net = b.build().unwrap();
+        let before = ids(&net, staff);
+        net.fire_and_wait(review).unwrap();
+        assert_eq!(
+            values(&net, reviews),
+            [("Ada", "Bo")],
+            "senior first: {senior_first}"
+        );
+        assert_eq!(ids(&net, staff), before, "both read where they stand");
+    }
+}
+
+/// `Compare` takes one order from `Queue` and surveys `Queue`, the survey
+/// declared first: the take chooses first, and the survey reads what it
+/// leaves. A guard that refuses `A` moves the take to `B`, and the survey
+/// reads `A` and `C`.
+#[test]
+fn a_survey_beside_a_take_reads_what_the_take_leaves() {
+    for refuse_a in [false, true] {
+        let mut b = NetBuilder::new();
+        let queue = b.place::<&'static str>("Queue");
+        let seen = b.place::<(&'static str, Vec<&'static str>)>("Seen");
+        b.seed(queue, ["A", "B", "C"]);
+        let compare = b
+            .transition(
+                "Compare",
+                (
+                    SurveyArc::new(queue).named("all"),
+                    TakeArc::new(queue).named("order"),
+                ),
+                (seen.named("seen"),),
+                |all: Vec<&&'static str>, order: Lent<&'static str>| {
+                    ((*order, all.into_iter().copied().collect()),)
+                },
+            )
+            .guard(Guard::function(
+                "not_a",
+                ("order",),
+                move |order: &&'static str| !refuse_a || *order != "A",
+            ))
+            .id();
+        let mut net = b.build().unwrap();
+        net.fire_and_wait(compare).unwrap();
+        let expected = if refuse_a {
+            ("B", vec!["A", "C"])
+        } else {
+            ("A", vec!["B", "C"])
+        };
+        assert_eq!(values(&net, seen), [expected]);
+        assert_eq!(values(&net, queue).len(), 2, "only the take's token left");
+    }
+}
+
+/// A take of 1 and a reset on one place of `[1, 2, 3]`, in either order:
+/// the take has the oldest token and the reset the rest. Where the body
+/// fails the place is `[1, 2, 3]` again, the same ids in the same order.
+#[test]
+fn a_reset_beside_a_take_takes_what_the_take_leaves_and_a_failure_puts_all_back() {
+    for (reset_first, fail) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut b = NetBuilder::new();
+        let p = b.place::<u32>("P");
+        let out = b.place::<(u32, Vec<u32>)>("Out");
+        b.seed(p, [1, 2, 3]);
+        let body = move |one: u32, rest: Vec<u32>| -> Result<((u32, Vec<u32>),), Broken> {
+            if fail {
+                Err(Broken)
+            } else {
+                Ok(((one, rest),))
+            }
+        };
+        let t = if reset_first {
+            b.transition(
+                "T",
+                (ResetArc::new(p).named("rest"), TakeArc::new(p).named("one")),
+                (out.named("out"),),
+                move |rest: Vec<Lent<u32>>, one: Lent<u32>| {
+                    body(*one, rest.iter().map(|n| **n).collect())
+                },
+            )
+        } else {
+            b.transition(
+                "T",
+                (TakeArc::new(p).named("one"), ResetArc::new(p).named("rest")),
+                (out.named("out"),),
+                move |one: Lent<u32>, rest: Vec<Lent<u32>>| {
+                    body(*one, rest.iter().map(|n| **n).collect())
+                },
+            )
+        }
+        .id();
+        let mut net = b.build().unwrap();
+        let before = ids(&net, p);
+        let fired = net.fire_and_wait(t);
+        if fail {
+            failure(fired.unwrap_err());
+            assert_eq!(ids(&net, p), before, "every token back, ids kept, in order");
+            assert_eq!(values(&net, p), [1, 2, 3]);
+        } else {
+            fired.unwrap();
+            assert_eq!(
+                values(&net, out),
+                [(1, vec![2, 3])],
+                "reset first: {reset_first}"
+            );
+            assert!(values(&net, p).is_empty());
+        }
+    }
+}
+
+/// `Sort` on `Shelf` `[1, 2, 3]` resets the odd tokens and surveys every
+/// other, in either order declared: the reset before the survey.
+#[test]
+fn a_reset_chooses_before_a_survey_on_its_place() {
+    for reset_first in [true, false] {
+        let mut b = NetBuilder::new();
+        let shelf = b.place::<u32>("Shelf");
+        let out = b.place::<(Vec<u32>, Vec<u32>)>("Out");
+        b.seed(shelf, [1, 2, 3]);
+        let odd = || ResetArc::new(shelf).filter(Filter::function("odd", |n: &u32| n % 2 == 1));
+        let t = if reset_first {
+            b.transition(
+                "Sort",
+                (odd().named("odd"), SurveyArc::new(shelf).named("any")),
+                (out.named("out"),),
+                |odd: Vec<Lent<u32>>, any: Vec<&u32>| {
+                    ((
+                        odd.iter().map(|n| **n).collect(),
+                        any.into_iter().copied().collect(),
+                    ),)
+                },
+            )
+        } else {
+            b.transition(
+                "Sort",
+                (SurveyArc::new(shelf).named("any"), odd().named("odd")),
+                (out.named("out"),),
+                |any: Vec<&u32>, odd: Vec<Lent<u32>>| {
+                    ((
+                        odd.iter().map(|n| **n).collect(),
+                        any.into_iter().copied().collect(),
+                    ),)
+                },
+            )
+        }
+        .id();
+        let mut net = b.build().unwrap();
+        net.fire_and_wait(t).unwrap();
+        assert_eq!(
+            values(&net, out),
+            [(vec![1, 3], vec![2])],
+            "reset first: {reset_first}"
+        );
+        assert_eq!(values(&net, shelf), [2]);
+    }
+}
+
+/// A place with a minimum of 2 and five tokens, a take of 1 and a reset:
+/// the reset takes 2, the place keeps its 2, and the firing tells that the
+/// minimum left 2 behind. With a least of 3 the reset is held back, and the
+/// refusal counts the take beside it.
+#[test]
+fn a_reset_beside_a_take_keeps_the_minimum_after_both() {
+    let build = |least: u32| {
+        let mut b = NetBuilder::new();
+        let p = b.place::<u32>("P");
+        let out = b.place::<(u32, Vec<u32>)>("Out");
+        b.minimum(p, 2);
+        b.seed(p, [1, 2, 3, 4, 5]);
+        let t = b
+            .transition(
+                "T",
+                (
+                    TakeArc::new(p).named("one"),
+                    ResetArc::new(p).at_least(least).named("rest"),
+                ),
+                (out.named("out"),),
+                |one: Lent<u32>, rest: Vec<Lent<u32>>| ((*one, rest.iter().map(|n| **n).collect()),),
+            )
+            .id();
+        (b.build().unwrap(), p, out, t)
     };
-    let refused = shared(depot(|b, orders, units, _| {
+    let (mut net, p, out, t) = build(0);
+    net.record_events(true);
+    net.fire_and_wait(t).unwrap();
+    assert_eq!(values(&net, out), [(1, vec![2, 3])]);
+    assert_eq!(values(&net, p), [4, 5]);
+    let left = net
+        .drain_events()
+        .find_map(|event| match event {
+            Event::Launched { left_behind, .. } => Some(left_behind),
+            _ => None,
+        })
+        .expect("launched");
+    assert_eq!(left.len(), 1);
+    assert_eq!(
+        (left[0].arc.as_str(), left[0].left, left[0].limit),
+        ("rest", 2, Limit::Minimum)
+    );
+
+    let (net, p, _, t) = build(3);
+    assert!(!net.is_enabled(t));
+    assert_eq!(
+        net.why_held_back(t),
+        Some(NotEnabledReason::KeepsMinimum {
+            arc: "rest".into(),
+            place: p.id(),
+            name: "P".into(),
+            minimum: 2,
+            present: 5,
+            taking: 4,
+        })
+    );
+}
+
+/// A take beside a reset declared before it keeps its place's minimum: of
+/// two tokens with a minimum of 2, the take may not take one, and the
+/// refusal names it.
+#[test]
+fn a_take_after_a_reset_on_its_place_keeps_the_minimum() {
+    let mut b = NetBuilder::new();
+    let p = b.place::<u32>("P");
+    b.minimum(p, 2);
+    b.seed(p, [1, 2]);
+    let t = b
+        .transition(
+            "T",
+            (ResetArc::new(p).named("rest"), TakeArc::new(p).named("one")),
+            (),
+            |_: Vec<Lent<u32>>, _: Lent<u32>| {},
+        )
+        .id();
+    let net = b.build().unwrap();
+    assert!(!net.is_enabled(t));
+    assert_eq!(
+        net.why_held_back(t),
+        Some(NotEnabledReason::KeepsMinimum {
+            arc: "one".into(),
+            place: p.id(),
+            name: "P".into(),
+            minimum: 2,
+            present: 2,
+            taking: 1,
+        })
+    );
+}
+
+/// Read `r` then take `k` on `[2, 1]`, where a reserved firing reads token
+/// 1: `k` passes over it, so the search goes back, and the firing reads 1
+/// and takes 2.
+#[test]
+fn a_read_beside_a_take_reads_the_token_another_firing_reads() {
+    let mut b = NetBuilder::new();
+    let p = b.place::<u32>("P");
+    let out = b.place::<(u32, u32)>("Out");
+    b.key(p, "n", |n: &u32| i64::from(*n));
+    b.seed(p, [2, 1]);
+    let holds = b
+        .transition(
+            "Holds",
+            (ReadArc::new(p).filter(Filter::equal("n", 1)).named("one"),),
+            (),
+            |_: &u32| {},
+        )
+        .waits_for_launch()
+        .id();
+    let t = b
+        .transition(
+            "T",
+            (ReadArc::new(p).named("r"), TakeArc::new(p).named("k")),
+            (out.named("out"),),
+            |r: &u32, k: Lent<u32>| ((*r, *k),),
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    let _reserved = net.fire(holds).unwrap().expect("reserved");
+    net.fire_and_wait(t).unwrap();
+    assert_eq!(values(&net, out), [(1, 2)]);
+    assert_eq!(values(&net, p), [1]);
+}
+
+/// A reset arc waits only for the tokens it would take once the arcs of a
+/// number beside it chose. Of `[1, 2]`, with token 1 read by a reserved
+/// firing: a read and a reset fire, the read reading 1 and the reset taking
+/// 2; a take and a reset cannot launch, since the take passes over 1 and
+/// the reset would take it.
+#[test]
+fn a_reset_beside_other_arcs_waits_for_the_tokens_it_would_take() {
+    for read in [true, false] {
+        let mut b = NetBuilder::new();
+        let p = b.place::<u32>("P");
+        let out = b.place::<(u32, Vec<u32>)>("Out");
+        b.key(p, "n", |n: &u32| i64::from(*n));
+        b.seed(p, [1, 2]);
+        let holds = b
+            .transition(
+                "Holds",
+                (ReadArc::new(p).filter(Filter::equal("n", 1)).named("one"),),
+                (),
+                |_: &u32| {},
+            )
+            .waits_for_launch()
+            .id();
+        let rest = ResetArc::new(p).named("rest");
+        let t = if read {
+            b.transition(
+                "T",
+                (ReadArc::new(p).named("r"), rest),
+                (out.named("out"),),
+                |r: &u32, rest: Vec<Lent<u32>>| ((*r, rest.iter().map(|n| **n).collect()),),
+            )
+        } else {
+            b.transition(
+                "T",
+                (TakeArc::new(p).named("k"), rest),
+                (out.named("out"),),
+                |k: Lent<u32>, rest: Vec<Lent<u32>>| ((*k, rest.iter().map(|n| **n).collect()),),
+            )
+        }
+        .id();
+        let mut net = b.build().unwrap();
+        let _reserved = net.fire(holds).unwrap().expect("reserved");
+        assert!(net.is_enabled(t));
+        if read {
+            net.fire_and_wait(t).unwrap();
+            assert_eq!(values(&net, out), [(1, vec![2])]);
+            assert_eq!(values(&net, p), [1]);
+        } else {
+            assert_eq!(net.enabling_degree(t), 0, "waiting for a free token");
+            assert!(net.fire_and_wait(t).is_err());
+            assert_eq!(values(&net, p), [1, 2]);
+        }
+    }
+}
+
+/// `Pack`, a batch, takes 1 each time from `Shelf` of 5 and surveys it with
+/// `at least 2`: the survey reads what every time leaves, so its least
+/// holds the times to 3, and it hands the 2 left.
+#[test]
+fn a_survey_beside_a_batch_take_reads_what_every_time_leaves() {
+    let handed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut b = NetBuilder::new();
+    let shelf = b.place::<u32>("Shelf");
+    b.seed(shelf, [1, 2, 3, 4, 5]);
+    let into = Arc::clone(&handed);
+    let pack = b
+        .transition(
+            "Pack",
+            (
+                TakeArc::new(shelf).list_of(1).named("item"),
+                SurveyArc::new(shelf).at_least(2).named("left"),
+            ),
+            (),
+            move |items: Vec<Lent<u32>>, left: Vec<&u32>| {
+                into.lock().unwrap().push((
+                    items.iter().map(|n| **n).collect::<Vec<_>>(),
+                    left.into_iter().copied().collect::<Vec<_>>(),
+                ));
+            },
+        )
+        .batch()
+        .id();
+    let mut net = b.build().unwrap();
+    net.fire_and_wait(pack).unwrap();
+    let handed = handed.lock().unwrap().clone();
+    assert_eq!(handed, [(vec![1, 2, 3], vec![4, 5])]);
+    assert_eq!(values(&net, shelf), [4, 5]);
+    assert!(
+        !net.is_enabled(pack),
+        "the survey's least is not left once more is taken"
+    );
+}
+
+/// A batch that takes 1 each time and reads 1 on one place of 3: the read
+/// token is the first time's, and no time takes it, so the times are 2.
+#[test]
+fn a_read_beside_a_batch_take_is_never_taken() {
+    for read_first in [false, true] {
+        let handed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = Arc::clone(&handed);
+        let mut b = NetBuilder::new();
+        let p = b.place::<u32>("P");
+        b.seed(p, [1, 2, 3]);
+        let t = if read_first {
+            b.transition(
+                "T",
+                (
+                    ReadArc::new(p).named("look"),
+                    TakeArc::new(p).list_of(1).named("item"),
+                ),
+                (),
+                move |look: &u32, items: Vec<Lent<u32>>| {
+                    into.lock()
+                        .unwrap()
+                        .push((items.iter().map(|n| **n).collect::<Vec<_>>(), *look));
+                },
+            )
+        } else {
+            b.transition(
+                "T",
+                (
+                    TakeArc::new(p).list_of(1).named("item"),
+                    ReadArc::new(p).named("look"),
+                ),
+                (),
+                move |items: Vec<Lent<u32>>, look: &u32| {
+                    into.lock()
+                        .unwrap()
+                        .push((items.iter().map(|n| **n).collect::<Vec<_>>(), *look));
+                },
+            )
+        }
+        .batch()
+        .id();
+        let mut net = b.build().unwrap();
+        net.fire_and_wait(t).unwrap();
+        let expected = if read_first {
+            (vec![2, 3], 1)
+        } else {
+            (vec![1, 3], 2)
+        };
+        let read = expected.1;
+        let handed = handed.lock().unwrap().clone();
+        assert_eq!(handed, [expected], "read first: {read_first}");
+        assert_eq!(values(&net, p), [read], "the read token stays");
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Player {
+    name: &'static str,
+    rank: u32,
+}
+
+/// `Match` takes two players of one rank from `Lobby` through `same_key`:
+/// a token is never its own partner, so `Ann` pairs with `Cy`, not with
+/// herself, and `Ben`, the only one of his rank, waits.
+#[test]
+fn same_key_pairs_two_arcs_on_one_place_and_a_token_is_never_its_own_partner() {
+    let mut b = NetBuilder::new();
+    let lobby = b.place::<Player>("Lobby");
+    let games = b.place::<(&'static str, &'static str)>("Games");
+    b.key(lobby, "rank", |p: &Player| i64::from(p.rank));
+    b.seed(
+        lobby,
+        [
+            Player {
+                name: "Ann",
+                rank: 3,
+            },
+            Player {
+                name: "Ben",
+                rank: 5,
+            },
+            Player {
+                name: "Cy",
+                rank: 3,
+            },
+        ],
+    );
+    let play = b
+        .transition(
+            "Match",
+            (
+                TakeArc::new(lobby).named("a"),
+                TakeArc::new(lobby).named("b"),
+            ),
+            (games.named("games"),),
+            |a: Lent<Player>, c: Lent<Player>| ((a.name, c.name),),
+        )
+        .guard(Guard::same_key(("a", "rank"), ("b", "rank")))
+        .id();
+    let mut net = b.build().unwrap();
+    net.fire_and_wait(play).unwrap();
+    assert_eq!(values(&net, games), [("Ann", "Cy")]);
+    assert!(!net.is_enabled(play), "Ben has no partner but himself");
+    assert!(found(&net, Filter::equal("rank", 3)).is_empty());
+    assert_eq!(found(&net, Filter::equal("rank", 5)).len(), 1);
+}
+
+/// A `same_key` arc on a place another arc takes from: the pair is found
+/// past the token the other arc chose, whichever place is shared.
+#[test]
+fn a_same_key_pairs_past_what_another_arc_on_its_place_chose() {
+    let done = |net: &Net| {
+        let done = net
+            .place_ref::<(&'static str, &'static str)>("Done")
+            .unwrap();
+        values(net, done)
+    };
+    // `orders_2` takes the second order; the pair is the first order and
+    // its unit.
+    let mut net = depot(|b, orders, units, _| {
+        let done = b.place::<(&'static str, &'static str)>("Done");
         b.transition(
             "T",
             (
@@ -744,35 +1357,19 @@ fn an_arc_of_a_same_key_on_a_shared_place_is_refused() {
                 TakeArc::new(orders).named("orders_2"),
                 TakeArc::new(units).named("units"),
             ),
-            (),
-            |_: Lent<Order>, _: Lent<Order>, _: Lent<Unit>| {},
+            (done.named("done"),),
+            |o: Lent<Order>, _: Lent<Order>, u: Lent<Unit>| ((o.0, u.0),),
         )
         .guard(named_by("orders", "units"));
-    }));
-    assert_eq!(
-        refused,
-        ("orders".to_owned(), "Orders".to_owned()),
-        "the earlier arc's place"
-    );
-    let refused = shared(depot(|b, orders, units, _| {
-        b.transition(
-            "T",
-            (
-                TakeArc::new(orders).named("orders"),
-                TakeArc::new(units).named("units"),
-                TakeArc::new(units).named("units_2"),
-            ),
-            (),
-            |_: Lent<Order>, _: Lent<Unit>, _: Lent<Unit>| {},
-        )
-        .guard(named_by("orders", "units"));
-    }));
-    assert_eq!(
-        refused,
-        ("units".to_owned(), "Units".to_owned()),
-        "the later arc's place"
-    );
-    let error = depot(|b, orders, units, _| {
+    })
+    .unwrap();
+    net.step_one().unwrap().expect("T");
+    assert_eq!(done(&net), [("Ben", "Ben")]);
+
+    // `units` takes the first unit with a name, and `units_2`, paired, the
+    // unit the order names, past it.
+    let mut net = depot(|b, orders, units, _| {
+        let done = b.place::<(&'static str, &'static str)>("Done");
         b.transition(
             "T",
             (
@@ -782,39 +1379,53 @@ fn an_arc_of_a_same_key_on_a_shared_place_is_refused() {
                     .named("units"),
                 TakeArc::new(units).named("units_2"),
             ),
-            (),
-            |_: Lent<Order>, _: Lent<Unit>, _: Lent<Unit>| {},
+            (done.named("done"),),
+            |o: Lent<Order>, _: Lent<Unit>, u: Lent<Unit>| ((o.0, u.0),),
         )
         .guard(named_by("orders", "units_2"));
     })
-    .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "the guard of transition \"T\": same_key names arc \"units_2\", whose place \"Units\" \
-         another arc reads too"
+    .unwrap();
+    net.step_one().unwrap().expect("T");
+    assert_eq!(done(&net), [("Ben", "Ben")]);
+    assert!(
+        found(&net, Filter::present("name")).is_empty(),
+        "both units taken"
     );
+    assert_eq!(found(&net, Filter::equal("unit", "Ada")).len(), 1);
+}
 
-    let mut net = depot(|b, orders, units, stamps| {
-        let done = b.place::<(Order, Unit, u32, u32)>("Done");
-        b.transition(
+/// The enabling degree where a take and a read share a place: `t` takes a
+/// token keyed `x`, `r` reads any other. Of `A` and `B` keyed `x` and `C`,
+/// a firing takes `A` and reads `B`; `B` is then in use to a take, so no
+/// second firing can take it, and the degree is 1 though auto-concurrency
+/// is 2. Launching shows it: once one firing is reserved, no second can be.
+#[test]
+fn the_enabling_degree_counts_what_a_firing_reads_as_in_use_to_a_take() {
+    let mut b = NetBuilder::new();
+    let p = b.place::<(&'static str, &'static str)>("P");
+    b.key(p, "k", |t: &(&'static str, &'static str)| t.1);
+    b.seed(p, [("A", "x"), ("B", "x"), ("C", "y")]);
+    let t = b
+        .transition(
             "T",
             (
-                TakeArc::new(orders).named("orders"),
-                TakeArc::new(units).named("units"),
-                TakeArc::new(stamps).named("stamps"),
-                TakeArc::new(stamps).named("stamps_2"),
+                TakeArc::new(p).filter(Filter::equal("k", "x")).named("t"),
+                ReadArc::new(p).named("r"),
             ),
-            (done.named("done"),),
-            |o: Lent<Order>, u: Lent<Unit>, a: Lent<u32>, c: Lent<u32>| {
-                (((*o).clone(), (*u).clone(), *a, *c),)
-            },
+            (),
+            |_: Lent<(&'static str, &'static str)>, _: &(&'static str, &'static str)| {},
         )
-        .guard(named_by("orders", "units"));
-    })
-    .expect("the pair reads places of its own");
-    net.step_one().unwrap().expect("T");
-    let done = net.place_ref::<(Order, Unit, u32, u32)>("Done").unwrap();
-    assert_eq!(values(&net, done), [(Order("Ben"), Unit("Ben"), 1, 2)]);
+        .auto_concurrency(2)
+        .waits_for_launch()
+        .id();
+    let mut net = b.build().unwrap();
+    assert_eq!(net.enabling_degree(t), 1);
+    let _first = net.fire(t).unwrap().expect("reserved");
+    assert_eq!(net.enabling_degree(t), 0);
+    assert!(
+        net.fire(t).is_err() || net.fire(t).unwrap().is_none(),
+        "no second firing launches"
+    );
 }
 
 // ----- failure ------------------------------------------------------------------------

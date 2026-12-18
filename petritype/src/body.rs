@@ -1460,7 +1460,7 @@ mod several_arcs_per_position {
     use crate::test_support::Waiting;
     use crate::{
         ArcKind, BuildError, Count, Does, Lent, NetBuilder, NetError, Param, ReadArc, ResetArc,
-        TakeArc,
+        SurveyArc, TakeArc,
     };
 
     use super::handed::{new, take, taken};
@@ -1472,6 +1472,10 @@ mod several_arcs_per_position {
     const READ: ArcKind = ArcKind {
         does: Does::Read,
         count: Count::One,
+    };
+    const SURVEY: ArcKind = ArcKind {
+        does: Does::Read,
+        count: Count::All { at_least: 0 },
     };
 
     /// Two inputs in one position, the body handed both as a pair: what a
@@ -1698,30 +1702,30 @@ mod several_arcs_per_position {
             declare(&mut b, a, c);
             matches!(
                 b.build(),
-                Err(BuildError::ArcCannotSharePlace { ref place, kind: READ, .. })
-                    if place == "A"
+                Err(BuildError::ArcCannotSharePlace { ref place, kind, .. })
+                    if place == "A" && kind == SURVEY
             )
         };
         assert!(duplicate(|b, a, _| {
             b.transition(
                 "Within",
                 (Pair(
-                    TakeArc::new(a).named("a"),
-                    ReadArc::new(a).named("a_2"),
+                    SurveyArc::new(a).named("a"),
+                    SurveyArc::new(a).named("a_2"),
                 ),),
                 (),
-                |_: (Lent<u32>, &u32)| (),
+                |_: (Vec<&u32>, Vec<&u32>)| (),
             );
         }));
         assert!(duplicate(|b, a, c| {
             b.transition(
                 "Across",
                 (
-                    Pair(ReadArc::new(c).named("c"), TakeArc::new(a).named("a")),
-                    ReadArc::new(a).named("a_2"),
+                    Pair(ReadArc::new(c).named("c"), SurveyArc::new(a).named("a")),
+                    SurveyArc::new(a).named("a_2"),
                 ),
                 (),
-                |_: (&u32, Lent<u32>), _: &u32| (),
+                |_: (&u32, Vec<&u32>), _: Vec<&u32>| (),
             );
         }));
 

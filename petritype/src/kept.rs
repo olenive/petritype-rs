@@ -40,7 +40,7 @@ use crate::error::{SelectionFailed, SelectionFault};
 use crate::ids::{PlaceId, TransitionId};
 use crate::net::Net;
 use crate::priority::PriorityInfo;
-use crate::search::{Found, handed, search_setting_aside};
+use crate::search::{Aside, Found, handed, search_setting_aside};
 use crate::transition::TransitionSlot;
 
 /// One transition's answer, as far as it has been worked out.
@@ -712,7 +712,10 @@ impl Net {
             &self.index,
             slot,
             Busy::launching(),
-            (&[], &held),
+            Aside {
+                reserved: &held,
+                ..Aside::default()
+            },
         );
         answer.enabling = match answer.launch {
             Some(_) => None,
@@ -741,7 +744,10 @@ impl Net {
             &self.index,
             slot,
             Busy::enabling(),
-            (&[], &self.held_room()),
+            Aside {
+                reserved: &self.held_room(),
+                ..Aside::default()
+            },
         )
     }
 
@@ -786,7 +792,9 @@ impl Net {
 
     /// The enabling degree of the transition at `index`: how many firings
     /// of it could launch at once, each with tokens of its own, the room its
-    /// auto-concurrency leaves at most. A batch firing counts once, its
+    /// auto-concurrency leaves at most. Each binding found sets aside the
+    /// tokens it takes and the room it reserves, and puts the tokens it
+    /// reads in use to an arc that takes. A batch firing counts once, its
     /// times' tokens all set aside and their room reserved.
     pub(crate) fn degree_now(&self, index: usize) -> u32 {
         let slot = &self.transitions[index];
@@ -795,6 +803,7 @@ impl Net {
         }
         let room = slot.room();
         let mut aside: Vec<(PlaceId, usize)> = Vec::new();
+        let mut read: Vec<(PlaceId, usize)> = Vec::new();
         // The room in places with a capacity the bindings found reserve,
         // beside what a firing of a net around holds here.
         let mut reserved: Vec<(PlaceId, u32)> = self.held_room();
@@ -806,7 +815,11 @@ impl Net {
                 &self.index,
                 slot,
                 Busy::launching(),
-                (&aside, &reserved),
+                Aside {
+                    taken: &aside,
+                    reserved: &reserved,
+                    read: &read,
+                },
             ) else {
                 break;
             };
@@ -816,8 +829,11 @@ impl Net {
             }
             let before = (aside.len(), reserved.len());
             for (&(place, kind), chosen) in slot.inputs.iter().zip(&found) {
+                let positions = chosen.positions().into_iter().map(|at| (place, at));
                 if kind.consumes() {
-                    aside.extend(chosen.positions().into_iter().map(|at| (place, at)));
+                    aside.extend(positions);
+                } else {
+                    read.extend(positions);
                 }
             }
             if slot.limited {

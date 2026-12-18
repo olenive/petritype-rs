@@ -63,13 +63,13 @@
 //! at, when something is there costs no second transition guarded on the
 //! place being empty ([`ArcKind::requires_presence`]).
 //!
-//! A transition may take from one place through two or more take arcs,
-//! each with tokens of its own: it is enabled only while the
-//! place holds enough for every arc, and the arcs choose in declaration
-//! order, each the oldest tokens no arc before it chose. An inhibitor arc
-//! may share a place with any other arc of its transition, since it takes
-//! nothing. Every other arc beside another arc on its place is a
-//! [`BuildError::ArcCannotSharePlace`](crate::BuildError::ArcCannotSharePlace).
+//! Input arcs of one transition may share a place, each with tokens of its
+//! own: it is enabled only while the place holds enough for every arc. The
+//! arcs of a number choose in declaration order, each the oldest tokens no
+//! arc before it chose; then a reset arc takes what they leave, and a
+//! survey arc reads what is left. An inhibitor arc counts what is there
+//! before the firing. Two reset arcs, or two survey arcs, on one place are
+//! a [`BuildError::ArcCannotSharePlace`](crate::BuildError::ArcCannotSharePlace).
 //!
 //! A read arc lends the body tokens that stay in their place, from a share
 //! its firing holds until it lands: any number of
@@ -280,13 +280,6 @@ impl ArcKind {
     /// these into a transition (DESIGN §12).
     pub(crate) fn always_consumes(self) -> bool {
         self.consumes() && self.requires_presence()
-    }
-
-    /// Whether this arc takes a number of tokens of its own, which is what
-    /// lets it read a place that another input arc of its transition reads:
-    /// a [`TakeArc`], with a [list](TakeArc::list_of) or not (DESIGN §4.4).
-    pub(crate) fn takes_a_number(self) -> bool {
-        self.does == Does::Take && self.count.weight().is_some()
     }
 
     /// Whether this arc gives its body one token rather than a list or
@@ -2641,10 +2634,6 @@ mod tests {
             ]
         );
         assert_eq!(kinds(ArcKind::takes_every), ["ResetArc 1", "ResetArc 0"]);
-        assert_eq!(
-            kinds(ArcKind::takes_a_number),
-            ["TakeArc", "TakeArc list_of 1", "TakeArc list_of 3"]
-        );
         assert_eq!(
             kinds(ArcKind::inhibits),
             ["InhibitorArc", "InhibitorArc count 2"]

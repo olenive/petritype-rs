@@ -818,8 +818,17 @@ fn left_behind(
                 (None, None) => return None,
             };
             // A token whose nets do not fit the arc's reach was passed
-            // over as one its filter refuses, so it is not left behind.
+            // over as one its filter refuses, and one another arc on its
+            // place chose is no candidate, so neither is left behind.
             let slot = slot_of(places, place);
+            let others: Vec<usize> = transition
+                .inputs
+                .iter()
+                .zip(found)
+                .enumerate()
+                .filter(|&(other, ((on, _), _))| other != arc && *on == place)
+                .flat_map(|(_, (_, chosen))| chosen.positions())
+                .collect();
             let accepted = crate::index::free_matches(
                 places,
                 params,
@@ -827,7 +836,7 @@ fn left_behind(
                 place,
                 transition.filters[arc].as_ref(),
                 None,
-                &[],
+                &others,
                 usize::MAX,
             )
             .into_iter()
@@ -1174,8 +1183,8 @@ fn take(
 ) -> Vec<Arg> {
     // Where each take found its token, for the takes after it: a token
     // taken from in front of another, out of the same place, moves that
-    // one forward by one. Only takes of a number share a place, so a reset
-    // arc never meets a place another arc has touched.
+    // one forward by one. The arcs of a binding never choose one token
+    // twice, so every position here is another token's.
     let mut removed: Vec<(PlaceId, usize)> = Vec::new();
     bound
         .into_iter()

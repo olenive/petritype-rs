@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use crate::arc::{Count, Does};
+use crate::arc::{ArcKind, Count, Does};
 use crate::erased::RoutingProblem;
 use crate::error::{BuildError, FunctionRefusal, Named, NetError};
 use crate::filter::{Comparison, Filter};
@@ -149,8 +149,7 @@ impl NetBuilder {
     /// [`BuildError::ArcOnSubnetPlace`] if it has an arc on a subnet
     /// place, which the typed API already refuses when it compiles;
     /// [`BuildError::ArcCannotSharePlace`] if it reads one place through
-    /// two or more input arcs and one of them is not a
-    /// [`TakeArc`](crate::TakeArc); then, arc by arc,
+    /// two reset arcs or two survey arcs; then, arc by arc,
     /// [`BuildError::FilterRefused`] for what its filter cannot ask of its
     /// place; then, arc by arc, [`BuildError::ReachOnArcThatDoesNotTake`] for
     /// an arc that does not take and names ports it reaches,
@@ -347,11 +346,7 @@ impl NetBuilder {
                 });
             }
             batch_refusal(slot)?;
-            // Several arcs on one place only where each takes a token of
-            // its own. Both halves of firing rely on it: the enabling check counts
-            // what the takes on a place need together, and the borrows a
-            // read arc hands the body are disjoint by construction, each
-            // such arc alone on its place, rather than by a run-time check.
+            // At most one reset arc and one survey arc on a place.
             crate::sharing::check(slot, &self.places)?;
             for (((place, kind), name), filter) in
                 slot.inputs.iter().zip(&slot.input_names).zip(&slot.filters)
@@ -1448,8 +1443,10 @@ fn batch_refusal(transition: &TransitionSlot) -> Result<(), BuildError> {
 /// which is no more than the capacity. A take or a reset arc leaves the
 /// place's minimum, so the place gives no more than the capacity less the
 /// minimum: to a take arc, what it takes with the take arcs before it on
-/// that place, and to a reset arc its least. An inhibitor arc needs nothing
-/// present.
+/// that place, and to a reset arc its least. Beside a read or an arc of all
+/// before it on its place, an arc needs present what they take there with
+/// the arcs before it, and the larger of the minimum and what they read
+/// ([`never_present_together`]). An inhibitor arc needs nothing present.
 fn never_present(
     transition: &TransitionSlot,
     at: usize,
@@ -1458,6 +1455,16 @@ fn never_present(
     let (place, kind) = transition.inputs[at];
     let meta = &places[place.0 as usize].meta;
     let capacity = meta.capacity?;
+    let takes_a_number = |kind: ArcKind| kind.does == Does::Take && kind.count.weight().is_some();
+    if !kind.inhibits()
+        && transition.inputs[..at].iter().any(|&(other, other_kind)| {
+            other == place
+                && !other_kind.inhibits()
+                && !(takes_a_number(kind) && takes_a_number(other_kind))
+        })
+    {
+        return never_present_together(transition, at, places);
+    }
     let gives = capacity.saturating_sub(meta.minimum);
     let tokens = |n: u32| if n == 1 { "token" } else { "tokens" };
     let keeps = match meta.minimum {
@@ -1562,6 +1569,102 @@ fn never_present(
         }
         _ => None,
     }
+}
+
+/// [`never_present`] for the arc at `at` of `transition` beside a read or
+/// an arc of all before it on its place: the arcs on the place up to it
+/// take `n` there, a fixed number for each time of a batch firing of its
+/// least and a reset arc its least, and read `r`, a survey arc its least,
+/// once; the place must hold `n` and the larger of `r` and its minimum.
+fn never_present_together(
+    transition: &TransitionSlot,
+    at: usize,
+    places: &[PlaceSlot],
+) -> Option<BuildError> {
+    let (place, kind) = transition.inputs[at];
+    let meta = &places[place.0 as usize].meta;
+    let capacity = u64::from(meta.capacity?);
+    let times = u64::from(transition.batch.map_or(1, |batch| batch.at_least));
+    let (mut takes, mut reads) = (0u64, 0u64);
+    let mut others: Vec<String> = Vec::new();
+    for (arc, &(other, other_kind)) in transition.inputs[..=at].iter().enumerate() {
+        if other != place || other_kind.inhibits() {
+            continue;
+        }
+        let (number, what) = match other_kind.count {
+            Count::All { at_least } => (at_least, "all, at least "),
+            count => (count.weight().unwrap_or(1), ""),
+        };
+        let does = match other_kind.does {
+            Does::Take => {
+                takes += u64::from(number)
+                    * if other_kind.count.weight().is_some() {
+                        times
+                    } else {
+                        1
+                    };
+                "takes"
+            }
+            _ => {
+                reads += u64::from(number);
+                "reads"
+            }
+        };
+        if arc < at {
+            others.push(format!(
+                "{:?} ({does} {what}{number})",
+                transition.input_names[arc]
+            ));
+        }
+    }
+    let left = reads.max(u64::from(meta.minimum));
+    let need = takes + left;
+    if need <= capacity {
+        return None;
+    }
+    let others = match others.as_slice() {
+        [one] => format!("arc {one}"),
+        [first @ .., last] => format!("arcs {} and {last}", first.join(", ")),
+        [] => unreachable!("another arc is on the place"),
+    };
+    let batch = transition.batch.map_or_else(String::new, |batch| {
+        format!(
+            ", a batch firing doing the transition at least {} times,",
+            batch.at_least
+        )
+    });
+    let what = match (takes, left) {
+        (_, 0) => format!("takes {takes} from place {:?}", meta.name),
+        (0, _) => format!("needs {left} in place {:?} to read", meta.name),
+        _ => format!(
+            "takes {takes} from place {:?} and needs {left} left there {}",
+            meta.name,
+            if reads >= u64::from(meta.minimum) {
+                "to read"
+            } else {
+                "to keep its minimum"
+            }
+        ),
+    };
+    let why = format!(
+        "together with {others}{batch} the transition {what}, but the place has a capacity of \
+         {capacity}, so it never holds {need}, and the transition could never be enabled"
+    );
+    let (transition, arc) = (transition.name.clone(), transition.input_names[at].clone());
+    Some(match kind.count {
+        Count::All { at_least } => BuildError::InvalidAtLeast {
+            transition,
+            arc,
+            at_least,
+            why,
+        },
+        count => BuildError::InvalidCount {
+            transition,
+            arc,
+            count: count.weight().unwrap_or(1),
+            why,
+        },
+    })
 }
 
 /// [`BuildError::ReachWithoutMost`] for a token `place` starts with, given

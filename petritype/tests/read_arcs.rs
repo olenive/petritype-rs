@@ -486,6 +486,7 @@ fn read_arcs_may_fill_the_fields_of_a_struct_of_inputs() {
 /// survey arc gives every token, so `same_key` cannot pair it.
 #[test]
 fn the_build_checks_hold_for_read_arcs() {
+    // A read and a survey share a place; two surveys do not.
     let mut p = panel(vec![]);
     p.b.transition(
         "Twice",
@@ -496,10 +497,21 @@ fn the_build_checks_hold_for_read_arcs() {
         (),
         |_: &Gauge, _: Vec<&Gauge>| {},
     );
+    assert!(p.b.build().is_ok());
+    let mut p = panel(vec![]);
+    p.b.transition(
+        "Twice",
+        (
+            SurveyArc::new(p.gauges).named("gauges"),
+            SurveyArc::new(p.gauges).named("gauges_2"),
+        ),
+        (),
+        |_: Vec<&Gauge>, _: Vec<&Gauge>| {},
+    );
     assert!(matches!(
         p.b.build(),
-        Err(BuildError::ArcCannotSharePlace { place, kind: READ, .. })
-            if place == "Gauges"
+        Err(BuildError::ArcCannotSharePlace { place, kind, .. })
+            if place == "Gauges" && kind.does == Does::Read && matches!(kind.count, Count::All { .. })
     ));
 
     let mut p = panel(vec![]);

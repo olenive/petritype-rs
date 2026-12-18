@@ -482,51 +482,61 @@ fn a_failing_body_has_back_what_the_fields_took() {
     assert_eq!(net.count(notes.id()), 1);
 }
 
-/// The shared-place check counts the arcs inside a struct as any others,
-/// within it and against the rest of the tuple.
+/// Arcs inside a struct share a place as any others do, within it and with
+/// the rest of the tuple: each has a token of its own.
 #[test]
-fn a_read_beside_another_arc_on_its_place_through_a_struct_is_refused() {
+fn a_read_beside_another_arc_on_its_place_through_a_struct_has_a_token_of_its_own() {
     let mut b = NetBuilder::new();
     let accounts = b.place::<u32>("Accounts");
     let notes = b.place::<String>("Notes");
-    b.transition(
-        "Self Transfer",
-        (QuoteArcs {
-            from: TakeArc::new(accounts),
-            to: ReadArc::new(accounts),
-            note: TakeArc::new(notes),
-        },),
-        (),
-        |_: Quote<'_>| (),
-    );
-    assert!(matches!(
-        b.build(),
-        Err(BuildError::ArcCannotSharePlace { ref transition, ref place, kind: READ })
-            if transition == "Self Transfer" && place == "Accounts"
-    ));
+    let seen = b.place::<(u32, u32)>("Seen");
+    b.seed(accounts, [1, 2]);
+    b.seed(notes, [String::from("n")]);
+    let quote = b
+        .transition(
+            "Self Transfer",
+            (QuoteArcs {
+                from: TakeArc::new(accounts),
+                to: ReadArc::new(accounts),
+                note: TakeArc::new(notes),
+            },),
+            (seen.named("seen"),),
+            |q: Quote<'_>| ((*q.from, *q.to),),
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    net.fire_and_wait(quote).unwrap();
+    let (_, made) = net.tokens(seen.id()).next().unwrap();
+    assert_eq!(made.downcast_ref::<(u32, u32)>(), Some(&(1, 2)));
+    assert_eq!(net.count(accounts.id()), 1, "the read token stays");
 
     let mut b = NetBuilder::new();
     let checking = b.place::<u32>("Checking");
     let savings = b.place::<u32>("Savings");
     let notes = b.place::<String>("Notes");
-    b.transition(
-        "Twice",
-        (
-            TransferArcs {
-                from: TakeArc::new(checking),
-                to: TakeArc::new(savings),
-                note: TakeArc::new(notes),
+    b.seed(checking, [1]);
+    b.seed(savings, [2]);
+    b.seed(notes, [String::from("taken"), String::from("read")]);
+    let twice = b
+        .transition(
+            "Twice",
+            (
+                TransferArcs {
+                    from: TakeArc::new(checking),
+                    to: TakeArc::new(savings),
+                    note: TakeArc::new(notes),
+                },
+                ReadArc::new(notes).named("notes"),
+            ),
+            (),
+            |t: Transfer<'_>, read: &String| {
+                assert_eq!((t.note.as_str(), read.as_str()), ("taken", "read"));
             },
-            ReadArc::new(notes).named("notes"),
-        ),
-        (),
-        |_: Transfer<'_>, _: &String| (),
-    );
-    assert!(matches!(
-        b.build(),
-        Err(BuildError::ArcCannotSharePlace { ref place, kind: READ, .. })
-            if place == "Notes"
-    ));
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    net.fire_and_wait(twice).unwrap();
+    assert_eq!(net.count(notes.id()), 1);
 }
 
 /// `assert_no_source_transitions` counts the arcs inside a struct that

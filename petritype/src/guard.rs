@@ -599,17 +599,6 @@ fn pin(
         } else if !kind.gives_one() {
             return Err(GuardRefusal::NotOneToken { arc: arc_name() });
         }
-        let on_place = transition
-            .inputs
-            .iter()
-            .filter(|(read, kind)| *read == place && !kind.inhibits())
-            .count();
-        if on_place > 1 {
-            return Err(GuardRefusal::SharedPlace {
-                arc: arc_name(),
-                place: meta.name.clone(),
-            });
-        }
         let Some(info) = meta.keys.as_ref().and_then(|keys| keys.info(&side.key)) else {
             return Err(GuardRefusal::KeyNotDeclared {
                 arc: arc_name(),

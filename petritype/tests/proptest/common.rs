@@ -4,7 +4,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use proptest::test_runner::{Config, FileFailurePersistence};
+use proptest::test_runner::{Config, FileFailurePersistence, RngSeed};
 
 /// Base timestamp for `ManualTime` tests (2027-01-15T08:00:00Z).
 pub const BASE_TIME: SystemTime = SystemTime::UNIX_EPOCH;
@@ -27,6 +27,19 @@ pub fn config(default_cases: u32) -> Config {
         cases,
         failure_persistence: Some(Box::new(FileFailurePersistence::Off)),
         ..Config::default()
+    }
+}
+
+/// [`config`] with a fixed seed, so that every run draws the same cases:
+/// `PROPTEST_RNG_SEED` where it is set to a number, else one of its own.
+pub fn seeded(default_cases: u32) -> Config {
+    let seed = std::env::var("PROPTEST_RNG_SEED")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0x5eed_0f5e_a2c4);
+    Config {
+        rng_seed: RngSeed::Fixed(seed),
+        ..config(default_cases)
     }
 }
 

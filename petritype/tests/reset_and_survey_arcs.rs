@@ -1070,46 +1070,55 @@ fn a_survey_or_a_reset_arc_works_on_a_place_that_cannot_clone() {
         .expect("a reset arc moves its tokens and clones none");
 }
 
-/// A reset or a survey arc shares its place with no other arc of its
-/// transition.
+/// A reset or a survey arc shares its place with other arcs of its
+/// transition: the reset takes what the survey does not see, and a survey
+/// beside a take reads what the take leaves.
 #[test]
 fn a_reset_or_a_survey_arc_reads_its_place_like_any_other_arc() {
     let mut b = NetBuilder::new();
     let waiting = b.place::<String>("Waiting");
     let out = b.place::<String>("Out");
-    b.transition(
-        "Twice",
-        (
-            ResetArc::new(waiting).named("waiting"),
-            SurveyArc::new(waiting).named("waiting_2"),
-        ),
-        (out.named("out").passing_on("waiting"),),
-        |taken: Vec<Lent<String>>, _: Vec<&String>| {
-            (taken.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),)
-        },
-    );
-    assert!(matches!(
-        b.build(),
-        Err(BuildError::ArcCannotSharePlace { ref transition, ref place, kind: RESET })
-            if transition == "Twice" && place == "Waiting"
-    ));
+    b.seed(waiting, ["Ann", "Bo"].map(String::from));
+    let twice = b
+        .transition(
+            "Twice",
+            (
+                ResetArc::new(waiting).named("waiting"),
+                SurveyArc::new(waiting).named("waiting_2"),
+            ),
+            (out.named("out").passing_on("waiting"),),
+            |taken: Vec<Lent<String>>, seen: Vec<&String>| {
+                assert!(seen.is_empty(), "the reset took every token");
+                (taken.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),)
+            },
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    net.fire_and_wait(twice).unwrap();
+    assert_eq!(net.count(out.id()), 2);
+    assert_eq!(net.count(waiting.id()), 0);
 
     let mut b = NetBuilder::new();
     let waiting = b.place::<String>("Waiting");
     let out = b.place::<String>("Out");
-    b.transition(
-        "Twice",
-        (
-            TakeArc::new(waiting).named("waiting"),
-            SurveyArc::new(waiting).named("waiting_2"),
-        ),
-        (out.named("out").passing_on("waiting"),),
-        |one: Lent<String>, _: Vec<&String>| (one.pass_on(),),
-    );
-    assert!(matches!(
-        b.build(),
-        Err(BuildError::ArcCannotSharePlace { kind: SURVEY, .. })
-    ));
+    b.seed(waiting, ["Ann", "Bo"].map(String::from));
+    let twice = b
+        .transition(
+            "Twice",
+            (
+                TakeArc::new(waiting).named("waiting"),
+                SurveyArc::new(waiting).named("waiting_2"),
+            ),
+            (out.named("out").passing_on("waiting"),),
+            |one: Lent<String>, seen: Vec<&String>| {
+                assert_eq!((one.as_str(), seen), ("Ann", vec![&String::from("Bo")]));
+                (one.pass_on(),)
+            },
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    net.fire_and_wait(twice).unwrap();
+    assert_eq!(net.count(waiting.id()), 1);
 }
 
 /// A transition whose only input is a reset arc is a source: a reset arc may take

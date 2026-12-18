@@ -1009,25 +1009,37 @@ fn same_key_refuses_a_list_of_1() {
     );
 }
 
+/// A read arc with a list shares its place with a take: the read has the two
+/// oldest tokens, and the take the next, which alone leaves.
 #[test]
-fn a_read_arc_with_a_list_shares_its_place_with_no_arc_but_an_inhibitor() {
+fn a_read_arc_with_a_list_shares_its_place_with_a_take() {
     let mut b = NetBuilder::new();
     let p = b.place::<u32>("P");
-    b.transition(
-        "T",
-        (
-            ReadArc::new(p).list_of(2).named("a"),
-            TakeArc::new(p).named("b"),
-        ),
-        (),
-        |_: Vec<&u32>, _: Lent<u32>| {},
+    let out = b.place::<(Vec<u32>, u32)>("Out");
+    b.seed(p, [1, 2, 3]);
+    let t = b
+        .transition(
+            "T",
+            (
+                ReadArc::new(p).list_of(2).named("a"),
+                TakeArc::new(p).named("b"),
+            ),
+            (out.named("out"),),
+            |a: Vec<&u32>, b: Lent<u32>| ((a.into_iter().copied().collect(), *b),),
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    net.fire_and_wait(t).unwrap();
+    let (_, made) = net.tokens(out.id()).next().unwrap();
+    assert_eq!(
+        made.downcast_ref::<(Vec<u32>, u32)>(),
+        Some(&(vec![1, 2], 3))
     );
-    let error = b.build().unwrap_err();
-    assert!(
-        matches!(&error, BuildError::ArcCannotSharePlace { kind, .. }
-            if kind.does == Does::Read && kind.count == Count::Number(2)),
-        "{error:?}"
-    );
+    let left: Vec<u32> = net
+        .tokens(p.id())
+        .map(|(_, value)| *value.downcast_ref::<u32>().unwrap())
+        .collect();
+    assert_eq!(left, [1, 2], "the read tokens stay");
 }
 
 // ----- leasts and filters on reset and survey arcs --------------------------------

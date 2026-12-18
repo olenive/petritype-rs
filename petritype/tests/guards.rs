@@ -652,13 +652,6 @@ fn what_same_key_cannot_pair_is_refused() {
         GuardRefusal::SameArcTwice { arc: "a".into() }
     );
     assert_eq!(
-        refusal(Guard::same_key(("a", "n"), ("b", "n"))),
-        GuardRefusal::SharedPlace {
-            arc: "b".into(),
-            place: "Q".into()
-        }
-    );
-    assert_eq!(
         refusal(Guard::same_key(("a", "x"), ("b", "n"))),
         GuardRefusal::KeyNotDeclared {
             arc: "a".into(),

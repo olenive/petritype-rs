@@ -1,34 +1,22 @@
 //! Arcs that share a place: two or more input arcs of one transition on
-//! one place, each taking tokens of its own (DESIGN §4.4).
+//! one place, each with tokens of its own (`enabling.md` 1, `arcs.md` 10).
 //!
-//! # Which arcs may
+//! Any input arcs may: two oxygen radicals taken from one place by two
+//! take arcs make one molecule; from a ballroom, one arc filtered by role
+//! takes a lady and another a gentleman; a review reads a senior and a
+//! junior from one staff; a sort resets the odd tokens of a shelf and
+//! surveys the rest. An [`InhibitorArc`](crate::InhibitorArc) takes no
+//! token and chooses none, so it is no shared arc here: it counts what is
+//! there before the firing.
 //!
-//! The arcs that take a number of tokens: [`TakeArc`](crate::TakeArc)s,
-//! with filters and [lists](crate::TakeArc::list_of) or not, in any mix. Two
-//! oxygen radicals taken from one place by two take arcs make one molecule,
-//! and the transition is enabled only while the place holds two; from a
-//! ballroom, one arc filtered by role takes a lady and another a gentleman,
-//! enabled only while the ballroom holds one of each, and the two never
-//! take the same token. An [`InhibitorArc`](crate::InhibitorArc) takes no
-//! token and chooses none, so it may share a place with any arc, and is no
-//! shared arc here.
-//!
-//! Every other kind beside another arc on its place is refused when the
-//! net is built ([`check`], [`BuildError::ArcCannotSharePlace`]): a read
-//! arc lends the body a token where it lies, a survey arc lends every
-//! token, and a reset arc takes every token, each a token another arc of
-//! the same firing may take. An arc a
-//! [`Guard::same_key`](crate::Guard::same_key) names is refused on a
-//! shared place as well.
-//!
-//! # Which tokens
-//!
-//! The [search](crate::search) chooses them: a token an earlier arc chose
-//! is not a candidate for a later one, and when a later arc finds none the
-//! search goes back and tries the earlier arc's next candidate. Of an
-//! electrician who is also a supervisor and one who is not, a take filtered
-//! to electricians and then one filtered to supervisors are enabled
-//! together, the first taking the second token.
+//! The [search](crate::search) chooses the tokens: the arcs of a number
+//! first, in declaration order, a token an earlier arc chose no candidate
+//! for a later one, and the search going back to an earlier arc's next
+//! candidate where a later arc finds none. Then a reset arc takes what they
+//! leave, and then a survey arc reads what is left, whatever the order
+//! declared. Two reset arcs, or two survey arcs, of one transition on one
+//! place are refused when the net is built ([`check`],
+//! [`BuildError::ArcCannotSharePlace`]).
 
 use std::collections::HashMap;
 
@@ -54,18 +42,21 @@ pub(crate) fn shared_arcs(inputs: &[(PlaceId, crate::arc::ArcKind)]) -> Vec<usiz
         .collect()
 }
 
-/// Refuses a transition that reads one place through two or more arcs of
-/// which one cannot share it: [`BuildError::ArcCannotSharePlace`] for the
-/// first place in arc order that a second arc reads, naming the first
-/// kind there that is not a take arc.
+/// Refuses a transition that reads one place through two reset arcs, or
+/// through two survey arcs: [`BuildError::ArcCannotSharePlace`] for the
+/// first place in arc order that has a second.
 pub(crate) fn check(transition: &TransitionSlot, places: &[PlaceSlot]) -> Result<(), BuildError> {
-    for &arc in &transition.shared {
-        let (place, _) = transition.inputs[arc];
-        if let Some(&(_, kind)) = transition
-            .inputs
-            .iter()
-            .find(|(other, kind)| *other == place && !kind.inhibits() && !kind.takes_a_number())
-        {
+    for (at, &arc) in transition.shared.iter().enumerate() {
+        let (place, kind) = transition.inputs[arc];
+        if !matches!(kind.count, crate::arc::Count::All { .. }) {
+            continue;
+        }
+        if transition.shared[at + 1..].iter().any(|&other| {
+            let (other_place, other_kind) = transition.inputs[other];
+            other_place == place
+                && other_kind.does == kind.does
+                && matches!(other_kind.count, crate::arc::Count::All { .. })
+        }) {
             return Err(BuildError::ArcCannotSharePlace {
                 transition: transition.name.clone(),
                 place: places[place.0 as usize].meta.name.clone(),
@@ -180,7 +171,7 @@ mod tests {
             &net.index,
             &net.transitions[0],
             Busy::enabling(),
-            (&[], &[]),
+            crate::search::Aside::default(),
         )
     }
 

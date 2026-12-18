@@ -856,6 +856,9 @@ struct OracleTransition {
 /// What each input arc chose: list of `(queue_pos, TokenId)` (empty for inhibitor).
 type OracleTuple = Vec<Vec<(usize, TokenId)>>;
 
+/// An arc of all's tokens given the whole choice so far, or `None`.
+type RestOf<'a> = dyn Fn(usize, &OracleTuple) -> Option<Vec<(usize, TokenId)>> + 'a;
+
 /// Generate all `k`-combinations of `items` in strict lexicographic order.
 fn combinations(items: &[(usize, TokenId)], k: usize) -> Vec<Vec<(usize, TokenId)>> {
     if k == 0 {
@@ -1090,7 +1093,7 @@ fn oracle_single_search(
         params: &ParamState,
         t: &OracleTransition,
         reserved: &[(usize, u32)],
-        rest_of: &dyn Fn(usize, &OracleTuple) -> Option<Vec<(usize, TokenId)>>,
+        rest_of: &RestOf<'_>,
         current: &mut OracleTuple,
     ) -> bool {
         if arc_idx == per_arc.len() {

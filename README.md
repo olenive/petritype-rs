@@ -461,7 +461,7 @@ read one token at once, a take passes over a token being read for the oldest fre
 steps a token being read meanwhile. A body is `Fn`, runs off the engine's turn, and keeps no state between firings:
 what it must remember is a token it takes and hands on.
 
-A transition may take from one place through two or more take arcs, each taking tokens of its own. Two oxygen
+Input arcs of one transition may share a place, each with tokens of its own. Two oxygen
 radicals make a molecule, and the transition waits while the place holds one; a ballroom gives a couple through two
 take arcs with filters, and the transition waits for a lady and a gentleman:
 
@@ -472,13 +472,13 @@ b.transition("Dance", (TakeArc::new(ballroom).filter(role("lady")).named("lady")
     |lady: Lent<Dancer>, gentleman: Lent<Dancer>| (((*lady).clone(), (*gentleman).clone()),));
 ```
 
-The arcs choose in the order they are declared, each the oldest tokens no arc before it took (or the oldest its
-filter accepts); when a later arc finds none, an earlier one gives its token up and tries its next, so the order of
-the filters decides which tokens go together, never whether the transition is enabled. An inhibitor arc may stand
-beside any arc. Any other arc beside another on its place
-is a build error,
-`BuildError::ArcCannotSharePlace`, and so is a second output arc of one transition to one place,
-`BuildError::DuplicateOutputPlace`: one arc with a count or a range puts several tokens there.
+The arcs of a number choose in the order they are declared, each the oldest tokens no arc before it took (or the
+oldest its filter accepts); when a later arc finds none, an earlier one gives its token up and tries its next, so the
+order decides which tokens go together, never whether the transition is enabled. A reset arc then takes what they
+leave, and a survey arc reads what is left. An inhibitor arc counts what is there before the firing. Two reset arcs
+or two survey arcs on one place are a build error, `BuildError::ArcCannotSharePlace`, and so is a second output arc of
+one transition to one place, `BuildError::DuplicateOutputPlace`: one arc with a count or a range puts several tokens
+there.
 
 An arc that takes from a place whose tokens carry nets names every place in them its body changes, a put, a removal
 or a token moved in: `TakeArc::new(field).reaching([Reach::new("Orders In").passing_on("order"), "Notes".into()])

@@ -1,21 +1,18 @@
 //! Integration tests for several input arcs of one transition on one place
-//! (DESIGN §4.4, the owner's decision D6), ported from the
-//! Python library's tests of arcs sharing a place where the two libraries
-//! agree.
+//! (`rules/arcs.md` 10), with the examples of the rules shared with the
+//! Python library.
 //!
-//! Take arcs, with a filter or without, share a place, each taking a token
-//! of its own: the transition is enabled only while the place holds a
-//! token for every arc, the arcs choose in declaration order, each the
-//! first token no arc before it chose, and a later arc that finds none sends the search back
-//! to an earlier arc's next candidate. Every other kind beside another arc
-//! on its place is refused when the net is built, and so is an arc of a
-//! `same_key` on a shared place. A firing
-//! takes all its tokens or none, a failed one that restores puts each back
-//! at the front of the place it came from, the first arc's first, and the
-//! events, the read API and the topology name each arc. Under the
-//! concurrent driver the events name a firing's tokens in arc order too,
-//! in the net it runs and in the nets inside it. Two output arcs of one
-//! transition to one place are refused at build.
+//! Any input arcs may share a place, each with tokens of its own: the
+//! transition is enabled only while the place holds enough for every arc.
+//! The arcs of a number choose in declaration order, each the first tokens
+//! no arc before it chose, and a later arc, a guard or a limit that finds
+//! none sends the search back; a reset arc then takes what they leave and
+//! a survey arc reads what is left. Two reset arcs or two survey arcs on one
+//! place, and arcs that never fit its capacity together, are refused when
+//! the net is built. A firing takes all its tokens or none, a failed one
+//! puts each back where it stood, with its id, and the events, the read API
+//! and the topology name each arc, under the concurrent driver too. Two
+//! output arcs of one transition to one place are refused at build.
 
 use std::collections::HashMap;
 use std::num::NonZeroUsize;

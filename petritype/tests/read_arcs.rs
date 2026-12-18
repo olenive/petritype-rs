@@ -482,8 +482,8 @@ fn read_arcs_may_fill_the_fields_of_a_struct_of_inputs() {
     assert_eq!(lines(&net, log), ["Ada: Oil +2"]);
 }
 
-/// A read arc shares its place with no other arc of its transition, and a
-/// survey arc gives every token, so `same_key` cannot pair it.
+/// A read and a survey arc may share a place, two survey arcs may not, and
+/// a survey arc gives every token, so `same_key` cannot pair it.
 #[test]
 fn the_build_checks_hold_for_read_arcs() {
     // A read and a survey share a place; two surveys do not.

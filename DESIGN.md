@@ -419,60 +419,42 @@ chainable methods, and named last by `.named(name)`, which makes a
 The enabling rule is "every input place holds what its arc needs": its
 count, or its least, of tokens its filter accepts (nothing at all for a
 reset or a survey arc with no least), and fewer than its count for an
-inhibitor arc. Take arcs may share a place, below, and then the place must
-hold enough for each; an inhibitor arc may stand beside any arc. Every
-other arc is alone on its place among its transition's arcs that choose
-tokens.
+inhibitor arc. Arcs that share a place need enough there together.
 
-**Arcs that share a place, 0.4.0** (the owner's decision D6; Python
-petritype has allowed it all along, and is the reference). Two or more
-input arcs of one transition on one place are allowed when each is a take
-arc, with a filter or without, each taking a token of its own. Two oxygen
-radicals taken from one place by two take arcs make one molecule, and
-with one radical the transition waits; from a ballroom one take arc with a
-filter takes a lady and another a gentleman, and the transition is enabled
-only while the ballroom holds one of each.
+**Arcs that share a place** (take arcs in 0.4.0, every kind since
+2026-12-18, `rules/arcs.md` 10). Input arcs of one transition may share a
+place, each with tokens of its own (`enabling.md` 1): two take arcs take
+two oxygen radicals for one molecule; a take and a survey take one order
+from a queue and read the rest.
 
-- **Which tokens.** The search chooses (`search.rs`, since 2026-12-03):
-  arcs in declaration order, each its candidates oldest first, a token an
-  earlier arc chose no candidate for a later one, and when a later arc
-  finds none the earlier arc tries its next. It replaced a greedy one-pass
-  choice, Python's too, which left a transition waiting though a binding
-  existed unless the narrower filter came first. The conformance net `crew`
-  (`24_the_search_for_a_binding.json`) shows both runners going back.
-  The search has no cap: with a guard it costs the sizes of the places
-  multiplied together, and a cap would make "enabled" depend on a number.
+- **Which tokens.** The search chooses (`search.rs`): the arcs of a number
+  in declaration order, each its candidates oldest first, a token an
+  earlier arc chose no candidate for a later one, going back where a later
+  arc, the guard or a limit that depends on the tokens chosen finds
+  nothing. Then a reset arc takes what they leave and a survey arc reads
+  what is left, whatever the order declared. It replaced a greedy choice
+  (2026-12-03) that left a transition waiting though a binding existed; the
+  conformance net `crew` (`24_the_search_for_a_binding.json`) shows both
+  runners going back. No cap: a cap would make "enabled" depend on a
+  number.
 - **The enabling check and the launch** ask the same search of the same
-  marking. The launch's three
-  passes stand: `binding` chooses every token before anything moves, the
-  positions as the marking stands, so a key function or a `Clone` that
-  panics leaves every token where it was; `take` counts past the tokens
-  taken ahead of a position from the same place. `Launched.tokens` lists
-  each arc's tokens in arc order, each arc's `reaches` holds its own
-  token's nets, and the index forgets each token as it leaves.
-- **Restore.** A failed firing that restores puts the tokens back at the
-  front of the place they came from, a port's included, with their ids,
-  in arc order, the first arc's at the front, whatever order they stood
-  in, as Python's `restore_argument_tokens_to_places` does. A place left
-  out of id order is marked unordered, as before.
-- **Refused at build.** Every other arc beside another arc on its place
-  (`ArcCannotSharePlace { transition, place, kind }`, `kind` the first
-  arc there that cannot share): a read or survey arc lends a token
-  another arc may take, a reset arc takes every token. Python refuses the
-  same. An arc a `same_key` names (§8.3) on a shared place is refused
-  (`GuardRefusal::SharedPlace`).
+  marking. `binding` chooses every token before anything moves, so a key
+  function or a `Clone` that panics leaves every token where it was;
+  `take` counts past the tokens taken ahead of a position from the same
+  place. No token serves two arcs, which landing relies on (`UNSHARED`).
+- **Failure.** A failed firing puts each token back where it stood, by
+  when it arrived, with its id.
+- **Refused at build.** Two reset arcs, or two survey arcs, on one place
+  (`ArcCannotSharePlace`): they would split what both accept by the order
+  declared. Arcs that never fit their place's capacity together
+  (`InvalidCount`, `InvalidAtLeast`).
 - **Outputs.** Two output arcs of one transition to one place are
-  `DuplicateOutputPlace { transition, place }`, as in Python, checked
-  before routing. One arc with a count or a range carries several tokens.
-- **Drawn.** `Net::arcs`, the topology and the wire list each arc, so a
-  shared place has two arcs to one transition; `petritype-dot` writes
-  two `p -> t` lines, which Graphviz draws apart, and `petritype-layout`
-  counts them (`Layout::arcs_between`) and gives each a control point to
-  one side of the chord (`Layout::fan`). A reader tells two such arcs
-  apart by position, by name on the wire, and each token a firing lists
-  names the arc that took it.
-- **Tests:** `tests/arcs_sharing_a_place.rs`, the Python library's cases
-  of arcs sharing a place that both runtimes allow, and the refusals.
+  `DuplicateOutputPlace`, checked before routing; one arc with a count or
+  a range carries several tokens.
+- **Drawn.** Each arc is drawn: `petritype-dot` writes two `p -> t` lines,
+  which Graphviz draws apart, and `petritype-layout` fans them
+  (`Layout::fan`). The wire names each arc, and each token a firing lists
+  names its arc.
 
 **Arcs on empty places, 2026-10-14** (slice 22, shared with the Python
 track). An arc that holds its transition back until its
@@ -2603,9 +2585,10 @@ standard guard `Guard::same_key(("order", "unit"), ("unit", "name"))`
 2026-11-23): the arc declared later is looked up through the key index by
 the value of the earlier arc's token, the earliest pair in declaration
 order first, an order whose unit is not there waiting without holding back
-the orders behind it. Both arcs hand one token, each is alone on its place,
-no arc is paired on and paired from, and the keys are of one kind, without
-a fraction; a missing key never pairs (`GuardRefusal`, `guard.rs`). Inside
+the orders behind it. Both arcs hand one token, they may share a place (a
+token is never its own partner), no arc is paired on and paired from, and
+the keys are of one kind, without a fraction; a missing key never pairs
+(`GuardRefusal`, `guard.rs`). Inside
 `all_of` a designer's guard is asked only of the pairs the index gives.
 On the wire it is the transition's `guard`, `{"function": "same_key",
 "arcs": [{"arc", "key"}, {"arc", "key"}]}`, and `petritype-dot` draws it

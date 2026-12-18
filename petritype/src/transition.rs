@@ -60,9 +60,8 @@ pub(crate) struct TransitionSlot {
     pub(crate) name: String,
     /// Input places and how each is read, in declaration order, with the
     /// [parameters](crate::Param) left out. A place may stand here more
-    /// than once only for arcs that each take a token of their own
-    /// ([`shared`](TransitionSlot::shared)), as
-    /// [`build`](crate::NetBuilder::build) checks.
+    /// than once, each arc with tokens of its own
+    /// ([`shared`](TransitionSlot::shared)).
     ///
     /// Arcs only, because everything that reads this field is about places:
     /// the enabling check, [`Net::arcs`](crate::Net::arcs), the shared-place
@@ -74,11 +73,10 @@ pub(crate) struct TransitionSlot {
     /// the arc's name, unique among the transition's inputs.
     pub(crate) input_names: Vec<String>,
     /// The input arcs, by their index in [`inputs`](TransitionSlot::inputs),
-    /// whose place another input arc of this transition reads, in arc
-    /// order: once the net is built, take arcs alone (DESIGN
-    /// §4.4). Found when the transition is declared; empty for
-    /// almost every transition. The enabling check and the launch choose their
-    /// tokens together ([`share`](crate::sharing::share)).
+    /// whose place another input arc of this transition reads, inhibitor
+    /// arcs left out, in arc order. Found when the transition is declared;
+    /// empty for almost every transition. The search chooses their tokens
+    /// together ([`sharing`](crate::sharing)).
     pub(crate) shared: Vec<usize>,
     /// One entry per input arc, beside [`inputs`](TransitionSlot::inputs):
     /// the arc's filter, `None` for an arc without one. Apart rather than

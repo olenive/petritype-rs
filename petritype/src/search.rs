@@ -12,9 +12,9 @@
 //!   the n oldest first, then the next set in lexicographic order of
 //!   arrival;
 //! - an arc of all: one candidate, every token its filter keeps (or what
-//!   its filter over all returns), which must meet its least; one that
-//!   takes, the oldest of them a place's limits let it take
-//!   ([`limits`](crate::limits)).
+//!   its filter over all returns) of those the other arcs on its place
+//!   leave, which must meet its least; one that takes, the oldest of them
+//!   a place's limits let it take ([`limits`](crate::limits)).
 //!
 //! A transition with a place's limit to look at
 //! ([`TransitionSlot::limited`]) has a binding only where every place an
@@ -30,12 +30,14 @@
 //! a token whose nets hold too few tokens the body may remove there, as
 //! over one its filter refuses.
 //!
-//! Arcs that share a place (only arcs that take a number may) never choose
-//! one token twice: a token an earlier arc chose is not a candidate for a
-//! later one, and when a later arc finds none the search goes back and
-//! tries the earlier arc's next candidate. Of a `same_key`, the arc
-//! declared later is looked up through the key index by the value of the
-//! earlier arc's token. There is no cap on the search.
+//! Arcs that share a place never choose one token twice: a token an earlier
+//! arc chose is not a candidate for a later one, and when a later arc finds
+//! none the search goes back and tries the earlier arc's next candidate.
+//! An arc of all beside other arcs on its place chooses after them, a reset
+//! arc before a survey arc, whatever the order declared. Of a `same_key`,
+//! the arc declared later is looked up through the key index by the value
+//! of the earlier arc's token, past the tokens other arcs chose. There is
+//! no cap on the search.
 //!
 //! What a designer's guard names decides when it is asked, and the binding
 //! found is the one a search of every whole choice would find first: a
@@ -48,7 +50,7 @@
 //!
 //! Busy tokens ([`Busy`]) are passed over, as if they were not in their
 //! place, and a reset arc waits while one of the tokens it would take is
-//! busy. Only when the search asks whether the transition can launch now
+//! busy, judged once the arcs beside it on its place chose. Only when the search asks whether the transition can launch now
 //! is anything busy: a token being read, for an arc that takes, so that a
 //! taker passes over it for the oldest free token; a token whose nets
 //! have a firing in flight, for an arc that takes or reads; and one whose
@@ -62,12 +64,14 @@
 //!
 //! The enabling degree asks it again and again ([`search_setting_aside`]),
 //! each time with the tokens the bindings found before it would take set
-//! aside, as if already taken: what further launches would find.
+//! aside, as if already taken, and those they would read in use to an arc
+//! that takes: what further launches would find.
 //!
 //! A transition that fires in batches ([`TransitionSlot::batch`]) asks it
 //! again and again for one firing: each time with the tokens the times
 //! before it take set aside and the room they need reserved, its read arcs
-//! held to the tokens the first time read and its inhibitor arcs judged by
+//! held to the tokens the first time read, a survey arc beside an arc that
+//! takes reading what each time leaves, and its inhibitor arcs judged by
 //! the first time alone, until it finds none or reaches its most. The
 //! firing's binding is every time's together ([`batch_binding`]), and it
 //! has one only where its least fit.

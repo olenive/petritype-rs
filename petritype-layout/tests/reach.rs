@@ -464,7 +464,9 @@ fn without_reaches() -> Vec<(String, Vec<f32>)> {
 
 /// What [`without_reaches`] gave at 7d78590, the commit before reach
 /// cells came to the layout: for each layout, how many numbers and their
-/// [`digest`].
+/// [`digest`]. The workshop's three are its own since it gained `Sent` and
+/// `Ship` (2026-12-18), as its Python twin did: a net without a reach
+/// still.
 const BEFORE: [(&str, usize, u64); 59] = [
     ("parcel-distribution, down", 105, 0xcf9f940e3fa818a4),
     ("parcel-distribution, right", 105, 0x771ba967458564d9),
@@ -508,9 +510,9 @@ const BEFORE: [(&str, usize, u64); 59] = [
     ("groups, down, labels not fitted", 109, 0x99e151c3d9facfb1),
     ("groups, down, closed", 93, 0x067a823389634db3),
     ("groups, right, closed", 93, 0x0bd0f6be7305c228),
-    ("workshop, down", 195, 0x03857c44ad14544c),
-    ("workshop, right", 195, 0x7e20ed259f5c6f66),
-    ("workshop, down, labels not fitted", 195, 0x03857c44ad14544c),
+    ("workshop, down", 219, 0x10731fd947e75c0b),
+    ("workshop, right", 219, 0xa3d517a25156a5ce),
+    ("workshop, down, labels not fitted", 219, 0x10731fd947e75c0b),
     ("cellar, down", 87, 0xf7913ccde9f256df),
     ("cellar, right", 87, 0x238a1b8eac046aad),
     ("cellar, down, labels not fitted", 87, 0xf7913ccde9f256df),

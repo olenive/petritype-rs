@@ -1471,6 +1471,42 @@ fn the_outermost_net_s_spawner_serves_its_tree() {
     assert!(matches!(rebuilt.fire(work), Err(NetError::NoSpawner(_))));
 }
 
+/// A net says whether a launch of its async functions would find a
+/// spawner: none when built, one once given and none once cleared; a net
+/// inside answers as its tree does, and a net taken out of the tree has
+/// none.
+#[test]
+fn a_net_says_whether_its_tree_has_a_spawner() {
+    let signal = Signal::new();
+    let mut alone = desk(&signal);
+    assert!(!alone.has_spawner(), "built with none");
+    let by_hand = ByHand::new();
+    alone.set_spawner(by_hand.spawner()).unwrap();
+    assert!(alone.has_spawner());
+    alone.clear_spawner().unwrap();
+    assert!(!alone.has_spawner());
+
+    let mut b = NetBuilder::new();
+    let desks = b.place_nested::<Net>("Desks");
+    b.seed(desks, [desk(&signal)]);
+    b.exposed();
+    let mut net = b.build().unwrap();
+    let (token, _) = net.tokens(desks.id()).next().unwrap();
+    let inside = |net: &mut Net| {
+        net.nested_scope(desks.id(), token, |nets| nets[0].1.has_spawner())
+            .unwrap()
+    };
+    assert!(!inside(&mut net), "the tree has none");
+    net.set_spawner(by_hand.spawner()).unwrap();
+    assert!(inside(&mut net), "the outermost net's serves it");
+    net.clear_spawner().unwrap();
+    assert!(!inside(&mut net));
+    net.set_spawner(by_hand.spawner()).unwrap();
+    let out = net.take(desks, 1);
+    assert!(!out[0].has_spawner(), "taken out of the tree");
+    assert!(net.has_spawner());
+}
+
 /// An unnamed fire would run a firing inside within the call: one whose
 /// executor runs on the calling thread is refused before it launches.
 #[test]
@@ -1689,6 +1725,7 @@ fn a_duplicated_or_restored_net_has_no_spawner() {
     let duplicate = net.duplicate().unwrap();
     let restored = templates.restore(net.to_json().unwrap()).unwrap();
     for mut copy in [duplicate, restored] {
+        assert!(!copy.has_spawner());
         let fetch = copy.transition_named("Fetch").unwrap();
         let refused = copy.fire(fetch);
         assert!(

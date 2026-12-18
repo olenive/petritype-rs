@@ -674,6 +674,38 @@ impl crate::net::Net {
         Ok(())
     }
 
+    /// Whether a launch of an async function in this net would find a
+    /// spawner: whether its tree has one, given to its outermost net with
+    /// [`set_spawner`](crate::Net::set_spawner). A net inside another
+    /// answers for the tree.
+    ///
+    /// ```
+    /// use std::sync::{Arc, Mutex};
+    ///
+    /// use petritype::{BodyTask, Net, NetBuilder, NetError, Spawner};
+    ///
+    /// // The program gives a net its executor only where it has none.
+    /// fn ready(net: &mut Net, queue: &Arc<Mutex<Vec<BodyTask>>>) -> Result<(), NetError> {
+    ///     if !net.has_spawner() {
+    ///         let tasks = Arc::clone(queue);
+    ///         net.set_spawner(Spawner::on_calling_thread(move |task| {
+    ///             tasks.lock().unwrap().push(task);
+    ///             Ok(())
+    ///         }))?;
+    ///     }
+    ///     Ok(())
+    /// }
+    ///
+    /// let mut net = NetBuilder::new().build()?;
+    /// assert!(!net.has_spawner());
+    /// ready(&mut net, &Arc::default())?;
+    /// assert!(net.has_spawner());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn has_spawner(&self) -> bool {
+        self.spawner().is_some()
+    }
+
     /// Refuses to set the spawner of a net inside another.
     fn may_set_spawner(&self) -> Result<(), crate::error::NetError> {
         if self.clock.is_outermost() {

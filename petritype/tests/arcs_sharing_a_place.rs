@@ -2195,3 +2195,49 @@ fn a_limit_in_a_carried_net_sends_the_search_back_whatever_the_declared_order() 
         assert_eq!(got, Some(with_room_id), "b first: {b_first}");
     }
 }
+
+/// Minimum 1 bounds the reset arc `r` to the oldest even token the arcs of
+/// a number leave, and a reserved firing reads token 2, so it is in use to
+/// an arc that takes. With `b` = 0, or `a` taking 0, the reset arc's one
+/// token is 2 and it would wait; the search goes back until `b` = 4 and
+/// `a` = 1 leave it 0.
+#[test]
+fn the_search_goes_back_to_an_arc_whose_token_would_spare_a_reset_arc_the_token_in_use() {
+    let even = || Filter::function("even", |n: &u32| n % 2 == 0);
+    let mut b = NetBuilder::new();
+    let p = b.place::<u32>("P");
+    let seen = b.place::<(u32, u32, Vec<u32>)>("Seen");
+    b.key(p, "n", |n: &u32| i64::from(*n));
+    b.minimum(p, 1);
+    b.seed(p, [0, 2, 1, 4]);
+    let hold = b
+        .transition(
+            "Hold",
+            (ReadArc::new(p).filter(Filter::equal("n", 2)).named("two"),),
+            (),
+            |_: &u32| {},
+        )
+        .waits_for_launch()
+        .id();
+    let t = b
+        .transition(
+            "T",
+            (
+                TakeArc::new(p).filter(even()).named("b"),
+                TakeArc::new(p).named("a"),
+                ResetArc::new(p).filter(even()).named("r"),
+            ),
+            (seen.named("seen"),),
+            |b: Lent<u32>, a: Lent<u32>, r: Vec<Lent<u32>>| {
+                ((*b, *a, r.iter().map(|n| **n).collect()),)
+            },
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    let _reserved = net.fire(hold).unwrap().expect("reserved");
+    assert!(net.is_enabled(t), "{:?}", net.why_held_back(t));
+    assert_eq!(net.enabling_degree(t), 1);
+    net.fire_and_wait(t).unwrap();
+    assert_eq!(values(&net, seen), [(4, 1, vec![0])]);
+    assert_eq!(values(&net, p), [2]);
+}

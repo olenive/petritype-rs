@@ -1887,13 +1887,16 @@ pub mod ballroom {
 }
 
 /// The `kitchen` conformance net of PROTOCOL.md §11: inhibitor arcs,
-/// weights and leasts, each of which a transcript shows changing whether
-/// its transition is enabled. The Python twin is
+/// weights and leasts, and arcs of one transition sharing a place, so that
+/// the transcripts show each of them change whether its transition is
+/// enabled and what a firing takes, reads and puts. The Python twin is
 /// `tests/protocol_nets/kitchen.py`.
 pub mod kitchen {
+    use std::fmt;
+
     use petritype::{
-        Filter, InhibitorArc, Lent, Net, NetBuilder, Offered, ReadArc, ResetArc, Selector,
-        SurveyArc, TakeArc, TransitionId,
+        Filter, Guard, InhibitorArc, Lent, Net, NetBuilder, Offered, PassOn, ReadArc, ResetArc,
+        Selector, SurveyArc, TakeArc, TransitionId,
     };
     use petritype_runner::LoadError;
     use serde::{Deserialize, Serialize};
@@ -1922,6 +1925,43 @@ pub mod kitchen {
         pub kind: String,
     }
 
+    /// Something in the fridge, dairy or not, fresh or spoiled.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Item {
+        pub name: String,
+        pub dairy: bool,
+        pub fresh: bool,
+    }
+
+    /// A cook of the brigade, at a station.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Cook {
+        pub name: String,
+        pub station: String,
+    }
+
+    /// Why `Sort Fridge` failed: the bin holds two items, and these are more.
+    #[derive(Debug)]
+    pub struct BinFull(pub String);
+
+    impl fmt::Display for BinFull {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "the bin holds two items, not {}", self.0)
+        }
+    }
+
+    impl std::error::Error for BinFull {}
+
+    /// The items' names, oldest first, `"a, b, c"`, or `"nothing"`.
+    fn listed<'a>(items: impl IntoIterator<Item = &'a Item>) -> String {
+        let names: Vec<&str> = items.into_iter().map(|item| item.name.as_str()).collect();
+        if names.is_empty() {
+            "nothing".to_owned()
+        } else {
+            names.join(", ")
+        }
+    }
+
     fn priority(name: &str) -> Filter {
         Filter::equal("priority", name)
     }
@@ -1939,11 +1979,29 @@ pub mod kitchen {
     /// orders wait in the same place, and `Serve Urgent` takes an urgent
     /// one. `Clear Crates` takes every crate once two stand, `Compost`
     /// every scrap that is food once there is one, and `Brief Staff` takes
-    /// a notice and reads every member of staff once there is one. Every
-    /// body writes one line into `Log`. The kitchen's selector,
+    /// a notice and reads every member of staff once there is one. Each of
+    /// these bodies writes one line into `Log`. The kitchen's selector,
     /// [`prefer_urgent`], serves an urgent order whenever that is one of
-    /// the things it could do, and otherwise does the first declared. Each
-    /// place the transcript writes into from outside is a port.
+    /// the things it could do, and otherwise does the first declared.
+    ///
+    /// The transitions declared after them show arcs of one transition
+    /// sharing a place, each place empty at load. `Sort Fridge` has three
+    /// arcs on `Fridge`, declared as a survey of the dairy, at least one, a
+    /// reset of the spoiled food and a take of one item, the snack. The take
+    /// chooses first, by the search: the oldest item that leaves the survey
+    /// some dairy. Then the reset takes the spoiled food left, and the
+    /// survey reads the dairy left. It fails when it would throw out more
+    /// than two items, and the items go back where they stood. `Cover`
+    /// takes a cook from `Brigade` and reads another of the same station
+    /// there (`same_key`), three firings at most at a time. `Plate Up`
+    /// passes a dish from `Hob` on into `Pass`, which holds three at most,
+    /// and puts a new side of bread in after it, so it needs room for two.
+    /// `Taste` takes a check from `Checks` and two plates from `Pass` and
+    /// passes both back, along arcs declared in the other order, so it
+    /// needs no room. `Clear Pass`, a batch of three at most, takes one
+    /// plate a time and surveys the plates left, at least one. Each of these
+    /// but `Plate Up` writes into `Log` too. Each place the transcripts
+    /// write into from outside is a port.
     pub fn kitchen(_: &petritype_runner::Params) -> Result<Net, LoadError> {
         let mut b = NetBuilder::new();
         let closed = b.place::<String>("Closed");
@@ -1955,18 +2013,33 @@ pub mod kitchen {
         let notices = b.place::<String>("Notices");
         let staff = b.place::<String>("Staff");
         let log = b.place::<String>("Log");
-        for place in [closed, eggs, recipes, crates, notices, staff, log] {
+        let fridge = b.place::<Item>("Fridge");
+        let brigade = b.place::<Cook>("Brigade");
+        let hob = b.place::<String>("Hob");
+        let pass = b.place::<String>("Pass");
+        let checks = b.place::<String>("Checks");
+        for place in [
+            closed, eggs, recipes, crates, notices, staff, log, hob, pass, checks,
+        ] {
             b.serializable(place);
         }
         b.serializable(orders);
         b.serializable(scraps);
-        for place in [closed, eggs, recipes, crates, staff] {
+        b.serializable(fridge);
+        b.serializable(brigade);
+        for place in [closed, eggs, recipes, crates, staff, hob, pass, checks] {
             b.port(place);
         }
         b.port(orders);
         b.port(scraps);
+        b.port(fridge);
+        b.port(brigade);
+        b.capacity(pass, 3);
         b.key(orders, "priority", |o: &Order| o.priority.clone());
         b.key(scraps, "kind", |s: &Scrap| s.kind.clone());
+        b.key(fridge, "dairy", |i: &Item| i.dairy);
+        b.key(fridge, "fresh", |i: &Item| i.fresh);
+        b.key(brigade, "station", |c: &Cook| c.station.clone());
         b.seed(eggs, ["egg 1".to_owned(), "egg 2".to_owned()]);
         b.seed(recipes, ["Basque".to_owned()]);
         b.seed(orders, [order("toast", "routine"), order("soup", "urgent")]);
@@ -2057,6 +2130,97 @@ pub mod kitchen {
                 (format!("{notice} read to {}", staff.join(", ")),)
             },
         );
+        b.transition(
+            "Sort Fridge",
+            (
+                SurveyArc::new(fridge)
+                    .at_least(1)
+                    .filter(Filter::equal("dairy", true))
+                    .named("kept"),
+                ResetArc::new(fridge)
+                    .filter(Filter::equal("fresh", false))
+                    .named("spoiled"),
+                TakeArc::new(fridge).named("snack"),
+            ),
+            (log.named("sorted"),),
+            |kept: Vec<&Item>,
+             spoiled: Vec<Lent<Item>>,
+             snack: Lent<Item>|
+             -> Result<(String,), BinFull> {
+                let thrown = listed(spoiled.iter().map(|item| &**item));
+                if spoiled.len() > 2 {
+                    return Err(BinFull(thrown));
+                }
+                Ok((format!(
+                    "ate {}, threw out {thrown}, kept {}",
+                    snack.name,
+                    listed(kept)
+                ),))
+            },
+        );
+        b.transition(
+            "Cover",
+            (
+                TakeArc::new(brigade).named("cook"),
+                ReadArc::new(brigade).named("partner"),
+            ),
+            (log.named("relief"),),
+            |cook: Lent<Cook>, partner: &Cook| {
+                (format!(
+                    "{} covers {} at the {}",
+                    partner.name, cook.name, cook.station
+                ),)
+            },
+        )
+        .guard(Guard::same_key(("cook", "station"), ("partner", "station")))
+        .auto_concurrency(3);
+        b.transition(
+            "Plate Up",
+            (TakeArc::new(hob).named("dish"),),
+            (pass.named("plated").passing_on("dish"), pass.named("side")),
+            |dish: Lent<String>| {
+                let side = format!("bread for {}", *dish);
+                (dish.pass_on(), side)
+            },
+        );
+        b.transition(
+            "Taste",
+            (
+                TakeArc::new(checks).named("check"),
+                TakeArc::new(pass).named("first"),
+                TakeArc::new(pass).named("second"),
+            ),
+            (
+                pass.named("second_back").passing_on("second"),
+                pass.named("first_back").passing_on("first"),
+                log.named("note"),
+            ),
+            |check: Lent<String>,
+             first: Lent<String>,
+             second: Lent<String>|
+             -> (PassOn<String>, PassOn<String>, String) {
+                let note = format!("{}: {} and {} tasted", *check, *first, *second);
+                (second.pass_on(), first.pass_on(), note)
+            },
+        );
+        b.transition(
+            "Clear Pass",
+            (
+                TakeArc::new(pass).list_of(1).named("plates"),
+                SurveyArc::new(pass).at_least(1).named("left"),
+            ),
+            (log.named("served"),),
+            |plates: Vec<Lent<String>>, left: Vec<&String>| {
+                let left: Vec<&str> = left.iter().map(|plate| plate.as_str()).collect();
+                let left = left.join(", ");
+                let served: Vec<String> = plates
+                    .iter()
+                    .map(|plate| format!("{} served, {left} left", **plate))
+                    .collect();
+                (served,)
+            },
+        )
+        .batch_at_most(3);
         b.selector(Selector::function("prefer_urgent", (), prefer_urgent));
         Ok(b.build()?)
     }

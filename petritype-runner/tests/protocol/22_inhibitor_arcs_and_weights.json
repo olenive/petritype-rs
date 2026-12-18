@@ -145,6 +145,53 @@
          "name": "Log",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Fridge",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "dairy",
+           "kind": "boolean"
+          },
+          {
+           "name": "fresh",
+           "kind": "boolean"
+          }
+         ]
+        },
+        {
+         "name": "Brigade",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "station",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Hob",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Pass",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "capacity": 3
+        },
+        {
+         "name": "Checks",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [
@@ -231,6 +278,81 @@
          "priority": 0.0,
          "tries": 1,
          "switched_off_when_failed": false
+        },
+        {
+         "name": "Sort Fridge",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Cover",
+         "detail": "<any>",
+         "guard": {
+          "function": "same_key",
+          "arcs": [
+           {
+            "arc": "cook",
+            "key": "station"
+           },
+           {
+            "arc": "partner",
+            "key": "station"
+           }
+          ]
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 3,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Plate Up",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Taste",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Clear Pass",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false,
+         "batch_at_least": 1,
+         "batch_at_most": 3
         }
        ],
        "arcs": [
@@ -389,6 +511,165 @@
          "transition": "Brief Staff",
          "direction": "out",
          "count": 1
+        },
+        {
+         "name": "kept",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "read",
+         "list_of": "all",
+         "at_least": 1,
+         "filter": {
+          "function": "equal",
+          "key": "dairy",
+          "value": true
+         }
+        },
+        {
+         "name": "spoiled",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "filter": {
+          "function": "equal",
+          "key": "fresh",
+          "value": false
+         }
+        },
+        {
+         "name": "snack",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "sorted",
+         "place": "Log",
+         "transition": "Sort Fridge",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "cook",
+         "place": "Brigade",
+         "transition": "Cover",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "partner",
+         "place": "Brigade",
+         "transition": "Cover",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "relief",
+         "place": "Log",
+         "transition": "Cover",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "dish",
+         "place": "Hob",
+         "transition": "Plate Up",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "plated",
+         "place": "Pass",
+         "transition": "Plate Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "dish"
+         },
+         "passes_on": "dish"
+        },
+        {
+         "name": "side",
+         "place": "Pass",
+         "transition": "Plate Up",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "check",
+         "place": "Checks",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "first",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "second",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "second_back",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "out",
+         "count": {
+          "as_many_as": "second"
+         },
+         "passes_on": "second"
+        },
+        {
+         "name": "first_back",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "out",
+         "count": {
+          "as_many_as": "first"
+         },
+         "passes_on": "first"
+        },
+        {
+         "name": "note",
+         "place": "Log",
+         "transition": "Taste",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "plates",
+         "place": "Pass",
+         "transition": "Clear Pass",
+         "direction": "in",
+         "does": "take",
+         "list_of": 1
+        },
+        {
+         "name": "left",
+         "place": "Pass",
+         "transition": "Clear Pass",
+         "direction": "in",
+         "does": "read",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "served",
+         "place": "Log",
+         "transition": "Clear Pass",
+         "direction": "out",
+         "count": 1
         }
        ],
        "tie_break": "first_declared",
@@ -515,6 +796,91 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "Sort Fridge": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Cover": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Plate Up": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Taste": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Clear Pass": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -599,6 +965,28 @@
          "tokens": []
         },
         "Log": {
+         "count": 0,
+         "tokens": []
+        },
+        "Fridge": {
+         "count": 0,
+         "tokens": []
+        },
+        "Brigade": {
+         "count": 0,
+         "tokens": []
+        },
+        "Hob": {
+         "count": 0,
+         "tokens": []
+        },
+        "Pass": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Checks": {
          "count": 0,
          "tokens": []
         }
@@ -1922,6 +2310,53 @@
          "name": "Log",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Fridge",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "dairy",
+           "kind": "boolean"
+          },
+          {
+           "name": "fresh",
+           "kind": "boolean"
+          }
+         ]
+        },
+        {
+         "name": "Brigade",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "station",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Hob",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Pass",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "capacity": 3
+        },
+        {
+         "name": "Checks",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [
@@ -2008,6 +2443,81 @@
          "priority": 0.0,
          "tries": 1,
          "switched_off_when_failed": false
+        },
+        {
+         "name": "Sort Fridge",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Cover",
+         "detail": "<any>",
+         "guard": {
+          "function": "same_key",
+          "arcs": [
+           {
+            "arc": "cook",
+            "key": "station"
+           },
+           {
+            "arc": "partner",
+            "key": "station"
+           }
+          ]
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 3,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Plate Up",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Taste",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Clear Pass",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false,
+         "batch_at_least": 1,
+         "batch_at_most": 3
         }
        ],
        "arcs": [
@@ -2166,6 +2676,165 @@
          "transition": "Brief Staff",
          "direction": "out",
          "count": 1
+        },
+        {
+         "name": "kept",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "read",
+         "list_of": "all",
+         "at_least": 1,
+         "filter": {
+          "function": "equal",
+          "key": "dairy",
+          "value": true
+         }
+        },
+        {
+         "name": "spoiled",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "filter": {
+          "function": "equal",
+          "key": "fresh",
+          "value": false
+         }
+        },
+        {
+         "name": "snack",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "sorted",
+         "place": "Log",
+         "transition": "Sort Fridge",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "cook",
+         "place": "Brigade",
+         "transition": "Cover",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "partner",
+         "place": "Brigade",
+         "transition": "Cover",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "relief",
+         "place": "Log",
+         "transition": "Cover",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "dish",
+         "place": "Hob",
+         "transition": "Plate Up",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "plated",
+         "place": "Pass",
+         "transition": "Plate Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "dish"
+         },
+         "passes_on": "dish"
+        },
+        {
+         "name": "side",
+         "place": "Pass",
+         "transition": "Plate Up",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "check",
+         "place": "Checks",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "first",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "second",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "second_back",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "out",
+         "count": {
+          "as_many_as": "second"
+         },
+         "passes_on": "second"
+        },
+        {
+         "name": "first_back",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "out",
+         "count": {
+          "as_many_as": "first"
+         },
+         "passes_on": "first"
+        },
+        {
+         "name": "note",
+         "place": "Log",
+         "transition": "Taste",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "plates",
+         "place": "Pass",
+         "transition": "Clear Pass",
+         "direction": "in",
+         "does": "take",
+         "list_of": 1
+        },
+        {
+         "name": "left",
+         "place": "Pass",
+         "transition": "Clear Pass",
+         "direction": "in",
+         "does": "read",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "served",
+         "place": "Log",
+         "transition": "Clear Pass",
+         "direction": "out",
+         "count": 1
         }
        ],
        "tie_break": "first_declared",
@@ -2290,6 +2959,91 @@
          "landed": 1,
          "failed": 0
         }
+       },
+       "Sort Fridge": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Cover": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Plate Up": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Taste": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Clear Pass": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -2384,6 +3138,28 @@
            "label": "<label>"
           }
          ]
+        },
+        "Fridge": {
+         "count": 0,
+         "tokens": []
+        },
+        "Brigade": {
+         "count": 0,
+         "tokens": []
+        },
+        "Hob": {
+         "count": 0,
+         "tokens": []
+        },
+        "Pass": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Checks": {
+         "count": 0,
+         "tokens": []
         }
        }
       },

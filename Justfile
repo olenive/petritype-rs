@@ -8,11 +8,14 @@ default:
 check: test lint docs wasm rules
 
 # The workspace suite with the serde feature, then the core crate alone without it, then the
-# workspace again with every net checking what it keeps against answers worked out afresh
+# workspace again with every net checking what it keeps against answers worked out afresh, then
+# the core crate's `tokio` feature, its tests and its module's examples
 test:
     cargo test --workspace --features serde
     cargo test -p petritype
     cargo test --workspace --features serde,petritype/check-kept-answers
+    cargo test -p petritype --features tokio --test tokio
+    cargo test -p petritype --features tokio --doc tokio
 
 # Run the proptest suites deeply with kept-answer checks on (override cases via PROPTEST_CASES)
 proptest *FLAGS:
@@ -22,9 +25,11 @@ proptest *FLAGS:
 # other crate turns it on. petritype-activity's tests turn on the core's, for the example
 # net they read; its docs run builds it with serde nowhere.
 
-# Clippy with warnings denied, with serde and per crate without it; the formatting check
+# Clippy with warnings denied, with serde and per crate without it, and on the core crate with
+# its `tokio` feature; the formatting check
 lint:
     cargo clippy --workspace --all-targets --features serde -- -D warnings
+    cargo clippy -p petritype --all-targets --features tokio -- -D warnings
     cargo clippy -p petritype --all-targets --no-default-features -- -D warnings
     cargo clippy -p petritype-layout --all-targets --no-default-features -- -D warnings
     cargo clippy -p petritype-activity --all-targets --no-default-features -- -D warnings
@@ -34,9 +39,11 @@ lint:
 fmt:
     cargo fmt --all
 
-# The API docs with warnings denied, with serde and per crate without it
+# The API docs with warnings denied, with serde and per crate without it, and the core crate's
+# with its `tokio` feature
 docs:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --features serde
+    RUSTDOCFLAGS="-D warnings" cargo doc -p petritype --no-deps --features tokio
     RUSTDOCFLAGS="-D warnings" cargo doc -p petritype --no-deps --no-default-features
     RUSTDOCFLAGS="-D warnings" cargo doc -p petritype-layout --no-deps --no-default-features
     RUSTDOCFLAGS="-D warnings" cargo doc -p petritype-activity --no-deps --no-default-features

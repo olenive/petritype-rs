@@ -18,6 +18,8 @@ thiserror = "2"
 log = "0.4"
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
+# A spawner for a Tokio runtime, `petritype::tokio`: its runtime alone.
+tokio = { version = "1.54", default-features = false, features = ["rt"], optional = true }
 
 # A browser has no clock std can read: there the real-time limits read the
 # page's clock through `web-time`, and std's clock everywhere else.
@@ -31,9 +33,12 @@ trybuild = "1"
 # packaged, which is what makes this dependency cycle legal. The examples are
 # also the `petritype-dot` acceptance suite, so they draw the nets they run.
 petritype-dot = { path = "../petritype-dot" }
+# The `tokio` feature's tests build a multi-thread runtime.
+tokio = { version = "1.54", default-features = false, features = ["rt", "rt-multi-thread"] }
 
 [features]
 serde = ["dep:serde", "dep:serde_json", "web-time/serde"]
+tokio = ["dep:tokio"]
 # For the library's own tests: every net built checks what it keeps, as
 # `Net::check_kept_answers` asks, so that the whole suite can run under the check.
 check-kept-answers = []

@@ -497,6 +497,10 @@
 //!   object, and [`Filter`] `Serialize` in the protocol's shape (places by
 //!   id); an arc's filter is then on its [`ArcInfo`]. (All of these are
 //!   hidden from this page unless the feature is on.)
+//! - `tokio`: adds `petritype::tokio`, a [`Spawner`] for a Tokio runtime,
+//!   its kind read from the runtime's flavour, in one line:
+//!   `net.set_spawner(petritype::tokio::current()?)?`, or
+//!   `petritype::tokio::from_handle(handle)` outside the runtime.
 
 #![warn(missing_docs, missing_debug_implementations, unreachable_pub)]
 #![forbid(unsafe_code)]
@@ -550,6 +554,8 @@ mod summary;
 #[cfg(feature = "serde")]
 mod template;
 pub mod timing;
+#[cfg(feature = "tokio")]
+pub mod tokio;
 mod topology;
 mod transition;
 mod waits;

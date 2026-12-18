@@ -4,8 +4,8 @@ Typed, executable, observable Petri nets in Rust. A port of
 [petritype](https://github.com/olenive/petritype) (Python).
 
 Version 0.5.0, an early release.
-The API will change. 0.5.0 speaks version 3 of the net protocol, 0.2.0
-spoke version 2 and 0.1.0 version 1.
+The API will change. The next release speaks version 4 of the net protocol; 0.5.0
+spoke version 3, 0.2.0 version 2 and 0.1.0 version 1.
 
 ## What changed
 
@@ -18,7 +18,6 @@ rules how a net behaves, in the same words as the Python library.
 ## Not built yet
 
 - Quantitative places, for the quantitative Petri nets of systems biology.
-- A ready-made spawner for Tokio, and async functions in the protocol runner.
 
 ## Installation
 
@@ -29,7 +28,8 @@ The crates are not yet on crates.io, so depend on this repository with git:
 petritype = { git = "https://github.com/olenive/petritype-rs" }
 ```
 
-Add `features = ["serde"]` for JSON commands and for saving and loading nets. The
+Add `features = ["serde"]` for JSON commands and for saving and loading nets, and `"tokio"` for a
+spawner that runs async functions on a Tokio runtime. The
 quickstart below also prints its net as Graphviz DOT, which needs `petritype-dot` as well:
 
 ```toml
@@ -598,6 +598,9 @@ b.transition_async("Fetch", (TakeArc::new(urls).named("url"),), (pages.named("pa
 let mut net = b.build()?;
 net.set_spawner(Spawner::on_own_threads(move |task| { pool.spawn(task); Ok(()) }))?;
 ```
+
+With the `tokio` feature a program on Tokio gives its net the runtime in one line,
+`net.set_spawner(petritype::tokio::current()?)?;`, a current-thread runtime being the calling-thread kind.
 
 A launch with no spawner, or one it refuses, is refused before anything is taken. A firing that ends with its function
 unfinished, past a limit or cancelled, stops it at the call that notices: its future is dropped, at once if it waits,

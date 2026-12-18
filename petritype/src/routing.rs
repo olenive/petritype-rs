@@ -77,7 +77,8 @@
 //! - [`BuildError::UnroutableOutput`](crate::BuildError::UnroutableOutput):
 //!   a payload type with no output place to go to;
 //! - [`BuildError::AmbiguousOutput`](crate::BuildError::AmbiguousOutput):
-//!   two output places of one type, so the type no longer picks one;
+//!   two output arcs into places of one type, one place included, so the
+//!   type no longer picks one;
 //! - [`BuildError::UnreachableOutput`](crate::BuildError::UnreachableOutput):
 //!   an output place nothing can reach, because a diagram that draws an
 //!   arc no token can travel is lying.
@@ -446,7 +447,13 @@ mod tests {
             ],
         )
         .unwrap_err();
-        assert!(matches!(problem, RoutingProblem::Ambiguous { type_name } if type_name == "Leaf"));
+        assert_eq!(
+            problem,
+            RoutingProblem::Ambiguous {
+                type_name: "Leaf",
+                outputs: vec![0, 1]
+            }
+        );
     }
 
     #[test]

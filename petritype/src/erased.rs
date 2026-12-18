@@ -418,25 +418,30 @@ impl RouteTable {
     ///
     /// This is DESIGN §4.5's check and the table in one pass, because they
     /// are the same question: a payload type resolves iff exactly one output
-    /// place holds it, and an output place is honest iff some payload type
-    /// resolves to it.
+    /// arc's place holds it, two arcs into one place included, and an output
+    /// place is honest iff some payload type resolves to it.
     pub(crate) fn resolve(
         payloads: &[(TypeId, &'static str)],
         outputs: &[(TypeId, &'static str)],
     ) -> Result<RouteTable, RoutingProblem> {
         let mut entries = Vec::with_capacity(payloads.len());
         for &(payload, type_name) in payloads {
-            let mut matching = outputs
+            let matching: Vec<usize> = outputs
                 .iter()
                 .enumerate()
                 .filter(|(_, (output, _))| *output == payload)
-                .map(|(index, _)| index);
-            let Some(index) = matching.next() else {
-                return Err(RoutingProblem::Unroutable { type_name });
+                .map(|(index, _)| index)
+                .collect();
+            let index = match matching.as_slice() {
+                [] => return Err(RoutingProblem::Unroutable { type_name }),
+                &[index] => index,
+                _ => {
+                    return Err(RoutingProblem::Ambiguous {
+                        type_name,
+                        outputs: matching,
+                    });
+                }
             };
-            if matching.next().is_some() {
-                return Err(RoutingProblem::Ambiguous { type_name });
-            }
             entries.push((payload, index));
         }
 
@@ -477,17 +482,20 @@ impl fmt::Debug for RouteTable {
 /// not yet known and an output place is still an index;
 /// [`build`](crate::NetBuilder::build) turns it into the
 /// [`BuildError`](crate::BuildError) that names both.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoutingProblem {
     /// A payload type with no output place of that type.
     Unroutable {
         /// The payload type that has nowhere to go.
         type_name: &'static str,
     },
-    /// Two output places of one type, so the type no longer picks one.
+    /// Two output arcs into places of one type, so the type no longer
+    /// picks one.
     Ambiguous {
         /// The payload type that has more than one destination.
         type_name: &'static str,
+        /// The indices of the output arcs it fits, in order.
+        outputs: Vec<usize>,
     },
     /// An output place that no payload type can reach.
     Unreachable {

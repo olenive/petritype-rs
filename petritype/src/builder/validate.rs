@@ -470,14 +470,25 @@ impl NetBuilder {
                     });
                 }
             });
-            // One output arc per place: an output arc is one element of what
-            // the body returns, and one element carries any number of tokens.
-            let mut written = HashSet::with_capacity(slot.outputs.len());
-            if let Some(place) = slot.outputs.iter().find(|place| !written.insert(**place)) {
-                return Err(BuildError::DuplicateOutputPlace {
-                    transition: slot.name.clone(),
-                    place: self.places[place.0 as usize].meta.name.clone(),
-                });
+            // Output arcs into one place each carry something else, so that
+            // each token lands along one arc: at most one of new tokens, and
+            // at most one passing on each input arc.
+            let declared = &self.declared[index];
+            for (at, &place) in slot.outputs.iter().enumerate() {
+                let passes_on = &declared[at].passes_on;
+                if let Some(first) = (0..at).find(|&before| {
+                    slot.outputs[before] == place && declared[before].passes_on == *passes_on
+                }) {
+                    return Err(BuildError::DuplicateOutputPlace {
+                        transition: slot.name.clone(),
+                        place: self.places[place.0 as usize].meta.name.clone(),
+                        arcs: [
+                            slot.output_names[first].clone(),
+                            slot.output_names[at].clone(),
+                        ],
+                        passes_on: passes_on.clone(),
+                    });
+                }
             }
             let resolved =
                 super::outputs::resolve(slot, &self.declared[index], &self.shapes[index])?;
@@ -559,6 +570,11 @@ impl NetBuilder {
                         meta.name
                     ),
                 });
+            }
+            // The output arcs into one place with a capacity together: a
+            // firing reserves room for the sum of their mosts.
+            if let Some(refusal) = never_room_together(slot, &resolved, &self.places) {
+                return Err(refusal);
             }
             outputs.push(resolved);
         }
@@ -911,9 +927,16 @@ impl NetBuilder {
                     transition,
                     type_name,
                 },
-                RoutingProblem::Ambiguous { type_name } => BuildError::AmbiguousOutput {
+                RoutingProblem::Ambiguous {
+                    type_name,
+                    ref outputs,
+                } => BuildError::AmbiguousOutput {
                     transition,
                     type_name,
+                    arcs: outputs
+                        .iter()
+                        .map(|&at| slot.output_names[at].clone())
+                        .collect(),
                 },
                 RoutingProblem::Unreachable { output } => BuildError::UnreachableOutput {
                     transition,
@@ -1569,6 +1592,80 @@ fn never_present(
         }
         _ => None,
     }
+}
+
+/// The refusal owed to the output arcs of `transition` into one place with
+/// a capacity whose mosts together are above it: a firing reserves room for
+/// their sum (`places.md` 8), so the transition could never be enabled. Each
+/// most as the arc-by-arc check reads it, a fixed number for each time of a
+/// batch firing of its least, and as many as a reset arc its least. Named
+/// by the first declared of the arcs, the places in the order of their
+/// first arcs. An arc with no most is refused before.
+fn never_room_together(
+    transition: &TransitionSlot,
+    resolved: &[super::outputs::Resolved],
+    places: &[PlaceSlot],
+) -> Option<BuildError> {
+    let least = transition.batch.map(|batch| batch.at_least);
+    let times = u64::from(least.unwrap_or(1));
+    for (first, &place) in transition.outputs.iter().enumerate() {
+        if transition.outputs[..first].contains(&place) {
+            continue;
+        }
+        let meta = &places[place.0 as usize].meta;
+        let Some(capacity) = meta.capacity else {
+            continue;
+        };
+        let into: Vec<usize> = (first..transition.outputs.len())
+            .filter(|&at| transition.outputs[at] == place)
+            .collect();
+        if into.len() < 2 {
+            continue;
+        }
+        let most = |at: usize| match resolved[at].rule.at_most {
+            Some(Amount::Number(most)) => u64::from(most) * times,
+            Some(Amount::Took(arc)) => match transition.inputs[arc].1.count {
+                Count::All { at_least } => u64::from(at_least),
+                count => u64::from(count.weight().unwrap_or(1)) * times,
+            },
+            None => 0,
+        };
+        let sum: u64 = into.iter().map(|&at| most(at)).sum();
+        if sum <= u64::from(capacity) {
+            continue;
+        }
+        let parts: Vec<String> = into
+            .iter()
+            .map(|&at| format!("{} along {:?}", most(at), transition.output_names[at]))
+            .collect();
+        let (parts, last) = parts.split_at(parts.len() - 1);
+        let others: Vec<String> = into[1..]
+            .iter()
+            .map(|&at| format!("{:?}", transition.output_names[at]))
+            .collect();
+        let (others, last_other) = others.split_at(others.len() - 1);
+        let others = if others.is_empty() {
+            last_other[0].clone()
+        } else {
+            format!("{} and {}", others.join(", "), last_other[0])
+        };
+        let batch = least.map_or_else(String::new, |least| {
+            format!(" at a batch firing's least of {least} times")
+        });
+        return Some(BuildError::InvalidOutputCount {
+            transition: transition.name.clone(),
+            arc: transition.output_names[first].clone(),
+            why: format!(
+                "and {others} carry up to {sum} tokens in all into place {:?}{batch}, {} and {}, \
+                 which has a capacity of {capacity}: a firing reserves room there for their sum, \
+                 so the transition could never be enabled",
+                meta.name,
+                parts.join(", "),
+                last[0]
+            ),
+        });
+    }
+    None
 }
 
 /// [`never_present`] for the arc at `at` of `transition` beside a read or

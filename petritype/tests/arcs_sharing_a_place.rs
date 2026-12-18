@@ -11,8 +11,8 @@
 //! place, and arcs that never fit its capacity together, are refused when
 //! the net is built. A firing takes all its tokens or none, a failed one
 //! puts each back where it stood, with its id, and the events, the read API
-//! and the topology name each arc, under the concurrent driver too. Two
-//! output arcs of one transition to one place are refused at build.
+//! and the topology name each arc, under the concurrent driver too. Output
+//! arcs sharing a place are in `output_arcs_sharing_a_place.rs`.
 
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
@@ -22,10 +22,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    ArcInfo, ArcKind, BuildError, Count, Distribution, Does, EncapsulatedRefusal, Event,
-    FailureKind, Filter, FiringFailed, FiringId, Guard, InputToken, Inputs, Launch, Lent, Limit,
-    Net, NetBuilder, NetError, NotEnabledReason, Outputs, PassOn, PlaceId, PlaceRef, PlacedToken,
-    Query, Reach, ReadArc, ResetArc, Routed, SurveyArc, TakeArc, TokenId, TransitionId,
+    ArcInfo, ArcKind, BuildError, Count, Does, EncapsulatedRefusal, Event, FailureKind, Filter,
+    FiringFailed, FiringId, Guard, InputToken, Inputs, Launch, Lent, Limit, Net, NetBuilder,
+    NetError, NotEnabledReason, PassOn, PlaceId, PlaceRef, PlacedToken, Query, Reach, ReadArc,
+    ResetArc, SurveyArc, TakeArc, TokenId, TransitionId,
 };
 
 mod support;
@@ -2007,138 +2007,6 @@ fn each_arc_on_a_shared_place_reaches_its_own_ports() {
             other => panic!("refused at a port its arc does not name, not {other:?}"),
         }
     }
-}
-
-// ----- two output arcs to one place -------------------------------------------------
-
-fn duplicate_output(result: Result<Net, BuildError>) -> (String, String) {
-    match result {
-        Err(BuildError::DuplicateOutputPlace { transition, place }) => (transition, place),
-        other => panic!("a refusal of the second output arc, not {other:?}"),
-    }
-}
-
-/// Two output arcs from one transition to one place are refused at build,
-/// whichever way the body returns. One output arc given a `Vec<T>` puts two
-/// tokens there.
-#[test]
-fn two_output_arcs_to_one_place_are_refused_at_build() {
-    #[derive(Outputs)]
-    struct Split {
-        left: u32,
-        right: u32,
-    }
-    #[derive(Debug, Clone, PartialEq, Routed)]
-    struct Leaf(u32);
-
-    let net = |declare: fn(&mut NetBuilder, PlaceRef<u32>, PlaceRef<u32>)| {
-        let mut b = NetBuilder::new();
-        let inbox = b.place::<u32>("Inbox");
-        let out = b.place::<u32>("Out");
-        declare(&mut b, inbox, out);
-        b.build()
-    };
-    let by_position = net(|b, inbox, out| {
-        b.transition(
-            "T",
-            (TakeArc::new(inbox).named("inbox"),),
-            (out.named("out"), out.named("out_2")),
-            |n: Lent<u32>| (*n, *n + 1),
-        );
-    });
-    assert_eq!(duplicate_output(by_position), ("T".into(), "Out".into()));
-    let by_name = net(|b, inbox, out| {
-        b.transition(
-            "T",
-            (TakeArc::new(inbox).named("inbox"),),
-            SplitArcs {
-                left: out,
-                right: out,
-            },
-            |n: Lent<u32>| Split {
-                left: *n,
-                right: *n + 1,
-            },
-        );
-    });
-    assert_eq!(duplicate_output(by_name), ("T".into(), "Out".into()));
-    let distributed = net(|b, inbox, out| {
-        b.transition(
-            "T",
-            (TakeArc::new(inbox).named("inbox"),),
-            (out.named("out"), out.named("out_2")),
-            move |n: Lent<u32>| Distribution::new().to(out, n.pass_on()),
-        );
-    });
-    assert_eq!(duplicate_output(distributed), ("T".into(), "Out".into()));
-
-    // A routed body: the second arc is refused before the type it routes
-    // is found ambiguous.
-    let mut b = NetBuilder::new();
-    let inbox = b.place::<u32>("Inbox");
-    let leaves = b.place::<Leaf>("Leaves");
-    b.transition(
-        "T",
-        (TakeArc::new(inbox).named("inbox"),),
-        (leaves.named("leaves"), leaves.named("leaves_2")),
-        |n: Lent<u32>| Leaf(*n),
-    );
-    assert_eq!(duplicate_output(b.build()), ("T".into(), "Leaves".into()));
-
-    // A port, through its window, the same.
-    let mut b = NetBuilder::new();
-    let inbox = b.place::<u32>("Inbox");
-    let held = b.subnet_place("Reactor", reactor([]));
-    let port = b.port_of::<Radical>(held, "Radicals");
-    b.transition(
-        "T",
-        (TakeArc::new(inbox).named("inbox"),),
-        (port.named("port"), port.named("port_2")),
-        |n: Lent<u32>| (Radical(*n), Radical(*n)),
-    );
-    assert_eq!(duplicate_output(b.build()), ("T".into(), "Radicals".into()));
-
-    let error = net(|b, inbox, out| {
-        b.transition(
-            "T",
-            (TakeArc::new(inbox).named("inbox"),),
-            (out.named("out"), out.named("out_2")),
-            |n: Lent<u32>| (*n, *n),
-        );
-    })
-    .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "transition \"T\" has two output arcs to place \"Out\"; a transition has at most one \
-         output arc to a place. To put several tokens there, or none, declare a count or a \
-         range on one arc"
-    );
-
-    // The way to put two tokens in one place: one output arc, given a `Vec`. And two
-    // transitions to one place, or one transition to two, stay allowed.
-    let mut b = NetBuilder::new();
-    let inbox = b.place::<u32>("Inbox");
-    let other = b.place::<u32>("Other");
-    let out = b.place::<u32>("Out");
-    let also = b.place::<u32>("Also");
-    b.seed(inbox, [1]);
-    b.seed(other, [5]);
-    b.transition(
-        "T",
-        (TakeArc::new(inbox).named("inbox"),),
-        (out.named("out").count(2), also.named("also")),
-        |n: Lent<u32>| (vec![*n, *n + 1], *n + 2),
-    );
-    b.transition(
-        "U",
-        (TakeArc::new(other).named("other"),),
-        (out.named("out").passing_on("other"),),
-        |n: Lent<u32>| (n.pass_on(),),
-    );
-    let mut net = b.build().unwrap();
-    drivers::run(&mut net, Mode::Sequential, Limits::default()).unwrap();
-    assert_eq!(values(&net, out), [1, 2, 5]);
-    assert_eq!(values(&net, also), [3]);
 }
 
 // ----- the search and the limits ------------------------------------------------------

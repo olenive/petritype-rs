@@ -446,12 +446,13 @@ pub(crate) fn minimum_kept(
 /// The most tokens the arc of every token at `arc` may take, and the place
 /// and limit that set it, the minimum where the two give the same: no more
 /// than leave its place's minimum once the firing's arcs of a number have
-/// taken there, and no more than the room in each other place an output arc
-/// that takes its number from it feeds, together with what the firing's
-/// arcs of a number take from there. Its own place needs no room: a firing
-/// holds the larger of what it took and what it may produce. `None` for an
-/// arc no limit bounds. `aside` is the tokens set aside in its place,
-/// `reserved` the room set aside, by place.
+/// taken there, and no more than the room in each other place output arcs
+/// that take their number from it feed, together with what the firing's
+/// arcs of a number take from there, less what its other output arcs carry
+/// there, shared among the arcs that follow it ([`fed`]). Its own place
+/// needs no room: a firing holds the larger of what it took and what it may
+/// produce. `None` for an arc no limit bounds. `aside` is the tokens set
+/// aside in its place, `reserved` the room set aside, by place.
 pub(crate) fn take_all_limit(
     places: &[PlaceSlot],
     transition: &TransitionSlot,
@@ -477,20 +478,58 @@ pub(crate) fn take_all_limit(
             Limit::Minimum,
         );
     }
-    for (rule, &place) in transition.output_rules.iter().zip(&transition.outputs) {
-        if rule.at_most != Some(Amount::Took(arc)) || place == own {
+    for (first, &place) in transition.outputs.iter().enumerate() {
+        if place == own || transition.outputs[..first].contains(&place) {
+            continue;
+        }
+        let (along, beside) = fed(transition, arc, place);
+        if along == 0 {
             continue;
         }
         let Some(room) = room(places, place, reserved) else {
             continue;
         };
         bound(
-            room.saturating_add(fixed_taken(transition, place)),
+            room.saturating_add(fixed_taken(transition, place))
+                .saturating_sub(beside)
+                / along,
             place,
             Limit::Room,
         );
     }
     limit
+}
+
+/// How the arc of every token at `arc` feeds `place` through the output
+/// arcs of `transition`: how many of those into `place` take their number
+/// from it, and the most the others there carry together, each a fixed
+/// number, as many as an arc of a number takes, or as many as another arc
+/// of all at its least.
+fn fed(transition: &TransitionSlot, arc: usize, place: PlaceId) -> (u32, u32) {
+    let (mut along, mut beside) = (0u32, 0u32);
+    for (rule, _) in transition
+        .output_rules
+        .iter()
+        .zip(&transition.outputs)
+        .filter(|&(_, &to)| to == place)
+    {
+        let most = match rule.at_most {
+            Some(Amount::Took(other)) if other == arc => {
+                along += 1;
+                continue;
+            }
+            Some(Amount::Number(most)) => most,
+            Some(Amount::Took(other)) => match transition.inputs[other].1.count {
+                Count::All { at_least } => at_least,
+                count => count.weight().unwrap_or(1),
+            },
+            // A range with no most is refused at build at a place with a
+            // capacity.
+            None => 0,
+        };
+        beside = beside.saturating_add(most);
+    }
+    (along, beside)
 }
 
 /// What the arcs of `transition` that take a fixed number take from `place`
@@ -514,11 +553,12 @@ pub(crate) fn chosen_count(chosen: &Chosen) -> u32 {
 }
 
 /// The room a firing of `transition` with what each arc chose, `counts`,
-/// reserves in each place with a capacity it produces into: the most its
-/// arc there may carry, a fixed number `times` times over for a batch
-/// firing, beyond the tokens it takes from that place. Only the places
-/// where that is more than none, in output order; or the first such place
-/// without the room, with `reserved` set aside there.
+/// reserves in each place with a capacity it produces into: the sum of the
+/// mosts its arcs there may carry, each fixed number `times` times over for
+/// a batch firing, beyond the tokens it takes from that place. Only the
+/// places where that is more than none, in the order of their first output
+/// arcs; or the first such place without the room, with `reserved` set
+/// aside there, named by the first declared of its output arcs.
 pub(crate) fn reservation(
     places: &[PlaceSlot],
     transition: &TransitionSlot,
@@ -527,24 +567,27 @@ pub(crate) fn reservation(
     times: u32,
 ) -> Result<Vec<(PlaceId, u32)>, Unfit> {
     let mut reserving = Vec::new();
-    for (arc, (rule, &place)) in transition
-        .output_rules
-        .iter()
-        .zip(&transition.outputs)
-        .enumerate()
-    {
+    for (arc, &place) in transition.outputs.iter().enumerate() {
+        // Once per place, at the first of its output arcs.
+        if transition.outputs[..arc].contains(&place) {
+            continue;
+        }
         let Some(room) = room(places, place, reserved) else {
             continue;
         };
         // A range with no most is refused at build at a place with a
         // capacity.
-        let Some(most) = rule.at_most else {
-            continue;
-        };
-        let most = match most {
-            Amount::Number(most) => most.saturating_mul(times),
-            Amount::Took(arc) => counts[arc],
-        };
+        let most = transition
+            .output_rules
+            .iter()
+            .zip(&transition.outputs)
+            .filter(|&(_, &to)| to == place)
+            .filter_map(|(rule, _)| rule.at_most)
+            .map(|most| match most {
+                Amount::Number(most) => most.saturating_mul(times),
+                Amount::Took(arc) => counts[arc],
+            })
+            .fold(0u32, u32::saturating_add);
         let taken: u32 = transition
             .inputs
             .iter()
@@ -765,24 +808,19 @@ pub(crate) fn held_back(
                 taking: at_least.saturating_add(fixed_taken(transition, own)),
             },
             Limit::Room => {
-                let room = room(places, place, reserved).unwrap_or(0);
-                // The room it would need for its least, beyond what the
-                // arcs of a fixed number take there.
-                let fixed = most.saturating_sub(room);
-                // The output arc that takes its number from this one and
-                // feeds the place.
-                let output = transition
-                    .output_rules
-                    .iter()
-                    .zip(&transition.outputs)
-                    .position(|(rule, &to)| {
-                        rule.at_most == Some(Amount::Took(arc)) && to == place
-                    })?;
+                // The room the place's output arcs need with its least,
+                // beyond what the arcs of a fixed number take there, named
+                // by the first declared of them.
+                let (along, beside) = fed(transition, arc, place);
+                let output = transition.outputs.iter().position(|&to| to == place)?;
                 Unfit::NoRoom {
                     arc: output,
                     place,
-                    room,
-                    needs: at_least.saturating_sub(fixed),
+                    room: room(places, place, reserved).unwrap_or(0),
+                    needs: at_least
+                        .saturating_mul(along)
+                        .saturating_add(beside)
+                        .saturating_sub(fixed_taken(transition, place)),
                 }
             }
         });

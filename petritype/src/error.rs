@@ -58,23 +58,29 @@ pub enum BuildError {
         /// The kind of the two arcs.
         kind: crate::arc::ArcKind,
     },
-    /// Two output arcs of one transition go to one place.
+    /// Two output arcs of one transition go into one place and carry the
+    /// same thing: both new tokens, or both the tokens one input arc took.
     ///
-    /// One arc carries as many tokens as it declares: a
+    /// Output arcs of one transition may share a place where each carries
+    /// something else: at most one of new tokens, and at most one
+    /// [passing on](crate::OutputArc::passing_on) each input arc. One arc
+    /// carries as many tokens as it declares: a
     /// [count](crate::OutputArc::count), or a range from a
     /// [least](crate::OutputArc::at_least) to a
     /// [most](crate::OutputArc::at_most). Reported for the first transition,
-    /// and the first place in output order, that two arcs name.
-    #[error(
-        "transition {transition:?} has two output arcs to place {place:?}; a transition has at \
-         most one output arc to a place. To put several tokens there, or none, declare a count \
-         or a range on one arc"
-    )]
+    /// and of its output arcs the first that repeats an arc declared before
+    /// it.
+    #[error("{}", duplicate_output_words(.transition, .place, .arcs, .passes_on.as_deref()))]
     DuplicateOutputPlace {
         /// The transition whose output arcs they are.
         transition: String,
-        /// The place two of them go to.
+        /// The place both go into.
         place: String,
+        /// The two arcs, by name, the first declared first.
+        arcs: [String; 2],
+        /// The input arc whose tokens both pass on; `None` where both carry
+        /// new tokens.
+        passes_on: Option<String>,
     },
     /// An output arc declares how many tokens it carries in a way no firing
     /// can keep to: a [count](crate::OutputArc::count) or a
@@ -173,18 +179,27 @@ pub enum BuildError {
         /// The payload type with nowhere to go.
         type_name: &'static str,
     },
-    /// Two of a transition's output places hold the same type, so that type
-    /// no longer picks one of them.
+    /// A payload type of a routed body fits more than one of its
+    /// transition's output arcs: their places hold that type, so the type
+    /// no longer picks one arc.
     ///
-    /// Routing by type is only unambiguous while the types are distinct.
-    /// Return a tuple instead, where order picks the place, or give one of
-    /// the two places a newtype of its own so that the types differ again.
-    #[error("transition {transition:?} has more than one output place of type {type_name}")]
+    /// Routing by type is only unambiguous while each type fits one arc.
+    /// Return a tuple or a struct of [`Outputs`](crate::Outputs) instead,
+    /// where position or name picks the arc, or, for arcs into two places,
+    /// give one of the places a newtype of its own so that the types differ
+    /// again.
+    #[error(
+        "transition {transition:?} has more than one output arc of type {type_name}, {}; a result \
+         given by type goes along exactly one",
+        names_and(.arcs)
+    )]
     AmbiguousOutput {
-        /// The transition whose output places they are.
+        /// The transition whose output arcs they are.
         transition: String,
         /// The payload type with more than one destination.
         type_name: &'static str,
+        /// The output arcs the type fits, by name, in declaration order.
+        arcs: Vec<String>,
     },
     /// A transition declares an output place that no payload type of its
     /// routed body can reach.
@@ -5295,6 +5310,43 @@ fn limit_of(transition: &Option<String>) -> String {
     match transition {
         Some(name) => format!("transition {name:?}"),
         None => String::from("the net's default"),
+    }
+}
+
+/// The message of a [`BuildError::DuplicateOutputPlace`]: two output arcs
+/// into one place that both carry new tokens, or that both pass on
+/// `passes_on`.
+fn duplicate_output_words(
+    transition: &str,
+    place: &str,
+    [first, second]: &[String; 2],
+    passes_on: Option<&str>,
+) -> String {
+    match passes_on {
+        None => format!(
+            "transition {transition:?} has two output arcs to place {place:?} that carry new \
+             tokens, {first:?} and {second:?}; of one transition into one place at most one \
+             output arc carries new tokens. To put several tokens there, or none, declare a count \
+             or a range on one arc"
+        ),
+        Some(arc) => format!(
+            "transition {transition:?} has two output arcs to place {place:?} that pass on input \
+             arc {arc:?}, {first:?} and {second:?}; of one transition into one place at most one \
+             output arc passes on each input arc. Declare one arc that passes on {arc:?}"
+        ),
+    }
+}
+
+/// Names in quotes, the last joined by "and": `"a" and "b"`,
+/// `"a", "b" and "c"`.
+fn names_and(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => format!("{one:?}"),
+        [first @ .., last] => {
+            let first: Vec<String> = first.iter().map(|name| format!("{name:?}")).collect();
+            format!("{} and {last:?}", first.join(", "))
+        }
     }
 }
 

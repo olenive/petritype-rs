@@ -589,8 +589,8 @@ fn two_output_places_of_one_type_are_named_by_build() {
     let error = b.build().unwrap_err();
     assert!(matches!(
         error,
-        BuildError::AmbiguousOutput { ref transition, type_name }
-            if transition == "Receipt" && type_name.ends_with("Receipt")
+        BuildError::AmbiguousOutput { ref transition, type_name, ref arcs }
+            if transition == "Receipt" && type_name.ends_with("Receipt") && arcs == &["here", "there"]
     ));
 }
 

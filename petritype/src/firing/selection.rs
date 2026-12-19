@@ -941,15 +941,17 @@ impl Net {
     /// ([`NetError::TokensBeingRead`]), or one in the net a token it would
     /// take or read carries ([`NetError::CarrierBusy`]): in flight, or else,
     /// for an arc that takes and does not pass on every token it takes,
-    /// reserved.
+    /// reserved. A reset arc whose filter is handed the tokens is judged by
+    /// every token the other arcs on its place leave, those it would take
+    /// first.
     pub(crate) fn cannot_launch(&self, transition: TransitionId) -> NetError {
         let slot = &self.transitions[transition.0 as usize];
         let name = slot.name.clone();
         let found = self.kept_enabling(transition.0 as usize);
-        let held = found.and_then(|found| {
+        let held = found.as_ref().and_then(|found| {
             slot.inputs
                 .iter()
-                .zip(&found)
+                .zip(found)
                 .enumerate()
                 .filter(|(_, ((_, kind), _))| !kind.inhibits())
                 .find_map(|(arc, (&(place, kind), chosen))| {
@@ -959,13 +961,36 @@ impl Net {
                     let through = slot.whole.get(arc).copied().unwrap_or(false)
                         || slot.cancels_reserved.get(arc).copied().unwrap_or(false);
                     let over_reserved = kind.consumes() && !through;
-                    chosen
-                        .positions()
-                        .into_iter()
-                        .filter_map(|at| holder.tokens.get(at))
-                        .find_map(|(token, value)| {
+                    let taken = chosen.positions();
+                    // Its filter is handed no token in use, so it cannot say
+                    // it would not take one.
+                    let over_all = kind.takes_every()
+                        && slot.filters[arc]
+                            .as_ref()
+                            .is_some_and(|filter| filter.over_all().is_some());
+                    let handed: Vec<usize> = if over_all {
+                        let others: Vec<usize> = slot
+                            .inputs
+                            .iter()
+                            .zip(found)
+                            .enumerate()
+                            .filter(|&(other, ((at, _), _))| other != arc && *at == place)
+                            .flat_map(|(_, (_, chosen))| chosen.positions())
+                            .collect();
+                        (0..holder.tokens.len())
+                            .filter(|at| !taken.contains(at) && !others.contains(at))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    taken
+                        .iter()
+                        .map(|&at| (at, true))
+                        .chain(handed.into_iter().map(|at| (at, false)))
+                        .filter_map(|(at, takes)| Some((holder.tokens.get(at)?, takes)))
+                        .find_map(|((token, value), takes)| {
                             if kind.consumes() && is_read(value) {
-                                return Some(Held::Read(place, *token));
+                                return Some(Held::Read(place, *token, takes));
                             }
                             let nested = holder.meta.nested?;
                             let nets = (nested.nets)(&**value);
@@ -997,7 +1022,7 @@ impl Net {
                 })
         });
         match held {
-            Some(Held::Read(place, token)) => {
+            Some(Held::Read(place, token, takes)) => {
                 let (reader, path) = self.reader_of(place, token);
                 NetError::TokensBeingRead {
                     transition,
@@ -1005,6 +1030,7 @@ impl Net {
                     reader,
                     names: self.way_names(&path),
                     path,
+                    takes,
                 }
             }
             Some(Held::Inside {
@@ -1336,11 +1362,12 @@ impl Net {
     }
 }
 
-/// What holds a token of a binding: a firing that reads it, or a firing in
+/// What holds a token of a binding: a firing that reads it, with whether
+/// the arc would take it rather than hand it its filter, or a firing in
 /// flight, or reserved, in a net it carries, with the place, the name of the
 /// net the token carries, and whether the arc takes it.
 enum Held {
-    Read(PlaceId, TokenId),
+    Read(PlaceId, TokenId, bool),
     Inside {
         inside: FiringInside,
         reserved: bool,

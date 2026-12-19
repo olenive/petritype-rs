@@ -1139,6 +1139,69 @@ fn every_arc_but_an_inhibitor_passes_over_a_carrier_whose_net_has_a_firing_in_fl
     assert_eq!(net.count(swept.id()), 2);
 }
 
+/// Two worker nets in a passive yard, the older with its one job launched by
+/// the program. `Sweep`'s reset arc has a filter over all that returns the
+/// workers with two jobs to do, the younger alone: its filter is handed no
+/// token in use, so it cannot say it would not take the older, and `Sweep`
+/// waits for it, refused for the firing in its net.
+#[test]
+fn a_reset_arc_whose_filter_is_over_all_waits_for_a_carrier_it_would_not_take() {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let yard = b.place_nested::<Net>("Yard");
+    let swept = b.place_nested::<Net>("Swept");
+    b.seed(yard, [worker(1, None), worker(2, None)]);
+    b.stepping(yard, Stepping::Passive);
+    b.stepping(swept, Stepping::Passive);
+    let sweep = b
+        .transition(
+            "Sweep",
+            (ResetArc::new(yard)
+                .filter_all("two_to_do", |nets: &[&Net]| {
+                    nets.iter()
+                        .copied()
+                        .filter(|net| count(net, "Todo") == 2)
+                        .collect()
+                })
+                .named("yard"),),
+            (swept.named("swept").passing_on("yard"),),
+            |all: Vec<Lent<Net>>| (all.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),),
+        )
+        .id();
+    let mut net = b.build().expect("a yard");
+    let [older, _] = ids(&net, yard)[..] else {
+        panic!("two")
+    };
+    let work = net.nested(yard.id(), older).unwrap()[0]
+        .1
+        .transition_named("Work")
+        .unwrap();
+    let working = net
+        .nested_scope(yard.id(), older, |nets| nets[0].1.fire_with(work, ROOM))
+        .expect("the older worker")
+        .expect("Work is enabled")
+        .expect("named");
+
+    assert!(net.is_enabled(sweep));
+    assert!(net.is_waiting_for_free_token(sweep));
+    let refused = net.fire(sweep).unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            NetError::CarrierBusy { busy, path, .. }
+                if *busy == work
+                    && path[0] == PathStep::Token { place: yard.id(), token: older, net: String::new() }
+        ),
+        "{refused:?}"
+    );
+
+    net.nested_scope(yard.id(), older, |nets| lands(nets[0].1, &working))
+        .expect("the older worker");
+    net.fire_and_wait(sweep).expect("both at rest");
+    assert_eq!(net.count(swept.id()), 1, "the younger alone has two to do");
+    assert_eq!(ids(&net, yard), [older]);
+}
+
 /// `each_round` cannot start a reader of a carrier inside which the
 /// concurrent driver has a firing in flight, so the firing always has its
 /// way home: `Look`, launched by `each_round` while the worker works, is

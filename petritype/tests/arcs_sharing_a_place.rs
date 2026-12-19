@@ -1182,7 +1182,15 @@ fn a_reset_beside_other_arcs_waits_for_the_tokens_it_would_take() {
             assert_eq!(values(&net, p), [1]);
         } else {
             assert_eq!(net.enabling_degree(t), 0, "waiting for a free token");
-            assert!(net.fire_and_wait(t).is_err());
+            let refused = net.fire_and_wait(t).unwrap_err();
+            assert!(
+                matches!(
+                    &refused,
+                    NetError::TokensBeingRead { reader: Some((reader, _)), takes: true, .. }
+                        if *reader == holds
+                ),
+                "{refused:?}"
+            );
             assert_eq!(values(&net, p), [1, 2]);
         }
     }

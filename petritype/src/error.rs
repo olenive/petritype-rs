@@ -2281,14 +2281,15 @@ pub enum NetError {
     },
     /// A transition that is enabled and cannot launch now: every binding it
     /// has takes a token that a firing in flight reads, or, for a reset
-    /// arc, one of the tokens it would take is being read. A taker passes
-    /// over a token being read for the
+    /// arc, one of the tokens it would take is being read, or, where its
+    /// filter is handed the tokens, any token the other arcs leave. A taker
+    /// passes over a token being read for the
     /// oldest free token, so it waits only when no free token fits. It
     /// stays [enabled](crate::Net::enabled), and launches once a reader
     /// lands; nothing holds the readers back for it. The net is untouched.
     #[error(
-        "transition {name:?} cannot launch now: a token it would take is being read by {}, until \
-         its firing lands",
+        "transition {name:?} cannot launch now: {} is being read by {}, until its firing lands",
+        if *.takes { "a token it would take" } else { "a token its filter would be handed" },
         reader_words(.reader.as_ref().map(|(_, name)| name.as_str()), .path, .names.as_deref())
     )]
     TokensBeingRead {
@@ -2297,13 +2298,16 @@ pub enum NetError {
         /// Its name, for the message.
         name: String,
         /// As for [`BeingRead`](NetError::BeingRead): the first transition
-        /// whose firing reads a token this one would take.
+        /// whose firing reads the token.
         reader: Option<(TransitionId, String)>,
         /// As for [`BeingRead`](NetError::BeingRead).
         path: Vec<PathStep>,
         /// The way's places and nets by name, for the message; `None` for
         /// the net asked.
         names: Option<Box<CarrierNames>>,
+        /// Whether the transition would take the token; false for one its
+        /// reset arc's filter over all would be handed and not take.
+        takes: bool,
     },
     /// A transition that is enabled and cannot launch now because every
     /// binding it has takes or reads a token whose carried net has a firing

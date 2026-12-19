@@ -1132,6 +1132,11 @@ fn oracle_single_search(
         let used = |pos: &usize| in_use.contains(&(p, *pos));
         let mut chosen = pick(filter.select_indices(&items, params));
         if let Some(lim) = limit {
+            // A filter over all is handed no token in use, so it waits while
+            // any token the other arcs leave is in use.
+            if !matches!(filter, AllFilterSpec::PerToken(_)) && rest.iter().any(used) {
+                return None;
+            }
             // The oldest it may take, in use or not: it waits for one in use.
             chosen.truncate(lim);
             if chosen.iter().any(|(pos, _)| used(pos)) {

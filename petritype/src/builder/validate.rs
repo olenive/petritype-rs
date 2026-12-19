@@ -917,8 +917,8 @@ impl NetBuilder {
         // Routing last: a net whose transitions are not yet distinct or
         // whose arcs are wrong has a more basic problem to report first.
         // Each transition resolved its own table when it was declared; this
-        // is where the index an unreachable output was known by becomes the
-        // place's name.
+        // is where the index an output arc was known by becomes its name and
+        // its place's.
         for (index, problem) in self.routing.iter().enumerate() {
             let Some(problem) = problem else {
                 continue;
@@ -943,6 +943,7 @@ impl NetBuilder {
                 },
                 RoutingProblem::Unreachable { output } => BuildError::UnreachableOutput {
                     transition,
+                    arc: slot.output_names[output].clone(),
                     place: self.places[slot.outputs[output].0 as usize]
                         .meta
                         .name

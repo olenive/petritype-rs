@@ -203,17 +203,22 @@ pub enum BuildError {
         /// The output arcs the type fits, by name, in declaration order.
         arcs: Vec<String>,
     },
-    /// A transition declares an output place that no payload type of its
+    /// A transition declares an output arc that no payload type of its
     /// routed body can reach.
     ///
     /// The declaration is what a diagram draws, so an arc no token can
-    /// travel is a lie about the net. Drop the output place, or return a
+    /// travel is a lie about the net. Drop the output arc, or return a
     /// value that can reach it.
-    #[error("transition {transition:?} can route nothing to output place {place:?}")]
+    #[error(
+        "transition {transition:?} can route nothing along its output arc {arc:?} into place \
+         {place:?}"
+    )]
     UnreachableOutput {
-        /// The transition whose output place it is.
+        /// The transition whose output arc it is.
         transition: String,
-        /// The place nothing can reach.
+        /// The output arc nothing can reach, by name.
+        arc: String,
+        /// The arc's place.
         place: String,
     },
     /// An arc names ports it reaches

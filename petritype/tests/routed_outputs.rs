@@ -595,7 +595,7 @@ fn two_output_places_of_one_type_are_named_by_build() {
 }
 
 #[test]
-fn an_output_place_nothing_can_reach_is_named_by_build() {
+fn an_output_arc_nothing_can_reach_is_named_by_build() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let receipts = b.place::<Receipt>("Receipts");
@@ -605,15 +605,20 @@ fn an_output_place_nothing_can_reach_is_named_by_build() {
     b.transition(
         "Receipt",
         (TakeArc::new(inbox).named("inbox"),),
-        (receipts.named("receipts"), complaints.named("complaints")),
+        (receipts.named("receipts"), complaints.named("filed")),
         |n: Lent<u32>| Receipt(*n),
     );
 
     let error = b.build().unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "transition \"Receipt\" can route nothing along its output arc \"filed\" into place \
+         \"Complaints\""
+    );
     assert!(matches!(
         error,
-        BuildError::UnreachableOutput { ref transition, ref place }
-            if transition == "Receipt" && place == "Complaints"
+        BuildError::UnreachableOutput { ref transition, ref arc, ref place }
+            if transition == "Receipt" && arc == "filed" && place == "Complaints"
     ));
 }
 

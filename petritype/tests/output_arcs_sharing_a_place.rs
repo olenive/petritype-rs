@@ -10,8 +10,9 @@
 //! there for the sum of their mosts, less what it takes from that place, a
 //! reset arc feeding the place takes what fits beside the other arcs, and a
 //! refusal names the place and the first declared of the arcs. A result
-//! given by type that fits two output arcs is refused, naming them; a
-//! `Distribution` names each arc by its handle.
+//! given by type that fits two output arcs is refused, naming them, as is
+//! an output arc none reaches; a `Distribution` names each arc by its
+//! handle.
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
@@ -782,4 +783,40 @@ fn a_result_by_type_that_fits_two_output_arcs_into_one_place_is_refused_naming_t
         .map(|(id, _)| net.token::<Leaf>(out, id).unwrap().clone())
         .collect();
     assert_eq!(landed, [Leaf(9), Leaf(1)]);
+}
+
+#[derive(Debug, Clone, PartialEq, Routed)]
+struct Stray(u32);
+
+/// Where no result by type reaches two output arcs into one place, the
+/// build refuses naming the first of them and its place.
+#[test]
+fn an_output_arc_into_a_shared_place_that_no_result_by_type_reaches_is_named() {
+    let mut b = NetBuilder::new();
+    let inbox = b.place::<Leaf>("In");
+    let out = b.place::<Leaf>("Out");
+    let strays = b.place::<Stray>("Strays");
+    b.transition(
+        "T",
+        (TakeArc::new(inbox).named("x"),),
+        (
+            out.named("a"),
+            out.named("b").passing_on("x"),
+            strays.named("c"),
+        ),
+        |x: Lent<Leaf>| Stray(x.0),
+    );
+    let error = b.build().unwrap_err();
+    assert_eq!(
+        error,
+        BuildError::UnreachableOutput {
+            transition: "T".to_owned(),
+            arc: "a".to_owned(),
+            place: "Out".to_owned(),
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "transition \"T\" can route nothing along its output arc \"a\" into place \"Out\""
+    );
 }

@@ -2970,7 +2970,7 @@ Always:
   `Param::<T>::named(name)` the net has no parameter for (`MissingParam`)
   or has at another type (`ParamTypeMismatch`). All before routing.
 - Routed-output resolution (§4.5): `UnroutableOutput`, `AmbiguousOutput`,
-  `UnreachableOutput`, each naming the transition and the type or place.
+  `UnreachableOutput`, each naming the transition and the type or arcs.
 - (Return position count vs output place count is carried by the types; a
   `debug_assert!` in `land` guards the erased index.)
 - Last, after the opt-in checks below: a seed whose keys its place refuses

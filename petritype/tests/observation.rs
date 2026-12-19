@@ -17,7 +17,7 @@ use petritype::{
 
 mod support;
 use support::Waiting;
-use support::gate::Deadline;
+use support::gate::{Deadline, within_patience};
 
 // ----- what an observer saw ---------------------------------------------------
 
@@ -981,19 +981,23 @@ fn a_round_whose_each_round_changed_the_net_is_followed_by_the_next_at_once() {
         let bell = RunSignal::new();
         let deadline = Deadline::on(&bell);
         // A token every other round, in a round in which nothing fired, and
-        // never a ring.
-        let mut calls = 0;
-        let mut sent = 0;
-        drivers::run_indefinitely(&mut net, mode, None, &bell, |net| {
-            calls += 1;
-            if calls % 2 == 0 && sent < 3 {
-                net.put(inbox, sent);
-                sent += 1;
-            } else if sent == 3 && net.count(out.id()) == 3 && net.in_flight().is_empty() {
-                bell.stop();
-            }
-        })
-        .expect("nothing fails");
+        // never a ring. Bounded beside the guard: a stop ends no wait of a
+        // sequential round for its firing.
+        let (run, net) = within_patience("the run", move || {
+            let mut calls = 0;
+            let mut sent = 0;
+            let run = drivers::run_indefinitely(&mut net, mode, None, &bell, |net| {
+                calls += 1;
+                if calls % 2 == 0 && sent < 3 {
+                    net.put(inbox, sent);
+                    sent += 1;
+                } else if sent == 3 && net.count(out.id()) == 3 && net.in_flight().is_empty() {
+                    bell.stop();
+                }
+            });
+            (run, net)
+        });
+        run.expect("nothing fails");
         drop(deadline);
         assert_eq!(
             net.count(out.id()),

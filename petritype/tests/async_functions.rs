@@ -35,6 +35,26 @@ fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
+/// What `act` gives back, done to `net` on a thread of its own: for a wait,
+/// a fire or step that waits, or a run, on a pool, which only the end of an
+/// async function, told from another thread, ends. Should that never be
+/// told, the test fails, saying that `what` stalled, rather than hang
+/// ([`within_patience`]). The net goes there and back, an empty net in its
+/// place meanwhile.
+fn patiently<T: Send + 'static>(
+    what: &str,
+    net: &mut Net,
+    act: impl FnOnce(&mut Net) -> T + Send + 'static,
+) -> T {
+    let mut away = std::mem::replace(net, NetBuilder::new().build().unwrap());
+    let (done, back) = within_patience(what, move || {
+        let done = act(&mut away);
+        (done, away)
+    });
+    *net = back;
+    done
+}
+
 /// A net with `Inbox` holding `tokens` and `Fetch`, async, which waits for
 /// `signal` and then puts out its token plus one, its real-time limit five
 /// seconds of `hand`'s time.
@@ -136,7 +156,7 @@ fn an_async_function_runs_as_a_task_on_the_executor_given() {
     net.set_spawner(pool.spawner()).unwrap();
     let firings = net.step().unwrap();
     assert_eq!(firings.len(), 3);
-    net.wait(&firings).unwrap();
+    patiently("the wait", &mut net, move |net| net.wait(&firings)).unwrap();
     // Landed as they came home, in wall-clock order.
     let mut landed = values(&net, out);
     landed.sort_unstable();
@@ -1109,7 +1129,11 @@ fn the_placement_function_runs_in_the_task() {
     net.set_spawner(pool.spawner()).unwrap();
     let mut outcomes = Vec::new();
     for _ in 0..3 {
-        let firing = net.fire_with(sort, Launch::WAIT).unwrap().unwrap();
+        let firing = patiently("the fire", &mut net, move |net| {
+            net.fire_with(sort, Launch::WAIT)
+        })
+        .unwrap()
+        .unwrap();
         outcomes.push(firing.outcome().unwrap().landed());
     }
     assert_eq!(outcomes, [true, true, false]);
@@ -1202,7 +1226,11 @@ fn a_loan_moved_out_of_the_future_keeps_its_token_in_use() {
     let mut net = b.build().unwrap();
     let pool = Pool::new(1);
     net.set_spawner(pool.spawner()).unwrap();
-    let firing = net.fire_with(peek, Launch::WAIT).unwrap().unwrap();
+    let firing = patiently("the fire", &mut net, move |net| {
+        net.fire_with(peek, Launch::WAIT)
+    })
+    .unwrap()
+    .unwrap();
     assert!(firing.outcome().unwrap().landed());
     let kept = loans.recv().unwrap();
     assert_eq!(kept, 10);
@@ -1233,7 +1261,11 @@ fn a_panic_inside_a_step_fails_the_firing() {
     let mut net = b.build().unwrap();
     let pool = Pool::new(1);
     net.set_spawner(pool.spawner()).unwrap();
-    let firing = net.fire_with(fetch, Launch::WAIT).unwrap().unwrap();
+    let firing = patiently("the fire", &mut net, move |net| {
+        net.fire_with(fetch, Launch::WAIT)
+    })
+    .unwrap()
+    .unwrap();
     let failed = failure(&firing);
     assert_eq!(failed.kind, FailureKind::Body);
     let panicked = failed
@@ -1427,7 +1459,7 @@ fn a_wait_on_an_executor_of_its_own_waits_for_the_return() {
     signal.arrivals(1);
     signal.give();
     returns.next();
-    let waited = k.net.wait(&[firing]).unwrap();
+    let waited = patiently("the wait", &mut k.net, move |net| net.wait(&[firing])).unwrap();
     assert!(waited[0].landed());
     assert_eq!(values(&k.net, k.out), [8]);
 }
@@ -1648,7 +1680,7 @@ fn a_step_that_waits_on_an_executor_of_its_own_launches_and_waits() {
     let pool = Pool::new(1);
     let mut k = copy_or_fetch(|_| {});
     k.net.set_spawner(pool.spawner()).unwrap();
-    let stepped = k.net.step_with(Launch::WAIT).unwrap();
+    let stepped = patiently("the step", &mut k.net, |net| net.step_with(Launch::WAIT)).unwrap();
     assert_eq!(transitions(&stepped), [k.copy]);
     assert!(stepped[0].outcome().is_some_and(Outcome::landed));
 
@@ -1656,7 +1688,7 @@ fn a_step_that_waits_on_an_executor_of_its_own_launches_and_waits() {
     signal.give();
     let mut k = shop(&[1], &signal);
     k.net.set_spawner(pool.spawner()).unwrap();
-    let stepped = k.net.step_with(Launch::WAIT).unwrap();
+    let stepped = patiently("the step", &mut k.net, |net| net.step_with(Launch::WAIT)).unwrap();
     assert_eq!(transitions(&stepped), [k.fetch]);
     assert!(
         stepped[0].outcome().is_some_and(Outcome::landed),
@@ -1714,7 +1746,9 @@ fn the_outermost_net_s_spawner_serves_its_tree() {
     assert!(matches!(inner, Err(NetError::NotOutermost { .. })));
 
     // An unnamed fire runs the firing inside within the call, on the pool.
-    let fired = net.fire(None).unwrap().expect("the desk works");
+    let fired = patiently("the fire", &mut net, |net| net.fire(None))
+        .unwrap()
+        .expect("the desk works");
     assert_eq!(fired.path().len(), 1);
     assert!(fired.outcome().is_some_and(Outcome::landed));
     assert!(!pool.polled_on().is_empty());
@@ -1730,7 +1764,10 @@ fn the_outermost_net_s_spawner_serves_its_tree() {
     let work = out[0].transition_named("Work").unwrap();
     assert!(matches!(out[0].fire(work), Err(NetError::NoSpawner(_))));
     out[0].set_spawner(pool.spawner()).unwrap();
-    assert!(out[0].fire_with(work, Launch::WAIT).unwrap().is_some());
+    let fired = patiently("the fire", &mut out[0], move |net| {
+        net.fire_with(work, Launch::WAIT)
+    });
+    assert!(fired.unwrap().is_some());
 
     // A net rebuilt has none.
     let mut rebuilt = desk(&signal);
@@ -1852,7 +1889,10 @@ fn the_concurrent_driver_lands_async_and_thread_functions_alike() {
     let pool = Pool::new(2);
     net.set_spawner(pool.spawner()).unwrap();
     for mode in [Mode::Concurrent, Mode::Sequential] {
-        let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
+        let summary = patiently(&format!("the {mode:?} run"), &mut net, move |net| {
+            drivers::run(net, mode, Limits::default())
+        })
+        .unwrap();
         assert!(summary.quiesced, "{mode:?}");
         net.put(inbox, 4);
     }
@@ -1987,7 +2027,10 @@ fn a_duplicated_or_restored_net_has_no_spawner() {
     let fetch = net.transition_named("Fetch").unwrap();
     let pool = Pool::new(1);
     net.set_spawner(pool.spawner()).unwrap();
-    net.fire_with(fetch, Launch::WAIT).unwrap();
+    patiently("the fire", &mut net, move |net| {
+        net.fire_with(fetch, Launch::WAIT)
+    })
+    .unwrap();
 
     let duplicate = net.duplicate().unwrap();
     let restored = templates.restore(net.to_json().unwrap()).unwrap();
@@ -2000,12 +2043,15 @@ fn a_duplicated_or_restored_net_has_no_spawner() {
             "{refused:?}"
         );
         copy.set_spawner(pool.spawner()).unwrap();
-        assert!(copy.fire_with(fetch, Launch::WAIT).unwrap().is_some());
+        let fired = patiently("the fire", &mut copy, move |net| {
+            net.fire_with(fetch, Launch::WAIT)
+        });
+        assert!(fired.unwrap().is_some());
     }
-    assert!(
-        net.fire_with(fetch, Launch::WAIT).unwrap().is_some(),
-        "the original keeps its own"
-    );
+    let fired = patiently("the fire", &mut net, move |net| {
+        net.fire_with(fetch, Launch::WAIT)
+    });
+    assert!(fired.unwrap().is_some(), "the original keeps its own");
 }
 
 /// A pool dropped while a worker is between finding nothing to do and going

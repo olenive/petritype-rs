@@ -23,7 +23,7 @@ use petritype::{
 };
 
 mod support;
-use support::gate::{Deadline, Gate, PATIENCE, Returns};
+use support::gate::{Deadline, Gate, PATIENCE, Returns, within_patience};
 
 const MODES: [Mode; 2] = [Mode::Sequential, Mode::Concurrent];
 
@@ -820,7 +820,9 @@ fn a_run_works_its_wake_out_from_a_deadline() {
     let signal = RunSignal::new();
     let run_signal = signal.clone();
     let held = gate.clone();
-    let running = thread::spawn(move || {
+    // Bounded beside the deadline: a stop ends no landing of a body still
+    // out on a source moved by hand.
+    let ran = within_patience("the run", move || {
         let _deadline = Deadline::on(&run_signal);
         let (mut moved, mut last) = (false, None);
         drivers::run_indefinitely(&mut net, Mode::Concurrent, None, &run_signal, |net| {
@@ -833,7 +835,6 @@ fn a_run_works_its_wake_out_from_a_deadline() {
             last = Some(counter);
         })
     });
-    let ran = running.join().unwrap();
     gate.open();
     assert!(
         !signal.is_stopped(),

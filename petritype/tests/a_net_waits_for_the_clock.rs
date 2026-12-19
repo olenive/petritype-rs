@@ -19,7 +19,7 @@ use petritype::{
 };
 
 mod support;
-use support::gate::{Deadline, Gate, PATIENCE};
+use support::gate::{Deadline, Gate, PATIENCE, within_patience};
 
 /// 2027-01-15T09:00:00Z.
 fn nine() -> SystemTime {
@@ -690,7 +690,9 @@ fn a_run_about_to_sleep_that_finds_something_can_launch_goes_on() {
             // have launched, to fail rather than hang.
             hand.move_on(if at.is_ok() { secs(60) } else { secs(3_600) });
         }
-        let launched = running.join().unwrap();
+        // A run that ends takes no signal, so the deadline cannot end it:
+        // should it miss that move, it sleeps for good.
+        let launched = within_patience("the run", move || running.join()).unwrap();
         assert_eq!(at, Ok(nine()), "{mode:?}, endless {endless}: at once");
         assert_eq!(
             launched.unwrap(),

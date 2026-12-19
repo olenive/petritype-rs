@@ -942,8 +942,8 @@ impl Net {
     /// take or read carries ([`NetError::CarrierBusy`]): in flight, or else,
     /// for an arc that takes and does not pass on every token it takes,
     /// reserved. A reset arc whose filter is handed the tokens is judged by
-    /// every token the other arcs on its place leave, those it would take
-    /// first.
+    /// every token the arcs of a number on its place leave, those it would
+    /// take first.
     pub(crate) fn cannot_launch(&self, transition: TransitionId) -> NetError {
         let slot = &self.transitions[transition.0 as usize];
         let name = slot.name.clone();
@@ -968,13 +968,19 @@ impl Net {
                         && slot.filters[arc]
                             .as_ref()
                             .is_some_and(|filter| filter.over_all().is_some());
+                    // Handed what the arcs of a number leave: a survey arc
+                    // reads only what this arc leaves.
                     let handed: Vec<usize> = if over_all {
                         let others: Vec<usize> = slot
                             .inputs
                             .iter()
                             .zip(found)
                             .enumerate()
-                            .filter(|&(other, ((at, _), _))| other != arc && *at == place)
+                            .filter(|&(other, ((at, kind), _))| {
+                                other != arc
+                                    && *at == place
+                                    && !matches!(kind.count, crate::arc::Count::All { .. })
+                            })
                             .flat_map(|(_, (_, chosen))| chosen.positions())
                             .collect();
                         (0..holder.tokens.len())

@@ -215,14 +215,16 @@ fn a_reset_arc_whose_filter_is_over_all_waits_under_a_limit_while_any_token_is_i
     }
 }
 
-/// `T`'s reset arc on `P`, `[1, 2, 3, 5]`, alone or beside a take there, has
-/// a filter over all that returns the odd tokens, and no limit bounds it. A
-/// reserved firing reads 2, which its filter would refuse: its filter is
-/// handed no token in use, so it cannot say so, and `T` waits for 2, refused
-/// as for a token being read, which it would hand its filter, not take.
+/// `T`'s reset arc on `P`, `[1, 2, 3, 5]`, alone, beside a take there or
+/// beside a survey there, has a filter over all that returns the odd tokens,
+/// and no limit bounds it. A reserved firing reads 2, which its filter would
+/// refuse: its filter is handed no token in use, so it cannot say so, and `T`
+/// waits for 2, refused as for a token being read, which it would hand its
+/// filter, not take. A survey arc reads what the reset arc leaves, so it
+/// leaves the reset arc's filter every token.
 #[test]
 fn a_reset_arc_whose_filter_is_over_all_waits_while_a_token_it_is_not_handed_is_in_use() {
-    for beside in [false, true] {
+    for beside in ["alone", "a take", "a survey"] {
         let mut b = NetBuilder::new();
         let p = b.place::<u32>("P");
         let seen = b.place::<String>("Seen");
@@ -243,37 +245,36 @@ fn a_reset_arc_whose_filter_is_over_all_waits_while_a_token_it_is_not_handed_is_
                 tokens.iter().copied().filter(|n| *n % 2 == 1).collect()
             })
             .named("rest");
-        let t = if beside {
-            b.transition(
+        let listed = |tokens: &[Lent<u32>]| tokens.iter().map(|n| **n).collect::<Vec<_>>();
+        let t = match beside {
+            "a take" => b.transition(
                 "T",
                 (TakeArc::new(p).named("one"), rest),
                 (seen.named("out"),),
-                |one: Lent<u32>, rest: Vec<Lent<u32>>| {
-                    (format!(
-                        "{} {:?}",
-                        *one,
-                        rest.iter().map(|n| **n).collect::<Vec<_>>()
-                    ),)
+                move |one: Lent<u32>, rest: Vec<Lent<u32>>| {
+                    (format!("{} {:?}", *one, listed(&rest)),)
                 },
-            )
-        } else {
-            b.transition(
+            ),
+            "a survey" => b.transition(
+                "T",
+                (rest, SurveyArc::new(p).named("left")),
+                (seen.named("out"),),
+                move |rest: Vec<Lent<u32>>, left: Vec<&u32>| {
+                    (format!("{:?} {left:?}", listed(&rest)),)
+                },
+            ),
+            _ => b.transition(
                 "T",
                 (rest,),
                 (seen.named("out"),),
-                |rest: Vec<Lent<u32>>| {
-                    (format!(
-                        "{:?}",
-                        rest.iter().map(|n| **n).collect::<Vec<_>>()
-                    ),)
-                },
-            )
+                move |rest: Vec<Lent<u32>>| (format!("{:?}", listed(&rest)),),
+            ),
         }
         .id();
         let mut net = b.build().unwrap();
         let _reserved = net.fire(hold).unwrap().expect("reserved");
-        assert!(net.is_enabled(t), "beside: {beside}");
-        assert!(net.is_waiting_for_free_token(t), "beside: {beside}");
+        assert!(net.is_enabled(t), "beside {beside}");
+        assert!(net.is_waiting_for_free_token(t), "beside {beside}");
         let refused = net.fire(t).unwrap_err();
         assert!(
             matches!(
@@ -281,15 +282,15 @@ fn a_reset_arc_whose_filter_is_over_all_waits_while_a_token_it_is_not_handed_is_
                 NetError::TokensBeingRead { transition, reader: Some((reader, _)), takes: false, .. }
                     if *transition == t && *reader == hold
             ),
-            "beside: {beside}: {refused:?}"
+            "beside {beside}: {refused:?}"
         );
         assert_eq!(
             refused.to_string(),
             "transition \"T\" cannot launch now: a token its filter would be handed is being read \
              by the firing of transition \"Hold\", until its firing lands",
-            "beside: {beside}"
+            "beside {beside}"
         );
-        assert_eq!(values(&net, p), [1, 2, 3, 5], "beside: {beside}");
+        assert_eq!(values(&net, p), [1, 2, 3, 5], "beside {beside}");
     }
 }
 

@@ -1,8 +1,11 @@
 //! Filters as functions on reset and survey arcs, and keys that
 //! may be absent as the index keeps them.
 
+use std::sync::{Arc, Mutex};
+
 use petritype::{
-    BuildError, Filter, FilterRefusal, Lent, NetBuilder, Query, ResetArc, SurveyArc, TakeArc,
+    BuildError, Command, Filter, FilterRefusal, Lent, Net, NetBuilder, PlaceRef, Query, ReadArc,
+    ResetArc, SurveyArc, TakeArc,
 };
 
 mod support;
@@ -109,6 +112,86 @@ fn a_least_counts_what_the_filter_over_all_returns() {
         .map(|(t, _)| net.token::<Crate>(yard.id(), t).unwrap().label)
         .collect();
     assert_eq!(left, ["a", "c"]);
+}
+
+fn values(net: &Net, place: PlaceRef<u32>) -> Vec<u32> {
+    net.tokens(place.id())
+        .map(|(token, _)| *net.token::<u32>(place.id(), token).unwrap())
+        .collect()
+}
+
+/// `T`'s reset arc on `P`, `[1, 2, 3, 5]`, has a filter over all that
+/// returns the odd tokens, and a limit holds it to the oldest two: a
+/// minimum of 2 on `P`, or a capacity of 2 on `Out`, which it passes all it
+/// takes on to. A reserved firing reads 1, which it would take, 2, which its
+/// filter refuses, or 5, which the limit cuts. Its filter is handed no token
+/// in use, so it waits for that token; once the reader is cancelled it
+/// takes 1 and 3.
+#[test]
+fn a_reset_arc_whose_filter_is_over_all_waits_under_a_limit_while_any_token_is_in_use() {
+    for minimum in [true, false] {
+        for read in [1, 2, 5] {
+            let case = format!("minimum: {minimum}, read: {read}");
+            let handed: Arc<Mutex<Vec<Vec<u32>>>> = Arc::default();
+            let mut b = NetBuilder::new();
+            let p = b.place::<u32>("P");
+            let out = b.place::<u32>("Out");
+            b.seed(p, [1, 2, 3, 5]);
+            if minimum {
+                b.minimum(p, 2);
+            } else {
+                b.capacity(out, 2);
+            }
+            let hold = b
+                .transition(
+                    "Hold",
+                    (ReadArc::new(p)
+                        .filter(Filter::function("it", move |n: &u32| *n == read))
+                        .named("seen"),),
+                    (),
+                    |_: &u32| {},
+                )
+                .waits_for_launch()
+                .id();
+            let into = Arc::clone(&handed);
+            let t = b
+                .transition(
+                    "T",
+                    (ResetArc::new(p)
+                        .filter_all("odd", move |tokens: &[&u32]| {
+                            into.lock()
+                                .unwrap()
+                                .push(tokens.iter().map(|n| **n).collect());
+                            tokens.iter().copied().filter(|n| *n % 2 == 1).collect()
+                        })
+                        .named("rest"),),
+                    (out.named("out").passing_on("rest"),),
+                    |rest: Vec<Lent<u32>>| {
+                        (rest.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),)
+                    },
+                )
+                .id();
+            let mut net = b.build().unwrap();
+            // Recorded, so not checked: the check asks every function again.
+            net.check_kept_answers(false);
+            let _reserved = net.fire(hold).unwrap().expect("reserved");
+            assert!(net.is_enabled(t), "{case}");
+            handed.lock().unwrap().clear();
+            assert_eq!(net.enabling_degree(t), 0, "{case}");
+            assert!(net.is_waiting_for_free_token(t), "{case}");
+            let in_launch = std::mem::take(&mut *handed.lock().unwrap());
+            assert!(
+                in_launch.iter().all(|tokens| !tokens.contains(&read)),
+                "{case}: the search for a launch handed {in_launch:?}"
+            );
+            assert!(net.fire_and_wait(t).is_err(), "{case}");
+            assert_eq!(values(&net, p), [1, 2, 3, 5], "{case}");
+            net.apply(Command::cancel(hold)).unwrap();
+            net.fire_and_wait(t).unwrap();
+            assert_eq!(values(&net, out), [1, 3], "{case}");
+            assert_eq!(values(&net, p), [2, 5], "{case}");
+        }
+    }
 }
 
 #[test]

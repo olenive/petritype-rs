@@ -600,8 +600,9 @@ impl<'s> Search<'s> {
         }
         // A reset arc takes every token its filter accepts, so it waits
         // while one of them is busy; one a limit bounds, or one beside
-        // other arcs on its place, while one of those it takes is, as it
-        // chooses them.
+        // other arcs on its place, waits as it chooses them, while one of
+        // those it takes is busy, or, with a filter over all, any token the
+        // other arcs leave.
         for (arc, &(place, kind)) in transition.inputs.iter().enumerate() {
             if kind.takes_every()
                 && self.take_all_limit(arc).is_none()
@@ -833,6 +834,13 @@ impl<'s> Search<'s> {
                     (own, reach) => own.or(reach),
                 };
                 if let Some(limit) = limit {
+                    // A filter over all is handed no token in use, so it
+                    // waits while any token the other arcs leave is in use.
+                    if filter.is_some_and(|filter| filter.over_all().is_some())
+                        && (0..slot.tokens.len()).any(|at| !aside.contains(&at) && in_use(at))
+                    {
+                        return Candidates::none();
+                    }
                     // The oldest it may take, in use or not: it waits while
                     // one of them is in use.
                     let mut some = free_matches(

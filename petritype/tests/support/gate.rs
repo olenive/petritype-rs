@@ -1,11 +1,13 @@
 //! What holds a body and what hears it return: a [`Gate`] a body waits at
 //! until the test opens it, which keeps its firing in flight across the
 //! calls that would land it, gates taken [`InTurn`], and [`Returns`], which
-//! hears each body of a net return through `Net::wake_on_return`; and a
-//! [`Deadline`] for a run that would otherwise wait for good. None of them
-//! sleeps or polls; each gives up after [`PATIENCE`], so that a test that
-//! fails does so rather than hang.
+//! hears each body of a net return through `Net::wake_on_return`; a
+//! [`Deadline`] for a run that would otherwise wait for good; and
+//! [`within_patience`], for a call that waits to be told by another
+//! thread. None of them sleeps or polls; each gives up after [`PATIENCE`],
+//! so that a test that fails does so rather than hang.
 
+use std::panic::resume_unwind;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -191,5 +193,31 @@ impl Drop for Deadline {
             // The thread only waits and stops a signal: it does not panic.
             let _ = thread.join();
         }
+    }
+}
+
+/// Runs `work` on a thread of its own and hands back what it returns: for
+/// a call that waits until another thread tells it something, a run or a
+/// wait, which nothing else can end should it never be told. Should `work`
+/// not return within [`PATIENCE`], the test fails, saying that `what`
+/// stalled, and the thread is left where it stands; should it panic, the
+/// panic goes on here.
+pub fn within_patience<T: Send + 'static>(
+    what: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (answer, answered) = mpsc::channel();
+    let thread = thread::spawn(move || {
+        let _ = answer.send(work());
+    });
+    match answered.recv_timeout(PATIENCE) {
+        Ok(returned) => returned,
+        Err(RecvTimeoutError::Timeout) => {
+            panic!("{what} stalled: it had not returned after {PATIENCE:?}")
+        }
+        Err(RecvTimeoutError::Disconnected) => match thread.join() {
+            Err(panic) => resume_unwind(panic),
+            Ok(()) => unreachable!("a thread that returns sends what it returned"),
+        },
     }
 }

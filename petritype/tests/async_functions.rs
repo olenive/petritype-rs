@@ -25,7 +25,7 @@ use petritype::{
 
 mod support;
 use support::executors::{ByHand, Dropped, Pool, Signal};
-use support::gate::{Deadline, Gate, Returns};
+use support::gate::{Gate, Returns, within_patience};
 
 fn start() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
@@ -667,26 +667,31 @@ fn a_task_its_executor_lets_go_of_fails_its_firing_as_cancelled() {
     assert!(k.net.firings_between_tries().is_empty(), "no further try");
     assert_eq!(values(&k.net, k.inbox), [7]);
 
-    // A run ends with it, whichever way it runs.
+    // A run ends with it, whichever way it runs. Nothing but that ends it:
+    // it runs on a thread of its own, so that a run that stalls, in either
+    // mode, fails the test rather than hang it.
+    let Shop { mut net, inbox, .. } = k;
     for mode in [Mode::Sequential, Mode::Concurrent] {
         let pool = Arc::new(Pool::new(1));
-        k.net.set_spawner(pool.spawner()).unwrap();
+        net.set_spawner(pool.spawner()).unwrap();
         let arrived = signal.arrived();
         let (waits, shuts_down) = (signal.clone(), Arc::clone(&pool));
         let shutting = thread::spawn(move || {
             waits.arrivals(arrived + 1);
             shuts_down.let_go_of_all();
         });
-        let run_signal = RunSignal::new();
-        let _deadline = Deadline::on(&run_signal);
-        let run = drivers::run_indefinitely(&mut k.net, mode, None, &run_signal, |_| {});
+        let (run, ran) = within_patience(&format!("the {mode:?} run"), move || {
+            let run = drivers::run_indefinitely(&mut net, mode, None, &RunSignal::new(), |_| {});
+            (run, net)
+        });
+        net = ran;
         shutting.join().unwrap();
         assert!(
             matches!(&run, Err(DriverError::FiringFailed { error, .. })
                 if error.kind == FailureKind::Cancelled),
             "{mode:?}: {run:?}"
         );
-        assert_eq!(values(&k.net, k.inbox), [7]);
+        assert_eq!(values(&net, inbox), [7]);
     }
 }
 

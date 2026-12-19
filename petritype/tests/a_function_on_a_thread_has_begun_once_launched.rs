@@ -386,6 +386,7 @@ fn refused_until_its_thread_lets_go(
             firing: first.id(),
             transition: shop.work,
             net: shop.net.id(),
+            error: None,
         }]
     );
     let waited = patiently("the second firing", &mut shop.net, move |net| {
@@ -581,10 +582,12 @@ fn as_of(events: Vec<Event>, from: NetId, to: NetId) -> Vec<Event> {
                 firing,
                 transition,
                 net,
+                error,
             } if net == from => Event::FunctionReturned {
                 firing,
                 transition,
                 net: to,
+                error,
             },
             other => other,
         })

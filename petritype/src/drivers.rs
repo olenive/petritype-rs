@@ -3052,7 +3052,8 @@ fn ended_in(net: &mut Net, way: &[Level], firing: FiringId) -> Option<Option<Fir
 /// came back, a late result's token whose `Drop` panics as it is let go of
 /// here: the crew may have handed the idle worker its next body already, so
 /// the panic is let go, its message still reaching stderr through the panic
-/// hook.
+/// hook, and kept for the return of a function the engine abandoned
+/// ([`BodyWatch::keep_late_panic`]).
 fn work(first: Receiver<Job>, idle: &Weak<Idle>) {
     let mut jobs = first;
     while let Ok(Job { work, then }) = jobs.recv() {
@@ -3068,7 +3069,10 @@ fn work(first: Receiver<Job>, idle: &Weak<Idle>) {
                 .push(worker);
             next
         });
-        let _ = catch_unwind(AssertUnwindSafe(|| then(returned)));
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| then(returned))) {
+            // Let go of here whether or not it is kept.
+            let _ = done.0.keep_late_panic(payload);
+        }
         drop(done);
         // The crew is gone: no more bodies.
         let Some(next) = next else {

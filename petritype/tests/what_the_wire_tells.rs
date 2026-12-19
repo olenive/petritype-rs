@@ -1112,6 +1112,7 @@ fn a_function_of_a_replaced_net_is_listed_whatever_the_new_net_has() {
             firing: firing.id(),
             transition: bake,
             net: old,
+            error: None,
         }));
     assert!(after.abandoned().is_empty());
     assert!(after.fire(spin).unwrap().is_some(), "launches again");

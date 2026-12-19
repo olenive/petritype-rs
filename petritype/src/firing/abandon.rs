@@ -705,6 +705,7 @@ impl Net {
             net,
             held,
             shares,
+            watch,
             ..
         } in returned
         {
@@ -717,6 +718,7 @@ impl Net {
                 firing,
                 transition: TransitionId::of(net, transition.0 as usize),
                 net,
+                error: watch.late_error(),
             });
         }
     }

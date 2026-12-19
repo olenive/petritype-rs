@@ -148,6 +148,7 @@ fn while_an_abandoned_function_runs_the_net_launches_nothing() {
             firing,
             transition: s.slow,
             net: s.net.id(),
+            error: None,
         }]
     );
     assert!(s.net.function_still_running().is_none());
@@ -333,6 +334,7 @@ fn a_rebuilt_net_keeps_the_refusal_until_the_function_returns() {
             firing,
             transition: slow,
             net: old,
+            error: None,
         }));
     after
         .net

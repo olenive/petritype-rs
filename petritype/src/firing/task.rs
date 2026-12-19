@@ -19,6 +19,7 @@
 //! abandoned until then. A task its executor drops unfinished lets go of
 //! the firing, which fails as cancelled at the net's next call.
 
+use std::any::Any;
 use std::fmt;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -32,7 +33,7 @@ use crate::erased::{ErasedFuture, ErasedOutcome, Function, OwnedInputs};
 use crate::error::Panicked;
 use crate::place::ErasedToken;
 
-use super::hand_over::{Done, Job, Returned, Work};
+use super::hand_over::{Done, Job, Returned, Work, hand_on};
 use super::{BodyWatch, Holding, owned_loans, with_refusal};
 
 /// What hands the task of an async function to the program's executor, or
@@ -260,7 +261,9 @@ impl TaskCell {
                 TaskState::Idle { running, waker } => (Some(running), waker),
             }
         };
-        let_go_of(left);
+        // Stopped between steps or before it began, the function is not
+        // abandoned, and no return of it is told: a panic here is let go.
+        let _ = let_go_of(left);
         if let Some(waker) = waker {
             waker.wake();
         }
@@ -372,12 +375,16 @@ impl Future for FiringTask {
             Progress::Pending(running) => {
                 let mut state = cell.lock();
                 if let TaskState::Stepping { stop: true } = *state {
-                    // Stopped while in the step: dropped as it returns.
+                    // Stopped while in the step, and abandoned until it
+                    // returned: dropped now. A panic of its `Drop` is kept
+                    // for its return.
                     *state = TaskState::Over;
                     drop(state);
                     let watch = Arc::clone(&running.watch);
-                    let _done = Done(watch);
-                    let_go_of(Some(running));
+                    let _done = Done(Arc::clone(&watch));
+                    if let Some(payload) = let_go_of(Some(running)) {
+                        let _ = watch.keep_late_panic(payload);
+                    }
                     return Poll::Ready(());
                 }
                 *state = TaskState::Idle {
@@ -488,7 +495,10 @@ fn step(mut running: Box<Running>, cx: &mut Context<'_>) -> Progress {
         then,
         watch,
     } = *running;
-    let_go_of(Some(Box::new(future)));
+    // The library's own wrapper, done: the function's own future was
+    // dropped within the poll that returned, where a panic of its `Drop`
+    // is the function's.
+    let _ = let_go_of(Some(Box::new(future)));
     Progress::Done(Finished {
         hold,
         taken,
@@ -502,7 +512,10 @@ fn step(mut running: Box<Running>, cx: &mut Context<'_>) -> Progress {
 /// Hands a function's result to the net, and marks the task done with the
 /// firing, calling what the net's `wake_on_return` gave. A refusal its
 /// firing's hold kept is told with the function's own outcome, as for a
-/// function on a thread ([`with_refusal`]).
+/// function on a thread ([`with_refusal`]). Once its task is over, so that
+/// the net can no longer stop it inside a step: what went wrong as an
+/// abandoned function ended is kept for its return, its outcome first,
+/// then a panic as its late result is let go of ([`hand_on`]).
 fn deliver(finished: Finished) {
     let Finished {
         hold,
@@ -512,14 +525,18 @@ fn deliver(finished: Finished) {
         then,
         watch,
     } = finished;
-    let _done = Done(watch);
+    let _done = Done(Arc::clone(&watch));
     let outcome = outcome.map(|outcome| with_refusal(outcome, hold.as_deref()));
-    then(Returned {
+    if let Some(outcome) = &outcome {
+        watch.keep_late_outcome(outcome);
+    }
+    let returned = Returned {
         hold,
         taken,
         reads,
         outcome,
-    });
+    };
+    hand_on(&watch, then, returned);
 }
 
 /// What a task its executor let go of does with what it held: marks the
@@ -528,14 +545,16 @@ fn deliver(finished: Finished) {
 fn let_go_by_executor(watch: &Arc<BodyWatch>, held: Box<dyn Send>) {
     watch.let_go_by_executor();
     let _done = Done(Arc::clone(watch));
-    let_go_of(Some(held));
+    // A task its executor lets go of holds no abandoned function: let go.
+    let _ = let_go_of(Some(held));
 }
 
 /// Drops what a task held, a future whose `Drop` is the program's code
-/// among it; a panic of it is let go, so that what stops the function goes
-/// on. The panic message still reaches stderr through the panic hook.
-fn let_go_of<T: ?Sized>(held: Option<Box<T>>) {
-    let _ = catch_unwind(AssertUnwindSafe(move || drop(held)));
+/// among it; a panic of it is caught, so that what stops the function goes
+/// on, and handed back, for the return of a function the engine abandoned
+/// to tell. The panic message still reaches stderr through the panic hook.
+fn let_go_of<T: ?Sized>(held: Option<Box<T>>) -> Option<Box<dyn Any + Send>> {
+    catch_unwind(AssertUnwindSafe(move || drop(held))).err()
 }
 
 /// Hands `work` to the task of `seat` and waits for the function until it

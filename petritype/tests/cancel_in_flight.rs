@@ -210,6 +210,7 @@ fn a_function_still_running_is_abandoned_until_it_returns() {
             firing: id,
             transition: work,
             net: net.id(),
+            error: None,
         }]
     );
     assert!(net.abandoned().is_empty());

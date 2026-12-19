@@ -158,6 +158,7 @@ fn an_abandoned_function_wakes_the_program_when_it_returns() {
                 firing: id,
                 transition: work,
                 net: own,
+                error: None,
             }),
         "its return is logged at the catch-up"
     );

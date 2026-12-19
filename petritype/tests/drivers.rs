@@ -1197,12 +1197,12 @@ impl Drop for Brittle {
 }
 
 /// A driver's worker on which a late result breaks as it is let go of, a
-/// token's `Drop` panicking there, still marks its function returned, and
-/// works on. `Charge`, of priority 1, switched off when its firing fails,
-/// runs past its limit and fails, its function abandoned; that function
-/// then returns a `Brittle` receipt, late. The run waits for the return,
-/// then launches `Refund`, which `Charge` held back, on the same worker,
-/// and comes to rest.
+/// token's `Drop` panicking there, still marks its function returned, tells
+/// the panic with the return, and works on. `Charge`, of priority 1,
+/// switched off when its firing fails, runs past its limit and fails, its
+/// function abandoned; that function then returns a `Brittle` receipt,
+/// late. The run waits for the return, then launches `Refund`, which
+/// `Charge` held back, on the same worker, and comes to rest.
 #[test]
 fn a_worker_whose_late_result_panics_as_it_is_let_go_of_works_on() {
     let (hand, gate) = (hand_moved(), Gate::new());
@@ -1240,6 +1240,7 @@ fn a_worker_whose_late_result_panics_as_it_is_let_go_of_works_on() {
         },
     );
     let mut net = b.build().unwrap();
+    net.record_events(true);
     let (tell, heard) = mpsc::channel();
     net.observe(move |event, _, _| {
         if matches!(event, Event::Failed { .. }) {
@@ -1254,7 +1255,7 @@ fn a_worker_whose_late_result_panics_as_it_is_let_go_of_works_on() {
         opens.open();
     });
 
-    let (run, net) = within_patience("the run", move || {
+    let (run, mut net) = within_patience("the run", move || {
         let run = drivers::run(&mut net, Mode::Concurrent, Limits::default());
         (run, net)
     });
@@ -1265,6 +1266,20 @@ fn a_worker_whose_late_result_panics_as_it_is_let_go_of_works_on() {
     assert_eq!(summary.counts.landed, 1);
     assert_eq!(net.count(paid.id()), 1, "Refund landed");
     assert!(net.abandoned().is_empty(), "Charge's function returned");
+    let told: Vec<Option<String>> = net
+        .drain_events()
+        .filter_map(|event| match event {
+            Event::FunctionReturned { error, .. } => Some(error),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [Some(
+            "panicked: a brittle token broke as it was let go of".to_owned()
+        )],
+        "its return tells the panic"
+    );
     let threads = threads.lock().unwrap();
     assert_eq!(threads.len(), 2);
     assert_eq!(

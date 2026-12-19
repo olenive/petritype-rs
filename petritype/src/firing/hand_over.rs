@@ -4,6 +4,8 @@
 //! limit, which counts from the launch, and its net-time deadline, if it
 //! has one.
 
+use std::any::Any;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
@@ -13,7 +15,7 @@ use crate::clock::{RealTime, SharedClock, SystemTime};
 use crate::control::Value;
 use crate::encapsulated::Hold;
 use crate::erased::{ErasedOutcome, Function};
-use crate::error::{DeadlineFailed, DeadlinePassed, TimedOut};
+use crate::error::{DeadlineFailed, DeadlinePassed, Panicked, TimedOut, failure_text};
 use crate::event::FailureKind;
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::place::ErasedToken;
@@ -91,6 +93,14 @@ pub(crate) struct BodyWatch {
     /// What every loan an async function is handed holds a share of: the
     /// loans still out are its shares but this one.
     loans: Arc<()>,
+    /// What first went wrong as the function ended once the engine had
+    /// abandoned it, for its
+    /// [`FunctionReturned`](crate::Event::FunctionReturned)
+    /// ([`keep_late_outcome`](BodyWatch::keep_late_outcome),
+    /// [`keep_late_panic`](BodyWatch::keep_late_panic)). Set before its
+    /// thread or task is done with the firing, so that a net that finds it
+    /// returned finds this too.
+    late_error: OnceLock<String>,
 }
 
 /// What a net calls on a body's thread when the body of a firing it
@@ -129,6 +139,7 @@ impl std::fmt::Debug for BodyWatch {
             .field("phase", &self.phase)
             .field("note", &self.note)
             .field("wakes", &self.has_wake())
+            .field("late_error", &self.late_error.get())
             .finish()
     }
 }
@@ -206,6 +217,7 @@ impl BodyWatch {
             waiter: Mutex::default(),
             task: OnceLock::new(),
             loans: Arc::new(()),
+            late_error: OnceLock::new(),
         }
     }
 
@@ -551,6 +563,47 @@ impl BodyWatch {
         self.phase().abandoned
     }
 
+    /// Keeps how `outcome`, what the function came to, went wrong, for its
+    /// return to tell, when the engine has given the firing up: called as
+    /// the function ends, before its thread or task is done with the
+    /// firing. Asked once the function has returned, and for an async one
+    /// once its task can no longer be stopped inside a step, so that a
+    /// function the engine abandons is found given up here; one found given
+    /// up that the engine does not abandon, as it returned first, keeps
+    /// what nothing reads.
+    pub(crate) fn keep_late_outcome(&self, outcome: &ErasedOutcome) {
+        if self.given_up()
+            && let Some(text) = went_wrong(outcome)
+        {
+            let _ = self.late_error.set(text);
+        }
+    }
+
+    /// Keeps the panic `payload`, caught as what the function came to was
+    /// let go of, for its return to tell, when the engine has given the
+    /// firing up, as [`keep_late_outcome`](BodyWatch::keep_late_outcome)
+    /// does: a late result's token whose `Drop` panics, or an abandoned
+    /// async function's future whose `Drop` panics as the engine stops it.
+    /// Handed back for any other firing, whose panic is no late error.
+    pub(crate) fn keep_late_panic(
+        &self,
+        payload: Box<dyn Any + Send>,
+    ) -> Result<(), Box<dyn Any + Send>> {
+        if !self.given_up() {
+            return Err(payload);
+        }
+        let panicked = Panicked::from_payload(payload);
+        let _ = self.late_error.set(failure_text(&panicked, None));
+        Ok(())
+    }
+
+    /// What first went wrong as the function ended once the engine had
+    /// abandoned it, if anything did: what its
+    /// [`FunctionReturned`](crate::Event::FunctionReturned) tells.
+    pub(crate) fn late_error(&self) -> Option<String> {
+        self.late_error.get().cloned()
+    }
+
     /// Whether the body returned after it had run out of a limit. False
     /// for one that has not returned.
     pub(crate) fn returned_late(&self) -> bool {
@@ -782,11 +835,43 @@ impl Job {
     /// ([`BodyWatch::wake`]).
     pub(crate) fn run(self) {
         let Job { work, then } = self;
+        let watch = Arc::clone(&work.watch);
         // Done with the firing however `then` ends, a panic of a token's
         // `Drop` included: a function the engine abandoned keeps its net
         // from launching until its thread is done with it.
-        let _done = Done(Arc::clone(&work.watch));
-        then(work.run());
+        let _done = Done(Arc::clone(&watch));
+        hand_on(&watch, then, work.run());
+    }
+}
+
+/// Hands on what came back, `returned`, by `then`, on the thread or the
+/// task that ran the function. A panic there is a late result let go of,
+/// a token's `Drop` panicking in it: kept for the return of a function the
+/// engine abandoned ([`BodyWatch::keep_late_panic`]), and the thread or
+/// task goes on; any other goes on unwinding, as it did uncaught.
+pub(crate) fn hand_on(
+    watch: &BodyWatch,
+    then: Box<dyn FnOnce(Returned) + Send>,
+    returned: Returned,
+) {
+    if let Err(payload) = catch_unwind(AssertUnwindSafe(|| then(returned)))
+        && let Err(payload) = watch.keep_late_panic(payload)
+    {
+        resume_unwind(payload);
+    }
+}
+
+/// How the function's `outcome` went wrong, rendered as a
+/// [`Failed`](crate::Event::Failed)'s error is ([`failure_text`]): its own
+/// `Err` or panic, or its placement function's panic, after any refused
+/// write it went on from, which is left out, as every write of an
+/// abandoned function is refused. `None` for a result.
+fn went_wrong(outcome: &ErasedOutcome) -> Option<String> {
+    match outcome {
+        ErasedOutcome::Ok(_) => None,
+        ErasedOutcome::Err(error) => Some(failure_text(&**error, None)),
+        ErasedOutcome::PlacementPanicked(panicked) => Some(failure_text(panicked, None)),
+        ErasedOutcome::Refused(refused) => went_wrong(&refused.1),
     }
 }
 
@@ -860,6 +945,7 @@ impl Work {
                 let args = loans(args, &taken, &reads, net, id, &watch);
                 let outcome = call_body(body, args, hold.as_deref());
                 watch.finish();
+                watch.keep_late_outcome(&outcome);
                 outcome
             })
         };

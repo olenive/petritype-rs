@@ -270,6 +270,15 @@ pub enum Event {
         /// ([`continue_abandoned`](crate::Net::continue_abandoned)), as
         /// [`Abandoned::net`](crate::Abandoned::net) says.
         net: NetId,
+        /// What went wrong as it ended, once abandoned, rendered as a
+        /// [`Failed`](Event::Failed)'s error is: its own `Err` or panic, or
+        /// its placement function's, a refused write it went on from left
+        /// out; or a panic as what it came to was let go of, a token's
+        /// `Drop` in its late result, say. The first of these. `None` for a
+        /// return that went well and for a function never called, and with
+        /// serde then not written.
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        error: Option<String>,
     },
     /// A token appeared in a place from outside the net: an
     /// [`extend`](crate::Net::extend), a [`put`](crate::Net::put) or the

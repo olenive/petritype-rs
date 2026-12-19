@@ -276,14 +276,17 @@ fn a_load_gives_a_clock_only_to_a_net_at_rest() {
 }
 
 /// A `reset` makes the clock again as it was loaded: a simulated one back
-/// at its start, at the rate it was loaded with.
+/// at its start, at the rate it was loaded with. Real time is a
+/// `ManualTime` that never moves, so the clock at rate 0.5 still reads its
+/// start when the state is asked for after the reset.
 #[test]
 fn a_reset_makes_the_clock_again_as_loaded() {
-    let mut h = H::lookout();
+    let hand = ManualTime::new(start());
+    let mut h = H::over(vec![NetEntry::new("lookout", move |_: &Params| {
+        lookout_on(Some(&hand))
+    })]);
     h.load("lookout", Some(simulated(Some(json!(0.5)))));
     h.result("set_clock_rate", json!({"rate": 0}));
-    // To an instant: the clock ran at 0.5 on the machine's time until the
-    // rate was set, so a length would land a little past it.
     h.result("advance", json!({"to": "2030-01-01T00:00:05.000Z"}));
     assert_eq!(h.clock()["now"], "2030-01-01T00:00:05.000Z");
     h.result("reset", json!({}));

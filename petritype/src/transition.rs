@@ -838,9 +838,9 @@ pub struct TransitionInfo<'a> {
     pub name: &'a str,
     /// Input places and how each is read, in declaration order, the
     /// [inhibitor arcs](TransitionBuilder::inhibitor) after the body's
-    /// inputs. A place stands here once for each arc on it: two or more
-    /// times only for take arcs, each of which takes tokens of its own,
-    /// and beside an inhibitor arc, which takes none.
+    /// inputs. A place stands here once for each arc on it, since input
+    /// arcs of one transition may share a place, each with tokens of its
+    /// own; an inhibitor arc among them only counts what is there.
     ///
     /// Arcs only. A [`Param<T>`](crate::Param) is an input of the
     /// transition but not an arc of the net (it reads no place and is no
@@ -881,7 +881,8 @@ pub struct TransitionInfo<'a> {
     /// The names of those parameters, in the same order as
     /// [`params`](TransitionInfo::params).
     pub param_names: &'a [String],
-    /// Output places, in declaration order.
+    /// Output places, one per output arc, in declaration order: a place
+    /// stands here once for each arc into it.
     pub outputs: &'a [PlaceId],
     /// One entry per output arc, in the order of
     /// [`outputs`](TransitionInfo::outputs): the arc's name, unique among

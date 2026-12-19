@@ -1329,8 +1329,9 @@ impl Layout {
     /// How many of the arcs the last computation was given run from
     /// `from` to `to`, in that direction, a port named by the port as
     /// [`is_back_arc`](Layout::is_back_arc) names it: one for most pairs,
-    /// two or more for the input arcs of one transition that read one
-    /// place, each taking a token of its own, and zero for a pair no arc joins.
+    /// two or more for several input arcs of one transition on one place,
+    /// or several of its output arcs into one place, and zero for a pair no
+    /// arc joins.
     pub fn arcs_between(&self, from: LayoutNode, to: LayoutNode) -> usize {
         self.joining.get(&(from, to)).copied().unwrap_or(0)
     }

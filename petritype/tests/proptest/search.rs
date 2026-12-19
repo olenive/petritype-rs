@@ -11,8 +11,9 @@ use proptest::prelude::*;
 
 use petritype::{
     Does, Event, Filter, Guard, InhibitorArc, InputToken, Launch, Lent, Net, NetBuilder, NetError,
-    OutputArc, Parameter, PassOn, PlaceId, PlaceRef, ReadArc, ResetArc, SurveyArc, TakeArc,
-    TokenId, TransitionBuilder, TransitionId,
+    Out, OutputArc, OutputArcRef, Parameter, PassOn, PlaceId, PlaceRef, Placement,
+    PlacementFunction, ReadArc, ResetArc, SurveyArc, TakeArc, TokenId, TransitionBuilder,
+    TransitionId,
 };
 
 use crate::common::seeded;
@@ -899,6 +900,37 @@ struct OracleTransition {
     auto_concurrency: u32,
     batch: Option<(u32, Option<u32>)>,
     switched_on: bool,
+    /// Whether a placement function gives the outputs, listing the output
+    /// arcs' tokens in turn ([`in_turn`]); otherwise they land arc by arc,
+    /// in the order the arcs are declared.
+    placed: bool,
+}
+
+/// The tokens of two output arcs in turn, the first of each and then the
+/// second of each, and so on: what the placement function of a transition
+/// the oracle reckons as `placed` answers.
+fn in_turn<A, B>(
+    (first, firsts): (&OutputArcRef<Item>, Vec<A>),
+    (second, seconds): (&OutputArcRef<Item>, Vec<B>),
+) -> Placement
+where
+    A: Into<Out<Item>>,
+    B: Into<Out<Item>>,
+{
+    let mut placement = Placement::new();
+    let (mut firsts, mut seconds) = (firsts.into_iter(), seconds.into_iter());
+    loop {
+        let (a, b) = (firsts.next(), seconds.next());
+        if a.is_none() && b.is_none() {
+            return placement;
+        }
+        if let Some(a) = a {
+            placement.push(first, a);
+        }
+        if let Some(b) = b {
+            placement.push(second, b);
+        }
+    }
 }
 
 /// What each input arc chose: list of `(queue_pos, TokenId)` (empty for inhibitor).
@@ -1591,29 +1623,42 @@ fn check_against_oracle(
             }
         }
     }
-    // What arrives in each place along its output arcs, in the order they
-    // are declared: the tokens passed on from another place, and `None` for
-    // each new one. Known only where every arc into the place gives exactly
-    // its most.
+    // What arrives in each place along its output arcs: the tokens passed
+    // on from another place, and `None` for each new one. Arc by arc, in the
+    // order they are declared, or, where a placement function lists them in
+    // turn, the first of each arc, then the second of each, and so on; a
+    // token passed back to its own place arrives nowhere, in either. Known
+    // only where every arc into the place gives exactly its most.
     let arrivals = |p_idx: usize| -> Option<Vec<Option<TokenId>>> {
-        let mut arriving = Vec::new();
+        let mut by_arc: Vec<Vec<Option<TokenId>>> = Vec::new();
         for out in oracle_t.outputs.iter().filter(|out| out.place == p_idx) {
             if !out.exact {
                 return None;
             }
-            match out.passes_on {
-                Some(src) if oracle_t.inputs[src].place == p_idx => {}
-                Some(src) => arriving.extend(expected_tuple[src].iter().map(|&(_, id)| Some(id))),
+            by_arc.push(match out.passes_on {
+                Some(src) if oracle_t.inputs[src].place == p_idx => Vec::new(),
+                Some(src) => expected_tuple[src]
+                    .iter()
+                    .map(|&(_, id)| Some(id))
+                    .collect(),
                 None => {
                     let n = match out.most {
                         OracleOutputMost::Fixed(m) => m.saturating_mul(expected_times.unwrap_or(1)),
                         OracleOutputMost::Took(src) => expected_tuple[src].len() as u32,
                     };
-                    arriving.extend((0..n).map(|_| None));
+                    (0..n).map(|_| None).collect()
                 }
-            }
+            });
         }
-        Some(arriving)
+        if !oracle_t.placed {
+            return Some(by_arc.concat());
+        }
+        let rounds = by_arc.iter().map(Vec::len).max().unwrap_or(0);
+        Some(
+            (0..rounds)
+                .flat_map(|round| by_arc.iter().filter_map(move |arc| arc.get(round).copied()))
+                .collect(),
+        )
     };
     let before_ids: Vec<TokenId> = places_before
         .iter()
@@ -2146,6 +2191,7 @@ proptest! {
             auto_concurrency,
             batch: None,
             switched_on: true,
+            placed: false,
         };
 
         check_against_oracle(&mut net, t_id, &place_refs, &limits, &params, &oracle_t, true)?;
@@ -2290,6 +2336,7 @@ proptest! {
             auto_concurrency,
             batch: None,
             switched_on: true,
+            placed: false,
         };
 
         check_against_oracle(&mut net, t_id, &place_refs, &limits, &params, &oracle_t, true)?;
@@ -2477,6 +2524,7 @@ proptest! {
             auto_concurrency,
             batch: None,
             switched_on: true,
+            placed: false,
         };
 
         check_against_oracle(&mut net, t_id, &place_refs, &limits, &params, &oracle_t, true)?;
@@ -2684,6 +2732,7 @@ proptest! {
             auto_concurrency,
             batch: None,
             switched_on: true,
+            placed: false,
         };
 
         check_against_oracle(&mut net, t_id, &place_refs, &limits, &params, &oracle_t, true)?;
@@ -2703,7 +2752,8 @@ proptest! {
     /// output arc goes into that place too: the reset arc's tokens passed on
     /// beside new ones, the take's passed on beside the copies, or the reset
     /// arc's passed on beside its copies, so that it shares the room with
-    /// another arc that follows it.
+    /// another arc that follows it. With `interleave` as well, a placement
+    /// function lists the two arcs' tokens in turn, and they arrive so.
     #[test]
     fn place_limits_reset_arc_truncation(
         p0_tokens in prop::collection::vec(arb_item(), 0..=6),
@@ -2723,6 +2773,7 @@ proptest! {
         auto_concurrency in 1u32..=4,
         extra_out in 0u8..4, // 0: none, 1: new beside reset passed on, 2: take passed on, 3: reset passed on
         extra_new in 1u32..=2,
+        interleave in any::<bool>(),
     ) {
         // Mode 2 passes on the take, so it needs one.
         let extra_out = if extra_out == 2 && second_is_survey { 0 } else { extra_out };
@@ -2784,6 +2835,7 @@ proptest! {
             score_half: 0,
         };
         let moved = dest_place.named("moved");
+        let interleave = interleave && extra_out != 0;
         macro_rules! drain {
             ($second:expr, $outputs:expr, $body:expr) => {
                 b.transition("Drain", (reset_arc, $second), $outputs, $body)
@@ -2792,21 +2844,43 @@ proptest! {
                     .id()
             };
         }
+        // Two output arcs, their tokens given by `$body` as a pair of lists,
+        // landing arc by arc, or, with `interleave`, by a placement function
+        // that lists them in turn.
+        macro_rules! drain_two {
+            ($second:expr, ($first_out:expr, $second_out:expr), $body:expr, $given:ty) => {{
+                let (first_out, second_out) = ($first_out, $second_out);
+                if interleave {
+                    let (to_first, to_second) = (first_out.arc_ref(), second_out.arc_ref());
+                    drain!(
+                        $second,
+                        (first_out, second_out),
+                        ($body).placement_function("in_turn", move |(firsts, seconds): $given| {
+                            in_turn((&to_first, firsts), (&to_second, seconds))
+                        })
+                    )
+                } else {
+                    drain!($second, (first_out, second_out), $body)
+                }
+            }};
+        }
         let second_on = if second_on_p0 { p0 } else { p1 };
         let (second_kind, t_id) = if second_is_survey {
             let survey_arc = SurveyArc::new(second_on).at_least(0).named("seen");
             let id = match extra_out {
-                1 => drain!(
+                1 => drain_two!(
                     survey_arc,
                     (moved.passing_on("reset"), dest_place.named("extra").count(extra_new)),
                     move |reset: Vec<Lent<Item>>, _: Vec<&Item>| {
                         (passed(reset), vec![fresh.clone(); extra_new as usize])
-                    }
+                    },
+                    (Vec<PassOn<Item>>, Vec<Item>)
                 ),
-                3 => drain!(
+                3 => drain_two!(
                     survey_arc,
                     (moved.as_many_as("reset"), dest_place.named("again").passing_on("reset")),
-                    move |reset: Vec<Lent<Item>>, _: Vec<&Item>| (copies(&reset), passed(reset))
+                    move |reset: Vec<Lent<Item>>, _: Vec<&Item>| (copies(&reset), passed(reset)),
+                    (Vec<Item>, Vec<PassOn<Item>>)
                 ),
                 _ => drain!(
                     survey_arc,
@@ -2824,26 +2898,29 @@ proptest! {
         } else {
             let take_arc = TakeArc::new(second_on).list_of(take_w).named("take");
             let id = match extra_out {
-                1 => drain!(
+                1 => drain_two!(
                     take_arc,
                     (moved.passing_on("reset"), dest_place.named("extra").count(extra_new)),
                     move |reset: Vec<Lent<Item>>, _: Vec<Lent<Item>>| {
                         (passed(reset), vec![fresh.clone(); extra_new as usize])
-                    }
+                    },
+                    (Vec<PassOn<Item>>, Vec<Item>)
                 ),
-                2 => drain!(
+                2 => drain_two!(
                     take_arc,
                     (moved.as_many_as("reset"), dest_place.named("back").passing_on("take")),
                     move |reset: Vec<Lent<Item>>, take: Vec<Lent<Item>>| {
                         (copies(&reset), passed(take))
-                    }
+                    },
+                    (Vec<Item>, Vec<PassOn<Item>>)
                 ),
-                3 => drain!(
+                3 => drain_two!(
                     take_arc,
                     (moved.as_many_as("reset"), dest_place.named("again").passing_on("reset")),
                     move |reset: Vec<Lent<Item>>, _: Vec<Lent<Item>>| {
                         (copies(&reset), passed(reset))
-                    }
+                    },
+                    (Vec<Item>, Vec<PassOn<Item>>)
                 ),
                 _ => drain!(
                     take_arc,
@@ -2901,6 +2978,7 @@ proptest! {
             auto_concurrency,
             batch: None,
             switched_on: true,
+            placed: interleave,
         };
 
         check_against_oracle(&mut net, t_id, &place_refs, &limits, &params, &oracle_t, true)?;
@@ -3386,6 +3464,7 @@ proptest! {
             auto_concurrency,
             batch: Some((batch_min, batch_max)),
             switched_on: true,
+            placed: false,
         };
 
         check_against_oracle(&mut net, t_id, &place_refs, &limits, &params, &oracle_t, true)?;
@@ -3518,6 +3597,7 @@ proptest! {
             auto_concurrency,
             batch: Some((batch_min, batch_max_opt.map(|delta| batch_min + delta))),
             switched_on: true,
+            placed: false,
         };
         check_against_oracle(&mut net, t_id, &place_refs, &limits, &params, &oracle_t, true)?;
     }
@@ -3716,6 +3796,7 @@ proptest! {
                 auto_concurrency: 3,
                 batch: None,
                 switched_on: true,
+                placed: false,
             },
             OracleTransition {
                 inputs: vec![
@@ -3740,6 +3821,7 @@ proptest! {
                 auto_concurrency: 2,
                 batch: Some((2, Some(3))),
                 switched_on: true,
+                placed: false,
             },
         ];
         let t_ids = [t0_id, t1_id];

@@ -122,12 +122,17 @@ impl Net {
             .filter(|&(_, flight)| but.is_none_or(|but| but != flight.id))
             .filter_map(|(index, flight)| {
                 // Given up at a limit before it was dropped, a firing ran
-                // out of time; dropped otherwise, it was cancelled.
+                // out of time; dropped otherwise, it was cancelled. The mark
+                // is read once: a task let go of on another thread is marked
+                // so before its mark lapses, and a second read could find
+                // it lapsed where the first found it not, a firing let go
+                // of taken for one dropped.
+                let dropped = flight.mark.strong_count() == 0;
                 let ending = if flight.watch.given_up() {
                     Ending::RanOut
-                } else if flight.mark.strong_count() == 0 && flight.watch.let_go() {
+                } else if dropped && flight.watch.let_go() {
                     Ending::LetGo
-                } else if flight.mark.strong_count() == 0 {
+                } else if dropped {
                     Ending::Dropped
                 } else if flight.watch.overdue() != Overdue::No {
                     Ending::RanOut

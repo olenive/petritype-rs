@@ -1699,6 +1699,122 @@ fn a_sequential_run_lands_a_try_it_launched_before_it_chooses_anew() {
     assert_eq!(stopped, ended);
 }
 
+/// `Charge`, from `Orders` into `Paid`, its function on a thread passing
+/// `gate`, and `Pack`, inline, which packs the one box; events recorded.
+fn charge_and_pack(gate: &Gate) -> (Net, TransitionId, PlaceRef<u32>, PlaceRef<u32>) {
+    let mut b = NetBuilder::new();
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    let boxes = b.place::<u32>("Boxes");
+    let packed = b.place::<u32>("Packed");
+    b.seed(orders, [1]);
+    b.seed(boxes, [3]);
+    let held = gate.clone();
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid").passing_on("order"),),
+            move |order: Lent<u32>| {
+                held.pass();
+                (order.pass_on(),)
+            },
+        )
+        .id();
+    b.transition(
+        "Pack",
+        (TakeArc::new(boxes).named("box"),),
+        (packed.named("packed").passing_on("box"),),
+        |packing: Lent<u32>| (packing.pass_on(),),
+    )
+    .inline();
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    (net, charge, paid, packed)
+}
+
+/// A sequential run chooses nothing while a firing of its net is in
+/// flight, whoever launched it, as the Python library's run does: `Charge`,
+/// fired by the program before the run, holds `Pack` back until it has
+/// landed. Its function is let through in the run to its end once it has
+/// begun, and in the run until stopped by `each_round` once the run's first
+/// round is over. Both runs used to fire `Pack` beside it.
+#[test]
+fn a_sequential_run_lands_a_firing_it_took_over_before_it_chooses_anew() {
+    let (gate, again_gate) = (Gate::new(), Gate::new());
+    let (mut net, charge, ..) = charge_and_pack(&gate);
+    let (mut again, charge_again, paid, packed) = charge_and_pack(&again_gate);
+    net.fire(charge).unwrap().expect("named");
+    again.fire(charge_again).unwrap().expect("named");
+    let opener = thread::spawn(move || {
+        gate.arrivals(1);
+        gate.open();
+    });
+    // Called as the run starts and after each round.
+    let mut calls = 0;
+    let [ended, stopped] = to_its_end_and_until_stopped(net, again, move |net| {
+        calls += 1;
+        if calls == 2 {
+            again_gate.open();
+        }
+        net.count(paid.id()) == 1 && net.count(packed.id()) == 1
+    });
+    opener
+        .join()
+        .expect("the gate opens once the function has begun");
+    let lives = [
+        "TransitionId(0) launched 1",
+        "TransitionId(0) landed 1",
+        "TransitionId(1) launched 2",
+        "TransitionId(1) landed 2",
+    ];
+    assert_eq!(
+        [&ended.lives[..], &stopped.lives[..]],
+        [&lives[..], &lives[..]],
+        "the run to its end, then the run until stopped"
+    );
+    assert_eq!(stopped, ended);
+}
+
+/// A sequential run until stopped chooses nothing while a firing its
+/// `each_round` launched is in flight: `Pack` launches only once `Charge`,
+/// which `each_round` fired as the run started and lets through once the
+/// run's first round is over, has landed. The run used to fire `Pack` in
+/// that round.
+#[test]
+fn a_sequential_run_lands_a_firing_its_each_round_launched_before_it_chooses_anew() {
+    let gate = Gate::new();
+    let (mut net, charge, paid, packed) = charge_and_pack(&gate);
+    let mut calls = 0;
+    let (run, mut net) = within_patience("the run until stopped", move || {
+        let bell = RunSignal::new();
+        let run = drivers::run_indefinitely(&mut net, Mode::Sequential, None, &bell, |net| {
+            calls += 1;
+            match calls {
+                1 => {
+                    net.fire(charge).unwrap().expect("named");
+                }
+                2 => gate.open(),
+                _ => {}
+            }
+            if net.count(paid.id()) == 1 && net.count(packed.id()) == 1 {
+                bell.stop();
+            }
+        });
+        (run, net)
+    });
+    let stopped = run.expect("the run until stopped goes well");
+    assert_eq!(
+        Left::of(&mut net, stopped.counts).lives,
+        [
+            "TransitionId(0) launched 1",
+            "TransitionId(0) landed 1",
+            "TransitionId(1) launched 2",
+            "TransitionId(1) landed 2",
+        ]
+    );
+}
+
 /// A firing left reserved by a sequential run's fire: `Approve` waits for
 /// its launch, and the run reserves it and goes on to fire `Pack`. The run
 /// that goes on until stopped leaves it reserved as the run to its end
@@ -1824,15 +1940,26 @@ fn started(inbox: &[u32], waiting: &[u32], bad: &[u32], gate: &Gate) -> Started 
 /// A firing in flight when `run` starts, its body held until the run's own
 /// `Double` lets it go, is the run's to land: it lands within the run, and
 /// counts there as landed and not as launched, while the net counts it
-/// launched where it was.
+/// launched where it was. A sequential run chooses nothing while it is in
+/// flight, so there the test lets it go once it has begun.
 #[test]
 fn a_firing_in_flight_as_a_run_starts_lands_in_it_and_counts_as_landed() {
     for mode in [Mode::Sequential, two_threads()] {
         let gate = Gate::new();
         let mut s = started(&[1, 2], &[5], &[], &gate);
         let before = s.net.fire(s.wait).expect("enabled").expect("named");
+        let opener = (mode == Mode::Sequential).then(|| {
+            let gate = gate.clone();
+            thread::spawn(move || {
+                gate.arrivals(1);
+                gate.open();
+            })
+        });
 
         let summary = drivers::run(&mut s.net, mode, Limits::default()).expect("nothing fails");
+        if let Some(opener) = opener {
+            opener.join().expect("the gate opens once Wait has begun");
+        }
         assert!(summary.quiesced, "{mode:?}");
         assert_eq!(
             summary.counts,
@@ -2143,7 +2270,8 @@ fn a_firing_each_round_launches_that_lands_does_not_stop_the_run() {
 /// it: the run's own `Toll`, launched and landed, and `each_round`'s
 /// `Ring`, reserved, launched and failed. `Ring`'s body is held until
 /// `Toll`'s lets it go, so in either mode `Toll` has launched before `Ring`
-/// fails.
+/// fails. A sequential run chooses nothing while `Ring` is in flight, so
+/// there `each_round` rings once `Toll` has landed.
 #[test]
 fn a_stop_on_a_firing_each_round_launched_counts_all_until_then() {
     for mode in [Mode::Sequential, two_threads()] {
@@ -2154,6 +2282,7 @@ fn a_stop_on_a_firing_each_round_launched_counts_all_until_then() {
         let mut rung: Option<Firing> = None;
 
         let ran = drivers::run_indefinitely(&mut net, mode, None, &signal, |net| match &rung {
+            None if mode == Mode::Sequential && net.count(peals.id()) == 0 => {}
             None => {
                 net.put(rope, 7);
                 let two = Launch {

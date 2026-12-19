@@ -1,5 +1,5 @@
-//! A routed variant carries one payload: the place it goes to is the type of
-//! that payload, and two fields name no type at all.
+//! A routed variant carries one payload: the arc it goes along is the one
+//! its type fits, and two fields name no type at all.
 
 use petritype::Routed;
 

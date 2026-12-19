@@ -233,7 +233,7 @@ fn a_distribution_function_may_return_a_routed_value() {
         (receipts.named("receipts"),),
         (|n: Lent<u32>| *n + 1).output_distribution(|n: u32| Receipt(n)),
     );
-    let mut net = b.build().expect("one output place for the payload type");
+    let mut net = b.build().expect("one output arc for the payload type");
 
     net.step_one().expect("this body cannot fail");
     assert_eq!(values::<Receipt>(&net, receipts.id()), [Receipt(8)]);

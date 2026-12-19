@@ -4,8 +4,7 @@
 use petritype::{Either, Lent, NetBuilder, Routed, TakeArc};
 
 // Each side of an `Either` is itself a routed value, so a payload struct
-// says so with the derive: it is a leaf, routed whole to the place of its
-// own type.
+// says so with the derive: it is a leaf, routed whole by its own type.
 #[derive(Debug, Clone, Routed)]
 struct Accepted(u32);
 

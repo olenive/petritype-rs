@@ -46,7 +46,7 @@ Kept, with the same meaning:
 | read and survey arcs | same, the body lent `&T` (§4.4) |
 | presence required on an input arc, but for the arcs of every token, zero or more (2026-10-14) | same: a reset arc with no least and a survey arc (§4.4) |
 | results per output arc by name, `Results(arc=value)` | a tuple by arc order, or a wiring struct by field |
-| a result by type, to the one output place it fits | routed output form, resolved at build time |
+| a result by type, along the one output arc it fits | routed output form, resolved at build time |
 | `output_distribution_function`, answering by arc name | `Distribution` output form, by a typed handle of each arc |
 | a firing launched in one call and landed in a later one | `fire` or `step`, then `wait` or `catch_up` |
 | a firing reserved, then launched on request | same: `waits_for_launch`, `Net::launch` (§6.2) |
@@ -674,13 +674,13 @@ a tuple of outputs, so the struct is routed whole where the outputs are a
 tuple and wired by name where they are its own struct of outputs.
 
 **Routed**: the return type is not a tuple, and the outputs are a tuple.
-Each emitted payload goes to the unique output place of its type. Order of
-output places is irrelevant.
+Each emitted payload goes along the one output arc its type fits. Order of
+output arcs is irrelevant.
 Trait `RoutedOutput` (`petritype::routing`) lists the payload types
 (`describe`) and emits them (`emit`); implemented by `#[derive(Routed)]` on
-an **enum** (each single-field tuple variant `V(P)` sends `P` to the place
-of type `P`; a unit variant emits nothing) or on a **struct** (a leaf: the
-whole value goes to the place of its own type), by `Either<A, B>` (our own
+an **enum** (each single-field tuple variant `V(P)` sends `P` along the arc
+`P` fits; a unit variant emits nothing) or on a **struct** (a leaf, routed
+whole by its own type), by `Either<A, B>` (our own
 enum), and by `Option<T>` / `Vec<T>` whose `T: RoutedOutput` (`None` emits
 nothing; a `Vec` is always a batch). Payloads are leaves: `Batch(Vec<Job>)`
 is one token at a `Vec<Job>` place. There is deliberately **no impl for a
@@ -695,8 +695,8 @@ positional 1-tuple `(value,)`; a bare user type derives `Routed`.
 Build-time checks for routed bodies (`BuildError` naming transition and type):
 - every payload type fits exactly one output arc, its place of that type
   (`UnroutableOutput` / `AmbiguousOutput`: use positional or a newtype);
-- every output place is reachable by some payload type (the diagram must not
-  lie).
+- every output arc is reachable by some payload type (`UnreachableOutput`:
+  the diagram must not lie).
 - The `TypeId -> output index` table is resolved from types alone when the
   body is wrapped, so `transition()` stays infallible; the first problem per
   transition is kept by the builder and reported by `build()`.

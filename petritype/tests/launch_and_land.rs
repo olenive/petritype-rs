@@ -931,8 +931,8 @@ fn a_distribution_lands_where_it_says_through_launch_and_land() {
     assert_eq!(split.counts().landed, sequential.counts().landed);
 }
 
-/// The routed form: no place is named and no position is counted, so the payload's
-/// own type picks its place, which landing does exactly as `step` does.
+/// The routed form: no arc is named and no position is counted, so the payload's
+/// own type picks its arc, which landing does exactly as `step` does.
 fn sorting_net() -> (Net, TransitionId, [PlaceId; 2]) {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");

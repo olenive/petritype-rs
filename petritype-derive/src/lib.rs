@@ -1,5 +1,5 @@
 //! The derives of [petritype]: `#[derive(Routed)]`, which lets a transition
-//! body return a value and have it land in the output place of its type, and
+//! body return a value routed along the output arc its type fits, and
 //! `#[derive(Inputs)]` and `#[derive(Outputs)]`, which wire a body's inputs
 //! and outputs to a net by field name.
 //!
@@ -42,22 +42,22 @@ const LIFETIME: &str = "`Routed` cannot be derived for a type with a lifetime: a
 /// What `#[routed(..)]` accepts.
 const ROUTED_OPTION: &str = "expected `crate = \"path\"`";
 
-/// Routes a returned value to the output place of its type.
+/// Routes a returned value along the output arc its type fits.
 ///
-/// On an **enum**, each single-field tuple variant `V(P)` emits its payload to
-/// the output place that holds `P`, and a unit variant emits nothing:
+/// On an **enum**, each single-field tuple variant `V(P)` emits its payload
+/// along the output arc `P` fits, and a unit variant emits nothing:
 ///
 /// ```ignore
 /// #[derive(Routed)]
 /// enum Outcome {
-///     Ok(SuccessfulScrape),        // to the place of SuccessfulScrape
-///     Unsure(UncertainScrape),     // to the place of UncertainScrape
+///     Ok(SuccessfulScrape),        // along the arc SuccessfulScrape fits
+///     Unsure(UncertainScrape),     // along the arc UncertainScrape fits
 ///     Nothing,                     // no token at all
 /// }
 /// ```
 ///
-/// On a **struct**, the whole value is the payload: it goes to the output
-/// place of the struct's own type. That is how a bare value is routed, since
+/// On a **struct**, the whole value is the payload, routed by the struct's
+/// own type. That is how a bare value is routed, since
 /// routing is by type and a std type such as `u32` cannot carry one.
 ///
 /// A payload is a leaf: `V(Vec<Job>)` sends one `Vec<Job>` token to a

@@ -18,9 +18,9 @@
 //! landed, and the tokens the firing took are back where they were, with
 //! their ids, since a body is only lent what it takes ([`Lent`]). The wiring
 //! below is checked when it compiles. A body may return its outputs as a
-//! tuple with one element per output arc, as one value to be
-//! [routed to the output place of its type](routing), or as a
-//! [`Distribution`] of `(place, token)` pairs it names itself, which
+//! tuple with one element per output arc, as one value
+//! [routed by type](routing) along the output arcs its payloads fit, or as a
+//! [`Distribution`] of `(arc, token)` pairs it names itself, which
 //! [`output_distribution`](OutputDistribution::output_distribution) lets an
 //! author write beside the net, leaving the domain function unchanged. What
 //! the compiler cannot check is checked when the net is built, including two
@@ -238,8 +238,8 @@
 //! - [`IntoTokens`] decides how many tokens one returned output is worth, and
 //!   [`IntoOutcome`] tells outputs from failure.
 //! - [`RoutedOutput`] is the second output form: a body that returns a value
-//!   rather than a tuple has each payload sent to the output place of its
-//!   type, which is what [`#[derive(Routed)]`](Routed) and [`Either`] are
+//!   rather than a tuple has each payload sent along the output arc its
+//!   type fits, which is what [`#[derive(Routed)]`](Routed) and [`Either`] are
 //!   for. See the [`routing`] module.
 //! - [`Distribution`] is the third: `(arc, token)` pairs the body names
 //!   itself, each output arc by its handle ([`OutputArcRef`]), for choosing
@@ -651,7 +651,7 @@ pub const WAITS_FOR_LAUNCH: &str = "waits for a launch";
 /// firing is reserved as well, [`WAITS_FOR_LAUNCH`] is said.
 pub const WAITS_FOR_CLOCK: &str = "waits for the clock";
 
-/// Routes a returned value to the output place of its type; see
+/// Routes a returned value along the output arc its type fits; see
 /// [`RoutedOutput`] and the [`routing`] module.
 pub use petritype_derive::Routed;
 

@@ -83,7 +83,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | Mechanic | Conformance nets (shared transcripts) | Python examples | Rust examples | Viewer |
 |---|---|---|---|---|
 | One output | all | all | all | all |
-| Several outputs, a result to the one place its type fits (Python), or a routed enum (Rust) | | web-scrape | web-scrape | |
+| Several outputs, a result along the one output arc its type fits (Python), or a routed enum (Rust) | | web-scrape | web-scrape | |
 | Results by output arc name (Python `Results`, a Rust struct of outputs), or by position (a Rust tuple) | parcel-distribution [04], shop [07], kitchen [30] | shop | shop (by name); parcel-distribution, match-up (tuples) | parcel-v |
 | One value named for two arcs, copied unless frozen | | stats-ema | | |
 | Output back to a place the transition takes from or reads | parcel-distribution [04], traffic-light [08], levels [09], transit [05], post-office (?3) | traffic-light, transit, match-lengths, levels | traffic-light, transit, parcel-distribution, match-up, levels | parcel-v, traffic-light |

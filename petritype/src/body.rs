@@ -66,8 +66,8 @@ pub mod marker {
     pub struct Positional;
 
     /// The body returned one value to be routed by type: each payload goes
-    /// to the output place that holds its type, whatever order the outputs
-    /// were declared in. See [`RoutedOutput`](crate::RoutedOutput).
+    /// along the output arc its type fits, whatever order the outputs were
+    /// declared in. See [`RoutedOutput`](crate::RoutedOutput).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Routed;
 
@@ -500,7 +500,7 @@ impl<T: Send + Sync + 'static, V: IntoTokens<T>> Accepts<V> for OutputArc<T, ()>
     note = "outputs `{Outputs}` want a tuple of that many slots, where slot i is `T`, \
             `Option<T>` or `Vec<T>` for the type of output place i",
     note = "a value that is not a tuple is routed by type instead: derive `Routed` on the enum \
-            or struct you return, so that each payload goes to the output place that holds it; \
+            or struct you return, so that each payload goes along the output arc its type fits; \
             or wired by name: derive `Outputs` on the struct you return"
 )]
 pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
@@ -554,8 +554,8 @@ pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
             outputs at all",
     note = "named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` \
             struct, each field going to the output of the same name",
-    note = "routed: a value that is not a tuple, whose every payload goes to the output place \
-            that holds its type. Derive `Routed` on the enum or struct you return",
+    note = "routed: a value that is not a tuple, whose every payload goes along the output arc \
+            its type fits. Derive `Routed` on the enum or struct you return",
     note = "distribution: a `Distribution` of (output arc, token) pairs, built with \
             `Distribution::new().along(&arc, token)` from each arc's `arc_ref()`, for choosing \
             between output arcs into places of the same type",
@@ -1372,7 +1372,7 @@ mod tests {
     }
 
     #[test]
-    fn a_routed_body_sends_each_payload_to_the_place_of_its_type() {
+    fn a_routed_body_sends_each_payload_along_the_arc_its_type_fits() {
         let numbers = place::<u32>(0);
         let notes = place::<String>(1);
         // Declared notes first: a routed body does not care about the order.

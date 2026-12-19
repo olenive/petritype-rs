@@ -1365,8 +1365,8 @@ impl NetBuilder {
     /// - one returned element per output arc, holding one token, zero or one,
     ///   or many ([`IntoTokens`](crate::IntoTokens)), unless the body
     ///   returns a value that is not a tuple, which is
-    ///   [routed](crate::RoutedOutput) to the output place of its type
-    ///   instead, in which case the order of the outputs does not matter, or
+    ///   [routed](crate::RoutedOutput) by type instead, in which case the
+    ///   order of the outputs does not matter, or
     ///   a [`Distribution`](crate::Distribution), which names its output arcs
     ///   itself and is checked when its tokens land;
     /// - the return value as a whole is the outputs, or a `Result` of them

@@ -2,7 +2,7 @@
 //!
 //! The question these tests answer is "where does this value go?" without the
 //! author writing an order down. A body returns one value; each payload
-//! inside it lands in the one output place that holds that payload's type;
+//! inside it goes along the one output arc its type fits;
 //! the wiring is resolved when the transition is declared and reported by
 //! `build`.
 
@@ -32,8 +32,8 @@ enum Outcome {
     Nothing,
 }
 
-/// A leaf: the whole struct is the payload, so it goes to the place of its
-/// own type. This is how a bare value is routed, since a std type such as
+/// A leaf: the whole struct is the payload, so it is routed by its own
+/// type. This is how a bare value is routed, since a std type such as
 /// `u32` has no place of its own to claim.
 #[derive(Debug, Clone, PartialEq, Routed)]
 struct Receipt(u32);
@@ -384,7 +384,7 @@ fn a_payload_is_a_leaf_even_when_it_is_a_vec() {
     );
 
     // The other variant of the same enum carries a bare `Job`, which is a
-    // different type and so a different place.
+    // different type and so goes along a different arc.
     net.step_one().expect("this body cannot fail");
     assert_eq!(values::<Job>(&net, one.id()), [Job(1)]);
     assert_eq!(net.count(batches.id()), 1);
@@ -521,8 +521,8 @@ fn landed_names_the_place_each_routed_token_landed_in() {
     let tokens = taken(&net, 0, inbox.id());
     assert_eq!(net.step_one().expect("this body cannot fail"), Some(spread));
 
-    // Produced in emission order, each naming the place its type chose and
-    // the output arc to it.
+    // Produced in emission order, each naming the output arc its type chose
+    // and the arc's place.
     let receipt_tokens = placed(&net, 1, receipts.id());
     let complaint_tokens = placed(&net, 0, complaints.id());
     let firing = FiringId::new(1);

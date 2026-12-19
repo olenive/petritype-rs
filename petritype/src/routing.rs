@@ -1,9 +1,10 @@
-//! Routed outputs: a returned value goes to the output place of its type.
+//! Routed outputs: each payload of a returned value goes along the output
+//! arc its type fits.
 //!
 //! The positional form in [`crate::IntoTokens`] matches a tuple's elements to
-//! output places by order. The routed form matches them by **type**: a body returns one value,
-//! and each payload inside it lands in the one output place that holds a
-//! payload of that type. The order the outputs were declared in does not
+//! output arcs by order. The routed form matches them by **type**: a body returns one value,
+//! and each payload inside it goes along the one output arc whose place
+//! holds that payload's type. The order the outputs were declared in does not
 //! matter, and a two-way answer is a two-variant enum rather than a tuple of
 //! `Option`s where exactly one is `Some`.
 //!
@@ -52,8 +53,7 @@
 //!
 //! - [`#[derive(Routed)]`](crate::Routed) on an enum: one payload type per
 //!   variant, a unit variant emitting nothing;
-//! - `#[derive(Routed)]` on a struct: a leaf, routed whole to the place of
-//!   its own type;
+//! - `#[derive(Routed)]` on a struct: a leaf, routed whole by its own type;
 //! - [`Either<A, B>`]: the two-way answer without declaring an enum;
 //! - `Option<T>` where `T: RoutedOutput`: `None` emits nothing;
 //! - `Vec<T>` where `T: RoutedOutput`: every element emits, so a `Vec` is
@@ -75,17 +75,17 @@
 //! [`NetBuilder::build`](crate::NetBuilder::build), naming the transition:
 //!
 //! - [`BuildError::UnroutableOutput`](crate::BuildError::UnroutableOutput):
-//!   a payload type with no output place to go to;
+//!   a payload type no output arc fits;
 //! - [`BuildError::AmbiguousOutput`](crate::BuildError::AmbiguousOutput):
 //!   two output arcs into places of one type, one place included, so the
 //!   type no longer picks one;
 //! - [`BuildError::UnreachableOutput`](crate::BuildError::UnreachableOutput):
-//!   an output place nothing can reach, because a diagram that draws an
+//!   an output arc nothing can reach, because a diagram that draws an
 //!   arc no token can travel is lying.
 //!
-//! How many payloads go to each place, the types do not tell: each output
-//! arc declares it ([`OutputArc`](crate::OutputArc)), `at_most(1)` for a
-//! place that one answer sends to and another does not, and a firing that
+//! How many payloads go along each arc, the types do not tell: each output
+//! arc declares it ([`OutputArc`](crate::OutputArc)), `at_most(1)` for an
+//! arc that one answer sends along and another does not, and a firing that
 //! does not keep to it fails as it lands.
 
 use std::any::{TypeId, type_name};
@@ -95,7 +95,7 @@ use std::sync::Arc;
 use crate::erased::{ErasedOutput, OutputTarget, Produced, RouteTable};
 use crate::place::ErasedToken;
 
-/// A value that knows which output places its contents belong in.
+/// A value that knows, by type, which output arcs its contents go along.
 ///
 /// Implemented by [`#[derive(Routed)]`](crate::Routed), which is the
 /// documented way: the derive writes both halves from one declaration and so
@@ -109,7 +109,7 @@ use crate::place::ErasedToken;
 ///   value pushes it. It is called once, when the transition is declared, and
 ///   is what the build-time checks see.
 /// - [`emit`](RoutedOutput::emit) pushes payloads of those types and no
-///   others. Pushing an undeclared type panics, because no output place was
+///   others. Pushing an undeclared type panics, because no output arc was
 ///   resolved for it.
 ///
 /// Both are static in the payload types: routing never inspects a value to
@@ -149,10 +149,10 @@ use crate::place::ErasedToken;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` cannot be routed to an output place by its type",
+    message = "`{Self}` cannot be routed to an output arc by its type",
     label = "not a routed output",
     note = "derive `Routed` on the enum or struct you return, or return a tuple with one slot \
-            per output place"
+            per output arc"
 )]
 pub trait RoutedOutput: Send + Sync + 'static {
     /// Lists every payload type this value may emit.
@@ -166,7 +166,7 @@ pub trait RoutedOutput: Send + Sync + 'static {
 /// the value may emit.
 ///
 /// Repeating a type is harmless (two variants may carry the same payload and
-/// both mean the same place), so the entry is kept once.
+/// both mean the same arc), so the entry is kept once.
 #[derive(Debug)]
 pub struct RouteSpec {
     /// Payload types in declaration order, each with its name for the error
@@ -203,7 +203,7 @@ impl RouteSpec {
 /// Where [`RoutedOutput::emit`] puts the payloads: one push per token.
 ///
 /// Each push looks the payload's type up in the table resolved when the
-/// transition was declared and tags the token with the output place's index,
+/// transition was declared and tags the token with the output arc's index,
 /// which is the same shape every other output form produces.
 pub struct RouteSink<'a> {
     /// The `TypeId -> output index` table for this transition.
@@ -218,12 +218,12 @@ impl<'a> RouteSink<'a> {
         RouteSink { routes, out }
     }
 
-    /// Emits one token of type `P` to the output place that holds `P`.
+    /// Emits one token of type `P` along the output arc `P` fits.
     ///
     /// # Panics
     ///
     /// If `P` was not declared by [`RoutedOutput::describe`]: a declared
-    /// payload type always has exactly one output place, because
+    /// payload type always fits exactly one output arc, because
     /// [`NetBuilder::build`](crate::NetBuilder::build) refuses a net where it
     /// does not, so this can only be a `RoutedOutput` impl whose two halves
     /// disagree.
@@ -251,7 +251,7 @@ impl fmt::Debug for RouteSink<'_> {
     }
 }
 
-/// One of two things, each routed to its own output place.
+/// One of two things, each routed by its own type.
 ///
 /// The two-way answer without declaring an enum for it:
 /// `Either<Accepted, Rejected>` says as much as a two-variant enum would.
@@ -307,7 +307,7 @@ impl<A: RoutedOutput, B: RoutedOutput> RoutedOutput for Either<A, B> {
 ///
 /// The payload types are the same either way (what a transition *may*
 /// produce is what the diagram draws), so an empty `Option` does not make an
-/// output place unreachable.
+/// output arc unreachable.
 impl<T: RoutedOutput> RoutedOutput for Option<T> {
     fn describe(spec: &mut RouteSpec) {
         T::describe(spec);
@@ -386,7 +386,7 @@ mod tests {
             (TypeId::of::<Leaf>(), "Leaf"),
             (TypeId::of::<Note>(), "Note"),
         ];
-        let routes = RouteTable::resolve(&both, &both).expect("one place per payload type");
+        let routes = RouteTable::resolve(&both, &both).expect("one output arc per payload type");
         let mut tokens = Vec::new();
         value.emit(&mut RouteSink::new(&routes, &mut tokens));
         tokens
@@ -432,13 +432,13 @@ mod tests {
     }
 
     #[test]
-    fn a_payload_without_a_place_is_unroutable() {
+    fn a_payload_no_output_arc_fits_is_unroutable() {
         let problem = RouteTable::resolve(&[(TypeId::of::<Leaf>(), "Leaf")], &[]).unwrap_err();
         assert!(matches!(problem, RoutingProblem::Unroutable { type_name } if type_name == "Leaf"));
     }
 
     #[test]
-    fn two_places_of_one_type_are_ambiguous() {
+    fn two_output_arcs_of_one_type_are_ambiguous() {
         let problem = RouteTable::resolve(
             &[(TypeId::of::<Leaf>(), "Leaf")],
             &[
@@ -457,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn a_place_no_payload_reaches_is_unreachable() {
+    fn an_output_arc_no_payload_reaches_is_unreachable() {
         let problem = RouteTable::resolve(
             &[(TypeId::of::<Leaf>(), "Leaf")],
             &[

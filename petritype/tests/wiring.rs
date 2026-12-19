@@ -982,9 +982,9 @@ fn an_output_distribution_function_may_return_by_name() {
 }
 
 /// A struct that derives both `Routed` and `Outputs` is never ambiguous:
-/// returned to a tuple of outputs it is routed whole, as a leaf, to the
-/// place of its own type; returned to its own struct of outputs, its fields
-/// are wired by name.
+/// returned to a tuple of outputs it is routed whole, as a leaf, by its own
+/// type; returned to its own struct of outputs, its fields are wired by
+/// name.
 #[test]
 fn a_struct_that_is_both_routed_and_named_is_read_by_its_outputs() {
     let mut b = NetBuilder::new();

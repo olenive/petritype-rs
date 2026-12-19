@@ -453,9 +453,9 @@ pub enum DistributionError {
     /// output arcs.
     ///
     /// [`Distribution::along`] takes an `OutputArcRef<T>` and a `T`, and a
-    /// handle of this net names a place of its type, so this is unreachable
-    /// through the typed API; the check is the engine's defence, cheap
-    /// beside the others.
+    /// handle of this net names an arc into a place of its type, so this is
+    /// unreachable through the typed API; the check is the engine's defence,
+    /// cheap beside the others.
     #[error(
         "transition {transition_name:?} ({transition:?}) distributed a token along output arc \
          {arc:?} into place {name:?} ({place:?}), which holds {expected}"

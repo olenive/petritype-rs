@@ -170,9 +170,9 @@ pub enum BuildError {
     /// A transition whose body [routes](crate::RoutedOutput) its outputs by
     /// type may emit a payload of a type none of its output places holds.
     ///
-    /// Either an output place is missing from the declaration, or the body
+    /// Either an output arc is missing from the declaration, or the body
     /// returns a payload the net has nowhere to put. A positional body,
-    /// where the position rather than the type picks the place, has no such
+    /// where the position rather than the type picks the arc, has no such
     /// question to answer.
     #[error("transition {transition:?} routes {type_name} to no output place")]
     UnroutableOutput {

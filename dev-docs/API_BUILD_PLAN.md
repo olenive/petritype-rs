@@ -388,8 +388,8 @@ decided).
   library makes and no token can be mistaken for. Not taken: a plain
   dict, which a place of dicts makes ambiguous; a class of the
   designer's own per transition, as Rust's struct is, can be added later.
-  A bare value goes by type only where exactly one output place fits, so
-  nothing is copied unasked and a second output place of one type cannot
+  A bare value goes by type only where exactly one output arc fits, so
+  nothing is copied unasked and a second output arc of one type cannot
   change where results go. Large data is shared by the token's type, a
   `Shared[...]` field, as a Rust token holds an `Arc`. Not taken: a place
   declaring how its tokens are handed over, said again on every place of

@@ -433,7 +433,7 @@ impl RouteTable {
     /// This is DESIGN §4.5's check and the table in one pass, because they
     /// are the same question: a payload type resolves iff exactly one output
     /// arc's place holds it, two arcs into one place included, and an output
-    /// place is honest iff some payload type resolves to it.
+    /// arc is honest iff some payload type resolves to it.
     pub(crate) fn resolve(
         payloads: &[(TypeId, &'static str)],
         outputs: &[(TypeId, &'static str)],
@@ -459,7 +459,7 @@ impl RouteTable {
             entries.push((payload, index));
         }
 
-        // Every output place has to be reachable by something, or the
+        // Every output arc has to be reachable by something, or the
         // diagram draws an arc no token can travel.
         for (index, (output, _)) in outputs.iter().enumerate() {
             if !entries.iter().any(|(payload, _)| payload == output) {
@@ -470,7 +470,7 @@ impl RouteTable {
         Ok(RouteTable { entries })
     }
 
-    /// The output place this payload type goes to, or `None` for a type the
+    /// The output arc this payload type goes along, or `None` for a type the
     /// table was not built for.
     pub(crate) fn index_of(&self, payload: TypeId) -> Option<usize> {
         self.entries
@@ -493,7 +493,7 @@ impl fmt::Debug for RouteTable {
 /// Why a routed body and its output places do not fit together.
 ///
 /// Produced when the transition is declared, where the transition's name is
-/// not yet known and an output place is still an index;
+/// not yet known and an output arc is still an index;
 /// [`build`](crate::NetBuilder::build) turns it into the
 /// [`BuildError`](crate::BuildError) that names both.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -511,9 +511,9 @@ pub enum RoutingProblem {
         /// The indices of the output arcs it fits, in order.
         outputs: Vec<usize>,
     },
-    /// An output place that no payload type can reach.
+    /// An output arc that no payload type can reach.
     Unreachable {
-        /// Its index among the transition's output places.
+        /// Its index among the transition's output arcs.
         output: usize,
     },
 }

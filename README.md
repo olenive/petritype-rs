@@ -479,8 +479,9 @@ leave, and a survey arc reads what is left. An inhibitor arc counts what is ther
 or two survey arcs on one place are a build error, `BuildError::ArcCannotSharePlace`.
 
 Output arcs of one transition may share a place where each carries something else: one of new tokens, and one passing
-on each input arc, so that a transition may pass a token back and put a new one beside it. Their tokens arrive in the
-order the arcs are declared, a token passed back to its own place where it stood. Two that carry the same are
+on each input arc, so that a transition may pass a token back and put a new one beside it. Their tokens arrive arc by
+arc in the order the arcs are declared, or in the order of the list a placement function answers, a token passed back
+to its own place where it stood. Two that carry the same are
 `BuildError::DuplicateOutputPlace`: one arc with a count or a range puts several tokens there.
 
 An arc that takes from a place whose tokens carry nets names every place in them its body changes, a put, a removal
@@ -763,14 +764,15 @@ display ([Controls and token styles](#controls-and-token-styles)).
 
 | term | what it is | who writes it |
 |---|---|---|
-| **transition** | name + input arcs + output arcs + body + optional output distribution function + optional guard, priority and timing | you, in the builder |
+| **transition** | name + input arcs + output arcs + body + optional placement function + optional guard, priority and timing | you, in the builder |
 | **body** | the domain function; knows nothing about places | you, usually it already exists |
-| **output distribution function** | turns the body's result into "which token goes along which output arc"; optional; composed onto the body with `body.output_distribution(f)` | you, next to the net, where the arc handles are in scope |
-| `Distribution` | the value an output distribution function returns: typed (output arc, token) pairs, each arc named by its handle, `arc.arc_ref()` | returned, not written |
-| `land` | the engine step that applies whatever the body or distribution function returned | nobody; internal |
+| **placement function** | named; handed the body's result alone, it answers which token goes along which output arc, in what order; composed onto the body with `body.placement_function("route", f)` | you, next to the net, where the arc handles are in scope |
+| `Placement` | what a placement function answers: an ordered list of typed (output arc, token) pairs, each arc named by its handle, `arc.arc_ref()` | returned, not written |
+| `land` | the engine step that applies whatever the body or placement function returned | nobody; internal |
 
-A body gives its result per output arc, by the arc's name, in one of four ways,
-chosen by the return type of the body or of its output distribution function:
+Without a placement function, a body gives its result per output arc in one of
+three ways, chosen by its return type, and the tokens land arc by arc in the
+order the arcs are declared:
 
 - **Positional**: a tuple; position *i* goes to the *i*-th output arc. Use when
   output places share a type.
@@ -779,15 +781,17 @@ chosen by the return type of the body or of its output distribution function:
 - **Routed**: any other value; each payload goes along the one output arc whose
   place has its type (two such arcs are `AmbiguousOutput`). Use when types are
   distinct.
-- **Distribution**: (output arc, token) pairs, each arc named by a handle
-  taken from it. Use for data-dependent routing among arcs into same-typed
-  places, or dynamic fan-out.
+
+With a placement function the body returns any value, and the function's
+`Placement` names each arc by a handle taken from it; its tokens land in the
+order of the list, so two arcs into one place may be interleaved. Use it for
+data-dependent routing among arcs into same-typed places, dynamic fan-out, or
+an order of arrival. Only a placement function answers a `Placement`: a body
+that returns one does not compile. It keeps domain functions unchanged when the
+net's connectivity changes, the decision living beside the net. A drawing shows
+it as `placement route`, and the wire lists it as `{"function": "route"}`.
 
 A value sent along two arcs is cloned by the body.
-
-The output distribution function exists so domain functions stay unchanged when
-the net's connectivity changes: the routing decision lives beside the net, not
-inside the function that computes the result.
 
 ## Licence
 

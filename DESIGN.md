@@ -47,7 +47,7 @@ Kept, with the same meaning:
 | presence required on an input arc, but for the arcs of every token, zero or more (2026-10-14) | same: a reset arc with no least and a survey arc (§4.4) |
 | results per output arc by name, `Results(arc=value)` | a tuple by arc order, or a wiring struct by field |
 | a result by type, along the one output arc it fits | routed output form, resolved at build time |
-| `output_distribution_function`, answering by arc name | `Distribution` output form, by a typed handle of each arc |
+| a named placement function answering a `Placement` of arc names and tokens | `body.placement_function("name", f)` answering a `Placement`, by a typed handle of each arc |
 | a firing launched in one call and landed in a later one | `fire` or `step`, then `wait` or `catch_up` |
 | a firing reserved, then launched on request | same: `waits_for_launch`, `Net::launch` (§6.2) |
 | concurrent mode: consume synchronously, land later | same |
@@ -619,7 +619,7 @@ Another net fills the same fields with arcs of its own, a filtered take for
 Bodies are `Fn`: no function of a net keeps state between firings, so what
 must be remembered is a token, which a save holds and a drawing shows. What
 a body captures must be `Send + Sync`: `Arc`, `Mutex` or atomics for what it
-shares with its host. So is an output distribution function.
+shares with its host. So is a placement function.
 
 A guard, a filter, a key function and a priority are handed the tokens
 themselves, by reference, never copies (the owner, 2026-12-04): they are
@@ -637,8 +637,9 @@ tuple of output arcs, each a place with its name (`count.named("count")`),
 or as the struct of outputs `#[derive(Outputs)]` generates, filled with
 bare place handles, each output arc named by its field. Outputs are of one
 kind today, *put*, which appends the tokens a value is worth to its place.
-The body's **return type**, and the outputs it meets, select one of four
-forms:
+The body's **return type**, and the outputs it meets, select one of three
+forms, whose tokens land arc by arc in the order the arcs are declared; or
+a placement function composed after the body answers the outputs itself:
 
 **Positional**: the return type is a tuple. Position *i* goes along output
 arc *i* and is `T`, `Option<T>` or `Vec<T>` for its place's `T` (trait
@@ -701,33 +702,33 @@ Build-time checks for routed bodies (`BuildError` naming transition and type):
   body is wrapped, so `transition()` stays infallible; the first problem per
   transition is kept by the builder and reported by `build()`.
 
-**Distribution**: the body, or an *output distribution function* composed
-after it, returns a `Distribution`: typed `(output arc, token)` pairs. The
-escape hatch for data-dependent routing among arcs into same-typed places,
-dynamic fan-out, or anything else. It names arcs, not places, since output
-arcs of one transition may share a place and a place then picks none: each
-arc by a handle, `OutputArcRef<T>`, taken from the arc as declared
-(`arc.arc_ref()`, or from a struct of outputs by the field,
-`arcs.heavy_arc_ref()`), with no shorthand by place. The handle carries the
-place's type, so a token of another type does not compile; it is used by
-reference, so a body called for every firing copies nothing.
+**Placement function**: a named function composed onto the **body**,
+`body.placement_function("name", f)`, before `transition()` erases the
+body's return type. It is handed the body's result alone, of any type, runs
+with the body while the firing is in flight, and answers a `Placement`: an
+ordered list of typed `(output arc, token)` pairs, and nothing else. A body
+never returns a `Placement` (it does not compile). Its tokens land in the
+order of the list, so two arcs into one place may be interleaved; a token
+passed back to its own place keeps its position. It is for data-dependent
+routing among arcs into same-typed places, dynamic fan-out, or an order of
+arrival, and keeps **domain functions unchanged**: `make_a_ball` knows
+nothing about the net. If the body returns `Result<R, E>`, `f` takes `R` and
+an `Err` fails the firing without calling it.
 
-The output distribution function exists so that **domain functions stay
-unchanged**: `make_a_ball` knows nothing about the net; the routing decision
-lives next to the net, where the handles are in scope. It takes the body's
-result only, runs with the body while the firing is in flight, and may return
-any output form; *its* return type decides the form. It is composed onto the
-**body**, `body.output_distribution(f)`, before `transition()`, which erases
-the body's return type. If the body returns `Result<R, E>`, `f` takes `R` and
-an `Err` short-circuits to a failure.
+Each arc is named by a handle, `OutputArcRef<T>`, taken from the arc as
+declared (`arc.arc_ref()`, or from a struct of outputs by the field,
+`arcs.heavy_arc_ref()`), never by a place, since output arcs of one
+transition may share one. The handle carries the place's type, so a token of
+another type does not compile; it is used by reference, so nothing is copied
+per firing.
 
 ```rust
 let balls = (red.named("red").at_most(1), blue.named("blue").at_most(1), other.named("other").at_most(1));
 let (to_red, to_blue, to_other) = (balls.0.arc_ref(), balls.1.arc_ref(), balls.2.arc_ref());
 b.transition("Make a Ball", (TakeArc::new(paint).named("paint"),), balls,
-    make_a_ball.output_distribution(move |ball: Ball| {
+    make_a_ball.placement_function("by_colour", move |ball: Ball| {
         let arc = match ball.color.as_str() { "red" => &to_red, "blue" => &to_blue, _ => &to_other };
-        Distribution::new().along(arc, ball)        // along(&OutputArcRef<Ball>, Ball): type-checked; chainable
+        Placement::new().along(arc, ball)        // along(&OutputArcRef<Ball>, Ball): type-checked; chainable
     }));
 ```
 
@@ -735,14 +736,11 @@ A handle cannot know its transition, which does not exist yet when the arc is
 declared: it names its arc by name and place, with its net. As the firing
 lands, before anything is written, the arc is found among the transition's
 output arcs; one of another net or none of them fails the whole firing
-(`DistributionError` inside `FiringFailed`), as in any failure (§7). There is
-no build-time reachability check for this form: a `Distribution` may never
-name some declared output arc, and the net still builds.
-
-Vocabulary for one transition: **body** (domain function), **output
-distribution function** (author-written, optional), **`Distribution`** (the
-value it returns), **`land`** (the engine's landing, internal; applies
-whatever was returned, in every form).
+(`PlacementError` inside `FiringFailed`), as in any failure (§7). There is
+no build-time reachability check: a `Placement` may never name some declared
+output arc. The name is one of the net's function names, refused empty or
+taken as a guard's is, and is drawn (`placement by_colour`) and listed on
+the wire.
 
 Rules common to all forms:
 - `Result<Outputs, E>` always means failure (§7), never routing. Two-way
@@ -759,7 +757,8 @@ Rules common to all forms:
   gives its result per output arc by name, so the read API and the
   topology list an output arc by its name, its ends and what it declares,
   and the wire by its name and its ends. A tuple's
-  positions and a wiring struct's fields are the arcs in listed order.
+  positions and a wiring struct's fields are the arcs in listed order. A
+  placement function is listed by its name alone.
 
 ## 5. Builder API (the author's view)
 
@@ -837,7 +836,7 @@ b.transition(
 Builder ergonomics:
 - **Transitions chain.** `transition()` inserts the transition and returns a
   `TransitionBuilder<'_>` (holds `&mut NetBuilder` + the id); `.guard`
-  and `.priority` mutate in place and return the handle (`.output_distribution` is on the body, see §4.5); `.id()` yields the `TransitionId` when needed.
+  and `.priority` mutate in place and return the handle (`.placement_function` is on the body, see §4.5); `.id()` yields the `TransitionId` when needed.
   Id-taking methods on `NetBuilder` exist underneath but are not the
   documented way.
 - **Places don't chain.** `b.place::<T>(name)` returns `PlaceRef<T>` directly;
@@ -1983,9 +1982,9 @@ function the token by reference, and `enabled` and `firable` take
 It cannot close interior
 mutability inside a token (a `Mutex` or an atomic reached through `&T`),
 state a closure captured (an `Arc<Mutex<Net>>` of another net), or a net
-the closure builds and writes itself, which Python refuses. An output
-distribution function is given the body's result by value and runs inside
-the body's call, so it can change a net the body built into that result;
+the closure builds and writes itself, which Python refuses. A placement
+function is given the body's result by value and runs inside the body's
+call, so it can change a net the body built into that result;
 Python refuses it that.
 
 **Whole-state acts** stay allowed for the program: importing a marking
@@ -2108,7 +2107,7 @@ an encapsulated net.
   is cloned for it. `Failed.put_back` names them, and `kind` says whether
   the body failed (`Body`) or its result could not be placed (`Result`).
 - **Landing is all or nothing.** Every output and every write into a net
-  the body reaches is checked, a `Distribution`'s arc, a token passed
+  the body reaches is checked, a `Placement`'s arc, a token passed
   on or moved, stand-ins and every key, before any token lands; a key
   function that panics fails the firing, and refuses a token put in from
   outside (`NetError::KeyRefused`).
@@ -2183,7 +2182,7 @@ the `Display` message (`place "Uploads" (PlaceId(3)) cannot clone its
 tokens`), the id stays as the field a program matches on. A not-found
 error (`NoSuchPlace`, `UnknownTransition`, `ForeignFiring`, the by-name
 `CommandError`s) carries the id alone, since there is no name; an error
-naming several things (`DistributionError`: the transition, the arc and its
+naming several things (`PlacementError`: the transition, the arc and its
 place) carries each one's name, and a place of another net is not named.
 `BuildError` carries names only, as before. Events carry ids only: they are for
 programs, and the net is alive when they are read.
@@ -2610,7 +2609,7 @@ and their transcripts show it.
 
 **Pattern notes.** A game's pattern "select by key" (take the whole place,
 a guard that scans it, a body that splits it, the rest returned through a
-`Distribution`) is one arc with a filter now. Its cost
+placement) is one arc with a filter now. Its cost
 was per firing, in the size *n* of the place: *n* tokens consumed and *n*
 produced (a remove and an add per token, as the proposal counts them),
 *n* − 1 of them tokens nothing happened to, back where they were under
@@ -3004,7 +3003,8 @@ Opt-in:
 
 Compile-time (no check needed): arcs vs parameter types, positional
 return position types and count, non-unit return with zero output places, seeded token
-types, `Distribution::along` argument types.
+types, `Placement::along` argument types, a placement function's parameter
+and return types.
 
 ## 13. Drivers
 
@@ -3561,7 +3561,7 @@ cites them.
    switch off (§6.1). Tests: `firing.rs`.
 4. Outputs routed by type, `#[derive(Routed)]` (§4.5). Tests:
    `routed_outputs.rs`.
-5. The `Distribution` output form (§4.5). Tests: `distributions.rs`.
+5. The placement function (§4.5). Tests: `placement_functions.rs`.
 6. One firing launched, run and landed in separate calls, and `MutateArc`,
    gone since 2026-12-05 (§6.2, §7). Tests: `launch_and_land.rs`.
 7. Failure (§7). Tests: `failed_firings.rs`.

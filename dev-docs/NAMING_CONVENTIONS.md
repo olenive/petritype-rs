@@ -31,6 +31,7 @@ The words the two libraries share. Each rename and its reason is in
 | An arc that enables only while few enough tokens are present | inhibitor arc | Hands the body nothing |
 | Which tokens an arc accepts | filter | A function; the standard ones take their arguments as data |
 | A condition across a transition's inputs | guard | Handed its transition's inputs and the net's parameters |
+| What says which token goes along which output arc, in what order | placement function | Named; handed the transition function's result alone; answers a placement, an ordered list of output arcs and tokens |
 | A named value worked out from a token | key | A string, a whole number, true or false, or a number with a fraction |
 | The tokens chosen for one firing | binding | The literature's sense, and the only one |
 | A struct's fields tied to arcs (Rust) | wiring | `#[wiring(..)]` |
@@ -69,8 +70,7 @@ graph that is not a net (Python's graph of types and functions), in
 another library's names (`add_edges_from`, DOT's `edge`, SVG's
 `crispEdges`) and for the edge of a box; open and closed for a group
 drawn so, a connection, a file and an example's doors; the toggle widget
-(`Control::toggle`); the output distribution function and Rust's
-`Distribution`; colour for a drawing (DOT's `color`, `Rgb`, an example's
+(`Control::toggle`); colour for a drawing (DOT's `color`, `Rgb`, an example's
 own `Colour`); and plan for a layout's plan (`BoxPlan`), an import's or a
 load's, and in ordinary English.
 

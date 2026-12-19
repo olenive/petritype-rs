@@ -22,7 +22,7 @@ Removed:
   built and run inside a body, where the drawing cannot show it;
 - on Oleg's choice: the caching example in both libraries, whose Python net
   kept its cache between firings; `coloured_balls` in both, a
-  single-mechanic net whose distribution function transit also shows; and
+  single-mechanic net whose placement function transit also shows; and
   Python's parcel toy, whose one mechanic of its own was a cadence kept by
   hand, which timed transitions replace;
 - from the viewer: `oxygen`, whose two arcs for two alike tokens a weight
@@ -87,7 +87,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | Results by output arc name (Python `Results`, a Rust struct of outputs), or by position (a Rust tuple) | parcel-distribution [04], shop [07], kitchen [30] | shop | shop (by name); parcel-distribution, match-up (tuples) | parcel-v |
 | One value named for two arcs, copied unless frozen | | stats-ema | | |
 | Output back to a place the transition takes from or reads | parcel-distribution [04], traffic-light [08], levels [09], transit [05], post-office (?3) | traffic-light, transit, match-lengths, levels | traffic-light, transit, parcel-distribution, match-up, levels | parcel-v, traffic-light |
-| Output distribution function by arc name (Python) or `Distribution` by arc handle (Rust) | wildlife [06] (?10), transit [05] | wildlife, transit, match-lengths, rooms | wildlife, transit | |
+| Placement function, naming arcs by name (Python) or by handle (Rust), listed on the wire and drawn | wildlife [06] (?10), transit [05] | wildlife, transit, match-lengths, rooms | wildlife, transit | |
 | Several tokens along one arc (a list) | parcel-distribution [04], shop [07], trays [18], depot [23], kiln [28] | shop, traffic-light, empty-list, match-lengths | shop, traffic-light, parcel-distribution, match-up | parcel-v |
 | A token passed on, its id kept and the newest in its place (Python from round 5b, at the same transitions) | traffic-light, stepping-rules, levels, groups, cellar, harbour, odd-names | | levels, parcel-distribution, transit, hike | |
 | A token passed on back to its own place, its id and position kept | trays [18], post-office [19], transit [05], kiln [28] (its id; the crate is last either way), kitchen [30] (`Taste`, two at once) | transit | transit | |
@@ -417,6 +417,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 - An inhibitor arc that counts a token its own firing takes.
 - Takers that pass over a token being read (Rust `readers_and_takers.rs`, `reset_and_survey_arcs.rs`, `deep_concurrent.rs`): a taker that cannot launch, a reset arc waiting for a reader, what a survey holds, the program refused on a token being read, a net a reader holds passed over. Roll-call [17] has two readers of one token in flight at once; no net has a reader in flight beside a taker.
 - A whole list passed on at once (Rust `PassOnAll`), and a loan compared as its token (Rust `passing_on.rs`).
+- A placement interleaving two output arcs into one place, against results by position and by name (Rust `output_arcs_sharing_a_place.rs`, the search property `place_limits_reset_arc_truncation`).
 - Large data shared and never copied: Python's `Shared[...]` field (`test_shared.py`). The time-series net, whose tokens hold an array, would be the place to show it.
 - `heartbeat` (Python `test_runner_slow_body.py`, viewer `remote_process.rs`).
 - Wiring beyond the shop's (`petritype/tests/wiring.rs`): a field filled by a net parameter (`Param`), a struct of arcs as one input position beside a plain arc and a parameter, one wiring reused by two transitions, an `Option` output field (zero or one token).
@@ -434,8 +435,8 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
 |---|---|---|---|---|
 | **Conformance nets** | | | | |
 | parcel-distribution | Py `tests/protocol_nets/parcel_distribution.py` + Rs `examples/parcel_distribution/net.rs`, which the example, the runner and the viewer include | 4/4 | reset arcs with leasts 2 and 1, two inhibitor arcs that hold the last truck back, two outputs by name, output back to its place, list and empty list, a port, seeds; [01]–[04] | — |
-| transit (?5) | Py `examples/tokens_as_nets/transit.py` (+ `transit_journey`) + Rs `examples/transit/net.rs` | 10/13; Cabin 6/6, Deck 6/6, Pod 5/4 | read, survey, many inhibitors, take with reach, passed on to its own place, distribution, sinks, guards on the carried net and its parameters, body reads a parameter, load parameter, templates, outer-first stepping, ports in the cabin; [05] | reach on a take; net injected as JSON; guard on a carried net's parameters |
-| wildlife | Py `examples/token_view_filtering/wildlife.py` (+ `wildlife_filter`) + Rs `examples/wildlife/net.rs` | 6/6 | filtered takes putting a species back changed, `equal`, `greater_than`, `all_of`, a parameter in a filter, a guard asking a parameter only, distribution (?10), text and whole keys as functions, a function priority asking a token and a parameter, query and `distinct` in code, sinks, ports; [06] | query in code (with its Rust twin) |
+| transit (?5) | Py `examples/tokens_as_nets/transit.py` (+ `transit_journey`) + Rs `examples/transit/net.rs` | 10/13; Cabin 6/6, Deck 6/6, Pod 5/4 | read, survey, many inhibitors, take with reach, passed on to its own place, a placement function, sinks, guards on the carried net and its parameters, body reads a parameter, load parameter, templates, outer-first stepping, ports in the cabin; [05] | reach on a take; net injected as JSON; guard on a carried net's parameters |
+| wildlife | Py `examples/token_view_filtering/wildlife.py` (+ `wildlife_filter`) + Rs `examples/wildlife/net.rs` | 6/6 | filtered takes putting a species back changed, `equal`, `greater_than`, `all_of`, a parameter in a filter, a guard asking a parameter only, a placement function (?10), text and whole keys as functions, a function priority asking a token and a parameter, query and `distinct` in code, sinks, ports; [06] | query in code (with its Rust twin) |
 | shop | Py `examples/arcs_on_empty_places/shop.py` (+ `shop_day`, with an inbox) + Rs `examples/shop.rs` with `examples/shop/net.rs`, which the runner's example includes | 4/1 | a survey of all with least 0 on a place usually empty, two outputs by name (Rs: wiring structs `Pricing` and `Priced` round a library function that names no place and no arc), a list along one arc and nothing along it, ports, no seed, hosted 24/7 with `start`, `idle`, an `inject` while running and `stop`; [07] | Rust wiring by struct fields; `idle`, `stop`, 24/7 hosting |
 | traffic-light | Py `examples/arcs_on_empty_places/traffic_light.py` (+ `traffic_light_junction`) + Rs `examples/traffic_light/net.rs`; also viewer `traffic_light.rs` | 4/3 | reset arc with no least (?1), a read arc of one, a guard on two arcs, a self-loop, controls, fill, never quiesces, a read that waits for its launch, a launch value, a launch control, `not_reserved`, a run stopping `waiting_for_launch`, a step that reserves beside a launch; [08] | reset arc with no least; `press`; fill; a launch value; a launch control; `not_reserved`; a run stopping for a launch; a step reserving beside a launch |
 | stepping-rules | Py `tests/protocol_nets/stepping_rules.py` + Rs runner | 6/1; Worker 2/1, Team 3/1 | all four stepping rules, two levels, registered templates; [10] | take-turns and passive stepping |
@@ -467,16 +468,16 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
 | empty-list | Py `special_cases/returning_empty_list.py` | 3/2 | list into a place of its element type, empty list, a list kept as one token in a place of lists | a list kept as one token |
 | stats-ema | Py `time_series_stats/stats_net.py` | 7/5 | kwargs, one value named for two arcs, relationship graph | one value named for two arcs; `kwargs`; the relationship graph |
 | traffic-monitor | Py `toy/interactive_traffic_monitor.py` (+ notebook, a half-hour watch in the gallery) | 3/3 | a source every 5 min on a clock that stands still, runs to `until`, each reading stamped with its `due_at`, three number priorities, a refresh | source transition |
-| match-lengths | Py `toy/match_up_tokens/01_match_lengths.py` + Rs `match_up_tokens.rs` | 3/1 | two reset arcs with a least, a guard on both, outputs back, distribution (Py) or a tuple (Rs) | — |
-| rooms | Py `toy/state_machines/01_rooms.py` | 3/3 | guards asking a parameter only, distribution, `SetNetParam` | — |
+| match-lengths | Py `toy/match_up_tokens/01_match_lengths.py` + Rs `match_up_tokens.rs` | 3/1 | two reset arcs with a least, a guard on both, outputs back, a placement function (Py) or a tuple (Rs) | — |
+| rooms | Py `toy/state_machines/01_rooms.py` | 3/3 | guards asking a parameter only, a placement function, `SetNetParam` | — |
 
 **Twins that differ:**
 - **shop, traffic-light, wildlife, transit, and the 15 runner conformance twins:** the same net. The differences are idiom only:
   - Rust marks places serializable, and returns a tuple (the shop a struct of outputs) where Python gives `Results`.
-  - Rust's `Settle` and `Arrive` return a `Distribution`, by arc, where Python uses a distribution function.
+  - Rust's `Settle` and `Arrive` return what their placement functions are handed, the habitat or the destination beside the token, where Python's bodies return the token and its placement function reads its destination.
   - Rust's traffic light declares `resettable`.
 - **hike** and **levels:** one net in both libraries, held to one stated run by a test in each; Rust's levels declares `resettable`.
-- **match-lengths:** Python uses a distribution function; Rust returns a tuple.
+- **match-lengths:** Python uses a placement function; Rust returns a tuple.
 - **web-scrape:** Rust's `Scrape` is timed, on a simulated clock; Python's is not.
 
 ## 4. Facts for tidying

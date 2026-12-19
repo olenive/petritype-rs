@@ -201,7 +201,7 @@ Step 1, by the assistant, reported to Oleg:
   as an input arc took) and `passes_on` in Python; the same as methods
   in Rust, `passing_on` beside `reaching`.
 - A transition that answers along one of several arcs declares 0 to 1 on
-  each, a distribution function too. "Exactly one in all" is not said,
+  each, a placement function too. "Exactly one in all" is not said,
   and step 2 will reserve room on every such arc.
 - Where the body's type tells, a mismatch with the arc is refused when
   the net is built; otherwise the firing fails as it lands.

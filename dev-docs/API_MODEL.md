@@ -29,8 +29,8 @@ in `API_OPERATIONS.md`.
 
 - **A caller creates a net by sending its definition as data**: places,
   transitions, arcs, groups, ports. Each transition names a body a
-  programmer registered in that runner; guards, priorities and selectors
-  are registered by name too. Sending code is ruled out (not
+  programmer registered in that runner; placement functions, guards,
+  priorities and selectors are registered by name too. Sending code is ruled out (not
   interchangeable, and it runs a caller's code in the net's process).
   Loading a registered net by name stays as the first stage.
 - **A net's structure is fixed once built and changed by replacement**: a
@@ -296,7 +296,8 @@ in `API_OPERATIONS.md`.
   effect on the world; the note is the form the library can show. Not
   taken: a journal place in every net.
 - **No function of a net keeps state between firings** (Oleg,
-  2026-12-01): not a body, a guard, a filter or a timing function. What
+  2026-12-01): not a body, a placement function, a guard, a filter or a
+  timing function. What
   must be remembered is a token. Reasons: a save, a restore and a
   duplicate hold tokens and would lose or share anything hidden; hidden
   state is a dependency the drawing does not show; and two firings of one
@@ -463,7 +464,9 @@ in `API_OPERATIONS.md`.
     an arc may use, and have no part on a quantitative place; the amounts
     function says how much moves; the guard, seeing both, says yes or no;
     the timing says when; the body does the work after launch and is
-    handed what was taken and moved. A transition that only moves
+    handed what was taken and moved; the placement function, handed the
+    body's result alone, says which token goes along which output arc and
+    in what order. A transition that only moves
     amounts needs no body. A body that brings a number in from outside
     (it reads a meter) may still decide an output's amount within the
     arc's declared most.

@@ -335,6 +335,9 @@
         {
          "name": "Arrive",
          "detail": "<any>",
+         "placement_function": {
+          "function": "route_arrival"
+         },
          "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,

@@ -260,6 +260,9 @@
         {
          "name": "Settle",
          "detail": "<any>",
+         "placement_function": {
+          "function": "route_settlement"
+         },
          "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
@@ -1755,6 +1758,9 @@
         {
          "name": "Settle",
          "detail": "<any>",
+         "placement_function": {
+          "function": "route_settlement"
+         },
          "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
@@ -3738,6 +3744,9 @@
         {
          "name": "Settle",
          "detail": "<any>",
+         "placement_function": {
+          "function": "route_settlement"
+         },
          "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,

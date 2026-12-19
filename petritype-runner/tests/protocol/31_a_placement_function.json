@@ -1,0 +1,644 @@
+{
+ "net": "kitchen",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "kitchen",
+     "threads": 4
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "1",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Soups",
+     "token": "leek soup"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Soups",
+      "id": "<id:leek_soup>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "2",
+     "result": {
+      "status": "injected",
+      "id": "<id:leek_soup>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Soups",
+     "token": "pea soup"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Soups",
+      "id": "<id:pea_soup>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "3",
+     "result": {
+      "status": "injected",
+      "id": "<id:pea_soup>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Salads",
+     "token": "green salad"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Salads",
+      "id": "<id:green_salad>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Line Up": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "4",
+     "result": {
+      "status": "injected",
+      "id": "<id:green_salad>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Line Up",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "Line Up",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "soups",
+        "place": "Soups",
+        "id": "<id:leek_soup>",
+        "does": "take"
+       },
+       {
+        "arc": "soups",
+        "place": "Soups",
+        "id": "<id:pea_soup>",
+        "does": "take"
+       },
+       {
+        "arc": "salad",
+        "place": "Salads",
+        "id": "<id:green_salad>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Line Up": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Line Up",
+      "produced": [
+       {
+        "arc": "soups_out",
+        "place": "Counter",
+        "id": "<id:leek_soup>",
+        "label": "<label>"
+       },
+       {
+        "arc": "salad_out",
+        "place": "Counter",
+        "id": "<id:green_salad>",
+        "label": "<label>"
+       },
+       {
+        "arc": "soups_out",
+        "place": "Counter",
+        "id": "<id:pea_soup>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "5",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Line Up",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "soups_out",
+          "place": "Counter",
+          "id": "<id:leek_soup>",
+          "label": "<label>"
+         },
+         {
+          "arc": "salad_out",
+          "place": "Counter",
+          "id": "<id:green_salad>",
+          "label": "<label>"
+         },
+         {
+          "arc": "soups_out",
+          "place": "Counter",
+          "id": "<id:pea_soup>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_place_tokens",
+    "params": {
+     "place": "Counter"
+    }
+   },
+   "expect": [
+    {
+     "id": "6",
+     "result": {
+      "place": "Counter",
+      "marking_version": "<version>",
+      "count": 3,
+      "offset": 0,
+      "limit": 200,
+      "tokens": [
+       {
+        "id": "<id:leek_soup>",
+        "label": "<label>"
+       },
+       {
+        "id": "<id:green_salad>",
+        "label": "<label>"
+       },
+       {
+        "id": "<id:pea_soup>",
+        "label": "<label>"
+       }
+      ],
+      "has_more": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Soups",
+     "token": "onion soup"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Soups",
+      "id": "<id:onion_soup>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "status": "injected",
+      "id": "<id:onion_soup>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Soups",
+     "token": "cold tomato soup"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Soups",
+      "id": "<id:cold_tomato_soup>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "8",
+     "result": {
+      "status": "injected",
+      "id": "<id:cold_tomato_soup>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Salads",
+     "token": "potato salad"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Salads",
+      "id": "<id:potato_salad>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Line Up": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "9",
+     "result": {
+      "status": "injected",
+      "id": "<id:potato_salad>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Line Up",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "Line Up",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "soups",
+        "place": "Soups",
+        "id": "<id:onion_soup>",
+        "does": "take"
+       },
+       {
+        "arc": "soups",
+        "place": "Soups",
+        "id": "<id:cold_tomato_soup>",
+        "does": "take"
+       },
+       {
+        "arc": "salad",
+        "place": "Salads",
+        "id": "<id:potato_salad>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Line Up": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "failed",
+     "params": {
+      "firing": 2,
+      "transition": "Line Up",
+      "kind": "result",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "soups",
+        "place": "Soups",
+        "id": "<id:onion_soup>"
+       },
+       {
+        "arc": "soups",
+        "place": "Soups",
+        "id": "<id:cold_tomato_soup>"
+       },
+       {
+        "arc": "salad",
+        "place": "Salads",
+        "id": "<id:potato_salad>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Line Up": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "10",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Line Up",
+        "status": "failed",
+        "kind": "result",
+        "error": "<label>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_place_tokens",
+    "params": {
+     "place": "Soups"
+    }
+   },
+   "expect": [
+    {
+     "id": "11",
+     "result": {
+      "place": "Soups",
+      "marking_version": "<version>",
+      "count": 2,
+      "offset": 0,
+      "limit": 200,
+      "tokens": [
+       {
+        "id": "<id:onion_soup>",
+        "label": "<label>"
+       },
+       {
+        "id": "<id:cold_tomato_soup>",
+        "label": "<label>"
+       }
+      ],
+      "has_more": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_place_tokens",
+    "params": {
+     "place": "Salads"
+    }
+   },
+   "expect": [
+    {
+     "id": "12",
+     "result": {
+      "place": "Salads",
+      "marking_version": "<version>",
+      "count": 1,
+      "offset": 0,
+      "limit": 200,
+      "tokens": [
+       {
+        "id": "<id:potato_salad>",
+        "label": "<label>"
+       }
+      ],
+      "has_more": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_place_tokens",
+    "params": {
+     "place": "Counter"
+    }
+   },
+   "expect": [
+    {
+     "id": "13",
+     "result": {
+      "place": "Counter",
+      "marking_version": "<version>",
+      "count": 3,
+      "offset": 0,
+      "limit": 200,
+      "tokens": [
+       {
+        "id": "<id:leek_soup>",
+        "label": "<label>"
+       },
+       {
+        "id": "<id:green_salad>",
+        "label": "<label>"
+       },
+       {
+        "id": "<id:pea_soup>",
+        "label": "<label>"
+       }
+      ],
+      "has_more": false
+     }
+    }
+   ]
+  }
+ ]
+}

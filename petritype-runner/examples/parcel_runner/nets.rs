@@ -1896,8 +1896,8 @@ pub mod kitchen {
     use std::fmt;
 
     use petritype::{
-        Filter, Guard, InhibitorArc, Lent, Net, NetBuilder, Offered, PassOn, ReadArc, ResetArc,
-        Selector, SurveyArc, TakeArc, TransitionId,
+        Filter, Guard, InhibitorArc, Lent, Net, NetBuilder, Offered, PassOn, Placement,
+        PlacementFunction, ReadArc, ResetArc, Selector, SurveyArc, TakeArc, TransitionId,
     };
     use petritype_runner::LoadError;
     use serde::{Deserialize, Serialize};
@@ -1953,6 +1953,10 @@ pub mod kitchen {
 
     impl std::error::Error for BinFull {}
 
+    /// A dish `Line Up` passes on, beside its name, which its placement
+    /// function reads: a `PassOn` holds nothing of its token.
+    type Dish = (String, PassOn<String>);
+
     /// The items' names, oldest first, `"a, b, c"`, or `"nothing"`.
     fn listed<'a>(items: impl IntoIterator<Item = &'a Item>) -> String {
         let names: Vec<&str> = items.into_iter().map(|item| item.name.as_str()).collect();
@@ -2001,8 +2005,16 @@ pub mod kitchen {
     /// passes both back, along arcs declared in the other order, so it
     /// needs no room. `Clear Pass`, a batch of three at most, takes one
     /// plate a time and surveys the plates left, at least one. Each of these
-    /// but `Plate Up` writes into `Log` too. Each place the transcripts
-    /// write into from outside is a port.
+    /// but `Plate Up` writes into `Log` too.
+    ///
+    /// `Line Up`, declared last, takes two soups from `Soups` and a salad
+    /// from `Salads` and passes all three on into `Counter`, along two arcs,
+    /// as its placement function `soup_salad_soup` places them: the first
+    /// soup, the salad, then the second soup. A soup gone cold, named
+    /// `cold ...`, it leaves out, which the arc that passes on the soups
+    /// does not allow, so that firing fails and its dishes go back.
+    ///
+    /// Each place the transcripts write into from outside is a port.
     pub fn kitchen(_: &petritype_runner::Params) -> Result<Net, LoadError> {
         let mut b = NetBuilder::new();
         let closed = b.place::<String>("Closed");
@@ -2019,8 +2031,12 @@ pub mod kitchen {
         let hob = b.place::<String>("Hob");
         let pass = b.place::<String>("Pass");
         let checks = b.place::<String>("Checks");
+        let soups = b.place::<String>("Soups");
+        let salads = b.place::<String>("Salads");
+        let counter = b.place::<String>("Counter");
         for place in [
-            closed, eggs, recipes, crates, notices, staff, log, hob, pass, checks,
+            closed, eggs, recipes, crates, notices, staff, log, hob, pass, checks, soups, salads,
+            counter,
         ] {
             b.serializable(place);
         }
@@ -2028,7 +2044,9 @@ pub mod kitchen {
         b.serializable(scraps);
         b.serializable(fridge);
         b.serializable(brigade);
-        for place in [closed, eggs, recipes, crates, staff, hob, pass, checks] {
+        for place in [
+            closed, eggs, recipes, crates, staff, hob, pass, checks, soups, salads,
+        ] {
             b.port(place);
         }
         b.port(orders);
@@ -2222,6 +2240,40 @@ pub mod kitchen {
             },
         )
         .batch_at_most(3);
+        let lined_up = (
+            counter.named("soups_out").passing_on("soups"),
+            counter.named("salad_out").passing_on("salad"),
+        );
+        let (soups_out, salad_out) = (lined_up.0.arc_ref(), lined_up.1.arc_ref());
+        b.transition(
+            "Line Up",
+            (
+                TakeArc::new(soups).list_of(2).named("soups"),
+                TakeArc::new(salads).named("salad"),
+            ),
+            lined_up,
+            (|soups: Vec<Lent<String>>, salad: Lent<String>| -> (Vec<Dish>, Dish) {
+                let dish = |dish: Lent<String>| (String::clone(&dish), dish.pass_on());
+                (soups.into_iter().map(dish).collect(), dish(salad))
+            })
+            .placement_function(
+                "soup_salad_soup",
+                move |(soups, salad): (Vec<Dish>, Dish)| {
+                    let mut soups = soups.into_iter();
+                    let first = soups.next().map(|soup| (&soups_out, soup));
+                    let rest = soups.map(|soup| (&soups_out, soup));
+                    let mut placement = Placement::new();
+                    for (arc, (name, dish)) in
+                        first.into_iter().chain([(&salad_out, salad)]).chain(rest)
+                    {
+                        if !name.starts_with("cold") {
+                            placement.push(arc, dish);
+                        }
+                    }
+                    placement
+                },
+            ),
+        );
         b.selector(Selector::function("prefer_urgent", (), prefer_urgent));
         Ok(b.build()?)
     }

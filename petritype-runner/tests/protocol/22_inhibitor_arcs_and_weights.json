@@ -192,6 +192,23 @@
          "type_name": "<label>",
          "serializable": true,
          "port": true
+        },
+        {
+         "name": "Soups",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Salads",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Counter",
+         "type_name": "<label>",
+         "serializable": true
         }
        ],
        "transitions": [
@@ -353,6 +370,21 @@
          "switched_off_when_failed": false,
          "batch_at_least": 1,
          "batch_at_most": 3
+        },
+        {
+         "name": "Line Up",
+         "detail": "<any>",
+         "placement_function": {
+          "function": "soup_salad_soup"
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
        "arcs": [
@@ -670,6 +702,41 @@
          "transition": "Clear Pass",
          "direction": "out",
          "count": 1
+        },
+        {
+         "name": "soups",
+         "place": "Soups",
+         "transition": "Line Up",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "salad",
+         "place": "Salads",
+         "transition": "Line Up",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "soups_out",
+         "place": "Counter",
+         "transition": "Line Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "soups"
+         },
+         "passes_on": "soups"
+        },
+        {
+         "name": "salad_out",
+         "place": "Counter",
+         "transition": "Line Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "salad"
+         },
+         "passes_on": "salad"
         }
        ],
        "tie_break": "first_declared",
@@ -881,6 +948,23 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "Line Up": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -987,6 +1071,18 @@
          "tokens": []
         },
         "Checks": {
+         "count": 0,
+         "tokens": []
+        },
+        "Soups": {
+         "count": 0,
+         "tokens": []
+        },
+        "Salads": {
+         "count": 0,
+         "tokens": []
+        },
+        "Counter": {
          "count": 0,
          "tokens": []
         }
@@ -2357,6 +2453,23 @@
          "type_name": "<label>",
          "serializable": true,
          "port": true
+        },
+        {
+         "name": "Soups",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Salads",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Counter",
+         "type_name": "<label>",
+         "serializable": true
         }
        ],
        "transitions": [
@@ -2518,6 +2631,21 @@
          "switched_off_when_failed": false,
          "batch_at_least": 1,
          "batch_at_most": 3
+        },
+        {
+         "name": "Line Up",
+         "detail": "<any>",
+         "placement_function": {
+          "function": "soup_salad_soup"
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
        "arcs": [
@@ -2835,6 +2963,41 @@
          "transition": "Clear Pass",
          "direction": "out",
          "count": 1
+        },
+        {
+         "name": "soups",
+         "place": "Soups",
+         "transition": "Line Up",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "salad",
+         "place": "Salads",
+         "transition": "Line Up",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "soups_out",
+         "place": "Counter",
+         "transition": "Line Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "soups"
+         },
+         "passes_on": "soups"
+        },
+        {
+         "name": "salad_out",
+         "place": "Counter",
+         "transition": "Line Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "salad"
+         },
+         "passes_on": "salad"
         }
        ],
        "tie_break": "first_declared",
@@ -3044,6 +3207,23 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "Line Up": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -3158,6 +3338,18 @@
          "tokens": []
         },
         "Checks": {
+         "count": 0,
+         "tokens": []
+        },
+        "Soups": {
+         "count": 0,
+         "tokens": []
+        },
+        "Salads": {
+         "count": 0,
+         "tokens": []
+        },
+        "Counter": {
          "count": 0,
          "tokens": []
         }

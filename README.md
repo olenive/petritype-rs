@@ -765,8 +765,8 @@ display ([Controls and token styles](#controls-and-token-styles)).
 |---|---|---|
 | **transition** | name + input arcs + output arcs + body + optional output distribution function + optional guard, priority and timing | you, in the builder |
 | **body** | the domain function; knows nothing about places | you, usually it already exists |
-| **output distribution function** | turns the body's result into "which token goes to which place"; optional; composed onto the body with `body.output_distribution(f)` | you, next to the net, where the place handles are in scope |
-| `Distribution` | the value an output distribution function returns: typed (place, token) pairs | returned, not written |
+| **output distribution function** | turns the body's result into "which token goes along which output arc"; optional; composed onto the body with `body.output_distribution(f)` | you, next to the net, where the arc handles are in scope |
+| `Distribution` | the value an output distribution function returns: typed (output arc, token) pairs, each arc named by its handle, `arc.arc_ref()` | returned, not written |
 | `land` | the engine step that applies whatever the body or distribution function returned | nobody; internal |
 
 A body gives its result per output arc, by the arc's name, in one of four ways,
@@ -779,8 +779,9 @@ chosen by the return type of the body or of its output distribution function:
 - **Routed**: any other value; each payload goes along the one output arc whose
   place has its type (two such arcs are `AmbiguousOutput`). Use when types are
   distinct.
-- **Distribution**: (place, token) pairs, a place naming its one arc. Use for
-  data-dependent routing among same-typed places, or dynamic fan-out.
+- **Distribution**: (output arc, token) pairs, each arc named by a handle
+  taken from it. Use for data-dependent routing among arcs into same-typed
+  places, or dynamic fan-out.
 
 A value sent along two arcs is cloned by the body.
 

@@ -87,7 +87,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | Results by output arc name (Python `Results`, a Rust struct of outputs), or by position (a Rust tuple) | parcel-distribution [04], shop [07], kitchen [30] | shop | shop (by name); parcel-distribution, match-up (tuples) | parcel-v |
 | One value named for two arcs, copied unless frozen | | stats-ema | | |
 | Output back to a place the transition takes from or reads | parcel-distribution [04], traffic-light [08], levels [09], transit [05], post-office (?3) | traffic-light, transit, match-lengths, levels | traffic-light, transit, parcel-distribution, match-up, levels | parcel-v, traffic-light |
-| Output distribution function by arc name (Python) or `Distribution` by place (Rust) | wildlife [06] (?10), transit [05] | wildlife, transit, match-lengths, rooms | wildlife, transit | |
+| Output distribution function by arc name (Python) or `Distribution` by arc handle (Rust) | wildlife [06] (?10), transit [05] | wildlife, transit, match-lengths, rooms | wildlife, transit | |
 | Several tokens along one arc (a list) | parcel-distribution [04], shop [07], trays [18], depot [23], kiln [28] | shop, traffic-light, empty-list, match-lengths | shop, traffic-light, parcel-distribution, match-up | parcel-v |
 | A token passed on, its id kept and the newest in its place (Python from round 5b, at the same transitions) | traffic-light, stepping-rules, levels, groups, cellar, harbour, odd-names | | levels, parcel-distribution, transit, hike | |
 | A token passed on back to its own place, its id and position kept | trays [18], post-office [19], transit [05], kiln [28] (its id; the crate is last either way), kitchen [30] (`Taste`, two at once) | transit | transit | |
@@ -473,7 +473,7 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
 **Twins that differ:**
 - **shop, traffic-light, wildlife, transit, and the 15 runner conformance twins:** the same net. The differences are idiom only:
   - Rust marks places serializable, and returns a tuple (the shop a struct of outputs) where Python gives `Results`.
-  - Rust's `Settle` and `Arrive` return a `Distribution` where Python uses a distribution function.
+  - Rust's `Settle` and `Arrive` return a `Distribution`, by arc, where Python uses a distribution function.
   - Rust's traffic light declares `resettable`.
 - **hike** and **levels:** one net in both libraries, held to one stated run by a test in each; Rust's levels declares `resettable`.
 - **match-lengths:** Python uses a distribution function; Rust returns a tuple.

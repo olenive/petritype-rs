@@ -47,7 +47,7 @@ Kept, with the same meaning:
 | presence required on an input arc, but for the arcs of every token, zero or more (2026-10-14) | same: a reset arc with no least and a survey arc (§4.4) |
 | results per output arc by name, `Results(arc=value)` | a tuple by arc order, or a wiring struct by field |
 | a result by type, to the one output place it fits | routed output form, resolved at build time |
-| `output_distribution_function`, answering by arc name | `Distribution` output form, keyed by its typed place |
+| `output_distribution_function`, answering by arc name | `Distribution` output form, by a typed handle of each arc |
 | a firing launched in one call and landed in a later one | `fire` or `step`, then `wait` or `catch_up` |
 | a firing reserved, then launched on request | same: `waits_for_launch`, `Net::launch` (§6.2) |
 | concurrent mode: consume synchronously, land later | same |
@@ -702,38 +702,42 @@ Build-time checks for routed bodies (`BuildError` naming transition and type):
   transition is kept by the builder and reported by `build()`.
 
 **Distribution**: the body, or an *output distribution function* composed
-after it, returns a `Distribution`: typed `(place, token)` pairs. The escape
-hatch for data-dependent routing among same-typed places, dynamic fan-out, or
-anything else.
+after it, returns a `Distribution`: typed `(output arc, token)` pairs. The
+escape hatch for data-dependent routing among arcs into same-typed places,
+dynamic fan-out, or anything else. It names arcs, not places, since output
+arcs of one transition may share a place and a place then picks none: each
+arc by a handle, `OutputArcRef<T>`, taken from the arc as declared
+(`arc.arc_ref()`, or from a struct of outputs by the field,
+`arcs.heavy_arc_ref()`), with no shorthand by place. The handle carries the
+place's type, so a token of another type does not compile; it is used by
+reference, so a body called for every firing copies nothing.
 
 The output distribution function exists so that **domain functions stay
-unchanged**: `make_a_ball` knows nothing about places; the routing decision
-lives next to the net, where the place handles are in scope, and can change
-with the net's connectivity without touching domain code. It takes the body's
-result only (not the inputs), runs with the body while the firing is in flight
-(so off-thread in concurrent mode), and may return any output form, not only a
-`Distribution`. When present, *its* return type decides the form and the
-body's return type is merely its input. It is composed onto the **body**,
-`body.output_distribution(f)` (extension trait `OutputDistribution`), before
-the pair is handed to `transition()`: by the time `transition()` returns the
-body's return type has been erased, so there is nothing left to compose. If
-the body returns `Result<R, E>`, `f` takes `R` and an `Err` short-circuits to
-a failure.
+unchanged**: `make_a_ball` knows nothing about the net; the routing decision
+lives next to the net, where the handles are in scope. It takes the body's
+result only, runs with the body while the firing is in flight, and may return
+any output form; *its* return type decides the form. It is composed onto the
+**body**, `body.output_distribution(f)`, before `transition()`, which erases
+the body's return type. If the body returns `Result<R, E>`, `f` takes `R` and
+an `Err` short-circuits to a failure.
 
 ```rust
-b.transition("Make a Ball", (TakeArc::new(rubber).named("rubber"), TakeArc::new(paint).named("paint")), (red.named("red").at_most(1), blue.named("blue").at_most(1), other.named("other").at_most(1)),
+let balls = (red.named("red").at_most(1), blue.named("blue").at_most(1), other.named("other").at_most(1));
+let (to_red, to_blue, to_other) = (balls.0.arc_ref(), balls.1.arc_ref(), balls.2.arc_ref());
+b.transition("Make a Ball", (TakeArc::new(paint).named("paint"),), balls,
     make_a_ball.output_distribution(move |ball: Ball| {
-        let target = match ball.color.as_str() { "red" => red, "blue" => blue, _ => other };
-        Distribution::new().to(target, ball)        // to(PlaceRef<Ball>, Ball): type-checked; chainable
+        let arc = match ball.color.as_str() { "red" => &to_red, "blue" => &to_blue, _ => &to_other };
+        Distribution::new().along(arc, ball)        // along(&OutputArcRef<Ball>, Ball): type-checked; chainable
     }));
 ```
 
-Type mismatches are still compile errors. That the place is a declared output
-of *this* transition (and of this net) is checked at `land` time, before
-anything is written; a bad pair fails the whole firing (`DistributionError`
-inside `FiringFailed`), and nothing lands, as in any failure (§7). There is no build-time reachability check for this form: a
-`Distribution` may never name some declared output place, and the net still
-builds.
+A handle cannot know its transition, which does not exist yet when the arc is
+declared: it names its arc by name and place, with its net. As the firing
+lands, before anything is written, the arc is found among the transition's
+output arcs; one of another net or none of them fails the whole firing
+(`DistributionError` inside `FiringFailed`), as in any failure (§7). There is
+no build-time reachability check for this form: a `Distribution` may never
+name some declared output arc, and the net still builds.
 
 Vocabulary for one transition: **body** (domain function), **output
 distribution function** (author-written, optional), **`Distribution`** (the
@@ -2104,7 +2108,7 @@ an encapsulated net.
   is cloned for it. `Failed.put_back` names them, and `kind` says whether
   the body failed (`Body`) or its result could not be placed (`Result`).
 - **Landing is all or nothing.** Every output and every write into a net
-  the body reaches is checked, a `Distribution`'s place, a token passed
+  the body reaches is checked, a `Distribution`'s arc, a token passed
   on or moved, stand-ins and every key, before any token lands; a key
   function that panics fails the firing, and refuses a token put in from
   outside (`NetError::KeyRefused`).
@@ -2179,8 +2183,8 @@ the `Display` message (`place "Uploads" (PlaceId(3)) cannot clone its
 tokens`), the id stays as the field a program matches on. A not-found
 error (`NoSuchPlace`, `UnknownTransition`, `ForeignFiring`, the by-name
 `CommandError`s) carries the id alone, since there is no name; an error
-naming two things (`DistributionError`: the transition and the place) carries
-both names, and a place from another net is named `"<another net>"`.
+naming several things (`DistributionError`: the transition, the arc and its
+place) carries each one's name, and a place of another net is not named.
 `BuildError` carries names only, as before. Events carry ids only: they are for
 programs, and the net is alive when they are read.
 
@@ -3000,7 +3004,7 @@ Opt-in:
 
 Compile-time (no check needed): arcs vs parameter types, positional
 return position types and count, non-unit return with zero output places, seeded token
-types, `Distribution::to` argument types.
+types, `Distribution::along` argument types.
 
 ## 13. Drivers
 

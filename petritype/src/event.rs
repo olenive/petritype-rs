@@ -170,11 +170,11 @@ pub enum Event {
         /// The transition that completed.
         transition: TransitionId,
         /// The tokens written to the output places, with the arc each went
-        /// by, in the order they landed: in the order its arcs were declared,
-        /// and each arc's in the order the result gave them, whatever its
-        /// form. A token passed on keeps the id its launch gave it while it
-        /// stays in its net; through a port into another net it has its id
-        /// there.
+        /// by, in the order they landed: arc by arc in the order its arcs
+        /// were declared, each arc's in the order the result gave them, or,
+        /// for a [`Placement`](crate::Placement), in the order of its list.
+        /// A token passed on keeps the id its launch gave it while it stays
+        /// in its net; through a port into another net it has its id there.
         produced: Vec<PlacedToken>,
         /// The note its body set ([`FiringInfo::note`](crate::FiringInfo::note)):
         /// what the firing meant. `None` when it set none; with serde it is

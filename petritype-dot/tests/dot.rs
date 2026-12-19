@@ -964,8 +964,8 @@ fn a_placement_function_is_drawn_by_its_name_after_the_guard() {
         text.contains(concat!(
             r#"label="Sort\n[open]\nplacement route\n<rush>", tooltip="Sort: the transition's name\n"#,
             r#"[open]: guard, which must pass for the transition to be enabled\n"#,
-            r#"placement route: placement function, which says what goes along which output arc "#,
-            r#"and in what order\n"#,
+            r#"placement route: placement function, which says along which output arc each token "#,
+            r#"goes and in what order they land\n"#,
             r#"<rush>: parameters the body reads"];"#,
         )),
         "{text}"

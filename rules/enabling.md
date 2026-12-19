@@ -43,7 +43,7 @@
    passes the arc on and declares nothing else, or where a reach entry
    that declares nothing else passes it on into the net of a token of
    another arc whose own tokens are all passed on. A token put back while
-   its function still runs is in use until that function returns.
+   its function is abandoned is in use until that function returns.
 9. A transition is firable when it is enabled, any delay it declares has
    passed, and no transition of higher priority in its net is firable or
    has a firing in flight.

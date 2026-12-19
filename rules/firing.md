@@ -103,11 +103,13 @@ Drawn: `waits for launch` in the transition's box.
     net's, else five minutes, counted from its launch and afresh from
     each later try's. One that runs past it fails as timed out: a body on
     a thread still running is abandoned, its result and its writes
-    refused, and an async body is stopped (rule 18). A body that has not
-    begun when its firing ends never runs, and nothing is abandoned. An
-    inline body, and an async body that blocks the thread the net is
-    called on, cannot be cut off: each fails as timed out when it returns
-    late, its result refused.
+    refused, and an async body is stopped (rule 18). A body on a thread
+    has begun once its firing launches: one whose thread has not yet
+    called it when its firing ends never runs, and is abandoned until its
+    thread lets go of it, which counts as its return. An inline body, and
+    an async body that blocks the thread the net is called on, cannot be
+    cut off: each fails as timed out when it returns late, its result
+    refused.
 18. When a firing ends with its async body unfinished, past its
     real-time limit or its deadline (`time.md` 17) or cancelled, the call
     that notices stops the body; no timer of the library's own does
@@ -121,7 +123,7 @@ Drawn: `waits for launch` in the transition's box.
     closed, fails its firing as cancelled at the next call that lands,
     whatever tries remain; no cancel was asked for, so it ends a run
     (rule 4).
-19. While an abandoned function runs, no firing launches in its net, the
+19. While a function is abandoned, no firing launches in its net, the
     nets around it or the nets inside any of them, a due try included,
     and a fire, a step or a launch there is refused, saying the function
     still runs. A run that would launch there ends with that error,
@@ -189,7 +191,7 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     `nets-inside-nets.md` 21). A wait for the firing's end, and a fire
     that waits for it, wait through its tries on a clock that moves; on
     one that stands still they answer with it between tries, but for a
-    try held by a function that still runs (rule 19).
+    try held by an abandoned function (rule 19).
 28. A transition may declare that a failure switches it off. A firing of
     it that fails, a cancel excepted, then switches it off in the same
     change, once the failure is told; that failure counts as failed but

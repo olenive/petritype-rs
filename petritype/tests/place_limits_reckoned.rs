@@ -1,7 +1,7 @@
 //! The engine's answers on nets with place limits, against a plain reckoning
 //! of the rules: on many small random nets with capacities and minimums,
-//! arcs of a number and of every token, filters, output arcs of every kind
-//! of count, firings reserved, in flight, landing and failing, and writes
+//! arcs of a number and of every token, filters, a reset arc's over all
+//! among them, output arcs of every kind of count, firings reserved, in flight, landing and failing, and writes
 //! from outside, every transition's standing (enabled, its enabling degree),
 //! every place's holding, the tokens each firing takes, the room it reserves
 //! and what it leaves behind are what the rules say, and no place goes over
@@ -73,6 +73,12 @@ impl Seeded {
     fn chance(&mut self, in_ten: u64) -> bool {
         self.below(10) < in_ten
     }
+
+    /// One chance in two that leaves the sequence where it is, so that what
+    /// is drawn after it stays the same.
+    fn aside(&self) -> bool {
+        self.0 >> 31 & 1 == 1
+    }
 }
 
 #[derive(Debug)]
@@ -88,6 +94,11 @@ impl std::error::Error for Broken {}
 
 fn odd(value: &u32) -> bool {
     value % 2 == 1
+}
+
+/// The odd tokens, as a filter over all is handed them.
+fn odd_all<'a>(tokens: &[&'a u32]) -> Vec<&'a u32> {
+    tokens.iter().copied().filter(|n| odd(n)).collect()
 }
 
 /// Whether a body fails, by the value of the token its arc `a` took.
@@ -182,6 +193,9 @@ struct Shape {
     b: usize,
     b_kind: B,
     b_odd: bool,
+    /// Whether arc `b`, a reset arc, asks for the odd tokens through a
+    /// filter over all, which is handed no token in use.
+    b_over_all: bool,
     outs: [(usize, Out); 2],
     /// The place of `o2`, which passes on arc `a`'s token, at most one,
     /// and whether the body passes it on.
@@ -396,6 +410,7 @@ fn case(random: &mut Seeded) -> Drawn {
                 }
             },
             b_odd: random.chance(3),
+            b_over_all: random.aside(),
             outs: [(q0, Out::any(random)), (q1, Out::any(random))],
             q2: random.below(PLACES as u64) as usize,
             pass_a: random.chance(5),
@@ -455,10 +470,10 @@ fn case(random: &mut Seeded) -> Drawn {
             B::Two => None,
             B::All { at_least } => {
                 let arc = ResetArc::new(places[shape.b]).at_least(at_least);
-                Some(if shape.b_odd {
-                    arc.filter(Filter::function("odd", odd))
-                } else {
-                    arc
+                Some(match (shape.b_odd, shape.b_over_all) {
+                    (false, _) => arc,
+                    (true, false) => arc.filter(Filter::function("odd", odd)),
+                    (true, true) => arc.filter_all("odd_all", odd_all),
                 })
             }
         };
@@ -675,6 +690,17 @@ impl Case {
                     (candidates.len() >= 2).then(|| (candidates[..2].to_vec(), None))
                 }
                 B::All { at_least } => {
+                    // A filter over all is handed no token in use, so it
+                    // waits while any token the other arcs leave is in use.
+                    if shape.b_odd
+                        && shape.b_over_all
+                        && free(shape.b, false)
+                            .into_iter()
+                            .filter(mine)
+                            .any(|at| busy.contains(&marking[shape.b][at]))
+                    {
+                        return None;
+                    }
                     let mut candidates: Vec<usize> = free(shape.b, shape.b_odd)
                         .into_iter()
                         .filter(mine)
@@ -1070,7 +1096,7 @@ fn the_engine_keeps_to_the_limits_as_a_plain_reckoning_does() {
     let mut random = Seeded(0x0000_11ac_e50f_be55);
     let (mut built, mut fired, mut landed, mut held_back, mut refused) = (0, 0, 0, 0, 0);
     let (mut with_room, mut left_behind, mut never_enabled, mut beside) = (0, 0, 0, 0);
-    let (mut reads, mut waited, mut shared_room) = (0, 0, 0);
+    let (mut reads, mut waited, mut handed, mut shared_room) = (0, 0, 0, 0);
     for _ in 0..3000 {
         // A net the build refuses for a transition that could never be
         // enabled is drawn again.
@@ -1109,10 +1135,24 @@ fn the_engine_keeps_to_the_limits_as_a_plain_reckoning_does() {
                         fired += 1;
                     } else if case.enabled(transition) {
                         waited += 1;
+                        // Named by the first arc that holds a token in use: a
+                        // token it would take, else, for a filter over all, one
+                        // it would hand its filter.
+                        let bound = case.binding(transition, &[], &[], &[]).expect("enabled");
+                        let shape = &case.shapes[transition];
+                        let busy = case.in_use();
+                        let read =
+                            |place: usize, at: usize| busy.contains(&case.present(place)[at]);
+                        let takes =
+                            read(shape.a, bound.a) || bound.b.iter().any(|&at| read(shape.b, at));
+                        handed += usize::from(!takes);
                         let refusal = case.net.fire_with(case.transitions[transition], THREADS);
                         assert!(
-                            matches!(refusal, Err(NetError::TokensBeingRead { .. })),
-                            "{refusal:?}"
+                            matches!(
+                                refusal,
+                                Err(NetError::TokensBeingRead { takes: told, .. }) if told == takes
+                            ),
+                            "{what}: T{transition} {shape:?}, takes {takes}: {refusal:?}"
                         );
                     } else {
                         held_back += 1;
@@ -1155,6 +1195,7 @@ fn the_engine_keeps_to_the_limits_as_a_plain_reckoning_does() {
         "{built} built, {never_enabled} never enabled, {fired} fired, {with_room} with room, \
          {left_behind} left behind, {landed} landed, {held_back} held back, {refused} refused, \
          {beside} beside a take, {reads} reading, {waited} waiting for a token read, \
+         {handed} of them for one only a filter over all would be handed, \
          {shared_room} with room in a place two output arcs share"
     );
     // Enough of each that the comparison means something.
@@ -1172,6 +1213,10 @@ fn the_engine_keeps_to_the_limits_as_a_plain_reckoning_does() {
     assert!(beside > 200, "{beside} reset arcs beside a take fired");
     assert!(reads > 500, "{reads} firings that read");
     assert!(waited > 50, "{waited} transitions waiting for a token read");
+    assert!(
+        handed > 5,
+        "{handed} waiting for a token read that only a filter over all would be handed"
+    );
     assert!(
         shared_room > 200,
         "{shared_room} firings with room in a place two output arcs share"

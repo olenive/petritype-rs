@@ -221,6 +221,23 @@ pub enum BuildError {
         /// The arc's place.
         place: String,
     },
+    /// A transition's body returns a [`Placement`](crate::Placement), on its
+    /// own or in a `Result`, beside a
+    /// [placement function](crate::PlacementFunction) that is handed it.
+    ///
+    /// Only a placement function gives a placement; without one, a body
+    /// that returns a `Placement` does not compile. Have the body return
+    /// what its placement function needs, and the function answer the
+    /// `Placement`.
+    #[error(
+        "the body of transition {transition:?} returns a Placement, which only a placement \
+         function gives: have the body return what its placement function needs, and the \
+         function answer the Placement"
+    )]
+    BodyGivesPlacement {
+        /// The transition whose body it is.
+        transition: String,
+    },
     /// An arc names ports it reaches
     /// ([`reaching`](crate::TakeArc::reaching)) on a place whose tokens
     /// carry no nets, so there is nothing for it to

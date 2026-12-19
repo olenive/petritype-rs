@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use petritype::{
-    BuildError, Does, Event, FailureKind, FiringId, Guard, InputToken, Lent, Named, Net,
+    BuildError, Does, Event, FailureKind, FiringId, Guard, InputToken, Lent, Loan, Named, Net,
     NetBuilder, NetError, OutputArc, OutputArcRef, OutputFault, OutputRefused, Outputs, PassOn,
     PlaceId, PlaceRef, PlacedToken, Placement, PlacementError, PlacementFunction, ResetArc,
     TakeArc, TokenId,
@@ -1027,4 +1027,118 @@ fn a_placement_function_s_name_is_refused_as_a_guard_s_would_be() {
             name: String::from("route")
         }
     );
+}
+
+/// What the body of [`split_by`]'s `Split` returns to its placement
+/// function, on a thread or async.
+#[derive(Clone, Copy, Debug)]
+enum Returns {
+    Placement,
+    PlacementInOk,
+    AsyncPlacement,
+    AsyncPlacementInOk,
+    Value,
+}
+
+/// `Split`, whose body returns as `returns` says and whose placement
+/// function hands on the `Placement` it is handed, or places the value.
+fn split_by(returns: Returns) -> Result<Net, BuildError> {
+    let mut b = NetBuilder::new();
+    let inbox = b.place::<u32>("Inbox");
+    let out = b.place::<u32>("Out");
+    b.seed(inbox, [4]);
+    let to_out = out.named("out").at_most(1);
+    let handle = to_out.arc_ref();
+    let inputs = (TakeArc::new(inbox).named("inbox"),);
+    let passed = |placement: Placement| placement;
+    match returns {
+        Returns::Placement => {
+            b.transition(
+                "Split",
+                inputs,
+                (to_out,),
+                (move |n: Lent<u32>| Placement::new().along(&handle, *n))
+                    .placement_function("passed", passed),
+            );
+        }
+        Returns::PlacementInOk => {
+            b.transition(
+                "Split",
+                inputs,
+                (to_out,),
+                (move |n: Lent<u32>| -> Result<Placement, Refused> {
+                    Ok(Placement::new().along(&handle, *n))
+                })
+                .placement_function("passed", passed),
+            );
+        }
+        Returns::AsyncPlacement => {
+            b.transition_async(
+                "Split",
+                inputs,
+                (to_out,),
+                (move |n: Loan<u32>| {
+                    let handle = handle.clone();
+                    async move { Placement::new().along(&handle, *n) }
+                })
+                .placement_function("passed", passed),
+            );
+        }
+        Returns::AsyncPlacementInOk => {
+            b.transition_async(
+                "Split",
+                inputs,
+                (to_out,),
+                (move |n: Loan<u32>| {
+                    let handle = handle.clone();
+                    async move { Ok::<_, Refused>(Placement::new().along(&handle, *n)) }
+                })
+                .placement_function("passed", passed),
+            );
+        }
+        Returns::Value => {
+            b.transition(
+                "Split",
+                inputs,
+                (to_out,),
+                (|n: Lent<u32>| *n)
+                    .placement_function("placed", move |n: u32| Placement::new().along(&handle, n)),
+            );
+        }
+    }
+    b.build()
+}
+
+/// Only a placement function gives a `Placement`: a body that returns one
+/// to a placement function that takes it is refused when the net is built,
+/// on a thread or async, on its own or in an `Ok`, and the message says
+/// what to do. The body that returns the value, placed by the function,
+/// builds and fires.
+#[test]
+fn a_body_that_returns_a_placement_to_its_placement_function_is_refused() {
+    for returns in [
+        Returns::Placement,
+        Returns::PlacementInOk,
+        Returns::AsyncPlacement,
+        Returns::AsyncPlacementInOk,
+    ] {
+        let refused = split_by(returns).expect_err("only a placement function gives one");
+        assert_eq!(
+            refused,
+            BuildError::BodyGivesPlacement {
+                transition: String::from("Split")
+            },
+            "{returns:?}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            "the body of transition \"Split\" returns a Placement, which only a placement \
+             function gives: have the body return what its placement function needs, and the \
+             function answer the Placement"
+        );
+    }
+
+    let mut net = split_by(Returns::Value).expect("the value, placed by the function");
+    assert!(net.step_one().expect("Split fires").is_some());
+    assert_eq!(net.counts().landed, 1);
 }

@@ -64,7 +64,9 @@
 //! ```
 //!
 //! A body never answers a `Placement` itself: only a placement function
-//! does, and a body that returns one does not compile.
+//! does. A body that returns one does not compile, and one that returns one
+//! to its placement function is refused when the net is built
+//! ([`BuildError::BodyGivesPlacement`](crate::BuildError::BodyGivesPlacement)).
 //!
 //! # What is checked, and when
 //!

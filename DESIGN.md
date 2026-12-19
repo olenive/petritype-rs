@@ -707,8 +707,10 @@ Build-time checks for routed bodies (`BuildError` naming transition and type):
 body's return type. It is handed the body's result alone, of any type, runs
 with the body while the firing is in flight, and answers a `Placement`: an
 ordered list of typed `(output arc, token)` pairs, and nothing else. A body
-never returns a `Placement` (it does not compile). Its tokens land in the
-order of the list, so two arcs into one place may be interleaved; a token
+never returns a `Placement`: without a placement function it does not
+compile, and with one the net is refused when built (`BodyGivesPlacement`;
+no bound refuses one type alone, so the type is compared). Its tokens land
+in the order of the list, so two arcs into one place may be interleaved; a token
 passed back to its own place keeps its position. It is for data-dependent
 routing among arcs into same-typed places, dynamic fan-out, or an order of
 arrival, and keeps **domain functions unchanged**: `make_a_ball` knows

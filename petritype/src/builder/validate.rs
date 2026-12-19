@@ -924,9 +924,10 @@ impl NetBuilder {
 
         // Routing last: a net whose transitions are not yet distinct or
         // whose arcs are wrong has a more basic problem to report first.
-        // Each transition resolved its own table when it was declared; this
-        // is where the index an output arc was known by becomes its name and
-        // its place's.
+        // Each transition resolved its own table when it was declared, and
+        // a body with a placement function said whether it returns a
+        // `Placement`; this is where the index an output arc was known by
+        // becomes its name and its place's.
         for (index, problem) in self.routing.iter().enumerate() {
             let Some(problem) = problem else {
                 continue;
@@ -957,6 +958,7 @@ impl NetBuilder {
                         .name
                         .clone(),
                 },
+                RoutingProblem::BodyGivesPlacement => BuildError::BodyGivesPlacement { transition },
             });
         }
 

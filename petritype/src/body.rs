@@ -525,7 +525,8 @@ pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
 ///
 /// A [`Placement`] is none of them: only a
 /// [placement function](crate::PlacementFunction) answers one, and a body
-/// that returns one does not compile.
+/// that returns one does not compile, or, beside a placement function, is
+/// refused when the net is built.
 ///
 /// # How the output forms plug in
 ///
@@ -703,7 +704,9 @@ where
 /// [`WithPlacementFunction`], which is a body of the same arity whose outputs
 /// are the [`Placement`] the *function* answers. The function takes the
 /// body's result, of any type, or, when the body returns `Result<R, E>`, the
-/// `R` inside an `Ok`.
+/// `R` inside an `Ok`. A body whose result is itself a `Placement` is
+/// refused when the net is built
+/// ([`BuildError::BodyGivesPlacement`](crate::BuildError::BodyGivesPlacement)).
 ///
 /// `Marker` is inferred; see [`marker`].
 #[diagnostic::on_unimplemented(
@@ -721,6 +724,14 @@ where
             or an atomic rather than an `Rc` or a `RefCell`"
 )]
 pub trait TransitionBody<Arcs, Outputs, Marker>: BodySealed<Arcs, Outputs, Marker> {}
+
+/// [`RoutingProblem::BodyGivesPlacement`] where `R`, what a body with a
+/// placement function returns, is a [`Placement`]: only a placement function
+/// gives one. A bound cannot refuse one type and accept every other, so the
+/// type is compared here and the net refused when it is built.
+fn gives_placement<R: 'static>() -> Option<RoutingProblem> {
+    (TypeId::of::<R>() == TypeId::of::<Placement>()).then_some(RoutingProblem::BodyGivesPlacement)
+}
 
 /// The heart of declaring a transition: three impls per input arity.
 /// They cover a bare closure, and a closure with a
@@ -800,6 +811,7 @@ macro_rules! impl_body {
             $($t: InputArc,)*
             F: for<'a> Fn($(<$t as ArcSealed>::Arg<'a>,)*) -> R + Send + Sync + 'static,
             G: Fn(R) -> Placement + Send + Sync + 'static,
+            R: 'static,
         {
             #[allow(unused_mut, unused_variables)]
             fn into_erased(self) -> (ErasedBody, Option<RoutingProblem>) {
@@ -813,7 +825,7 @@ macro_rules! impl_body {
                     // wherever the body ran (off-thread in concurrent mode).
                     ErasedOutcome::Ok((self.place)(returned).into_produced())
                 });
-                (body, None)
+                (body, gives_placement::<R>())
             }
 
             /// Nothing told: a firing names its arcs from data.
@@ -834,6 +846,7 @@ macro_rules! impl_body {
             $($t: InputArc,)*
             F: for<'a> Fn($(<$t as ArcSealed>::Arg<'a>,)*) -> R + Send + Sync + 'static,
             G: Fn(R) -> Placement + Send + Sync + 'static,
+            R: 'static,
         {
         }
 
@@ -845,6 +858,7 @@ macro_rules! impl_body {
             F: for<'a> Fn($(<$t as ArcSealed>::Arg<'a>,)*) -> Result<R, E>
                 + Send + Sync + 'static,
             G: Fn(R) -> Placement + Send + Sync + 'static,
+            R: 'static,
             E: Error + Send + Sync + 'static,
         {
             #[allow(unused_mut, unused_variables)]
@@ -861,7 +875,7 @@ macro_rules! impl_body {
                         Err(error) => ErasedOutcome::Err(Box::new(error)),
                     }
                 });
-                (body, None)
+                (body, gives_placement::<R>())
             }
 
             fn shapes() -> Vec<Shape> {
@@ -882,6 +896,7 @@ macro_rules! impl_body {
             F: for<'a> Fn($(<$t as ArcSealed>::Arg<'a>,)*) -> Result<R, E>
                 + Send + Sync + 'static,
             G: Fn(R) -> Placement + Send + Sync + 'static,
+            R: 'static,
             E: Error + Send + Sync + 'static,
         {
         }
@@ -900,7 +915,8 @@ for_each_arity!(impl_body);
 /// output is an [`IntoOutcome`], and for such a closure, its future's output
 /// of any type, with a [placement function](crate::PlacementFunction)
 /// composed after it, which is never async and runs in the same task once
-/// the future's value is ready. The closure is `Fn + Send + Sync + 'static`, so
+/// the future's value is ready; an output that is itself a [`Placement`] is
+/// refused when the net is built. The closure is `Fn + Send + Sync + 'static`, so
 /// it keeps no state, and its future owns all it uses (`'static`) and is
 /// `Send`, on every target.
 ///
@@ -991,6 +1007,7 @@ macro_rules! impl_async_body {
                 + Send + Sync + 'static,
             Fut: std::future::Future<Output = R> + Send + 'static,
             G: Fn(R) -> Placement + Send + Sync + 'static,
+            R: 'static,
         {
             #[allow(unused_mut, unused_variables)]
             fn into_erased_async(self) -> (ErasedAsyncBody, Option<RoutingProblem>) {
@@ -1010,7 +1027,7 @@ macro_rules! impl_async_body {
                     });
                     erased
                 });
-                (erased, None)
+                (erased, gives_placement::<R>())
             }
 
             fn shapes() -> Vec<Shape> {
@@ -1032,6 +1049,7 @@ macro_rules! impl_async_body {
                 + Send + Sync + 'static,
             Fut: std::future::Future<Output = R> + Send + 'static,
             G: Fn(R) -> Placement + Send + Sync + 'static,
+            R: 'static,
         {
         }
 
@@ -1048,6 +1066,7 @@ macro_rules! impl_async_body {
                 + Send + Sync + 'static,
             Fut: std::future::Future<Output = Result<R, E>> + Send + 'static,
             G: Fn(R) -> Placement + Send + Sync + 'static,
+            R: 'static,
             E: Error + Send + Sync + 'static,
         {
             #[allow(unused_mut, unused_variables)]
@@ -1070,7 +1089,7 @@ macro_rules! impl_async_body {
                     });
                     erased
                 });
-                (erased, None)
+                (erased, gives_placement::<R>())
             }
 
             fn shapes() -> Vec<Shape> {
@@ -1096,6 +1115,7 @@ macro_rules! impl_async_body {
                 + Send + Sync + 'static,
             Fut: std::future::Future<Output = Result<R, E>> + Send + 'static,
             G: Fn(R) -> Placement + Send + Sync + 'static,
+            R: 'static,
             E: Error + Send + Sync + 'static,
         {
         }

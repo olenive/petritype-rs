@@ -493,7 +493,9 @@ impl fmt::Debug for RouteTable {
     }
 }
 
-/// Why a routed body and its output places do not fit together.
+/// Why what a body returns and its output places do not fit together: a
+/// routed body's types, or a `Placement` a body returns to its placement
+/// function.
 ///
 /// Produced when the transition is declared, where the transition's name is
 /// not yet known and an output arc is still an index;
@@ -519,4 +521,7 @@ pub enum RoutingProblem {
         /// Its index among the transition's output arcs.
         output: usize,
     },
+    /// A body that returns a `Placement`, on its own or in a `Result`,
+    /// beside a placement function: only a placement function gives one.
+    BodyGivesPlacement,
 }

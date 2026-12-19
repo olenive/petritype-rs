@@ -902,6 +902,11 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
                 real_time_limit: t.real_time_limit.as_secs_f64(),
                 group: t.group.clone(),
                 guard: t.guard.as_ref().map(protocol::Guard::of),
+                placement_function: t.placement_function.as_ref().map(|name| {
+                    protocol::PlacementFunction {
+                        function: name.clone(),
+                    }
+                }),
                 reads_external_state: t
                     .reads_external_state
                     .as_ref()

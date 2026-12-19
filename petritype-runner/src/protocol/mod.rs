@@ -52,8 +52,8 @@ pub use state::{
 pub use timing::{Timing, TimingArgument};
 pub use topology::{
     AtMost, BatchAtMost, Control, ControlConfig, Count, Direction, Does, ExternalState, Fill, Key,
-    KeyKind, ListOf, Place, PlaceStyle, Priority, Reach, Stepping, TieBreak, Topology, TopologyArc,
-    Transition, TransitionDetail,
+    KeyKind, ListOf, Place, PlaceStyle, PlacementFunction, Priority, Reach, Stepping, TieBreak,
+    Topology, TopologyArc, Transition, TransitionDetail,
 };
 
 #[cfg(test)]

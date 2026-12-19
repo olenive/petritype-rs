@@ -371,6 +371,11 @@ pub struct Transition {
     /// transition with one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<Guard>,
+    /// The placement function composed after its body (§5.1), by its name
+    /// alone, in a designer's guard's shape; written only for a transition
+    /// with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement_function: Option<PlacementFunction>,
     /// What one of its functions reads that the net does not hold (§5.1);
     /// written only for a transition that declares it, `{}` for the
     /// declaration alone.
@@ -398,6 +403,15 @@ pub struct Transition {
     /// Written only for a transition of more than 1 try.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_between_tries: Option<Timing>,
+}
+
+/// A [`Transition`]'s `placement_function` (§5.1): the function composed
+/// after its body that says what goes along which output arc, and in what
+/// order, by its name alone: `{"function": "route"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacementFunction {
+    /// Its name.
+    pub function: String,
 }
 
 /// A [`Transition`]'s `reads_external_state` (§5.1): its declaration that
@@ -1179,6 +1193,7 @@ mod tests {
             real_time_limit: 300.0,
             group: None,
             guard: None,
+            placement_function: None,
             reads_external_state: None,
         };
         assert_eq!(
@@ -1193,6 +1208,44 @@ mod tests {
             let read: Transition = serde_json::from_value(earlier).unwrap();
             assert_eq!(read, weigh, "detachable {detachable} is passed over");
         }
+    }
+
+    /// A transition's placement function is written by its name alone, in a
+    /// designer's guard's shape, only where it has one, and read back.
+    #[test]
+    fn a_placement_function_is_written_by_its_name_only_where_there_is_one() {
+        let sort = Transition {
+            net_time_deadline: None,
+            tries: 1,
+            switched_off_when_failed: false,
+            wait_between_tries: None,
+            timing: None,
+            name: "Sort".into(),
+            detail: TransitionDetail { params: Vec::new() },
+            auto_concurrency: 1,
+            batch_at_least: None,
+            batch_at_most: None,
+            per_thread: 1,
+            priority: Priority::Number(0.0),
+            runs: petritype::Runs::Thread,
+            waits_for_launch: false,
+            real_time_limit: 300.0,
+            group: None,
+            guard: None,
+            placement_function: Some(PlacementFunction {
+                function: "route".into(),
+            }),
+            reads_external_state: None,
+        };
+        let written = to_value(&sort);
+        assert_eq!(written["placement_function"], json!({"function": "route"}));
+        let read: Transition = serde_json::from_value(written).unwrap();
+        assert_eq!(read, sort);
+        let plain = Transition {
+            placement_function: None,
+            ..sort
+        };
+        assert!(to_value(&plain).get("placement_function").is_none());
     }
 
     /// Whether a transition waits for its launch is written for every
@@ -1217,6 +1270,7 @@ mod tests {
             real_time_limit: 300.0,
             group: None,
             guard: None,
+            placement_function: None,
             reads_external_state: None,
         };
         let text = serde_json::to_string(&go).unwrap();
@@ -1252,6 +1306,7 @@ mod tests {
             real_time_limit: 300.0,
             group: None,
             guard: None,
+            placement_function: None,
             reads_external_state: None,
         };
         let plain = json!({"name": "Tick", "detail": {"params": []}, "auto_concurrency": 1,
@@ -1319,6 +1374,7 @@ mod tests {
             real_time_limit: 300.0,
             group: None,
             guard: None,
+            placement_function: None,
             reads_external_state: None,
         };
         assert_eq!(to_value(&cook)["auto_concurrency"], json!(3));
@@ -1347,6 +1403,7 @@ mod tests {
             real_time_limit: 300.0,
             group: None,
             guard: None,
+            placement_function: None,
             reads_external_state: None,
         };
         let value = to_value(&fetch);
@@ -1436,6 +1493,7 @@ mod tests {
             real_time_limit: 300.0,
             group: None,
             guard: None,
+            placement_function: None,
             reads_external_state: None,
         };
         assert_eq!(to_value(&urgent)["priority"], json!(5.0));
@@ -1489,6 +1547,7 @@ mod tests {
             real_time_limit: 300.0,
             group: None,
             guard: None,
+            placement_function: None,
             reads_external_state: None,
         });
         for field in ["runs", "waits_for_launch", "real_time_limit"] {
@@ -1521,6 +1580,7 @@ mod tests {
             real_time_limit: 300.0,
             group: None,
             guard: None,
+            placement_function: None,
             reads_external_state: None,
         };
         let written = to_value(&one);
@@ -1590,6 +1650,7 @@ mod tests {
             real_time_limit: 0.05,
             group: Some("Sorting".into()),
             guard: None,
+            placement_function: None,
             reads_external_state: None,
         };
         let topology = Topology {

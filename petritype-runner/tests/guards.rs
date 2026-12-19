@@ -1,9 +1,9 @@
-//! A transition's guard on the wire, and the net's own code panicking in a
-//! filter while a launch searches for a binding.
+//! A transition's guard and placement function on the wire, and the net's
+//! own code panicking in a filter while a launch searches for a binding.
 
 use std::time::Duration;
 
-use petritype::{Filter, Guard, Lent, NetBuilder, ReadArc, TakeArc};
+use petritype::{Filter, Guard, Lent, NetBuilder, Placement, PlacementFunction, ReadArc, TakeArc};
 use petritype_runner::protocol::{Guard as WireGuard, Request};
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
@@ -134,6 +134,72 @@ fn a_topology_carries_each_transition_s_guard() {
     let fired = &lines.last().unwrap()["result"]["firings"];
     assert_eq!(fired[0]["transition"], "Assign", "{lines:#?}");
     assert_eq!(fired[0]["status"], "landed", "{lines:#?}");
+}
+
+/// `Sort` takes 4 from `In` and, by its placement function `interleave`,
+/// puts 40 along `a` into `Left`, 41 along `b` into `Right`, then 42 along
+/// `a` and 43 along `b`; `Plain` has none.
+fn placed(_: &Params) -> Result<petritype::Net, LoadError> {
+    let mut b = NetBuilder::new();
+    let input = b.place::<u32>("In");
+    let left = b.place::<u32>("Left");
+    let right = b.place::<u32>("Right");
+    b.seed(input, [4]);
+    let (a, b_arc) = (left.named("a").count(2), right.named("b").count(2));
+    let (to_a, to_b) = (a.arc_ref(), b_arc.arc_ref());
+    b.transition(
+        "Sort",
+        (TakeArc::new(input).named("n"),),
+        (a, b_arc),
+        (|n: Lent<u32>| *n * 10).placement_function("interleave", move |n: u32| {
+            Placement::new()
+                .along(&to_a, n)
+                .along(&to_b, n + 1)
+                .along(&to_a, n + 2)
+                .along(&to_b, n + 3)
+        }),
+    );
+    b.transition(
+        "Plain",
+        (TakeArc::new(left).named("left"),),
+        (),
+        |_: Lent<u32>| (),
+    );
+    Ok(b.build()?)
+}
+
+/// A topology's transition carries `placement_function` exactly when it has
+/// one, by its name alone; and its tokens land in the order of its list,
+/// the `landed` listing them so.
+#[test]
+fn a_topology_carries_each_transition_s_placement_function() {
+    let mut h = H::loaded(vec![NetEntry::new("placed", placed)], "placed");
+    let lines = h.send("get_state", json!({}));
+    let topology = &lines.last().unwrap()["result"]["topology"];
+    let transitions = topology["transitions"].as_array().expect("transitions");
+    let placement = |name: &str| {
+        transitions
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("no {name} in {topology}"))
+            .get("placement_function")
+            .cloned()
+    };
+    assert_eq!(placement("Sort"), Some(json!({"function": "interleave"})));
+    assert_eq!(placement("Plain"), None, "written only when there is one");
+
+    let lines = h.send("step", json!({"transition": "Sort", "wait": true}));
+    let landed = lines
+        .iter()
+        .find(|line| line["method"] == "landed")
+        .unwrap_or_else(|| panic!("a landed in {lines:#?}"));
+    let arcs: Vec<&str> = landed["params"]["produced"]
+        .as_array()
+        .expect("produced")
+        .iter()
+        .map(|token| token["arc"].as_str().expect("an arc"))
+        .collect();
+    assert_eq!(arcs, ["a", "b", "a", "b"], "{landed:#}");
 }
 
 /// `In -Move-> Out`, whose arc's filter panics.

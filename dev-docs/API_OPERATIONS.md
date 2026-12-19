@@ -79,7 +79,7 @@ an inner net is an ordinary event of that net; nothing wraps it.
 | `launched` | The firing's id, the transition, each token taken or read with the arc that did it; for a reserved firing no tokens, and the value its launch carried | A firing's body starts |
 | `landed` | The firing's id, each token produced with its arc, place, label, fill and keys; the body's note if it gave one; how long the body ran | A firing's outputs are placed |
 | `failed` | The firing's id, its kind (its transition function, its placement function or a function of the net's failed, its result could not be placed, it ran out of time, it was cancelled), the error, the tokens put back | A firing ended without landing |
-| `function_returned` | The firing's id | The function of a failed firing, let run on, returned |
+| `function_returned` | The firing's id; the error, where it went wrong once let run on | The function of a failed firing, let run on, returned |
 | `added` | The place, the token, the ids of any nets it carries | A caller injected a token |
 | `removed` | The place, the token id | A caller removed a token |
 | `switched` | The transition, on or off | The switch changed |

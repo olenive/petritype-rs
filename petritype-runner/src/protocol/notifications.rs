@@ -238,6 +238,10 @@ pub enum Notification {
         /// `load` (§6.3); absent for the generation now.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         generation: Option<u64>,
+        /// What went wrong as it ended, once abandoned, worded as a
+        /// `failed`'s `error`; absent for a return that went well.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
         /// The firing read, or took and put back, a token at a port of a
         /// subnet place, which its function held until now: each such
         /// subnet's new version, by its subnet place (§12.7).
@@ -1096,6 +1100,7 @@ mod tests {
             firing: 2,
             transition: "Look".into(),
             generation: None,
+            error: None,
             subnet_marking_versions: None,
             outer_marking_version: None,
             marking_version: 7,
@@ -1110,6 +1115,43 @@ mod tests {
         );
         let back: Notification = serde_json::from_value(to_value(&returned)).unwrap();
         assert_eq!(back, returned);
+    }
+
+    /// The return of a function that went wrong once abandoned carries its
+    /// `error`, written after `generation` and before the versions, as the
+    /// Python runner writes it, and reads back; a line without one reads as
+    /// a return that went well.
+    #[test]
+    fn a_function_returned_carries_what_went_wrong_after_its_generation() {
+        let returned = Notification::FunctionReturned {
+            firing: 4,
+            transition: "Dry".into(),
+            generation: Some(2),
+            error: Some("panicked: Cracked dish broke as it cooled".into()),
+            subnet_marking_versions: Some(BTreeMap::from([("Kiln".to_owned(), 5)])),
+            outer_marking_version: None,
+            marking_version: 9,
+            running: false,
+        };
+        let line = returned.to_line().unwrap();
+        assert_eq!(
+            line,
+            "{\"method\":\"function_returned\",\"params\":{\"firing\":4,\"transition\":\"Dry\",\
+             \"generation\":2,\"error\":\"panicked: Cracked dish broke as it cooled\",\
+             \"subnet_marking_versions\":{\"Kiln\":5},\"marking_version\":9,\"running\":false}}"
+        );
+        let back: Notification = serde_json::from_str(&line).unwrap();
+        assert_eq!(back, returned);
+        let went_well: Notification = serde_json::from_value(json!({"method": "function_returned",
+            "params": {"firing": 4, "transition": "Dry", "marking_version": 9, "running": false}}))
+        .unwrap();
+        assert!(
+            matches!(
+                went_well,
+                Notification::FunctionReturned { error: None, .. }
+            ),
+            "{went_well:?}"
+        );
     }
 
     #[test]

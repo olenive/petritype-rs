@@ -2238,7 +2238,7 @@ pub enum Event {
     Launched    { firing: FiringId, transition: TransitionId, launched_at: SystemTime, tokens: Option<Vec<InputToken>>, launch_value: Value },  // no tokens after a Reserved
     Landed      { firing: FiringId, transition: TransitionId, produced: Vec<PlacedToken> },  // at landing
     Failed      { firing: FiringId, transition: TransitionId, kind: FailureKind, error: String, put_back: Vec<PlacedToken>, abandoned: bool },
-    FunctionReturned { firing: FiringId, transition: TransitionId, net: NetId },  // an abandoned function returned
+    FunctionReturned { firing: FiringId, transition: TransitionId, net: NetId, error: Option<String> },  // an abandoned function returned, and what went wrong as it ended
     Added       { place: PlaceId, token: TokenId },      // external extend / put (not seeds: builder seeding is setup, emits nothing)
     Removed     { place: PlaceId, token: TokenId },      // external remove / set_tokens
     Mutated     { place: PlaceId, token: TokenId },      // a caller's replace(), never a firing

@@ -4427,6 +4427,182 @@
      }
     }
    ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Rack",
+     "token": "Cracked dish"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Rack",
+      "id": "<id:cracked_dish>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dry": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "40",
+     "result": {
+      "status": "injected",
+      "id": "<id:cracked_dish>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Dry",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 4,
+      "transition": "Dry",
+      "launched_at": "2026-12-14T08:00:02.000Z",
+      "tokens": [
+       {
+        "arc": "pot",
+        "place": "Rack",
+        "id": "<id:cracked_dish>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dry": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         10,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "failed",
+     "params": {
+      "firing": 4,
+      "transition": "Dry",
+      "kind": "timed_out",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "pot",
+        "place": "Rack",
+        "id": "<id:cracked_dish>"
+       }
+      ],
+      "abandoned": true,
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dry": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": true,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "41",
+     "result": {
+      "firings": [
+       {
+        "firing": 4,
+        "transition": "Dry",
+        "status": "failed",
+        "kind": "timed_out",
+        "error": "<label>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "function_returned",
+     "params": {
+      "firing": 4,
+      "transition": "Dry",
+      "error": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dry": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
   }
  ]
 }

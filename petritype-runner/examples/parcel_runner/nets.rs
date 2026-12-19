@@ -521,7 +521,8 @@ pub fn groups_registry() -> Vec<NetEntry> {
 /// its output arc refuses, a failure of kind `result`; and a pot
 /// that dries far longer than its transition's real-time limit, a failure
 /// of kind `timed_out` whose function is abandoned and holds the net until
-/// it returns; and a pot packed while the workshop runs, whose reserved
+/// it returns, and a cracked one whose abandoned function then panics; and
+/// a pot packed while the workshop runs, whose reserved
 /// firing a cancel ends without stopping the run and whose launch, for a
 /// cracked pot, fails and stops it. Its names, places, transitions,
 /// template and seed match its Python twin's,
@@ -536,7 +537,8 @@ pub fn groups_registry() -> Vec<NetEntry> {
 /// has run out of time while the body runs, and the body is abandoned. The
 /// body then cools for [`COOLING`](workshop::COOLING) of the machine's
 /// time, so that it still runs while the host asks for the state and fires
-/// again, and returns. `Ship`'s async function, for a lost pot, has the
+/// again, and returns, or, for a cracked pot, panics. `Ship`'s async
+/// function, for a lost pot, has the
 /// source moved on by [`LOST_FOR`](workshop::LOST_FOR), past its limit of
 /// [`SHIP_LIMIT`](workshop::SHIP_LIMIT), once its first step has returned
 /// and its task waits for what never comes
@@ -641,11 +643,15 @@ pub mod workshop {
 
     /// `Dry`'s body, on the workshop's source of real time: the pot, passed
     /// on once it has dried, long after its firing ran out of time, and
-    /// cooled.
+    /// cooled; a cracked pot, whose text begins with `"Cracked"`, breaks as
+    /// it cools, a panic, as its Python twin raises.
     fn dry(source: ManualTime) -> impl Fn(Lent<'_, String>) -> (PassOn<String>,) {
         move |pot: Lent<'_, String>| {
             source.move_on(DRYING);
             std::thread::sleep(COOLING);
+            if pot.starts_with("Cracked") {
+                panic!("{} broke as it cooled", *pot);
+            }
             (pot.pass_on(),)
         }
     }

@@ -729,7 +729,10 @@ impl Telling<'_> {
                 running,
             },
             Event::FunctionReturned {
-                firing, transition, ..
+                firing,
+                transition,
+                error,
+                ..
             } => {
                 let (transition, generation) = match carried {
                     Some((name, generation)) => (name, Some(generation)),
@@ -739,6 +742,7 @@ impl Telling<'_> {
                     firing: firing.get(),
                     transition,
                     generation,
+                    error: error.clone(),
                     subnet_marking_versions: None,
                     outer_marking_version: None,
                     marking_version: version,

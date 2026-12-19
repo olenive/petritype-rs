@@ -37,11 +37,12 @@ const LIMIT: Duration = Duration::from_millis(10);
 const PATIENT: Duration = Duration::from_secs(300);
 
 /// `Rack -Dry-> Shelf`, whose body waits at `gate` and whose real-time limit
-/// is `limit`; `Clay -Pour-> Shelf`, inline, which writes the name of the
-/// thread its body ran on into the pot it pours; a control `pour` that
-/// fires `Pour`. Pots come in at `Rack`, its port. Real time is read from
-/// `hand`.
-fn kiln(limit: Duration, gate: &Gate, hand: &ManualTime) -> Result<Net, LoadError> {
+/// is `limit`, `pot` on the rack; `Clay -Pour-> Shelf`, inline, which writes
+/// the name of the thread its body ran on into the pot it pours; a control
+/// `pour` that fires `Pour`. Pots come in at `Rack`, its port. `Dry`
+/// panics, once through the gate, for a pot whose text begins with
+/// `"Cracked"`. Real time is read from `hand`.
+fn kiln(limit: Duration, gate: &Gate, hand: &ManualTime, pot: &str) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     b.clock(Clock::real().source(hand.clone()));
     let rack = b.place::<String>("Rack");
@@ -51,7 +52,7 @@ fn kiln(limit: Duration, gate: &Gate, hand: &ManualTime) -> Result<Net, LoadErro
         b.serializable(place);
     }
     b.port(rack);
-    b.seed(rack, ["Teapot".to_owned()]);
+    b.seed(rack, [pot.to_owned()]);
     b.seed(clay, ["Jug".to_owned()]);
     let gate = gate.clone();
     b.transition(
@@ -60,6 +61,9 @@ fn kiln(limit: Duration, gate: &Gate, hand: &ManualTime) -> Result<Net, LoadErro
         (shelf.named("pot").passing_on("pot"),),
         move |pot: Lent<String>| {
             gate.pass();
+            if pot.starts_with("Cracked") {
+                panic!("{} broke as it cooled", *pot);
+            }
             (pot.pass_on(),)
         },
     )
@@ -137,7 +141,8 @@ fn annex(_: &Params) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
-/// An owner over `kiln`, `patient-kiln`, `studio` or `annex`, the gate the
+/// An owner over `kiln`, `patient-kiln`, `cracked-kiln` (a kiln whose pot
+/// is cracked), `studio` or `annex`, the gate the
 /// kilns' `Dry` waits at, and the returns of the bodies heard through the
 /// owner's wake, and the real time the kilns read. Each request is
 /// followed while a firing is in flight unless `follow` is off, for a test
@@ -160,11 +165,17 @@ impl H {
         let gate = Gate::new();
         let hand = ManualTime::new(UNIX_EPOCH + Duration::from_secs(1_893_456_000));
         let (quick, patient) = ((gate.clone(), hand.clone()), (gate.clone(), hand.clone()));
+        let cracked = (gate.clone(), hand.clone());
         let mut owner = Owner::new(
             vec![
-                NetEntry::new("kiln", move |_: &Params| kiln(LIMIT, &quick.0, &quick.1)),
+                NetEntry::new("kiln", move |_: &Params| {
+                    kiln(LIMIT, &quick.0, &quick.1, "Teapot")
+                }),
                 NetEntry::new("patient-kiln", move |_: &Params| {
-                    kiln(PATIENT, &patient.0, &patient.1)
+                    kiln(PATIENT, &patient.0, &patient.1, "Teapot")
+                }),
+                NetEntry::new("cracked-kiln", move |_: &Params| {
+                    kiln(LIMIT, &cracked.0, &cracked.1, "Cracked teapot")
                 }),
                 NetEntry::new("studio", studio),
                 NetEntry::new("annex", annex),
@@ -430,6 +441,37 @@ fn an_abandoned_function_s_return_is_told_and_frees_its_tokens() {
         "the teapot is free once the function has returned"
     );
     assert_eq!(h.owner.wake_in(), None);
+    assert!(!h.owner.functions_running());
+}
+
+/// An abandoned function that panics once abandoned: its return is told
+/// with the panic as `error`, worded as a `failed`'s, and frees its tokens
+/// as any return does.
+#[test]
+fn an_abandoned_function_s_panic_is_told_with_its_return() {
+    let mut h = H::loading("cracked-kiln");
+    h.follow = false;
+    let mut lines = h.send("fire", json!({"transition": "Dry"}));
+    h.follow = true;
+    lines.extend(h.time_out());
+    assert_eq!(
+        H::methods(&lines),
+        ["launched", "enabled", "result", "failed", "enabled"]
+    );
+    assert_eq!(lines[3]["params"]["kind"], "timed_out");
+    let lines = h.let_go();
+    assert_eq!(H::methods(&lines), ["function_returned", "enabled"]);
+    assert_eq!(
+        lines[0]["params"],
+        json!({"firing": 1, "transition": "Dry",
+               "error": "panicked: Cracked teapot broke as it cooled",
+               "marking_version": lines[0]["params"]["marking_version"], "running": false})
+    );
+    assert_eq!(
+        lines[1]["params"]["transitions"],
+        json!({"Dry": degree(1, false)}),
+        "the pot is free once the function has returned"
+    );
     assert!(!h.owner.functions_running());
 }
 

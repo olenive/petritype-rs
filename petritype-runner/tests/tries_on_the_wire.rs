@@ -8,13 +8,14 @@
 //! switched off when its firing fails.
 //!
 //! The clock is simulated and stands still, so that every instant is
-//! exact; a body that must run past its limit waits at a gate.
+//! exact; a body that must run past its limit waits at a gate, and real
+//! time, a `ManualTime`, is moved past the limit once it has come there.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use petritype::{Clock, Lent, Net, NetBuilder, TakeArc};
+use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, TakeArc};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Hosting, Input, LoadError, NetEntry, Outgoing, Owner};
 use serde_json::{Value, json};
@@ -83,11 +84,15 @@ fn till(plan: &[bool], tries: u32, switched_off: bool) -> Result<Net, LoadError>
     Ok(b.build()?)
 }
 
+/// The real-time limit of `Dry` in `kiln`.
+const DRYING: Duration = Duration::from_millis(10);
+
 /// `Rack -Dry-> Shelf`, whose body waits at `gate`, with a real-time limit
-/// of 10 ms, switched off when its firing fails where `switched_off`; and
-/// `Clay -Pour-> Shelf`.
-fn kiln(gate: &Gate, switched_off: bool) -> Result<Net, LoadError> {
+/// of 10 ms on `hand`, switched off when its firing fails where
+/// `switched_off`; and `Clay -Pour-> Shelf`.
+fn kiln(gate: &Gate, hand: &ManualTime, switched_off: bool) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
     let rack = b.place::<String>("Rack");
     let clay = b.place::<String>("Clay");
     let shelf = b.place::<String>("Shelf");
@@ -106,7 +111,7 @@ fn kiln(gate: &Gate, switched_off: bool) -> Result<Net, LoadError> {
             (pot.pass_on(),)
         },
     )
-    .real_time_limit(Duration::from_millis(10))
+    .real_time_limit(DRYING)
     .switched_off_when_failed(switched_off);
     b.transition(
         "Pour",
@@ -122,6 +127,8 @@ struct H {
     owner: Owner,
     wakes: Wakes,
     gate: Gate,
+    /// The real time the kilns read.
+    hand: ManualTime,
     next: u64,
     follow: bool,
 }
@@ -129,13 +136,16 @@ struct H {
 impl H {
     fn loading(net: &str) -> H {
         let gate = Gate::new();
-        let (held, declared) = (gate.clone(), gate.clone());
+        let hand = ManualTime::new(nine());
+        let (held, declared) = ((gate.clone(), hand.clone()), (gate.clone(), hand.clone()));
         let mut owner = Owner::new(
             vec![
                 NetEntry::new("till", |_| till(&[false, true], 3, false)),
                 NetEntry::new("closing-till", |_| till(&[false], 1, true)),
-                NetEntry::new("kiln", move |_| kiln(&held, false)),
-                NetEntry::new("switching-kiln", move |_| kiln(&declared, true)),
+                NetEntry::new("kiln", move |_| kiln(&held.0, &held.1, false)),
+                NetEntry::new("switching-kiln", move |_| {
+                    kiln(&declared.0, &declared.1, true)
+                }),
                 NetEntry::new("polishing", |_| polishing()).hosting(Hosting::Continuous),
             ],
             Default::default(),
@@ -146,6 +156,7 @@ impl H {
             owner,
             wakes,
             gate,
+            hand,
             next: 0,
             follow: true,
         };
@@ -166,6 +177,24 @@ impl H {
             params,
         });
         lines(settle(&mut self.owner, &self.wakes, input, self.follow))
+    }
+
+    /// Fires `Dry`, waits for its body to come to the gate, so that it has
+    /// begun, moves real time on to its limit, and feeds the tick that
+    /// fails its firing: the lines of both, in order.
+    fn fire_dry_out_of_time(&mut self) -> Vec<Value> {
+        let follow = std::mem::replace(&mut self.follow, false);
+        let mut told = self.send("fire", json!({"transition": "Dry"}));
+        self.follow = follow;
+        self.gate.arrivals(1);
+        self.hand.move_on(DRYING);
+        told.extend(lines(settle(
+            &mut self.owner,
+            &self.wakes,
+            Input::Tick,
+            true,
+        )));
+        told
     }
 
     fn state(&mut self) -> Value {
@@ -347,7 +376,7 @@ fn a_started_net_carries_on_past_a_failure_that_switches_off() {
 fn start_follows_the_declaration_of_an_abandoned_function() {
     for (net, declared) in [("kiln", false), ("switching-kiln", true)] {
         let mut h = H::loading(net);
-        let lines = h.send("fire", json!({"transition": "Dry"}));
+        let lines = h.fire_dry_out_of_time();
         assert_eq!(
             H::told(&lines, "failed")["params"]["kind"],
             "timed_out",

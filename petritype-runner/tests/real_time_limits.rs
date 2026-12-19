@@ -10,14 +10,16 @@
 //!
 //! A body that must still run when the test looks is held at a gate, and a
 //! return is awaited through the owner's wake, so that no line depends on
-//! which thread gets somewhere first: the limit is short, and the body it
-//! times out cannot return until the test opens the gate.
+//! which thread gets somewhere first: the kilns read real time from a
+//! `ManualTime`, which the test moves past the limit only once the body has
+//! come to the gate, and so has begun, and the body it times out cannot
+//! return until the test opens the gate.
 
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use petritype::control::Control;
-use petritype::{Lent, Net, NetBuilder, TakeArc};
+use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, TakeArc};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
@@ -37,9 +39,11 @@ const PATIENT: Duration = Duration::from_secs(300);
 /// `Rack -Dry-> Shelf`, whose body waits at `gate` and whose real-time limit
 /// is `limit`; `Clay -Pour-> Shelf`, inline, which writes the name of the
 /// thread its body ran on into the pot it pours; a control `pour` that
-/// fires `Pour`. Pots come in at `Rack`, its port.
-fn kiln(limit: Duration, gate: &Gate) -> Result<Net, LoadError> {
+/// fires `Pour`. Pots come in at `Rack`, its port. Real time is read from
+/// `hand`.
+fn kiln(limit: Duration, gate: &Gate, hand: &ManualTime) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
     let rack = b.place::<String>("Rack");
     let clay = b.place::<String>("Clay");
     let shelf = b.place::<String>("Shelf");
@@ -135,13 +139,14 @@ fn annex(_: &Params) -> Result<Net, LoadError> {
 
 /// An owner over `kiln`, `patient-kiln`, `studio` or `annex`, the gate the
 /// kilns' `Dry` waits at, and the returns of the bodies heard through the
-/// owner's wake. Each request is followed while a firing is in flight
-/// unless `follow` is off, for a test that holds a body at the gate for
-/// longer than its limit.
+/// owner's wake, and the real time the kilns read. Each request is
+/// followed while a firing is in flight unless `follow` is off, for a test
+/// that holds a body at the gate for longer than its limit.
 struct H {
     owner: Owner,
     wakes: Wakes,
     gate: Gate,
+    hand: ManualTime,
     next: u64,
     follow: bool,
 }
@@ -153,11 +158,14 @@ impl H {
 
     fn loading(net: &str) -> H {
         let gate = Gate::new();
-        let (quick, patient) = (gate.clone(), gate.clone());
+        let hand = ManualTime::new(UNIX_EPOCH + Duration::from_secs(1_893_456_000));
+        let (quick, patient) = ((gate.clone(), hand.clone()), (gate.clone(), hand.clone()));
         let mut owner = Owner::new(
             vec![
-                NetEntry::new("kiln", move |_: &Params| kiln(LIMIT, &quick)),
-                NetEntry::new("patient-kiln", move |_: &Params| kiln(PATIENT, &patient)),
+                NetEntry::new("kiln", move |_: &Params| kiln(LIMIT, &quick.0, &quick.1)),
+                NetEntry::new("patient-kiln", move |_: &Params| {
+                    kiln(PATIENT, &patient.0, &patient.1)
+                }),
                 NetEntry::new("studio", studio),
                 NetEntry::new("annex", annex),
             ],
@@ -169,6 +177,7 @@ impl H {
             owner,
             wakes,
             gate,
+            hand,
             next: 0,
             follow: true,
         };
@@ -203,6 +212,15 @@ impl H {
     fn send(&mut self, method: &str, params: Value) -> Vec<Value> {
         let request = self.request(method, params);
         self.feed(request)
+    }
+
+    /// Waits for `Dry`'s body to come to the gate, so that it has begun,
+    /// moves real time on to `Dry`'s limit in `kiln`, and feeds the tick
+    /// that fails its firing.
+    fn time_out(&mut self) -> Vec<Value> {
+        self.gate.arrivals(1);
+        self.hand.move_on(LIMIT);
+        self.feed(Input::Tick)
     }
 
     /// Opens the gate, waits for the one body held there to return, and
@@ -273,10 +291,9 @@ fn a_firing_out_of_time_fails_and_its_function_keeps_the_net_until_it_returns() 
     let wake = h.owner.wake_in().expect("a firing in flight");
     assert!(wake <= LIMIT, "{wake:?}");
 
-    // The owner is followed from here: no return comes, the body being
-    // held, so the limit is up first, and the tick that follows fails the
-    // firing, which answers the `fire`.
-    let lines = h.feed(Input::Tick);
+    // The body begins and is held, real time passes the limit, and the
+    // tick that follows fails the firing, which answers the `fire`.
+    let lines = h.time_out();
     assert_eq!(H::methods(&lines), ["failed", "enabled", "result"]);
     assert_eq!(lines[0]["params"]["kind"], "timed_out");
     assert_eq!(
@@ -373,7 +390,10 @@ fn a_firing_out_of_time_fails_and_its_function_keeps_the_net_until_it_returns() 
 #[test]
 fn an_abandoned_function_s_return_is_told_and_frees_its_tokens() {
     let mut h = H::new();
-    let lines = h.send("fire", json!({"transition": "Dry"}));
+    h.follow = false;
+    let mut lines = h.send("fire", json!({"transition": "Dry"}));
+    h.follow = true;
+    lines.extend(h.time_out());
     assert_eq!(
         H::methods(&lines),
         ["launched", "enabled", "result", "failed", "enabled"],

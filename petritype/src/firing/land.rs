@@ -288,6 +288,9 @@ impl Net {
             } else {
                 watch.ran_out_failure(transition, self.transition_name(transition), running)
             };
+            // Why its function is abandoned, if it runs on, which a wait
+            // that fails below does not change.
+            let abandoned_as = kind;
             if kind == FailureKind::TimedOut && tries_left {
                 match self.next_try_due(transition, id, flight.try_number) {
                     Ok(next_try) => {
@@ -337,7 +340,7 @@ impl Net {
             // Listed before the `Failed`, for an observer to read there.
             let held_by = if running {
                 self.abandon(
-                    (id, transition, kind, launched_at),
+                    (id, transition, abandoned_as, launched_at),
                     watch,
                     (flight.reading, flight.shares),
                 );

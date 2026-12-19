@@ -314,6 +314,14 @@ impl Net {
             Ending::RanOut => watch.ran_out_failure(transition, name.clone(), running),
             Ending::WaitFailed(failed) => (FailureKind::NetFunction, Box::new(failed)),
         };
+        // Why its function is abandoned, if it runs on: why its firing
+        // failed, but for a try out of time whose wait then failed, which
+        // fails the firing as a net function's failure: its function ran
+        // out of time.
+        let abandoned_as = match kind {
+            FailureKind::NetFunction => watch.ran_out_kind(),
+            kind => kind,
+        };
         let mut failed = FiringFailed {
             firing: id,
             transition,
@@ -336,7 +344,7 @@ impl Net {
         let held_by = if running {
             let launched_at = launched_at.expect("a function that runs was launched");
             self.abandon(
-                (id, transition, kind, launched_at),
+                (id, transition, abandoned_as, launched_at),
                 watch,
                 (reading, shares),
             );
@@ -1999,6 +2007,49 @@ mod tests {
             matches!(failed[0].outcome(), Some(Outcome::Failed(failure)) if failure.kind == FailureKind::TimedOut)
         );
         assert_eq!(net.abandoned().len(), 1, "its function runs on");
+        gate.open();
+    }
+
+    /// A try that `run` gave up on at its real-time limit, a try left and
+    /// its wait failing as it lands, fails its firing as a net function's
+    /// failure; its function, abandoned, is listed as out of time, which is
+    /// why it was let go.
+    #[test]
+    fn a_try_given_up_at_its_limit_whose_wait_fails_is_abandoned_as_timed_out() {
+        let gate = Gate::default();
+        let held = gate.clone();
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.seed(inbox, [7]);
+        let never = crate::Timing::wait_function("never", (), |_: crate::SystemTime, _: u32| None);
+        let work = b
+            .transition(
+                "Work",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out").passing_on("inbox"),),
+                move |n: Lent<u32>| {
+                    held.pass();
+                    (n.pass_on(),)
+                },
+            )
+            .real_time_limit(Duration::from_millis(20))
+            .tries(2)
+            .wait_between_tries(never)
+            .id();
+        let mut net = b.build().expect("one transition");
+
+        let completed = net.launch_by_hand(work).expect("enabled").run();
+        match net.land(completed).map_err(LandError::into_parts) {
+            Err((NetError::FiringFailed(failure), None)) => {
+                assert_eq!(failure.kind, FailureKind::NetFunction);
+                assert!(failure.error.is::<crate::WaitFailed>(), "{failure}");
+            }
+            other => panic!("expected the wait's failure, got {other:?}"),
+        }
+        let abandoned = net.abandoned();
+        assert_eq!(abandoned.len(), 1, "its function runs on");
+        assert_eq!(abandoned[0].kind, FailureKind::TimedOut);
         gate.open();
     }
 

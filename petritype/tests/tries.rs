@@ -1599,7 +1599,8 @@ fn a_wait_that_fails_after_a_try_that_returned_late_fails_the_firing_of_a_net_fu
 
 /// As [`a_wait_that_fails_after_a_try_that_returned_late_fails_the_firing_of_a_net_function`],
 /// for a try on a thread that the net finds out of time while it runs: its
-/// function abandoned.
+/// function abandoned, and listed as out of time, which is why it was let
+/// go.
 #[test]
 fn a_wait_that_fails_after_a_try_found_out_of_time_fails_the_firing_of_a_net_function() {
     let hand = ManualTime::new(nine());
@@ -1613,7 +1614,9 @@ fn a_wait_that_fails_after_a_try_found_out_of_time_fails_the_firing_of_a_net_fun
     let failed = firing.outcome().and_then(Outcome::failure).expect("failed");
     assert_eq!(failed.kind, FailureKind::NetFunction);
     assert!(failed.error.is::<petritype::WaitFailed>(), "{failed}");
-    assert_eq!(net.abandoned().len(), 1, "its function runs on");
+    let abandoned = net.abandoned();
+    assert_eq!(abandoned.len(), 1, "its function runs on");
+    assert_eq!(abandoned[0].kind, FailureKind::TimedOut);
     meet("the first try's release", &gate);
 }
 

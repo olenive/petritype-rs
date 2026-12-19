@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, TakeArc};
+use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, TakeArc, Timing, TransitionBuilder};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Hosting, Input, LoadError, NetEntry, Outgoing, Owner};
 use serde_json::{Value, json};
@@ -88,9 +88,13 @@ fn till(plan: &[bool], tries: u32, switched_off: bool) -> Result<Net, LoadError>
 const DRYING: Duration = Duration::from_millis(10);
 
 /// `Rack -Dry-> Shelf`, whose body waits at `gate`, with a real-time limit
-/// of 10 ms on `hand`, switched off when its firing fails where
-/// `switched_off`; and `Clay -Pour-> Shelf`.
-fn kiln(gate: &Gate, hand: &ManualTime, switched_off: bool) -> Result<Net, LoadError> {
+/// of 10 ms on `hand` and what `declare` declares on it; and
+/// `Clay -Pour-> Shelf`.
+fn kiln(
+    gate: &Gate,
+    hand: &ManualTime,
+    declare: impl FnOnce(&mut TransitionBuilder<'_>),
+) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     b.clock(Clock::real().source(hand.clone()));
     let rack = b.place::<String>("Rack");
@@ -102,7 +106,7 @@ fn kiln(gate: &Gate, hand: &ManualTime, switched_off: bool) -> Result<Net, LoadE
     b.seed(rack, ["Teapot".to_owned()]);
     b.seed(clay, ["Jug".to_owned()]);
     let gate = gate.clone();
-    b.transition(
+    let mut dry = b.transition(
         "Dry",
         (TakeArc::new(rack).named("pot"),),
         (shelf.named("pot").passing_on("pot"),),
@@ -110,9 +114,9 @@ fn kiln(gate: &Gate, hand: &ManualTime, switched_off: bool) -> Result<Net, LoadE
             gate.pass();
             (pot.pass_on(),)
         },
-    )
-    .real_time_limit(DRYING)
-    .switched_off_when_failed(switched_off);
+    );
+    dry.real_time_limit(DRYING);
+    declare(&mut dry);
     b.transition(
         "Pour",
         (TakeArc::new(clay).named("pot"),),
@@ -138,13 +142,25 @@ impl H {
         let gate = Gate::new();
         let hand = ManualTime::new(nine());
         let (held, declared) = ((gate.clone(), hand.clone()), (gate.clone(), hand.clone()));
+        let unwaiting = (gate.clone(), hand.clone());
         let mut owner = Owner::new(
             vec![
                 NetEntry::new("till", |_| till(&[false, true], 3, false)),
                 NetEntry::new("closing-till", |_| till(&[false], 1, true)),
-                NetEntry::new("kiln", move |_| kiln(&held.0, &held.1, false)),
+                NetEntry::new("kiln", move |_| kiln(&held.0, &held.1, |_| {})),
                 NetEntry::new("switching-kiln", move |_| {
-                    kiln(&declared.0, &declared.1, true)
+                    kiln(&declared.0, &declared.1, |dry| {
+                        dry.switched_off_when_failed(true);
+                    })
+                }),
+                NetEntry::new("unwaiting-kiln", move |_| {
+                    kiln(&unwaiting.0, &unwaiting.1, |dry| {
+                        dry.tries(2).wait_between_tries(Timing::wait_function(
+                            "never",
+                            (),
+                            |_: SystemTime, _: u32| None,
+                        ));
+                    })
                 }),
                 NetEntry::new("polishing", |_| polishing()).hosting(Hosting::Continuous),
             ],
@@ -423,6 +439,24 @@ fn start_follows_the_declaration_of_an_abandoned_function() {
             h.gate.open();
         }
     }
+}
+
+/// A try out of time with a try left, whose wait then answers no instant,
+/// fails its firing as `net_function`; its function, abandoned, is listed
+/// as `timed_out`, which is why it was let go.
+#[test]
+fn a_function_abandoned_before_its_wait_failed_is_listed_as_timed_out() {
+    let mut h = H::loading("unwaiting-kiln");
+    let lines = h.fire_dry_out_of_time();
+    assert_eq!(H::told(&lines, "failed")["params"]["kind"], "net_function");
+    let abandoned = &h.state()["abandoned"];
+    assert_eq!(abandoned.as_array().map(Vec::len), Some(1), "{abandoned}");
+    assert_eq!(
+        (&abandoned[0]["transition"], &abandoned[0]["kind"]),
+        (&json!("Dry"), &json!("timed_out")),
+        "{abandoned}"
+    );
+    h.gate.open();
 }
 
 /// The lines the return of a body held at the gate causes, and those that

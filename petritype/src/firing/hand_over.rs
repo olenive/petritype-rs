@@ -430,6 +430,15 @@ impl BodyWatch {
         self.ran_out().unwrap_or(Limit::RealTime)
     }
 
+    /// The kind of failure of a firing that ran out of a limit, as
+    /// [`ran_out_failure`](BodyWatch::ran_out_failure) gives it.
+    pub(crate) fn ran_out_kind(&self) -> FailureKind {
+        match self.limit_reached() {
+            Limit::RealTime => FailureKind::TimedOut,
+            Limit::Deadline => FailureKind::DeadlinePassed,
+        }
+    }
+
     /// The kind of failure of a firing that ran out of a limit, and its
     /// error: a [`TimedOut`] for its real-time limit, a
     /// [`DeadlinePassed`] for its deadline. `abandoned` says that the

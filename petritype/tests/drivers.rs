@@ -21,7 +21,7 @@ use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal, RunSummary}
 use petritype::{
     Clock, Command, Counts, Does, Event, FailureKind, Firing, FiringId, InputToken, Launch, Lent,
     ManualTime, Net, NetBuilder, NetError, Offered, Outcome, PlaceId, PlaceRef, PlacedToken,
-    ReadArc, SelectionFault, Selector, Stepping, TakeArc, TransitionId,
+    ReadArc, SelectionFault, Selector, Stepping, TakeArc, Timing, TransitionId,
 };
 
 mod support;
@@ -977,10 +977,14 @@ fn stop_in_the_round_before_a_wait_for_a_return(mode: Mode) {
     }
 }
 
-/// The source of real time the tests of abandoned functions move by hand,
-/// at a fixed start.
+/// 2027-01-15T08:00:00Z, where the clocks the tests set start.
+fn eight() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
+}
+
+/// The source of real time the tests move by hand, at [`eight`].
 fn hand_moved() -> ManualTime {
-    ManualTime::new(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000))
+    ManualTime::new(eight())
 }
 
 /// A net on the source `hand`: `Send`, of priority 1, its function held at
@@ -1313,6 +1317,357 @@ fn run_indefinitely_counts_from_zero_when_each_round_swaps_the_net() {
     })
     .expect("nothing fails");
     assert_eq!(summary.counts.landed, 0, "the new net fired nothing");
+}
+
+// ----- a sequential run, to its end and until stopped -------------------------
+
+/// What a sequential run of a net left, to compare with another's: what
+/// the net told of its firings' lives, in order, a net inside's under the
+/// place it is in; its marking; and what the run counted.
+#[derive(Debug, PartialEq)]
+struct Left {
+    lives: Vec<String>,
+    marking: Vec<String>,
+    counts: Counts,
+}
+
+impl Left {
+    fn of(net: &mut Net, counts: Counts) -> Left {
+        Left {
+            lives: net.drain_events().filter_map(life).collect(),
+            marking: marking(net),
+            counts,
+        }
+    }
+}
+
+/// What `event` tells of a firing's life, in short words that two nets
+/// built alike tell alike: no net's id and no launch's time. `None` for
+/// what tells of none.
+fn life(event: Event) -> Option<String> {
+    Some(match event {
+        Event::Reserved {
+            firing, transition, ..
+        } => format!("{transition:?} reserved {firing}"),
+        Event::Launched {
+            firing, transition, ..
+        } => format!("{transition:?} launched {firing}"),
+        Event::TryFailed {
+            firing,
+            transition,
+            try_number,
+            next_try_at,
+            ..
+        } => format!("{transition:?} try {try_number} of {firing} failed, next at {next_try_at:?}"),
+        Event::TryLaunched {
+            firing,
+            transition,
+            try_number,
+            launched_at,
+        } => format!("{transition:?} try {try_number} of {firing} launched at {launched_at:?}"),
+        Event::Landed {
+            firing, transition, ..
+        } => format!("{transition:?} landed {firing}"),
+        Event::Failed {
+            firing,
+            transition,
+            kind,
+            ..
+        } => format!("{transition:?} failed {firing}, {kind:?}"),
+        Event::Nested {
+            place, net, event, ..
+        } => {
+            let at = [format!("in {place:?}"), net].join(" ");
+            format!("{}: {}", at.trim_end(), life(*event)?)
+        }
+        _ => return None,
+    })
+}
+
+/// How many tokens each place of `net` holds, each net a token carries
+/// after its place.
+fn marking(net: &Net) -> Vec<String> {
+    let mut held = Vec::new();
+    for (place, info) in net.places() {
+        held.push(format!("{} {}", info.name, info.count));
+        for (token, _) in net.tokens(place) {
+            for (name, inner) in net.nested(place, token).unwrap_or_default() {
+                let at = [info.name, name].join(" ");
+                let inside = marking(inner).into_iter();
+                held.extend(inside.map(|each| format!("{}: {each}", at.trim_end())));
+            }
+        }
+    }
+    held
+}
+
+/// `net` run sequentially to its end, and `again`, built alike, run
+/// sequentially until `each_round` says the work is done: what each left.
+/// Neither may stall.
+fn to_its_end_and_until_stopped(
+    mut net: Net,
+    mut again: Net,
+    mut each_round: impl FnMut(&mut Net) -> bool + Send + 'static,
+) -> [Left; 2] {
+    let (run, mut net) = within_patience("the run to its end", move || {
+        let run = drivers::run(&mut net, Mode::Sequential, Limits::default());
+        (run, net)
+    });
+    let ended = run.expect("the run to its end goes well");
+    let (run, mut again) = within_patience("the run until stopped", move || {
+        let bell = RunSignal::new();
+        let run = drivers::run_indefinitely(&mut again, Mode::Sequential, None, &bell, |net| {
+            if each_round(net) {
+                bell.stop();
+            }
+        });
+        (run, again)
+    });
+    let stopped = run.expect("the run until stopped goes well");
+    [
+        Left::of(&mut net, ended.counts),
+        Left::of(&mut again, stopped.counts),
+    ]
+}
+
+/// `name`, which takes a token from `from`, seeded with one, into `to`, its
+/// function failing at its first call and passing `gate` at its second,
+/// with 2 tries and `wait` between them, if given.
+fn tried(
+    b: &mut NetBuilder,
+    [name, from, to]: [&str; 3],
+    gate: &Gate,
+    wait: Option<Timing>,
+) -> (TransitionId, PlaceRef<u32>) {
+    let from = b.place::<u32>(from);
+    let to = b.place::<u32>(to);
+    b.seed(from, [1]);
+    let (calls, held) = (AtomicUsize::new(0), gate.clone());
+    let mut tried = b.transition(
+        name,
+        (TakeArc::new(from).named("token"),),
+        (to.named("token"),),
+        move |token: Lent<u32>| -> Result<(u32,), Refused> {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(Refused);
+            }
+            held.pass();
+            Ok((*token,))
+        },
+    );
+    tried.tries(2);
+    if let Some(wait) = wait {
+        tried.wait_between_tries(wait);
+    }
+    (tried.id(), to)
+}
+
+/// `Charge`, of [`tried`], from `Orders` into `Paid`.
+fn charge(b: &mut NetBuilder, wait: Option<Timing>) -> (TransitionId, PlaceRef<u32>) {
+    tried(b, ["Charge", "Orders", "Paid"], &Gate::opened(), wait)
+}
+
+/// A firing between tries whose next try is due as a sequential run
+/// starts, on a clock that stands still: `Charge` was fired before the
+/// run, its first try failed, and the clock was advanced to its next. The
+/// run that goes on until stopped launches the try and lands it, as the
+/// run to its end does. It used to leave the try to its fire, which
+/// launched it and did not wait for it, and nothing told the run of its
+/// return: the run waited for good.
+#[test]
+fn a_run_until_stopped_launches_a_try_due_as_a_run_to_its_end_does() {
+    let due = || {
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(eight()));
+        let (charge, paid) = charge(&mut b, None);
+        let mut net = b.build().unwrap();
+        let returns = Returns::of(&mut net);
+        net.fire(charge).unwrap().unwrap();
+        returns.next();
+        net.catch_up();
+        net.clear_wake_on_return();
+        assert_eq!(net.firings_between_tries().len(), 1, "its first try failed");
+        assert_eq!(net.advance().unwrap(), eight() + Duration::from_secs(1));
+        net.record_events(true);
+        (net, paid)
+    };
+    let ((net, paid), (again, _)) = (due(), due());
+    let [ended, stopped] =
+        to_its_end_and_until_stopped(net, again, move |net| net.count(paid.id()) == 1);
+    assert_eq!(
+        ended.lives,
+        [
+            format!(
+                "TransitionId(0) try 2 of 1 launched at {:?}",
+                eight() + Duration::from_secs(1)
+            ),
+            "TransitionId(0) landed 1".to_owned(),
+        ]
+    );
+    assert_eq!(stopped, ended);
+}
+
+/// A firing between tries in a net inside, whose wait between tries is
+/// nothing: the run's fire goes into `Tills`, whose nets fire first, and
+/// launches and lands `Charge`'s first try there, which fails. The run that
+/// goes on until stopped launches the next try in that net and lands it,
+/// as the run to its end does. It used to leave the try to its fire, which
+/// launches no try inside: the try was never launched.
+#[test]
+fn a_run_until_stopped_launches_a_try_due_inside_as_a_run_to_its_end_does() {
+    let tills = || {
+        let mut inner = NetBuilder::new();
+        charge(&mut inner, Some(Timing::after(Duration::ZERO)));
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(eight()));
+        let tills = b.place_nested::<Net>("Tills");
+        b.seed(tills, [inner.build().unwrap()]);
+        let mut net = b.build().unwrap();
+        net.record_events(true);
+        (net, tills)
+    };
+    let paid_inside = |net: &Net, tills: PlaceRef<Net>| -> usize {
+        net.tokens(tills.id())
+            .flat_map(|(token, _)| net.nested(tills.id(), token).unwrap_or_default())
+            .map(|(_, till)| till.count(till.place_named("Paid").unwrap()))
+            .sum()
+    };
+    let ((net, tills), (again, _)) = (tills(), tills());
+    let [ended, stopped] =
+        to_its_end_and_until_stopped(net, again, move |net| paid_inside(net, tills) == 1);
+    let at = eight();
+    assert_eq!(
+        ended.lives,
+        [
+            "in PlaceId(0): TransitionId(0) launched 1".to_owned(),
+            format!("in PlaceId(0): TransitionId(0) try 1 of 1 failed, next at {at:?}"),
+            format!("in PlaceId(0): TransitionId(0) try 2 of 1 launched at {at:?}"),
+            "in PlaceId(0): TransitionId(0) landed 1".to_owned(),
+        ]
+    );
+    assert_eq!(
+        ended.marking,
+        ["Tills 1", "Tills: Orders 0", "Tills: Paid 1"]
+    );
+    assert_eq!(stopped, ended);
+}
+
+/// A try launched by the fire of a sequential run and not waited for: on a
+/// clock that moves, `Audit`'s first try failed before the run; the run
+/// fires `Charge`, whose first try fails, and the clock is moved then to
+/// the next try of both, so that the fire's wait for `Charge` launches
+/// `Audit`'s try as well as `Charge`'s. `Audit`'s holds its function until
+/// `Charge` has landed: in the run to its end as it lands, in the run that
+/// goes on until stopped once a round after the fire has found nothing to
+/// fire. That run lands `Audit`'s try as the run to its end does. It used
+/// not to keep what its fire launched, and nothing told it of the try's
+/// return: it waited for good.
+#[test]
+fn a_run_until_stopped_lands_a_try_its_fire_launched_as_a_run_to_its_end_does() {
+    let audit_and_charge = |open_as_charge_lands: bool| {
+        let (hand, gate) = (hand_moved(), Gate::new());
+        let mut b = NetBuilder::new();
+        b.clock(Clock::real().source(hand.clone()));
+        let (audit, audited) = tried(&mut b, ["Audit", "Audits", "Audited"], &gate, None);
+        let (charge, paid) = charge(&mut b, None);
+        let mut net = b.build().unwrap();
+        let returns = Returns::of(&mut net);
+        net.fire(audit).unwrap().unwrap();
+        returns.next();
+        net.catch_up();
+        net.clear_wake_on_return();
+        assert_eq!(
+            net.firings_between_tries().len(),
+            1,
+            "Audit's first try failed"
+        );
+        let opens = gate.clone();
+        net.observe(move |event, _, _| match event {
+            Event::TryFailed { transition, .. } if *transition == charge => {
+                hand.move_on(Duration::from_secs(1));
+            }
+            Event::Landed { transition, .. } if *transition == charge && open_as_charge_lands => {
+                opens.open();
+            }
+            _ => {}
+        });
+        net.record_events(true);
+        (net, gate, audited, paid)
+    };
+    let (net, ..) = audit_and_charge(true);
+    let (again, gate, audited, paid) = audit_and_charge(false);
+    let mut found = 0;
+    let [ended, stopped] = to_its_end_and_until_stopped(net, again, move |net| {
+        if net.count(paid.id()) == 1 {
+            found += 1;
+            if found == 2 {
+                gate.open();
+            }
+        }
+        net.count(paid.id()) == 1 && net.count(audited.id()) == 1
+    });
+    let next = eight() + Duration::from_secs(1);
+    assert_eq!(
+        ended.lives,
+        [
+            "TransitionId(1) launched 2".to_owned(),
+            format!("TransitionId(1) try 1 of 2 failed, next at {next:?}"),
+            format!("TransitionId(0) try 2 of 1 launched at {next:?}"),
+            format!("TransitionId(1) try 2 of 2 launched at {next:?}"),
+            "TransitionId(1) landed 2".to_owned(),
+            "TransitionId(0) landed 1".to_owned(),
+        ]
+    );
+    assert_eq!(stopped, ended);
+}
+
+/// A firing left reserved by a sequential run's fire: `Approve` waits for
+/// its launch, and the run reserves it and goes on to fire `Pack`. The run
+/// that goes on until stopped leaves it reserved as the run to its end
+/// does.
+#[test]
+fn a_run_until_stopped_leaves_a_firing_reserved_as_a_run_to_its_end_does() {
+    let approve_and_pack = || {
+        let mut b = NetBuilder::new();
+        let orders = b.place::<u32>("Orders");
+        let approved = b.place::<u32>("Approved");
+        let boxes = b.place::<u32>("Boxes");
+        let packed = b.place::<u32>("Packed");
+        b.seed(orders, [1, 2]);
+        b.seed(boxes, [3]);
+        b.transition(
+            "Approve",
+            (TakeArc::new(orders).named("order"),),
+            (approved.named("approved").passing_on("order"),),
+            |order: Lent<u32>| (order.pass_on(),),
+        )
+        .waits_for_launch();
+        b.transition(
+            "Pack",
+            (TakeArc::new(boxes).named("box"),),
+            (packed.named("packed").passing_on("box"),),
+            |packing: Lent<u32>| (packing.pass_on(),),
+        );
+        let mut net = b.build().unwrap();
+        net.record_events(true);
+        (net, packed)
+    };
+    let ((net, packed), (again, _)) = (approve_and_pack(), approve_and_pack());
+    let [ended, stopped] =
+        to_its_end_and_until_stopped(net, again, move |net| net.count(packed.id()) == 1);
+    assert_eq!(
+        ended.lives,
+        [
+            "TransitionId(0) reserved 1",
+            "TransitionId(1) launched 2",
+            "TransitionId(1) landed 2"
+        ]
+    );
+    assert_eq!(
+        ended.marking,
+        ["Orders 1", "Approved 0", "Boxes 0", "Packed 1"]
+    );
+    assert_eq!(stopped, ended);
 }
 
 // ----- what is in flight when a run starts -----------------------------------

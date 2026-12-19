@@ -132,8 +132,8 @@
 //! else waits, blocked, for a body to come home or the first firing in
 //! flight to run out of time; [`run_indefinitely`] waits for those, or the
 //! signal's wake or stop. No wait is of a fixed time and none
-//! polls. In [`Mode::Sequential`] a round is one firing, launched and
-//! landed. So the order of events follows the net's logic, not the clock,
+//! polls. In [`Mode::Sequential`] a round of either run launches the tries
+//! due in the tree, or else is one firing, launched and landed. So the order of events follows the net's logic, not the clock,
 //! but for which body comes home first, and a net runs as fast as the
 //! machine lets it unless a [`run_indefinitely`] is given a `pace`.
 //!
@@ -779,8 +779,9 @@ pub fn run(net: &mut Net, mode: Mode, limits: Limits) -> Result<RunSummary, Driv
 /// is in flight has landed.
 ///
 /// A round ([the module docs](self#rounds)) launches, lands what has come
-/// home and then calls `each_round`; in [`Mode::Sequential`] it launches one
-/// unnamed [`fire`](Net::fire) and waits for it. A round
+/// home and then calls `each_round`; in [`Mode::Sequential`] it launches the
+/// tries due, or else makes one unnamed [`fire`](Net::fire), waited for, as
+/// a round of [`run`] does. A round
 /// that launched or landed anything, or took input, is followed by the next
 /// at once, unless `pace` asks for a least time from the start of one round
 /// to the start of the next. With no pace, a net that can
@@ -1127,10 +1128,10 @@ struct Program<'b, F> {
 
 // ----- the loops -----------------------------------------------------------
 
-/// [`Mode::Sequential`] for [`run`]: stop check, fuse check, what has come
-/// home of the firings it took over landed, then one unnamed
-/// [`fire`](Net::fire), waited for: a round is one firing, launched and
-/// landed.
+/// [`Mode::Sequential`] for [`run`]: stop check, then a round
+/// ([`sequential_round`]), each followed by the next at once once it has
+/// launched or fired, or else, with nothing of the run's airborne, by the
+/// end at rest ([`go_on_at_rest`]).
 fn run_sequential(
     net: &mut Net,
     limits: Limits,
@@ -1150,72 +1151,18 @@ fn run_sequential(
             if until_reached(net, limits) {
                 return Ok(Some(crew.airborne() == 0 && !net.can_launch_now()));
             }
-            crew.land_phase(net, tally, ending);
-            // A failure in the tree stops it, whoever launched or landed the
-            // firing.
-            if !ending.is_clear() {
-                return Ok(None);
-            }
-            // Before the fuse looks at what is enabled, as the step would.
-            net.sweep_firings();
-            // The selector is deliberately not consulted: an enabled net
-            // with a spent fuse counts as attempting to fire, as in
-            // Python's `_check_fuse`, and so does an inner net with
-            // something enabled, but for a transition that waits for its
-            // launch, whose firing would be reserved, not launched. Nothing
-            // else enabled anywhere falls through to the fire below, which
-            // reserves or reports the quiescence.
-            if let Some(limit) = limits.error_after_n_firings
-                && tally.launched >= limit
-                && let Some((transition, name)) = net.first_enabled_deep()
-            {
-                ending.fuse = Some((limit, transition, name));
-                return Ok(None);
-            }
-            // A function the engine abandoned whose transition is switched
-            // off when its firing fails is waited for; another ends the run,
-            // naming the first such.
-            match net.run_blocked() {
-                Some(Ok(watches)) => {
-                    if crew.airborne() == 0 {
-                        crew.wait_for_returns(net, &watches, None);
-                    } else {
-                        crew.wait_for_change(None);
-                    }
-                    continue;
+            match sequential_round(net, crew, limits, tally, ending)?.1 {
+                Fired::Stop => return Ok(None),
+                Fired::WaitsFor(watches) if crew.airborne() == 0 => {
+                    crew.wait_for_returns(net, &watches, None);
                 }
-                Some(Err(refused)) => return Err(StepError::FunctionStillRunning(refused)),
-                None => {}
-            }
-            // The tries due in every net of the tree launch before anything
-            // new is chosen, kept by the run.
-            let mut tries = Tries {
-                crew: &mut *crew,
-                limits,
-                tally: &mut *tally,
-                ending: &mut *ending,
-            };
-            if tries.launch(net, &mut Way::new()) > 0 {
-                continue;
-            }
-            // A try no executor took ends the run.
-            if !ending.is_clear() {
-                return Ok(None);
-            }
-            // The reading as the round looks: what came due after it, the
-            // round did not see.
-            let since = net.now();
-            let fired = one_firing(net, tally, ending, &crew.airborne);
-            // The tries the fire launched first are the run's to land.
-            crew.take_over(net);
-            match fired? {
-                true if !ending.is_clear() => return Ok(None),
-                true => continue,
+                Fired::WaitsFor(_) => crew.wait_for_change(None),
+                Fired::Moved => {}
                 // Nothing could fire: what it took over may still free
                 // something when it lands.
-                false if crew.airborne() > 0 => crew.wait_for_change(None),
-                false if go_on_at_rest(net, limits, crew, tally, since) => {}
-                false => return Ok(Some(true)),
+                Fired::Nothing { .. } if crew.airborne() > 0 => crew.wait_for_change(None),
+                Fired::Nothing { since } if go_on_at_rest(net, limits, crew, tally, since) => {}
+                Fired::Nothing { .. } => return Ok(Some(true)),
             }
         }
     });
@@ -1235,6 +1182,98 @@ fn run_sequential(
         Ok(Some(true)) => Ok(summary_at_rest(net, tally, limits)),
         Ok(_) => Ok(tally.summary(false)),
     }
+}
+
+/// How a round of a sequential run went ([`sequential_round`]).
+enum Fired {
+    /// A failure, the fuse or a choice that could not be made, which
+    /// `ending` keeps, stops the launching.
+    Stop,
+    /// Nothing may launch while functions the engine abandoned run, each
+    /// of a transition switched off when its firing fails: the run waits
+    /// for the return of one that these watch.
+    WaitsFor(Vec<Arc<BodyWatch>>),
+    /// The round launched the tries due, or its fire fired.
+    Moved,
+    /// The fire fired nothing, the clock reading `since` as it looked: what
+    /// came due after that, the round did not see.
+    Nothing { since: SystemTime },
+}
+
+/// A round of a sequential run, whether it runs to its end or until
+/// stopped, up to and with its fire: what has come home landed; then,
+/// unless a failure, the fuse or a function the engine abandoned stops it,
+/// the tries due in every net of the tree launched, kept by the run, or,
+/// with none, one unnamed [`fire`](Net::fire), waited for, what it launched
+/// and did not wait for kept by the run as well. Returns how many firings
+/// it landed or failed, and how it went.
+///
+/// # Errors
+///
+/// What a function the engine abandoned that the run does not wait for,
+/// and the fire, end the run with.
+fn sequential_round(
+    net: &mut Net,
+    crew: &mut Crew,
+    limits: Limits,
+    tally: &mut Tally,
+    ending: &mut Ending,
+) -> Result<(u64, Fired), StepError> {
+    let landed = crew.land_phase(net, tally, ending);
+    // A failure in the tree stops it, whoever launched or landed the
+    // firing.
+    if !ending.is_clear() {
+        return Ok((landed, Fired::Stop));
+    }
+    // Before the fuse looks at what is enabled, as the step would; and a
+    // function found returned is told and left out.
+    net.sweep_firings();
+    // The selector is deliberately not consulted: an enabled net with a
+    // spent fuse counts as attempting to fire, as in Python's `_check_fuse`,
+    // and so does an inner net with something enabled, but for a transition
+    // that waits for its launch, whose firing would be reserved, not
+    // launched. Nothing else enabled anywhere falls through to the fire
+    // below, which reserves or reports the quiescence.
+    if let Some(limit) = limits.error_after_n_firings
+        && tally.launched >= limit
+        && let Some((transition, name)) = net.first_enabled_deep()
+    {
+        ending.fuse = Some((limit, transition, name));
+        return Ok((landed, Fired::Stop));
+    }
+    // A function the engine abandoned whose transition is switched off when
+    // its firing fails is waited for; another ends the run, naming each
+    // such.
+    match net.run_blocked() {
+        Some(Ok(watches)) => return Ok((landed, Fired::WaitsFor(watches))),
+        Some(Err(refused)) => return Err(StepError::FunctionStillRunning(refused)),
+        None => {}
+    }
+    // The tries due in every net of the tree launch before anything new is
+    // chosen, kept by the run.
+    let mut tries = Tries {
+        crew: &mut *crew,
+        limits,
+        tally: &mut *tally,
+        ending: &mut *ending,
+    };
+    if tries.launch(net, &mut Way::new()) > 0 {
+        return Ok((landed, Fired::Moved));
+    }
+    // A try no executor took ends the run.
+    if !ending.is_clear() {
+        return Ok((landed, Fired::Stop));
+    }
+    let since = net.now();
+    let fired = one_firing(net, tally, ending, &crew.airborne);
+    // What the fire launched and did not wait for, the tries that came due
+    // as it went, is the run's to land.
+    crew.take_over(net);
+    Ok(match fired? {
+        true if !ending.is_clear() => (landed, Fired::Stop),
+        true => (landed, Fired::Moved),
+        false => (landed, Fired::Nothing { since }),
+    })
 }
 
 /// The summary of a run that came to rest ([`Tally::summary_at_end`]). One
@@ -1661,13 +1700,14 @@ fn may_launch(net: &mut Net, crew: &Crew, ending: &mut Ending) -> bool {
     }
 }
 
-/// [`Mode::Sequential`] for [`run_indefinitely`]: a round is what has come
-/// home landed, one unnamed [`fire`](Net::fire), waited for, then
-/// `each_round`. While a function the engine abandoned keeps the net from
-/// launching, the round fires nothing: the run waits for the return of
-/// each such function ([`Crew::sleep`]) where each one's transition is
-/// switched off when its firing fails, and else ends naming each whose
-/// transition is not, as [`run_sequential`] does.
+/// [`Mode::Sequential`] for [`run_indefinitely`]: a round is
+/// [`run_sequential`]'s ([`sequential_round`]), then `each_round`. One that
+/// landed, launched or fired nothing, and took no input, is followed by a
+/// sleep ([`Crew::sleep`]) rather than an end: the net is waiting. So while
+/// a function the engine abandoned keeps the net from launching, the run
+/// waits for the return of each such function where each one's transition
+/// is switched off when its firing fails, and else ends naming each whose
+/// transition is not.
 fn endless_steps<F>(
     net: &mut Net,
     program: &mut Program<'_, F>,
@@ -1682,20 +1722,16 @@ where
         crew.take_over(net);
         while !program.signal.is_stopped() && crew.blocked.is_none() {
             let started = crew.ears.source.elapsed();
-            let since = net.now();
-            let landed = crew.land_phase(net, tally, ending);
-            if !ending.is_clear() {
-                return Ok(());
-            }
-            // A function found returned is told and left out first.
-            net.sweep_firings();
-            let fired = match net.run_blocked() {
-                Some(Ok(_)) => false,
-                Some(Err(refused)) => return Err(StepError::FunctionStillRunning(refused)),
-                // A round that fires nothing is not a finish line here: the
-                // net is waiting.
-                None => one_firing(net, tally, ending, &crew.airborne)?,
+            // An endless run has no limits.
+            let (landed, fired) = sequential_round(net, crew, Limits::default(), tally, ending)?;
+            let since = match fired {
+                Fired::Stop => return Ok(()),
+                Fired::Moved => None,
+                Fired::WaitsFor(_) => Some(net.now()),
+                Fired::Nothing { since } => Some(since),
             };
+            // A failure the round met though its fire fired nothing stops
+            // the run before `each_round`, as one met as it fired does.
             if !ending.is_clear() {
                 return Ok(());
             }
@@ -1711,7 +1747,10 @@ where
             if !ending.is_clear() {
                 return Ok(());
             }
-            if !took && !fired && landed == 0 {
+            if let Some(since) = since
+                && !took
+                && landed == 0
+            {
                 crew.sleep(net, program.signal, since, tally);
             }
             pace(started, program, crew);

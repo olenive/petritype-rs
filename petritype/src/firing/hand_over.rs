@@ -516,7 +516,8 @@ impl BodyWatch {
     }
 
     /// Marks a firing whose deadline failed at its launch as returned in
-    /// time, its body never called: it fails as its body would have.
+    /// time, its body never called: it fails as it lands, of kind
+    /// [`NetFunction`](crate::FailureKind::NetFunction).
     pub(super) fn refuse_start(&self) {
         self.phase().returned = Some(None);
     }
@@ -822,8 +823,9 @@ pub(crate) struct Returned {
 impl Work {
     /// Calls the body here, unless the engine has abandoned the firing or
     /// it has run out of a limit, and marks when it returned. A firing
-    /// whose deadline failed at its launch fails as its body would have,
-    /// with that failure, and its body is never called.
+    /// whose deadline failed at its launch fails with that failure, of kind
+    /// [`NetFunction`](crate::FailureKind::NetFunction), and its body is
+    /// never called.
     pub(crate) fn run(self) -> Returned {
         let Work {
             net,

@@ -1402,8 +1402,10 @@ impl TransitionBuilder<'_> {
     /// call replaces the first.
     ///
     /// Never tried again: a firing cancelled, one past its net-time
-    /// deadline, and one whose result cannot be placed. A failed try leaves
-    /// nothing behind: nothing it produced or wrote lands.
+    /// deadline, one whose deadline or wait between tries failed
+    /// ([`FailureKind::NetFunction`](crate::FailureKind::NetFunction)), and
+    /// one whose result cannot be placed. A failed try leaves nothing
+    /// behind: nothing it produced or wrote lands.
     ///
     /// ```
     /// use std::time::{Duration, SystemTime};
@@ -1569,8 +1571,9 @@ impl TransitionBuilder<'_> {
     /// and the one the net first finds passed ends it; where one look finds
     /// both passed, the real-time limit is told. A deadline that fails (answers
     /// nothing, panics, or answers an instant after the last a clock keeps)
-    /// fails the firing at its launch, before its body starts, as a failing
-    /// body's ([`DeadlineFailed`](crate::DeadlineFailed)).
+    /// fails the firing at its launch, before its body starts, of kind
+    /// [`NetFunction`](crate::FailureKind::NetFunction)
+    /// ([`DeadlineFailed`](crate::DeadlineFailed)).
     ///
     /// ```
     /// use std::time::{Duration, SystemTime};

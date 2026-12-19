@@ -528,6 +528,14 @@ impl Flight {
         matches!(self.stage, Stage::Reserved(_))
     }
 
+    /// Whether the executor of its async function let go of its task, and
+    /// the task has let go of it: its mark has lapsed with what the task
+    /// held, which the task drops once it is marked let go of. A sweep
+    /// ends it now, as cancelled.
+    pub(crate) fn let_go(&self) -> bool {
+        self.mark.strong_count() == 0 && self.watch.let_go()
+    }
+
     /// Whether it is between tries: a try failed, and the next is to come.
     pub(crate) fn is_between_tries(&self) -> bool {
         matches!(self.stage, Stage::BetweenTries(_))

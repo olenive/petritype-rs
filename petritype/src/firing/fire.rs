@@ -759,7 +759,10 @@ impl Net {
             }
             // Told when any body of this net returns, to land it as it
             // comes; woken at the first limit, a real-time limit or a
-            // deadline on a clock that moves, and at the first try due.
+            // deadline on a clock that moves, and at the first try due. A
+            // firing whose task its executor let go of is looked at after
+            // arming too: the task tells whoever was armed when it let go,
+            // which may have been after the sweep and before this armed.
             let mut returned = false;
             let mut left: Option<Duration> = None;
             let mut sooner = |time_left: Duration| {
@@ -768,7 +771,7 @@ impl Net {
             let now = clock.now();
             for slot in &self.transitions {
                 for flight in slot.flights.iter().filter(|flight| !flight.is_reserved()) {
-                    if flight.end.arm(&tell) {
+                    if flight.end.arm(&tell) || flight.let_go() {
                         returned = true;
                     } else if let Some(next_try_at) = flight.next_try_at() {
                         // A try due and not launched waits for a thread or

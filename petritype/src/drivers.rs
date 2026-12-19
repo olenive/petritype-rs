@@ -296,9 +296,11 @@
 //! was not offered ([`SelectionFailed`]), fires nothing, and the run stops with
 //! [`DriverError::SelectionFailed`]. Nor is a launch refused for want of a
 //! thread ([`DriverError::ThreadUnavailable`]), or because a function the
-//! engine abandoned still runs, in the net or in a net inside it, which a run
-//! is refused while it does ([`DriverError::FunctionStillRunning`]); nor a run
-//! of a net held still, refused as it starts ([`DriverError::NetHeld`]).
+//! engine abandoned still runs, in the net or in a net inside it, which ends
+//! a run that would launch there ([`DriverError::FunctionStillRunning`]),
+//! but for one whose transition is switched off when its firing fails,
+//! whose return the run waits for; nor a run of a net held still, refused
+//! as it starts ([`DriverError::NetHeld`]).
 //!
 //! The driver emits no events of its own. Everything an observer sees comes
 //! from the net: one [`Failed`](crate::Event::Failed) per failed firing.
@@ -1661,7 +1663,11 @@ fn may_launch(net: &mut Net, crew: &Crew, ending: &mut Ending) -> bool {
 
 /// [`Mode::Sequential`] for [`run_indefinitely`]: a round is what has come
 /// home landed, one unnamed [`fire`](Net::fire), waited for, then
-/// `each_round`.
+/// `each_round`. While a function the engine abandoned keeps the net from
+/// launching, the round fires nothing: the run waits for the return of
+/// each such function ([`Crew::sleep`]) where each one's transition is
+/// switched off when its firing fails, and else ends naming each whose
+/// transition is not, as [`run_sequential`] does.
 fn endless_steps<F>(
     net: &mut Net,
     program: &mut Program<'_, F>,
@@ -1681,9 +1687,15 @@ where
             if !ending.is_clear() {
                 return Ok(());
             }
-            // A round that fires nothing is not a finish line here: the net
-            // is waiting.
-            let fired = one_firing(net, tally, ending, &crew.airborne)?;
+            // A function found returned is told and left out first.
+            net.sweep_firings();
+            let fired = match net.run_blocked() {
+                Some(Ok(_)) => false,
+                Some(Err(refused)) => return Err(StepError::FunctionStillRunning(refused)),
+                // A round that fires nothing is not a finish line here: the
+                // net is waiting.
+                None => one_firing(net, tally, ending, &crew.airborne)?,
+            };
             if !ending.is_clear() {
                 return Ok(());
             }

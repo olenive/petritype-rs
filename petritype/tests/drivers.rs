@@ -880,7 +880,7 @@ fn run_indefinitely_waits_for_stop_on_an_idle_net() {
     }
 }
 
-/// A stop ends a concurrent run about to wait for the return of a function
+/// A stop ends an endless run about to wait for the return of a function
 /// the engine abandoned, its transition switched off when its firing fails,
 /// though the stop came in the round before that wait, and the round's
 /// looks at the run's channel took what it told: here an observer stops
@@ -890,6 +890,12 @@ fn run_indefinitely_waits_for_stop_on_an_idle_net() {
 /// second only once the run has ended.
 #[test]
 fn a_stop_in_the_round_before_a_wait_for_a_return_ends_the_run() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        stop_in_the_round_before_a_wait_for_a_return(mode);
+    }
+}
+
+fn stop_in_the_round_before_a_wait_for_a_return(mode: Mode) {
     let hand = ManualTime::new(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000));
     let mut b = NetBuilder::new();
     b.clock(Clock::real().source(hand.clone()));
@@ -950,7 +956,7 @@ fn a_stop_in_the_round_before_a_wait_for_a_return_ends_the_run() {
     });
 
     let (run, net) = within_patience("the run", move || {
-        let run = drivers::run_indefinitely(&mut net, Mode::Concurrent, None, &bell, |_| {});
+        let run = drivers::run_indefinitely(&mut net, mode, None, &bell, |_| {});
         (run, net)
     });
     opener.join().unwrap();
@@ -958,16 +964,216 @@ fn a_stop_in_the_round_before_a_wait_for_a_return_ends_the_run() {
     second.open();
     returns.take(2);
     let summary = run.expect("a switched-off failure ends no run");
-    assert_eq!(summary.counts.failed, 2);
+    assert_eq!(summary.counts.failed, 2, "{mode:?}");
     assert_eq!(
         abandoned, 1,
-        "the second function still ran as the run ended"
+        "{mode:?}: the second function still ran as the run ended"
     );
     for firing in [&sending, &posting] {
         let Some(Outcome::Failed(failed)) = firing.outcome() else {
-            panic!("failed, not {:?}", firing.outcome());
+            panic!("{mode:?}: failed, not {:?}", firing.outcome());
         };
-        assert_eq!(failed.kind, FailureKind::TimedOut);
+        assert_eq!(failed.kind, FailureKind::TimedOut, "{mode:?}");
+    }
+}
+
+/// The source of real time the tests of abandoned functions move by hand,
+/// at a fixed start.
+fn hand_moved() -> ManualTime {
+    ManualTime::new(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000))
+}
+
+/// A net on the source `hand`: `Send`, of priority 1, its function held at
+/// `gate`, with a real-time limit of 5 s and switched off when its firing
+/// fails; and `Post`, enabled all along, which `Send` holds back while in
+/// flight, putting a token in the place returned. `Send` has been fired and
+/// its source moved past its limit: the run that follows finds it out of
+/// time and its function abandoned.
+fn sent_past_its_limit(hand: &ManualTime, gate: &Gate) -> (Net, TransitionId, PlaceRef<u32>) {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    let inbox = b.place::<u32>("Inbox");
+    let outbox = b.place::<u32>("Outbox");
+    let posted = b.place::<u32>("Posted");
+    b.seed(inbox, [1]);
+    b.seed(outbox, [2]);
+    let held = gate.clone();
+    let send = b
+        .transition(
+            "Send",
+            (TakeArc::new(inbox).named("n"),),
+            (),
+            move |_: Lent<u32>| {
+                held.pass();
+            },
+        )
+        .real_time_limit(Duration::from_secs(5))
+        .switched_off_when_failed(true)
+        .priority(1.0)
+        .id();
+    let post = b
+        .transition(
+            "Post",
+            (TakeArc::new(outbox).named("n"),),
+            (posted.named("posted"),),
+            |n: Lent<u32>| (*n,),
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    net.fire(send).unwrap().unwrap();
+    gate.arrivals(1);
+    hand.move_on(Duration::from_secs(6));
+    (net, post, posted)
+}
+
+/// Rule 19 in an endless run, in both modes: while a function the engine
+/// abandoned runs, its transition switched off when its firing fails, the
+/// run fires nothing, waits for the function's return and carries on, the
+/// failure ending no run. `each_round` lets the function go once a round
+/// has found it running, and stops the run once `Post` has landed.
+#[test]
+fn run_indefinitely_waits_for_an_abandoned_function_then_carries_on() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let (hand, gate) = (hand_moved(), Gate::new());
+        let (mut net, post, posted) = sent_past_its_limit(&hand, &gate);
+        let bell = RunSignal::new();
+        let stops = bell.clone();
+        let opens = gate.clone();
+        let (run, mut net) = within_patience("the run", move || {
+            let run = drivers::run_indefinitely(&mut net, mode, None, &bell, move |net| {
+                // Read after a round, which found it running.
+                if !net.abandoned().is_empty() {
+                    opens.open();
+                }
+                if net.count(posted.id()) == 1 {
+                    stops.stop();
+                }
+            });
+            (run, net)
+        });
+        gate.open();
+        let summary = run.unwrap_or_else(|error| panic!("{mode:?}: {error}"));
+        assert_eq!(summary.counts.failed, 1, "{mode:?}");
+        assert_eq!(summary.counts.landed, 1, "{mode:?}");
+        assert_eq!(net.count(posted.id()), 1, "{mode:?}");
+        let events: Vec<Event> = net.drain_events().collect();
+        let returned = events
+            .iter()
+            .position(|event| matches!(event, Event::FunctionReturned { .. }));
+        let launched = events.iter().position(
+            |event| matches!(event, Event::Launched { transition, .. } if *transition == post),
+        );
+        assert!(
+            returned.is_some() && launched.is_some() && returned < launched,
+            "{mode:?}: Post launched once Send's function had returned: {events:?}"
+        );
+    }
+}
+
+/// Rule 19 in an endless run, in both modes: where an abandoned function's
+/// transition is not switched off when its firing fails, the run ends with
+/// the function still running, naming each such function, in the order
+/// they were abandoned, and no other: `Audit`'s and `Weigh`'s, not
+/// `Charge`'s, abandoned first. All three fail before the run starts.
+#[test]
+fn run_indefinitely_names_only_the_abandoned_functions_it_does_not_wait_for() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let (hand, gate) = (hand_moved(), Gate::new());
+        let mut b = NetBuilder::new();
+        b.clock(Clock::real().source(hand.clone()));
+        let orders = b.place::<u32>("Orders");
+        let audits = b.place::<u32>("Audits");
+        let scales = b.place::<u32>("Scales");
+        let mut transitions = Vec::new();
+        for (name, place, declared) in [
+            ("Charge", orders, true),
+            ("Audit", audits, false),
+            ("Weigh", scales, false),
+        ] {
+            b.seed(place, [1]);
+            let held = gate.clone();
+            let transition = b
+                .transition(
+                    name,
+                    (TakeArc::new(place).named("token"),),
+                    (),
+                    move |_: Lent<u32>| {
+                        held.pass();
+                    },
+                )
+                .real_time_limit(Duration::from_secs(5))
+                .switched_off_when_failed(declared)
+                .id();
+            transitions.push(transition);
+        }
+        let mut net = b.build().unwrap();
+        let returns = Returns::of(&mut net);
+        for transition in transitions {
+            net.fire(transition).unwrap().unwrap();
+        }
+        gate.arrivals(3);
+        hand.move_on(Duration::from_secs(6));
+        // Failed before the run, which a failure then does not end.
+        net.catch_up();
+        assert_eq!(net.abandoned().len(), 3, "{mode:?}");
+        let bell = RunSignal::new();
+        let (run, net) = within_patience("the run", move || {
+            let run = drivers::run_indefinitely(&mut net, mode, None, &bell, |_| {});
+            (run, net)
+        });
+        let abandoned = net.abandoned().len();
+        gate.open();
+        returns.take(3);
+        let Err(DriverError::FunctionStillRunning { summary, error }) = run else {
+            panic!("{mode:?}: ended with a function still running, not {run:?}");
+        };
+        let named: Vec<&str> = std::iter::once(&error)
+            .chain(&error.also)
+            .map(|each| each.name.as_str())
+            .collect();
+        assert_eq!(named, ["Audit", "Weigh"], "{mode:?}");
+        assert_eq!(summary.counts.launched, 0, "{mode:?}");
+        assert_eq!(abandoned, 3, "{mode:?}: each still ran as the run ended");
+    }
+}
+
+/// A stop ends an endless run, in both modes, that waits for the return of
+/// a function the engine abandoned, its transition switched off when its
+/// firing fails: the run ends with the function still running and nothing
+/// fired. The stop comes from another thread a while after a round has
+/// found the function running, by when the run waits.
+#[test]
+fn a_stop_ends_a_run_that_waits_for_an_abandoned_function() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let (hand, gate) = (hand_moved(), Gate::new());
+        let (mut net, _post, posted) = sent_past_its_limit(&hand, &gate);
+        let returns = Returns::of(&mut net);
+        let bell = RunSignal::new();
+        let (tell, heard) = mpsc::channel();
+        let handle = stopper(bell.clone(), heard, Duration::from_millis(50), || ());
+        let (run, net) = within_patience("the run", move || {
+            let mut told = false;
+            let run = drivers::run_indefinitely(&mut net, mode, None, &bell, move |net| {
+                if !told && !net.abandoned().is_empty() {
+                    told = true;
+                    tell.send(()).expect("the stopper listens");
+                }
+            });
+            (run, net)
+        });
+        let abandoned = net.abandoned().len();
+        gate.open();
+        returns.next();
+        let summary = run.unwrap_or_else(|error| panic!("{mode:?}: {error}"));
+        handle.join().expect("the stopper finished");
+        assert_eq!(
+            abandoned, 1,
+            "{mode:?}: the function still ran as the run ended"
+        );
+        assert_eq!(summary.counts.failed, 1, "{mode:?}");
+        assert_eq!(summary.counts.launched, 0, "{mode:?}: nothing fired");
+        assert_eq!(net.count(posted.id()), 0, "{mode:?}");
     }
 }
 

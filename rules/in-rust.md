@@ -28,15 +28,14 @@ of an arc and of a body. These rules say which types say what;
 
 5. The return type picks the form: a tuple, one position per output arc
    in order, `(x,)` for one; a struct deriving `Outputs`, a field per arc
-   by name; a type deriving `Routed`, or an `Either`, `Option` or `Vec`
-   of such types, by type; or a `Distribution` of output arcs and
-   tokens, each arc named by a handle taken from it as declared, which
-   carries its place's type. A `Result` of any of them, its error a
+   by name; or a type deriving `Routed`, or an `Either`, `Option` or
+   `Vec` of such types, by type. A `Result` of any of them, its error a
    `std::error::Error`, fails the firing on `Err`, and never routes. With
-   an output distribution function, the form is read from what that
-   function returns. A bare value is no form and does not compile. The
-   order of a `Distribution`'s pairs decides the order within an arc
-   only.
+   a placement function, the body may return any type; the function is
+   handed it and answers a `Placement` of output arcs and tokens, each
+   arc named by a handle taken from it as declared, which carries its
+   place's type, in the order its tokens land. A bare value is no form
+   and does not compile.
 6. For an arc to a place of `T`, a position or a field holds `T`,
    `PassOn<T>`, `CarryOn<T>` or `Out<T>` for one token, an `Option` of
    one for none or one, and a `Vec` of one for any number, in order. A
@@ -54,8 +53,8 @@ of an arc and of a body. These rules say which types say what;
    exactly 1, an `Option` along one that is not 0 to 1, a `Vec` along one
    that declares nothing, new tokens along an arc that passes on, and
    `PassOn` along one that does not. Whether an `Out<T>` is new, how
-   many tokens a routed value or a `Distribution` gives an arc, and that
-   a `Distribution`'s arcs are the transition's own are checked as the
+   many tokens a routed value or a `Placement` gives an arc, and that
+   a `Placement`'s arcs are the transition's own are checked as the
    firing lands.
 9. Routing goes by exact type: each payload along the one output arc
    whose place holds its type, a payload that is a `Vec` as one token; a

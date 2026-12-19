@@ -37,11 +37,13 @@ library reads each, and when it checks; `in-rust.md` is its twin.
 
 6. A body returns `Results(arc=value, ...)`, by output arc name, or any
    other value, given by type along the one output arc whose place it
-   lands in. A `Results` is never a token. Where the transition has an
-   output distribution function, what the body returns is handed to it as its
-   one argument, and the `Results` it answers is the result. One that
-   names any other argument, a default or not, or that is async, is
-   refused when the net is built. A reading of a net is refused it with `NotCarriedError` and
+   lands in. A `Results` is never a token. Where the transition has a
+   placement function, what the body returns is handed to it as its one
+   argument, and the `Placement` it answers, an ordered list of output
+   arc names and tokens, is the result. A `Placement` is never a token,
+   and a body that returns one is refused. One that names any other
+   argument, a default or not, or that is async, is refused when the net
+   is built. A reading of a net is refused it with `NotCarriedError` and
    a change with `ReadOnlyError`, and its firing then fails as its body
    failing, even where it caught the refusal.
 7. A place of lists is one whose declared type is `list` or `list[T]`
@@ -75,7 +77,7 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     token per element and the place admits `None`, `[None]` is one `None`
     token and `[]` none. At a place of lists that admits `None`, a bare
     `None` is a `None` token along an arc that must carry a token.
-13. A transition with no output distribution function and an output arc
+13. A transition with no placement function and an output arc
     that must carry a token into a place that admits `None` is refused
     when the net is built unless its body has a return annotation, since
     a forgotten `return` gives `None` too. A `None` the body returns
@@ -116,7 +118,7 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     allow no token or its place to admit `None`. It is compared as
     written: `Dog` for a place of `Animal`, `float` for `int`, or a bare
     `list` at a place not of lists, is refused. With no annotation (but
-    rule 13), `Any` or an output distribution function the result is
+    rule 13), `Any` or a placement function the result is
     checked as the firing lands. With `Results` among the arms, the build
     refuses only an arm, but `Any`, that lands along two output arcs; the
     rest is checked as the firing lands.

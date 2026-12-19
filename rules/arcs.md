@@ -92,14 +92,16 @@ place; an inhibitor arc is neither named nor counted.
 
 15. A body may return its results by output arc name, or by type, each
     value then going along the one output arc whose place it fits; or a
-    distribution function may say what goes along which output arc. It is
-    handed what the body returned and nothing else, and reads and changes
-    no net. It runs right after the body, where the body ran, as one with
-    it: its time counts under the real-time limit and its failure is the
-    body's (`firing.md` 17, 20). What it answers is judged as the firing
-    lands. A transition with no output arc returns nothing. A value given
-    by type that fits two output arcs is refused: when the net is built
-    where the body's type shows it, else as the firing lands.
+    placement function says what goes along which output arc and in
+    what order. It is handed what the body returned and nothing else, and
+    reads and changes no net; it answers an ordered list of output arcs
+    and tokens, and only it may. It runs right after the body, where the
+    body ran, as one with it: its time counts under the real-time limit
+    and its failure is the body's (`firing.md` 17, 20). What it answers
+    is judged as the firing lands. A transition with no output arc
+    returns nothing. A value given by type that fits two output arcs is
+    refused: when the net is built where the body's type shows it, else
+    as the firing lands.
 16. An output arc carries exactly one new token per firing unless it
     declares otherwise. In a batch firing its numbers are for one time
     (`firing.md` 33).
@@ -122,8 +124,10 @@ place; an inhibitor arc is neither named nor counted.
     new, with a new id.
 21. Output arcs of one transition may share a place where each carries
     something else: one of new tokens, and one passing on each input arc.
-    Their tokens arrive in the order the arcs are declared, a token passed
-    back to its own place in its old position (rule 20).
+    A firing's tokens arrive arc by arc in the order the output arcs are
+    declared, each arc's in the order given, or, where a placement
+    function is declared, in the order of its list; a token passed back
+    to its own place keeps its old position (rule 20).
 22. Refused when the net is built: a count or a most below 1; a least
     above a fixed most; a count together with a range; a least with no
     most on an arc that does not pass on; a name that is not an input arc

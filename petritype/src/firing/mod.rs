@@ -536,13 +536,13 @@ impl Launched {
             Seat::Thread(jobs) => {
                 let job = Job {
                     work,
-                    then: Box::new(move |returned| deliver(head.completed(Some(returned)))),
+                    then: Then { head, deliver }.boxed(),
                 };
                 job.send(&jobs);
             }
             Seat::Task(task) => task.hand(Job {
                 work,
-                then: Box::new(move |returned| deliver(head.completed(Some(returned)))),
+                then: Then { head, deliver }.boxed(),
             }),
         }
     }
@@ -599,6 +599,34 @@ impl Launched {
         {
             self.watch.set_wake(Some(Arc::clone(wake)));
         }
+    }
+}
+
+/// What a body started elsewhere calls with what came back
+/// ([`Launched::start`]): the firing's head, and what delivers its result.
+///
+/// Dropped uncalled, with the job of a task its executor let go of, the
+/// head goes first, as the fields are declared, and the firing's mark
+/// lapses with it: by the time `deliver` is dropped and tells a wait to
+/// look, the net can end the firing.
+struct Then<F> {
+    head: Head,
+    deliver: F,
+}
+
+impl<F> Then<F>
+where
+    F: FnOnce(Completed) + Send + 'static,
+{
+    /// As a job's `then`, which holds the whole of this, not its fields one
+    /// by one, so that they drop in their order.
+    fn boxed(self) -> Box<dyn FnOnce(Returned) + Send> {
+        Box::new(move |returned| self.call(returned))
+    }
+
+    fn call(self, returned: Returned) {
+        let Then { head, deliver } = self;
+        deliver(head.completed(Some(returned)));
     }
 }
 

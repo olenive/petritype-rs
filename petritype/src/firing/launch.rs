@@ -1417,6 +1417,58 @@ mod tests {
         }
     }
 
+    /// A task its executor lets go of drops what `start` gave it in an
+    /// order: the firing's head first, its mark lapsing with it, and then
+    /// what delivers the result, which tells a wait to look. So the wait
+    /// finds a firing its net can end.
+    #[test]
+    fn a_task_let_go_of_lets_its_mark_lapse_before_it_tells_a_wait() {
+        use std::sync::Weak;
+
+        use crate::transition::FlightMark;
+        use crate::{BodyTask, Loan, Spawner};
+
+        /// Says, as it is dropped, whether the firing's mark has lapsed.
+        struct Looks(Weak<FlightMark>, mpsc::Sender<bool>);
+
+        impl Drop for Looks {
+            fn drop(&mut self) {
+                let _ = self.1.send(self.0.strong_count() == 0);
+            }
+        }
+
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        b.seed(inbox, [7]);
+        let fetch = b
+            .transition_async(
+                "Fetch",
+                (TakeArc::new(inbox).named("n"),),
+                (),
+                |n: Loan<u32>| async move { drop(n) },
+            )
+            .id();
+        let mut net = b.build().unwrap();
+        let tasks: Arc<Mutex<Vec<BodyTask>>> = Arc::default();
+        let keeps = Arc::clone(&tasks);
+        net.set_spawner(Spawner::on_own_threads(move |task| {
+            keeps.lock().unwrap().push(task);
+            Ok(())
+        }))
+        .unwrap();
+
+        let launched = net.launch_now(fetch, 0.0).unwrap();
+        let (tell, told) = mpsc::channel();
+        let looks = Looks(Arc::downgrade(&launched.mark), tell);
+        launched.start(move |completed| {
+            drop(looks);
+            drop(completed);
+        });
+        let task = tasks.lock().unwrap().pop().expect("spawned");
+        drop(task);
+        assert_eq!(told.try_recv(), Ok(true), "the mark had lapsed");
+    }
+
     /// The clone of a parameter a body gets is taken at the launch: here
     /// the parameter changes between the launch and the body's run, which
     /// keeps the value it was launched with; the next launch sees the new.

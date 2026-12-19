@@ -452,22 +452,63 @@ impl Net {
     }
 }
 
+/// What a walk down a tree from the net asked keeps as it goes
+/// ([`Net::catch_up_deep`]): the nets the nets around the one it is in hold,
+/// by id, and the watch of every function abandoned in the tree, or in a net
+/// around it that lent it or one it replaced, as found so far.
+struct Walk {
+    above: Vec<NetId>,
+    abandoned: Vec<Arc<BodyWatch>>,
+}
+
+impl Walk {
+    /// Whether a function abandoned in the tree still runs, which keeps
+    /// every try in it from launching (`firing.md` 19).
+    fn abandoned_runs(&self) -> bool {
+        self.abandoned.iter().any(|watch| !watch.released())
+    }
+
+    /// Keeps the watch of each function abandoned in `net`'s own firings,
+    /// for the nets the walk comes to after it.
+    fn note_abandoned(&mut self, net: &Net) {
+        for each in &net.abandoned {
+            if !self
+                .abandoned
+                .iter()
+                .any(|watch| Arc::ptr_eq(watch, &each.watch))
+            {
+                self.abandoned.push(Arc::clone(&each.watch));
+            }
+        }
+    }
+}
+
 impl Net {
     /// [`catch_up`](Net::catch_up) in this net and in every net inside it,
     /// at any depth, that has a firing in flight or between tries: each
     /// lands what has returned, fails what is out of time and launches the
     /// tries due there, but in a net held still and the nets inside it,
-    /// which launch nothing new. What a program that drives a tree from
-    /// outside does at its wake, a protocol runner among them, so that a try
-    /// of a net inside launches without a call on that net. Hands back every
-    /// firing it ended, each net's in the order of their ids and a net's
-    /// before those inside it, those of a net inside with the way down to it
-    /// ([`Firing::path`]).
+    /// which launch nothing new, and nowhere while a function the engine
+    /// abandoned runs in the tree, or in a net around it that lent it
+    /// ([`function_still_running`](Net::function_still_running)), one a net
+    /// found out of time on the way down included. What a program that
+    /// drives a tree from outside does at its wake, a protocol runner among
+    /// them, so that a try of a net inside launches without a call on that
+    /// net. Hands back every firing it ended, each net's in the order of
+    /// their ids and a net's before those inside it, those of a net inside
+    /// with the way down to it ([`Firing::path`]).
     pub fn catch_up_deep(&mut self) -> Vec<Firing> {
         let mut ended = Vec::new();
         let wake = self.wake.clone();
-        let mut above = self.held_from_around();
-        self.catch_up_from(&[], &mut ended, wake.as_ref(), false, &mut above);
+        let mut walk = Walk {
+            above: self.held_from_around(),
+            abandoned: self
+                .abandoned_everywhere()
+                .into_iter()
+                .map(|each| each.watch)
+                .collect(),
+        };
+        self.catch_up_from(&[], &mut ended, wake.as_ref(), false, &mut walk);
         ended
     }
 
@@ -475,17 +516,18 @@ impl Net {
     /// down to it from the net asked, into `ended`, each try it launches
     /// calling `wake`, the net asked's, when its body returns. Where `held`,
     /// a net around holds it still ([`Net::holds_still`]), and it launches
-    /// no try; `above` are the nets the nets around it hold, by id.
+    /// no try, nor while a function `walk` knows abandoned runs.
     fn catch_up_from(
         &mut self,
         way: &[crate::deep::Level],
         ended: &mut Vec<Firing>,
         wake: Option<&super::Wake>,
         held: bool,
-        above: &mut Vec<NetId>,
+        walk: &mut Walk,
     ) {
         let mut own = self.land_and_fail();
-        if !held {
+        walk.note_abandoned(self);
+        if !held && !walk.abandoned_runs() {
             own.extend(
                 self.launch_tries_waking(wake)
                     .into_iter()
@@ -503,21 +545,21 @@ impl Net {
         self.each_net_within(&mut |step, inner| {
             let summary = inner.summary();
             if summary.flights > 0 || summary.between_tries > 0 {
-                let still = held || self.holds_still(&step, inner.id, above);
+                let still = held || self.holds_still(&step, inner.id, &walk.above);
                 inside.push((crate::deep::Level { step, id: inner.id }, still));
             }
         });
-        let around = above.len();
-        above.extend(self.holds.iter().map(|&(_, held)| held));
+        let around = walk.above.len();
+        walk.above.extend(self.holds.iter().map(|&(_, held)| held));
         for (level, still) in inside {
             let deeper: crate::deep::Way = way.iter().cloned().chain([level.clone()]).collect();
             // A net no longer where it was listed, or one a firing reads, is
             // passed over.
             let _ = self.within_way(std::slice::from_ref(&level), |inner: &mut Net, _: &[_]| {
-                inner.catch_up_from(&deeper, ended, wake, still, above);
+                inner.catch_up_from(&deeper, ended, wake, still, walk);
             });
         }
-        above.truncate(around);
+        walk.above.truncate(around);
     }
 
     /// The earliest instant after the clock's reading at which a firing

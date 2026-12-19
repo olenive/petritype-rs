@@ -2097,6 +2097,143 @@ fn a_try_due_in_a_net_held_for_a_waiting_transition_waits_until_the_hold_ends() 
     }
 }
 
+/// Where the function `Slow` is abandoned, beside the till or around it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Slow {
+    /// In the net `X` beside the till in `Tills`: launched, its thread held
+    /// at a gate, and cancelled.
+    Beside,
+    /// In the net around: launched, its thread held at a gate, and found
+    /// past its real-time limit by a catch-up of that net.
+    Around,
+    /// As `Around`, but found past its limit by the `catch_up_deep` that
+    /// would launch the try, which looks at the net around first.
+    AroundFoundThere,
+}
+
+/// A try due in a net waits while a function is abandoned in a net beside
+/// it or in the net around it, as everything new in the tree does
+/// (`rules/firing.md` 19, 27): `catch_up_deep` of the net around leaves it
+/// until the function has returned and launches it then, and a run ends
+/// naming the function. The net around's passive place `Tills` holds the
+/// till `W`, whose `Charge` has failed once and is between tries, and,
+/// `Beside`, the net `X`; the clock is moved by hand to the try's due
+/// instant.
+#[test]
+fn a_try_due_waits_while_a_function_is_abandoned_elsewhere_in_the_tree() {
+    for slow in [Slow::Beside, Slow::Around, Slow::AroundFoundThere] {
+        for how in FROM_THE_TOP {
+            if slow == Slow::AroundFoundThere && how.is_some() {
+                continue;
+            }
+            let case = format!("{slow:?}, {how:?}");
+            let till = still(&[false, true], nothing, |charge| {
+                charge.tries(2).inline();
+            });
+            let (charge, calls) = (till.charge, Arc::clone(&till.calls));
+            let gate = Gate::new();
+            // `Slow`, on a thread, holds its job at the gate; its
+            // real-time limit is 50 ms on the source `hand`.
+            let declare_slow = |b: &mut NetBuilder| {
+                let held = gate.clone();
+                let jobs = b.place::<u32>("Jobs");
+                let done = b.place::<u32>("Done");
+                b.seed(jobs, [1]);
+                b.transition(
+                    "Slow",
+                    (TakeArc::new(jobs).named("job"),),
+                    (done.named("job").passing_on("job"),),
+                    move |job: Lent<u32>| {
+                        held.pass();
+                        (job.pass_on(),)
+                    },
+                )
+                .real_time_limit(millis(50))
+                .id()
+            };
+            let hand = ManualTime::new(nine());
+            let mut b = NetBuilder::new();
+            b.clock(Clock::simulated(nine()).source(hand.clone()));
+            let tills = b.place_nested::<Net>("Tills");
+            b.stepping(tills, petritype::Stepping::Passive);
+            let slow_id = if slow == Slow::Beside {
+                let mut x = NetBuilder::new();
+                let slow_id = declare_slow(&mut x);
+                b.seed(tills, [till.net, x.build().unwrap()]);
+                slow_id
+            } else {
+                b.seed(tills, [till.net]);
+                declare_slow(&mut b)
+            };
+            let mut net = b.build().unwrap();
+            let carried: Vec<_> = net.tokens(tills.id()).map(|(token, _)| token).collect();
+            let firing = net
+                .nested_scope(tills.id(), carried[0], |nets| {
+                    nets[0].1.fire(charge).unwrap().expect("named")
+                })
+                .unwrap();
+            assert!(firing.is_between_tries(), "{case}");
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "{case}");
+
+            if slow == Slow::Beside {
+                net.nested_scope(tills.id(), carried[1], |nets| {
+                    let x = &mut *nets[0].1;
+                    x.fire(slow_id).unwrap().expect("named");
+                    gate.arrivals(1);
+                    assert_eq!(x.cancel_in_flight().len(), 1, "{case}");
+                })
+                .unwrap();
+            } else {
+                net.fire(slow_id).unwrap().expect("named");
+                gate.arrivals(1);
+                hand.move_on(millis(60));
+                if slow == Slow::Around {
+                    net.catch_up();
+                }
+            }
+            if slow != Slow::AroundFoundThere {
+                assert_eq!(
+                    net.in_flight_summary().abandoned,
+                    1,
+                    "{case}: Slow is abandoned"
+                );
+            }
+            net.advance_to(nine() + secs(1)).unwrap();
+            let returns = Returns::of(&mut net);
+
+            match how {
+                Some(mode) => {
+                    let ended = drivers::run(&mut net, mode, Limits::default());
+                    assert!(
+                        matches!(&ended, Err(DriverError::FunctionStillRunning { error, .. }) if error.name == "Slow"),
+                        "{case}: {ended:?}"
+                    );
+                }
+                None => {
+                    net.catch_up_deep();
+                }
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "{case}: the try waits");
+            assert!(firing.is_between_tries(), "{case}");
+            assert_eq!(
+                net.in_flight_summary().abandoned,
+                1,
+                "{case}: Slow is abandoned"
+            );
+
+            gate.open();
+            returns.next();
+            from_the_top(&mut net, how);
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                2,
+                "{case}: Slow returned, tried"
+            );
+            assert!(firing.outcome().is_some_and(Outcome::landed), "{case}");
+        }
+    }
+}
+
 /// `catch_up` and `catch_up_deep` hand back every firing they end, even when
 /// another firing is swept while landing a returned body or an inline retry.
 #[test]

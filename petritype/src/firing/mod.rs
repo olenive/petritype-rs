@@ -879,18 +879,43 @@ const PACKED: &str = "a firing packs one argument per token it took or reads, in
 /// unwind. The net is not in scope at all: the body is lent the firing's
 /// own shares, which it cannot change.
 ///
-/// `hold` is this firing's mark, when it lent its body a token's net. A
-/// net that refused the body a write kept the refusal there, and the firing
-/// fails with the first one, whatever the body made of it: passed it on or
-/// dropped the `Err` (DESIGN §6.9). The refusal comes before the body's own
-/// failure, a [`Panicked`](crate::Panicked) included.
+/// `hold` is this firing's mark, when it lent its body a token's net, and
+/// the outcome is told with the refusal it kept ([`with_refusal`]).
 fn call_body(body: &ErasedBody, args: Vec<ErasedInput<'_>>, hold: Option<&Hold>) -> ErasedOutcome {
     let outcome = match catch_unwind(AssertUnwindSafe(move || body(ErasedInputs::new(args)))) {
         Ok(outcome) => outcome,
         Err(payload) => ErasedOutcome::Err(Box::new(Panicked::from_payload(payload))),
     };
-    match hold.and_then(Hold::take_refusal) {
-        Some(refusal) => ErasedOutcome::Err(Box::new(refusal)),
-        None => outcome,
+    with_refusal(outcome, hold)
+}
+
+/// `outcome`, what a function came to, with the refusal `hold` kept, if a
+/// net the function was lent refused it a write (DESIGN §6.9). The firing
+/// fails with the first refusal, whatever the function made of it. A
+/// function that passed it on failed once, and its failure is the
+/// refusal; what a function that went on came to follows it
+/// ([`ErasedOutcome::Refused`]): its own failure or its placement
+/// function's, told after the refusal, or its result, which landing checks.
+pub(crate) fn with_refusal(outcome: ErasedOutcome, hold: Option<&Hold>) -> ErasedOutcome {
+    let Some(refusal) = hold.and_then(Hold::take_refusal) else {
+        return outcome;
+    };
+    match outcome {
+        ErasedOutcome::Err(error) if passes_on(&*error, &refusal) => {
+            ErasedOutcome::Err(Box::new(refusal))
+        }
+        then => ErasedOutcome::Refused(Box::new((refusal, then))),
     }
+}
+
+/// Whether `error`, a function's own failure, passes `refusal` on: its
+/// message, or that of an error in its source chain, holds the refusal's,
+/// as `?` and a wrapping error give it, or its `Debug` form, as `unwrap`
+/// and `expect` give it.
+fn passes_on(error: &(dyn std::error::Error + 'static), refusal: &NetError) -> bool {
+    let (said, debug) = (refusal.to_string(), format!("{refusal:?}"));
+    std::iter::successors(Some(error), |error| error.source()).any(|error| {
+        let text = error.to_string();
+        text.contains(&said) || text.contains(&debug)
+    })
 }

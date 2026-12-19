@@ -1369,8 +1369,8 @@ mod tests {
         match body(ErasedInputs::new(Vec::new())) {
             ErasedOutcome::Ok(tokens) => panic!("expected a failure, got {tokens:?} tokens"),
             ErasedOutcome::Err(error) => assert_eq!(error.to_string(), "sad"),
-            ErasedOutcome::PlacementPanicked(panicked) => {
-                panic!("expected the body's failure, got {panicked}")
+            other @ (ErasedOutcome::PlacementPanicked(_) | ErasedOutcome::Refused(_)) => {
+                panic!("expected the body's failure, got {other:?}")
             }
         }
     }

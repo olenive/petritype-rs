@@ -1961,11 +1961,13 @@ declare it exposed.
   `try_` forms return it.
 - **For a body**, an ordinary failed firing with the named error as its
   error, not `Panicked`. A net that refuses a body's write keeps the
-  first refusal on the hold, and `call_body` fails the firing with it after
-  the body returns, whether the body passed it on or dropped the `Err`.
-  The firing's tokens are back, as after any failure, and every net it
-  reached is as it was: its writes land with the firing or not at all
-  (§7).
+  first refusal on the hold, and the firing fails with it once the body
+  returns, whether the body passed it on or dropped the `Err`. A body that
+  went on and then failed, or whose placement function or result did, is
+  told after it (`FiringFailed::later`): the first failure sets the kind,
+  and none is lost (decided 2026-12-19). The firing's tokens are back, as
+  after any failure, and every net it reached is as it was: its writes
+  land with the firing or not at all (§7).
 - **For the runner**, `inject` refused this way answers `encapsulated_net`, at
   the top level and by path or nested id, at a window as at any place
   (§19.3.23), after `unknown_place` and `invalid_token`: `Net::apply`

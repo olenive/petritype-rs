@@ -11,7 +11,7 @@ use std::sync::{Arc, Weak};
 
 use crate::clock::SystemTime;
 use crate::encapsulated::Hold;
-use crate::error::{FiringFailed, Panicked, WaitFailed};
+use crate::error::{FiringFailed, LaterFailure, Panicked, WaitFailed, failure_text};
 use crate::event::{Event, FailureKind, InputToken};
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::limits::{LeftBehind, RoomReserved};
@@ -31,12 +31,14 @@ pub(crate) struct NextTry {
     pub(crate) at: SystemTime,
 }
 
-/// A try that failed and is followed by another: how it failed, whether its
-/// function runs on, abandoned, its watch, the firing's hold on the nets it
-/// took, and when the next try is due.
+/// A try that failed and is followed by another: how it failed and what
+/// failed after that in the try, whether its function runs on, abandoned,
+/// its watch, the firing's hold on the nets it took, and when the next try
+/// is due.
 pub(crate) struct Tried {
     pub(crate) kind: FailureKind,
     pub(crate) error: BoxedError,
+    pub(crate) later: Option<Box<LaterFailure>>,
     pub(crate) abandoned: bool,
     pub(crate) watch: Arc<BodyWatch>,
     pub(crate) hold: Option<Arc<Hold>>,
@@ -135,6 +137,7 @@ impl Net {
         let Tried {
             kind,
             error,
+            later,
             abandoned,
             watch,
             hold,
@@ -221,7 +224,7 @@ impl Net {
             transition: told,
             try_number,
             kind,
-            error: error.to_string(),
+            error: failure_text(&*error, later.as_deref()),
             next_try_at: next_try.at,
             abandoned,
         });

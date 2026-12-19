@@ -820,7 +820,7 @@ impl Owner {
         let key = (failed_net(failed, self.loaded_ref()), failed.firing);
         let message = match self.loaded_ref().ends.get(&key).map(|end| &end.how) {
             Some(Err((_, error))) => error.clone(),
-            _ => failed.error.to_string(),
+            _ => failed.error_text(),
         };
         self.stop_on(if panicked { "panic" } else { "error" }, message, out);
     }

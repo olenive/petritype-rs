@@ -875,7 +875,7 @@ fn an_unnamed_fire_reports_an_inner_failure_with_its_path() {
         .and_then(Outcome::failure)
         .expect("Move refuses 13");
     assert_eq!(fired.path(), failed.path);
-    assert_eq!(failed.name, "Move");
+    assert_eq!(&*failed.name, "Move");
     assert!(
         matches!(&failed.path[..], [PathStep::Token { place, net, .. }] if *place == shelf.id() && net.is_empty()),
         "{:?}",
@@ -1284,7 +1284,7 @@ fn an_inner_failure_says_where_it_happened() {
         .expect("the inner body refuses");
     assert_eq!(fired.path(), failure.path);
     assert_eq!(failure.transition, fail);
-    assert_eq!(failure.name, "Break");
+    assert_eq!(&*failure.name, "Break");
     assert_eq!(
         failure.path,
         [PathStep::Token {

@@ -3887,6 +3887,13 @@ pub enum TemplateError {
 /// [`Panicked`] as the [`error`](FiringFailed::error). Downcast it to
 /// tell the two apart.
 ///
+/// A firing fails once, with its first failure, which sets its
+/// [`kind`](FiringFailed::kind). A write refused to its transition
+/// function, which the function did not pass on, fails it whatever came
+/// after; what failed after it is kept in [`later`](FiringFailed::later),
+/// and the message goes on with it: `... failed: <the refusal>; then its
+/// placement function failed: panicked: <message>`.
+///
 /// The transition's name travels with its id. A failure is the error most
 /// likely to leave the net behind (a `?` in `main` prints it and exits), and
 /// by then `TransitionId(2)` says nothing to the person reading the log. The
@@ -3899,9 +3906,10 @@ pub enum TemplateError {
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 #[error(
-    "transition {name:?} ({transition:?}){}{} failed: {error}",
+    "transition {name:?} ({transition:?}){}{} failed: {}",
     way_words(.path, .names.as_deref()),
-    if .path.is_empty() { "" } else { "," }
+    if .path.is_empty() { "" } else { "," },
+    failure_text(&**.error, .later.as_deref())
 )]
 pub struct FiringFailed {
     /// The firing's id in its net.
@@ -3909,8 +3917,8 @@ pub struct FiringFailed {
     /// The transition whose body failed.
     pub transition: TransitionId,
     /// The transition's name, for the message; the id is the field to match
-    /// on.
-    pub name: String,
+    /// on. A `Box<str>`, so that a [`NetError`] stays small.
+    pub name: Box<str>,
     /// How it failed, as its [`Failed`](crate::Event::Failed) says.
     pub kind: crate::event::FailureKind,
     /// What the body returned, erased at the arc of the typed API so that
@@ -3920,6 +3928,11 @@ pub struct FiringFailed {
     /// handed on as well.
     #[source]
     pub error: std::sync::Arc<dyn std::error::Error + Send + Sync>,
+    /// What failed after [`error`](FiringFailed::error) in the same firing:
+    /// what a transition function that went on after a write refused to it
+    /// came to, its own failure, its placement function's, or a result that
+    /// could not be placed. `None` when nothing did.
+    pub later: Option<Box<LaterFailure>>,
     /// Where the transition is, when it is not in the net that was asked:
     /// one [`PathStep`] per level, outer to inner, each naming the net one
     /// level down from the one before it: the inner net of a token
@@ -3949,6 +3962,62 @@ pub struct FiringFailed {
     /// such a failure ends no run.
     pub switched_off: bool,
 }
+
+/// A failure that followed the one a firing failed with, in the same
+/// firing ([`FiringFailed::later`]). Its message names it by its kind, then
+/// says what it would have said alone: `its placement function failed:
+/// panicked: <message>`.
+#[derive(Debug, Clone, thiserror::Error)]
+#[non_exhaustive]
+#[error("{}: {error}", later_words(*.kind))]
+pub struct LaterFailure {
+    /// What failed: [`TransitionFunction`](crate::FailureKind::TransitionFunction)
+    /// for the transition function, its own `Err` or panic, or its writes
+    /// refused as they would land;
+    /// [`PlacementFunction`](crate::FailureKind::PlacementFunction) for
+    /// its placement function's panic; and
+    /// [`Unplaced`](crate::FailureKind::Unplaced) for a result that could
+    /// not be placed.
+    pub kind: crate::event::FailureKind,
+    /// What it would have said alone, as [`FiringFailed::error`].
+    pub error: std::sync::Arc<dyn std::error::Error + Send + Sync>,
+}
+
+impl LaterFailure {
+    /// How its message names it, before what it says.
+    pub(crate) fn words(&self) -> &'static str {
+        later_words(self.kind)
+    }
+}
+
+/// How a later failure of `kind` is named in a message.
+fn later_words(kind: crate::event::FailureKind) -> &'static str {
+    use crate::event::FailureKind;
+    match kind {
+        FailureKind::TransitionFunction => "its transition function failed",
+        FailureKind::PlacementFunction => "its placement function failed",
+        FailureKind::Unplaced => "its result could not be placed",
+        FailureKind::NetFunction => "a function the net is given failed",
+        FailureKind::Cancelled => "it was cancelled",
+        FailureKind::TimedOut => "it ran past its real-time limit",
+        FailureKind::DeadlinePassed => "it passed its deadline",
+    }
+}
+
+/// What a firing that failed with `error` says it failed with: the error,
+/// and a later failure after it.
+pub(crate) fn failure_text(
+    error: &(dyn std::error::Error + 'static),
+    later: Option<&LaterFailure>,
+) -> String {
+    match later {
+        Some(later) => format!("{error}{THEN}{later}"),
+        None => error.to_string(),
+    }
+}
+
+/// What joins a firing's failure to a later one in its message.
+pub(crate) const THEN: &str = "; then ";
 
 /// A token whose keys its place refuses: a key's function
 /// ([`NetBuilder::key`](crate::NetBuilder::key)) gave a number with a
@@ -4631,6 +4700,13 @@ impl StepError {
 }
 
 impl FiringFailed {
+    /// What the firing failed with, as its [`Failed`](crate::Event::Failed)
+    /// says it: the [`error`](FiringFailed::error), and the
+    /// [`later`](FiringFailed::later) failure after it, if there is one.
+    pub fn error_text(&self) -> String {
+        failure_text(&*self.error, self.later.as_deref())
+    }
+
     /// Whether it is a cancel asked for: a failure as cancelled but for an
     /// async function whose executor let go of its task, which no cancel
     /// asked for, and which ends a run as any other failure does.
@@ -4654,7 +4730,8 @@ impl FiringFailed {
             transition,
             kind,
             error: std::sync::Arc::from(error),
-            name,
+            later: None,
+            name: name.into_boxed_str(),
             path: Vec::new(),
             nested_ids: Vec::new(),
             names: None,

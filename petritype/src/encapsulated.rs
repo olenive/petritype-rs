@@ -40,8 +40,8 @@
 //! by nothing, and its `Drop` may do what it likes with its nets. A
 //! refusal is recorded on the hold, and the firing fails with the first one
 //! after its body returns, even when the body dropped the `Err` that told
-//! it; the ids of the nets it names go beside the firing's `Failed` event
-//! (`said.rs`).
+//! it, what the body came to after it told after it; the ids of the nets it
+//! names go beside the firing's `Failed` event (`said.rs`).
 //!
 //! **The shield.** A scope opened on an encapsulated net, or on a shielded one,
 //! lends the nets inside it with a [`Weak`] to the name and id of the

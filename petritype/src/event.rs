@@ -191,9 +191,11 @@ pub enum Event {
         transition: TransitionId,
         /// Whether the body failed or its result could not be placed.
         kind: FailureKind,
-        /// The failure, rendered with `Display`. A panicking body reads
-        /// `"panicked: ..."` ([`Panicked`](crate::Panicked)); the
-        /// value itself is on the
+        /// The failure, rendered with `Display`, and a later failure of the
+        /// same firing after it, if there is one
+        /// ([`FiringFailed::error_text`](crate::FiringFailed::error_text)). A
+        /// panicking body reads `"panicked: ..."`
+        /// ([`Panicked`](crate::Panicked)); the value itself is on the
         /// [`FiringFailed`](crate::FiringFailed) the failing call returns.
         error: String,
         /// The tokens the firing took, put back: every one is where it was

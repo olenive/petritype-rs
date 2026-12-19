@@ -243,6 +243,7 @@ impl Net {
         let tried = super::tries::Tried {
             kind,
             error,
+            later: None,
             abandoned: running,
             watch,
             hold,
@@ -325,9 +326,10 @@ impl Net {
         let mut failed = FiringFailed {
             firing: id,
             transition,
-            name,
+            name: name.into_boxed_str(),
             kind,
             error: Arc::from(error),
+            later: None,
             path: Vec::new(),
             nested_ids: Vec::new(),
             names: None,
@@ -357,7 +359,7 @@ impl Net {
             id,
             (consumed, arcs),
             (kind, held_by),
-            &*failed.error,
+            &failed,
             || None,
         );
         // Its tokens are where they will stay: the loans still out keep

@@ -33,7 +33,7 @@ use crate::error::Panicked;
 use crate::place::ErasedToken;
 
 use super::hand_over::{Done, Job, Returned, Work};
-use super::{BodyWatch, Holding, owned_loans};
+use super::{BodyWatch, Holding, owned_loans, with_refusal};
 
 /// What hands the task of an async function to the program's executor, or
 /// says why it cannot: the one thing a net needs to launch an async
@@ -501,8 +501,8 @@ fn step(mut running: Box<Running>, cx: &mut Context<'_>) -> Progress {
 
 /// Hands a function's result to the net, and marks the task done with the
 /// firing, calling what the net's `wake_on_return` gave. A refusal its
-/// firing's hold kept comes before the function's own outcome, as for a
-/// function on a thread.
+/// firing's hold kept is told with the function's own outcome, as for a
+/// function on a thread ([`with_refusal`]).
 fn deliver(finished: Finished) {
     let Finished {
         hold,
@@ -513,12 +513,7 @@ fn deliver(finished: Finished) {
         watch,
     } = finished;
     let _done = Done(watch);
-    let outcome = outcome.map(
-        |outcome| match hold.as_deref().and_then(Hold::take_refusal) {
-            Some(refusal) => ErasedOutcome::Err(Box::new(refusal)),
-            None => outcome,
-        },
-    );
+    let outcome = outcome.map(|outcome| with_refusal(outcome, hold.as_deref()));
     then(Returned {
         hold,
         taken,

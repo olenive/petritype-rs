@@ -259,6 +259,12 @@ pub enum ErasedOutcome {
     /// kind, [`FailureKind::PlacementFunction`](crate::FailureKind::PlacementFunction).
     /// Otherwise as `Err`.
     PlacementPanicked(crate::error::Panicked),
+    /// A net the body was lent refused it a write, which the body did not
+    /// pass on: the firing fails with the refusal, and what came after it,
+    /// never itself `Refused`, is a later failure to tell after it, or a
+    /// result its landing checks for one
+    /// ([`FiringFailed::later`](crate::FiringFailed::later)).
+    Refused(Box<(crate::error::NetError, ErasedOutcome)>),
 }
 
 impl fmt::Debug for ErasedOutcome {
@@ -269,6 +275,7 @@ impl fmt::Debug for ErasedOutcome {
             ErasedOutcome::PlacementPanicked(panicked) => {
                 write!(f, "PlacementPanicked({panicked})")
             }
+            ErasedOutcome::Refused(refused) => write!(f, "Refused({}, {:?})", refused.0, refused.1),
         }
     }
 }

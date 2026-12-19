@@ -17,8 +17,8 @@ use std::error::Error;
 use crate::drivers::DriverError;
 use crate::encapsulated::RefusedNets;
 use crate::error::{
-    CommandError, FiringFailed, LandError, NetError, Piece, SelectionFailed, StepError,
-    beyond_reach_pieces, encapsulated_pieces, inside_net, selection_pieces,
+    CommandError, FiringFailed, LandError, LaterFailure, NetError, Piece, SelectionFailed,
+    StepError, THEN, beyond_reach_pieces, encapsulated_pieces, inside_net, selection_pieces,
 };
 use crate::ids::NetId;
 use crate::placement::PlacementError;
@@ -108,6 +108,29 @@ impl Said {
                 }),
             })
             .collect()
+    }
+
+    /// What a firing that failed with `error`, and `later` after it, says
+    /// it failed with: [`of`](Said::of) each, joined as the message joins
+    /// them; `None` where neither is the library's.
+    pub(crate) fn of_failure(
+        error: &(dyn Error + 'static),
+        later: Option<&LaterFailure>,
+        nets: Option<RefusedNets>,
+    ) -> Option<Said> {
+        let first = Said::of(error, nets);
+        let Some(later) = later else {
+            return first;
+        };
+        let then: &(dyn Error + 'static) = &*later.error;
+        let after = Said::of(then, None);
+        if first.is_none() && after.is_none() {
+            return None;
+        }
+        let mut said = first.unwrap_or_else(|| Said::text(error.to_string()));
+        said.extend(Said::text(format!("{THEN}{}: ", later.words())));
+        said.extend(after.unwrap_or_else(|| Said::text(then.to_string())));
+        Some(said)
     }
 
     /// What `error`, the error a firing failed with, says; `None` for an
@@ -295,7 +318,10 @@ fn firing(failed: &FiringFailed) -> Said {
     );
     said.extend(Said::text(" failed: "));
     let error: &(dyn Error + 'static) = &*failed.error;
-    said.extend(Said::of(error, None).unwrap_or_else(|| Said::text(error.to_string())));
+    said.extend(
+        Said::of_failure(error, failed.later.as_deref(), None)
+            .unwrap_or_else(|| Said::text(failed.error_text())),
+    );
     said
 }
 

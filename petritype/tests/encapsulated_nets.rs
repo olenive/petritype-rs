@@ -27,8 +27,8 @@ use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     CarriedNet, Command, CommandError, Does, EncapsulatedRefusal, Event, FailureKind, Filter,
     FiringFailed, FiringId, InhibitorArc, InputToken, Lent, Nested, Net, NetBuilder, NetError,
-    NetId, PassOn, PathStep, PlaceRef, PlacedToken, ReadArc, ResetArc, Stepping, TakeArc, TieBreak,
-    TransitionId, Waited,
+    NetId, PassOn, PathStep, PlaceRef, PlacedToken, PlacementFunction, ReadArc, ResetArc, Stepping,
+    TakeArc, TieBreak, TransitionId, Waited,
 };
 
 mod support;
@@ -1029,6 +1029,340 @@ fn a_failed_firing_restores_what_any_failure_restores_and_logs_the_refusal() {
         kind,
         FailureKind::TransitionFunction,
         "the body broke the rule, which is found when it returns: a failure of the body, not of its result"
+    );
+}
+
+// ----- a refused write, and a failure after it ---------------------------------
+
+/// What `File`'s function does after it puts a note into the unit's
+/// `Notes`, or would have.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Then {
+    /// Hands the unit back and returns receipt 7, which its placement
+    /// function places along `receipt`.
+    Files,
+    /// Returns `Err`: the pen broke.
+    Errs,
+    /// Panics: the pen broke.
+    Panics,
+    /// Returns receipt 7, and its placement function panics.
+    PlacementPanics,
+    /// Returns receipt 7, which its placement function places along
+    /// `stray`, an output arc of `Stray` and not of `File`.
+    Strays,
+    /// Passes the refusal on with `?`.
+    PassesOn,
+    /// Unwraps the refusal.
+    Unwraps,
+}
+
+/// How `File`'s function fails: the pen broke, or a write was refused.
+#[derive(Debug)]
+enum Filing {
+    PenBroke,
+    Refused(NetError),
+}
+
+impl fmt::Display for Filing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Filing::PenBroke => f.write_str("the pen broke"),
+            Filing::Refused(refusal) => write!(f, "could not file: {refusal}"),
+        }
+    }
+}
+
+impl std::error::Error for Filing {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Filing::PenBroke => None,
+            Filing::Refused(refusal) => Some(refusal),
+        }
+    }
+}
+
+impl From<NetError> for Filing {
+    fn from(refusal: NetError) -> Filing {
+        Filing::Refused(refusal)
+    }
+}
+
+/// `Field` holding an encapsulated unit, `Receipts`, `Elsewhere` and an
+/// empty `Pens`. `File` takes the unit, reaching its port `Orders In`, and,
+/// where `writes`, puts a note into its `Notes`, which is no port, and goes
+/// on; then does as `then` says, its placement function placing the unit
+/// back along `field` and its receipt along `receipt`. `Stray` takes a pen
+/// and puts it into `Elsewhere`, and never fires. `File` has `tries`, the
+/// next at once, runs inline where `inline`, and counts its calls.
+fn filing(
+    writes: bool,
+    then: Then,
+    tries: u32,
+    inline: bool,
+) -> (Net, TransitionId, Arc<std::sync::atomic::AtomicU32>) {
+    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let counted = Arc::clone(&calls);
+    let mut file = None;
+    let net = field_of(unit(), |b, field| {
+        let receipts = b.place::<u32>("Receipts");
+        let elsewhere = b.place::<u32>("Elsewhere");
+        let pens = b.place::<u32>("Pens");
+        let (back, receipt, stray) = (
+            field.named("field").passing_on("field"),
+            receipts.named("receipt"),
+            elsewhere.named("stray"),
+        );
+        let (to_field, to_receipts, astray) = (back.arc_ref(), receipt.arc_ref(), stray.arc_ref());
+        b.transition(
+            "Stray",
+            (TakeArc::new(pens).named("pen"),),
+            (stray,),
+            |pen: Lent<u32>| (*pen,),
+        );
+        let mut declared = b.transition(
+            "File",
+            (TakeArc::new(field).reaching(["Orders In"]).named("field"),),
+            (back, receipt),
+            (move |unit: Lent<Net>| -> Result<(PassOn<Net>, u32), Filing> {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if writes {
+                    let carried = unit.net();
+                    let put = carried.put(place(&carried, "Notes"), "Forged".to_owned());
+                    match then {
+                        Then::PassesOn => put?,
+                        Then::Unwraps => put.unwrap(),
+                        _ => drop(put),
+                    }
+                }
+                match then {
+                    Then::Errs => Err(Filing::PenBroke),
+                    Then::Panics => panic!("the pen broke"),
+                    _ => Ok((unit.pass_on(), 7)),
+                }
+            })
+            .placement_function("file", move |(unit, receipt): (PassOn<Net>, u32)| {
+                let placed = petritype::Placement::new().along(&to_field, unit);
+                match then {
+                    Then::PlacementPanics => panic!("no tray for receipt {receipt}"),
+                    Then::Strays => placed.along(&astray, receipt),
+                    _ => placed.along(&to_receipts, receipt),
+                }
+            }),
+        );
+        if tries > 1 {
+            declared
+                .tries(tries)
+                .wait_between_tries(petritype::Timing::after(std::time::Duration::ZERO));
+        }
+        if inline {
+            declared.inline();
+        }
+        file = Some(declared.id());
+    });
+    (net, file.expect("File"), calls)
+}
+
+/// What `File` says it did when its placement function sends the receipt
+/// along `stray`.
+fn strays(net: &Net, file: TransitionId) -> String {
+    let elsewhere = net.place_named("Elsewhere").expect("Elsewhere");
+    format!(
+        "transition \"File\" ({file:?}) placed a token along arc \"stray\" into place \
+         \"Elsewhere\" ({elsewhere:?}), which is not one of its output arcs"
+    )
+}
+
+/// What `File` failed with, fired by name and waited for, and what its
+/// `Failed` said; the unit is back in `Field`, and nothing was placed.
+fn file_once(net: &mut Net, file: TransitionId) -> (FiringFailed, String) {
+    net.record_events(true);
+    let failed = failed_with(net.fire_and_wait(file).expect_err("File fails"));
+    let told = net
+        .drain_events()
+        .find_map(|event| match event {
+            Event::Failed { error, .. } => Some(error),
+            _ => None,
+        })
+        .expect("a Failed");
+    assert_eq!(net.count(net.place_named("Field").expect("Field")), 1);
+    for empty in ["Receipts", "Elsewhere"] {
+        assert_eq!(net.count(net.place_named(empty).expect("a place")), 0);
+    }
+    (failed, told)
+}
+
+/// A transition function that goes on after a write refused to it fails
+/// with the refusal, of its kind, whatever came after; what failed after
+/// it, the function itself, its placement function or its result, is kept
+/// beside it and told after it, on a thread and inline alike.
+#[test]
+fn a_failure_after_a_refused_write_is_told_after_the_refusal() {
+    for inline in [false, true] {
+        let stray = {
+            let (net, file, _) = filing(true, Then::Strays, 1, inline);
+            strays(&net, file)
+        };
+        for (then, kind, later) in [
+            (
+                Then::Errs,
+                FailureKind::TransitionFunction,
+                "its transition function failed: the pen broke".to_owned(),
+            ),
+            (
+                Then::Panics,
+                FailureKind::TransitionFunction,
+                "its transition function failed: panicked: the pen broke".to_owned(),
+            ),
+            (
+                Then::PlacementPanics,
+                FailureKind::PlacementFunction,
+                "its placement function failed: panicked: no tray for receipt 7".to_owned(),
+            ),
+            (
+                Then::Strays,
+                FailureKind::Unplaced,
+                format!("its result could not be placed: {stray}"),
+            ),
+        ] {
+            let case = format!("{then:?}, inline {inline}");
+            let (mut net, file, _) = filing(true, then, 1, inline);
+            let (failed, told) = file_once(&mut net, file);
+            assert_eq!(
+                failed.kind,
+                FailureKind::TransitionFunction,
+                "{case}: the refusal's"
+            );
+            assert!(
+                matches!(refusal(&failed), NetError::EncapsulatedNet { place, .. } if place.as_deref() == Some("Notes")),
+                "{case}: {failed}"
+            );
+            let after = failed.later.as_ref().expect("a later failure");
+            assert_eq!(after.kind, kind, "{case}");
+            assert_eq!(after.to_string(), later, "{case}");
+            let both = format!("{}; then {later}", failed.error);
+            assert_eq!(failed.error_text(), both, "{case}");
+            assert_eq!(told, both, "{case}: the Failed says both, in order");
+            assert!(
+                failed.to_string().ends_with(&format!(" failed: {both}")),
+                "{case}: {failed}"
+            );
+        }
+    }
+}
+
+/// The text a caller names nets in gives both failures too, each in its
+/// own words.
+#[test]
+fn a_failure_after_a_refused_write_is_told_after_it_in_the_caller_s_words() {
+    let (mut net, file, _) = filing(true, Then::Errs, 1, false);
+    net.record_events(true);
+    let _ = net.fire_and_wait(file);
+    let told = net
+        .drain_events_naming(|_| "the unit".to_owned())
+        .into_iter()
+        .find_map(|event| match event {
+            Event::Failed { error, .. } => Some(error),
+            _ => None,
+        })
+        .expect("a Failed");
+    assert!(
+        told.starts_with("cannot put a token into \"Notes\" from outside the unit,"),
+        "{told}"
+    );
+    assert!(
+        told.ends_with("; then its transition function failed: the pen broke"),
+        "{told}"
+    );
+}
+
+/// A refused write alone fails the firing as before, with nothing after
+/// it, also where the result could have been placed; and a failure with no
+/// refused write before it is told alone, of its own kind.
+#[test]
+fn a_refused_write_alone_and_a_failure_alone_are_told_alone() {
+    let (mut net, file, _) = filing(true, Then::Files, 1, false);
+    let (failed, told) = file_once(&mut net, file);
+    assert_eq!(failed.kind, FailureKind::TransitionFunction);
+    assert!(failed.later.is_none(), "{failed}");
+    assert_eq!(told, failed.error.to_string());
+    assert!(matches!(refusal(&failed), NetError::EncapsulatedNet { .. }));
+
+    for (then, kind) in [
+        (Then::Errs, FailureKind::TransitionFunction),
+        (Then::Panics, FailureKind::TransitionFunction),
+        (Then::PlacementPanics, FailureKind::PlacementFunction),
+        (Then::Strays, FailureKind::Unplaced),
+    ] {
+        let (mut net, file, _) = filing(false, then, 1, false);
+        let (failed, told) = file_once(&mut net, file);
+        assert_eq!(failed.kind, kind, "{then:?}");
+        assert!(failed.later.is_none(), "{then:?}: {failed}");
+        assert_eq!(told, failed.error.to_string(), "{then:?}");
+        assert_eq!(failed.error_text(), told, "{then:?}");
+    }
+
+    let (mut net, file, _) = filing(false, Then::Files, 1, false);
+    net.fire_and_wait(file).expect("nothing refused: it lands");
+    assert_eq!(net.count(net.place_named("Receipts").expect("Receipts")), 1);
+}
+
+/// A function that passes the refusal on, with `?` or by unwrapping it,
+/// failed once: the firing fails with the refusal alone.
+#[test]
+fn a_function_that_passes_the_refusal_on_fails_with_it_alone() {
+    for then in [Then::PassesOn, Then::Unwraps] {
+        let (mut net, file, _) = filing(true, then, 1, false);
+        let (failed, told) = file_once(&mut net, file);
+        assert_eq!(failed.kind, FailureKind::TransitionFunction, "{then:?}");
+        assert!(
+            matches!(refusal(&failed), NetError::EncapsulatedNet { .. }),
+            "{then:?}"
+        );
+        assert!(failed.later.is_none(), "{then:?}: {failed}");
+        assert_eq!(told, failed.error.to_string(), "{then:?}");
+    }
+}
+
+/// A try that fails so is told with both, and so is the firing when its
+/// last try fails the same way; nothing either try produced is placed,
+/// and the unit goes back to `Field`.
+#[test]
+fn a_try_that_fails_after_a_refused_write_tells_both() {
+    let (mut net, file, calls) = filing(true, Then::Strays, 2, false);
+    net.record_events(true);
+    let failed = failed_with(net.fire_and_wait(file).expect_err("File fails"));
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "both tries ran"
+    );
+    let both = format!(
+        "{}; then its result could not be placed: {}",
+        failed.error,
+        strays(&net, file)
+    );
+    assert_eq!(failed.error_text(), both);
+    assert_eq!(failed.kind, FailureKind::TransitionFunction);
+    let told: Vec<(FailureKind, String)> = net
+        .drain_events()
+        .filter_map(|event| match event {
+            Event::TryFailed { kind, error, .. } | Event::Failed { kind, error, .. } => {
+                Some((kind, error))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (FailureKind::TransitionFunction, both.clone()),
+            (FailureKind::TransitionFunction, both)
+        ]
+    );
+    assert_eq!(net.count(net.place_named("Field").expect("Field")), 1);
+    assert_eq!(
+        net.count(net.place_named("Elsewhere").expect("Elsewhere")),
+        0
     );
 }
 

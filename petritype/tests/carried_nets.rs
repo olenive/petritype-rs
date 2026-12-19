@@ -8,8 +8,8 @@
 //! its token is lent.
 
 use petritype::{
-    Event, FiringFailed, KeyRefused, Lent, Nested, Net, NetBuilder, NetError, NetId, Out, PassOn,
-    PassOnFault, PassOnRefused, PlaceRef, Reach, TakeArc, TokenId, TransitionId,
+    Event, FailureKind, FiringFailed, KeyRefused, Lent, Nested, Net, NetBuilder, NetError, NetId,
+    Out, PassOn, PassOnFault, PassOnRefused, PlaceRef, Reach, TakeArc, TokenId, TransitionId,
 };
 
 mod support;
@@ -554,6 +554,86 @@ fn a_real_net_where_a_stand_in_belongs_or_a_stand_in_elsewhere_fails_the_firing(
         assert_eq!(net.count(renamed.id()), 0);
         let twins = net.token::<Twins>(pairs.id(), old[0]).unwrap();
         assert_eq!((twins.left.id(), twins.right.id()), (left, right));
+    }
+}
+
+/// A function whose write into a net it carries on was refused fails with
+/// the refusal; where the token it carries on has a key its place refuses,
+/// that is told after the refusal, read with the nets swapped in as for a
+/// landing. Either way the twins keep their own nets, swapped back, and
+/// nothing was written into them.
+#[test]
+fn twins_carried_on_after_a_refused_write_keep_their_nets() {
+    for refuses_key in [false, true] {
+        let (left, right) = (bus(), bus());
+        let nets = (left.id(), right.id());
+        let mut b = NetBuilder::new();
+        let pairs = b.place_nested::<Twins>("Pairs");
+        let renamed = b.place_nested::<Twins>("Renamed");
+        b.key(renamed, "name", move |twins: &Twins| {
+            assert!(
+                twins.left.place_named("Seat").is_some(),
+                "keys read the nets carried on, not stand-ins"
+            );
+            assert!(!refuses_key, "no key for {}", twins.name);
+            twins.name.clone()
+        });
+        b.seed(
+            pairs,
+            [Twins {
+                name: "Castor and Pollux".to_owned(),
+                left,
+                right,
+            }],
+        );
+        b.transition(
+            "Rename",
+            (TakeArc::new(pairs).named("twins"),),
+            (renamed.named("renamed").count(1),),
+            |twins: Lent<Twins>| -> (Vec<Out<Twins>>,) {
+                let nets = twins.nets();
+                let left = &nets[0].1;
+                // The arc reaches no place: refused, and ignored.
+                let seat = left.place_ref::<String>("Seat").expect("a seat");
+                let _ = left.put(seat, "a stowaway".to_owned());
+                drop(nets);
+                let new = Twins {
+                    name: "Castor and Pollux anew".to_owned(),
+                    left: Net::stand_in(),
+                    right: Net::stand_in(),
+                };
+                (vec![twins.carry_on(new).into()],)
+            },
+        );
+        let mut net = b.build().unwrap();
+        let old = ids(&net, pairs);
+        let failed = failure(net.step_one().unwrap_err());
+        assert_eq!(failed.kind, FailureKind::TransitionFunction, "{failed}");
+        assert!(
+            failed.error.downcast_ref::<NetError>().is_some(),
+            "the refusal: {failed}"
+        );
+        match &failed.later {
+            Some(later) if refuses_key => {
+                assert_eq!(later.kind, FailureKind::Unplaced);
+                assert!(
+                    later.error.downcast_ref::<KeyRefused>().is_some(),
+                    "{later}"
+                );
+            }
+            None if !refuses_key => {}
+            other => panic!("refuses_key {refuses_key}: {other:?}"),
+        }
+        assert_eq!(ids(&net, pairs), old, "refuses_key {refuses_key}");
+        assert_eq!(net.count(renamed.id()), 0);
+        let twins = net.token::<Twins>(pairs.id(), old[0]).unwrap();
+        assert_eq!(
+            (twins.left.id(), twins.right.id()),
+            nets,
+            "its own nets, not stand-ins"
+        );
+        let seat = twins.left.place_named("Seat").expect("a seat");
+        assert_eq!(twins.left.count(seat), 0, "nothing written");
     }
 }
 

@@ -145,8 +145,9 @@ use crate::sealed::OutcomeSealed;
 /// Anything a `Vec` of pairs allows is allowed, within what each output arc
 /// declares: two tokens along an arc that declares two, no tokens at all
 /// along arcs that may carry none, the same arc named twice, several arcs
-/// into places of the same type, or into one place. Tokens land in the order
-/// they were added.
+/// into places of the same type, or into one place. Tokens land arc by arc,
+/// in the order the output arcs are declared, each arc's in the order they
+/// were added.
 ///
 /// ```
 /// # use petritype::{Distribution, NetBuilder};
@@ -169,9 +170,10 @@ use crate::sealed::OutcomeSealed;
 /// assert!(Distribution::new().is_empty());
 /// ```
 pub struct Distribution {
-    /// One entry per token, in the order they will be pushed into their
-    /// places. The arc's [`NetId`] travels with it because a handle from
-    /// another net must be caught rather than misread as an arc of this one.
+    /// One entry per token, in the order added, which is their order within
+    /// each arc as they land. The arc's [`NetId`] travels with it because a
+    /// handle from another net must be caught rather than misread as an arc
+    /// of this one.
     pairs: Vec<(ArcAddress, ErasedOutput)>,
 }
 

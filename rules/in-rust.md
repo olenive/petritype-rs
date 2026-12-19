@@ -34,7 +34,9 @@ of an arc and of a body. These rules say which types say what;
    carries its place's type. A `Result` of any of them, its error a
    `std::error::Error`, fails the firing on `Err`, and never routes. With
    an output distribution function, the form is read from what that
-   function returns. A bare value is no form and does not compile.
+   function returns. A bare value is no form and does not compile. The
+   order of a `Distribution`'s pairs decides the order within an arc
+   only.
 6. For an arc to a place of `T`, a position or a field holds `T`,
    `PassOn<T>`, `CarryOn<T>` or `Out<T>` for one token, an `Option` of
    one for none or one, and a `Vec` of one for any number, in order. A

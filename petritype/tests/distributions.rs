@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use petritype::{
     Distribution, DistributionError, Does, Event, FailureKind, FiringId, InputToken, Lent, Net,
-    NetBuilder, NetError, OutputArc, OutputArcRef, OutputDistribution, Outputs, PassOn, PlaceId,
-    PlaceRef, PlacedToken, ResetArc, Routed, TakeArc, TokenId,
+    NetBuilder, NetError, OutputArc, OutputArcRef, OutputDistribution, OutputFault, OutputRefused,
+    Outputs, PassOn, PlaceId, PlaceRef, PlacedToken, ResetArc, Routed, TakeArc, TokenId,
 };
 
 mod support;
@@ -402,6 +402,66 @@ fn several_tokens_along_one_arc_land_in_order_with_fresh_ids() {
     );
 }
 
+/// `Deal` deals the cards 0 to 11 along the arcs `a`, `b` and `c`, into
+/// `A`, `B` and `C`, declared in that order, its list naming `c`, `b` and
+/// `a` in turn. They land arc by arc as declared, each arc's cards in the
+/// order given, and their ids are minted, and the `Landed` lists them, in
+/// that order.
+#[test]
+fn tokens_land_arc_by_arc_and_each_arc_s_in_the_order_given() {
+    let mut b = NetBuilder::new();
+    let inbox = b.place::<u32>("Inbox");
+    let places = [
+        b.place::<u32>("A"),
+        b.place::<u32>("B"),
+        b.place::<u32>("C"),
+    ];
+    b.seed(inbox, [12]);
+    let arcs = (
+        places[0].named("a").at_most_any(),
+        places[1].named("b").at_most_any(),
+        places[2].named("c").at_most_any(),
+    );
+    let handles = [arcs.0.arc_ref(), arcs.1.arc_ref(), arcs.2.arc_ref()];
+    b.transition(
+        "Deal",
+        (TakeArc::new(inbox).named("inbox"),),
+        arcs,
+        move |cards: Lent<u32>| {
+            let mut distribution = Distribution::new();
+            for card in 0..*cards {
+                distribution.push(&handles[2 - (card % 3) as usize], card);
+            }
+            distribution
+        },
+    );
+    let mut net = b.build().expect("a distribution needs no routing table");
+    net.record_events(true);
+
+    net.step_one().expect("this body cannot fail");
+
+    let dealt: Vec<Vec<u32>> = places
+        .iter()
+        .map(|place| values::<u32>(&net, place.id()))
+        .collect();
+    assert_eq!(dealt, [[2, 5, 8, 11], [1, 4, 7, 10], [0, 3, 6, 9]]);
+    let Event::Landed { produced, .. } = landed(&mut net) else {
+        unreachable!("`landed` finds a Landed")
+    };
+    let arc_by_arc: Vec<PlacedToken> = places
+        .iter()
+        .enumerate()
+        .flat_map(|(arc, place)| {
+            ids(&net, place.id())
+                .into_iter()
+                .map(move |id| placed(arc, place.id(), id))
+        })
+        .collect();
+    assert_eq!(produced, arc_by_arc);
+    let minted: Vec<TokenId> = produced.iter().map(|token| token.id).collect();
+    assert!(minted.is_sorted(), "minted as they land: {minted:?}");
+}
+
 #[test]
 fn an_empty_distribution_fires_and_produces_nothing() {
     let mut b = NetBuilder::new();
@@ -452,69 +512,85 @@ fn an_empty_distribution_fires_and_produces_nothing() {
     );
 }
 
+/// `Make` has the output arcs `red`, into `Red`, and `blue`, into `Blue`,
+/// declared in that order, and its result gives a blue ball, a red one and
+/// a navy one, in that order, by its body or by an output distribution
+/// function. They land arc by arc as declared, red first, then blue and
+/// navy in the order given; their ids are minted in that order, and the
+/// `Landed` lists them so.
 #[test]
 fn landed_names_the_arc_and_the_place_of_each_distributed_token() {
-    let mut b = NetBuilder::new();
-    let inbox = b.place::<u32>("Inbox");
-    let red = b.place::<Ball>("Red");
-    let blue = b.place::<Ball>("Blue");
-    b.seed(inbox, [1]);
-    let (to_red, to_blue) = (red.named("red"), blue.named("blue").count(2));
-    let (red_arc, blue_arc) = (to_red.arc_ref(), to_blue.arc_ref());
-    let make = b
-        .transition(
-            "Make",
-            (TakeArc::new(inbox).named("inbox"),),
-            (to_red, to_blue),
-            move |_: Lent<u32>| {
-                Distribution::new()
-                    .along(&blue_arc, Ball::new("blue"))
-                    .along(&red_arc, Ball::new("red"))
-                    .along(&blue_arc, Ball::new("navy"))
-            },
-        )
+    for by in [By::Body, By::Function] {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let red = b.place::<Ball>("Red");
+        let blue = b.place::<Ball>("Blue");
+        b.seed(inbox, [1]);
+        let (to_red, to_blue) = (red.named("red"), blue.named("blue").count(2));
+        let (red_arc, blue_arc) = (to_red.arc_ref(), to_blue.arc_ref());
+        let distribute = move |_: u32| {
+            Distribution::new()
+                .along(&blue_arc, Ball::new("blue"))
+                .along(&red_arc, Ball::new("red"))
+                .along(&blue_arc, Ball::new("navy"))
+        };
+        let inputs = (TakeArc::new(inbox).named("inbox"),);
+        let make = match by {
+            By::Body => b.transition("Make", inputs, (to_red, to_blue), move |n: Lent<u32>| {
+                distribute(*n)
+            }),
+            By::Function => b.transition(
+                "Make",
+                inputs,
+                (to_red, to_blue),
+                (|n: Lent<u32>| *n).output_distribution(distribute),
+            ),
+        }
         .id();
-    let mut net = b.build().expect("a distribution needs no routing table");
-    net.record_events(true);
+        let mut net = b.build().expect("a distribution needs no routing table");
+        net.record_events(true);
 
-    let consumed = ids(&net, inbox.id());
-    net.step_one().expect("this body cannot fail");
+        let consumed = ids(&net, inbox.id());
+        net.step_one().expect("this body cannot fail");
 
-    // The order is the order the pairs were added in, across places; Red is
-    // the first output arc and Blue the second.
-    let produced: Vec<PlacedToken> = {
-        let mut blues = ids(&net, blue.id()).into_iter();
-        let reds = ids(&net, red.id());
-        vec![
-            placed(1, blue.id(), blues.next().expect("the first blue")),
-            placed(0, red.id(), reds[0]),
-            placed(1, blue.id(), blues.next().expect("the second blue")),
-        ]
-    };
-    let firing = FiringId::new(1);
-    assert_eq!(
-        timeless(net.drain_events()),
-        [
-            Event::Launched {
-                firing,
-                transition: make,
-                launched_at: UNTIMED,
-                tokens: Some(vec![take(0, inbox.id(), consumed[0])]),
-                launch_value: petritype::control::Value::None,
-                due_at: None,
-                deadline_at: None,
-                room_reserved: Vec::new(),
-                left_behind: Vec::new(),
-                times: None,
-            },
-            Event::Landed {
-                firing,
-                transition: make,
-                produced,
-                note: None,
-            },
-        ]
-    );
+        assert_eq!(colors(&net, red.id()), ["red"], "{by:?}");
+        assert_eq!(colors(&net, blue.id()), ["blue", "navy"], "{by:?}");
+        let (reds, blues) = (ids(&net, red.id()), ids(&net, blue.id()));
+        let minted = [reds[0], blues[0], blues[1]];
+        assert!(
+            minted.is_sorted() && !minted.contains(&consumed[0]),
+            "new ids, minted arc by arc: {minted:?}, {by:?}"
+        );
+        let firing = FiringId::new(1);
+        assert_eq!(
+            timeless(net.drain_events()),
+            [
+                Event::Launched {
+                    firing,
+                    transition: make,
+                    launched_at: UNTIMED,
+                    tokens: Some(vec![take(0, inbox.id(), consumed[0])]),
+                    launch_value: petritype::control::Value::None,
+                    due_at: None,
+                    deadline_at: None,
+                    room_reserved: Vec::new(),
+                    left_behind: Vec::new(),
+                    times: None,
+                },
+                Event::Landed {
+                    firing,
+                    transition: make,
+                    produced: vec![
+                        placed(0, red.id(), reds[0]),
+                        placed(1, blue.id(), blues[0]),
+                        placed(1, blue.id(), blues[1]),
+                    ],
+                    note: None,
+                },
+            ],
+            "{by:?}"
+        );
+    }
 }
 
 /// How a transition's result is given: by its body, or by an output
@@ -729,6 +805,86 @@ fn a_handle_from_another_net_fails_the_firing_too() {
             ),
             "{events:?}"
         );
+    }
+}
+
+/// Which pairs of `Weigh`'s `Distribution` are at fault.
+#[derive(Debug, Clone, Copy)]
+enum Faults {
+    /// Two along arcs declared on no transition, `two` given before `one`.
+    TwoStrays,
+    /// New tokens along `b` and then `a`, which pass tokens on.
+    TwoNew,
+    /// A new token along `a`, then a pair along `two`.
+    NewThenStray,
+}
+
+/// `Weigh` takes x from `X` and y from `Y`; its output arcs `a`, passing x
+/// on into `X`, and `b`, passing y on into `Y`, are declared in that order.
+/// Of two pairs at fault, an arc that is not the transition's is found
+/// first, in the order the list gives them; then what each arc allows, arc
+/// by arc as declared, whatever the order of the list.
+#[test]
+fn of_two_pairs_at_fault_the_one_named_is_found_in_a_fixed_order() {
+    for faults in [Faults::TwoStrays, Faults::TwoNew, Faults::NewThenStray] {
+        let mut b = NetBuilder::new();
+        let xs = b.place::<u32>("X");
+        let ys = b.place::<u32>("Y");
+        let strays = b.place::<u32>("Strays");
+        b.seed(xs, [1]);
+        b.seed(ys, [2]);
+        let (to_a, to_b) = (xs.named("a").passing_on("x"), ys.named("b").passing_on("y"));
+        let (a, b_arc) = (to_a.arc_ref(), to_b.arc_ref());
+        let (one, two) = (strays.named("one").arc_ref(), strays.named("two").arc_ref());
+        let weigh = b
+            .transition(
+                "Weigh",
+                (TakeArc::new(xs).named("x"), TakeArc::new(ys).named("y")),
+                (to_a, to_b),
+                move |_: Lent<u32>, _: Lent<u32>| match faults {
+                    Faults::TwoStrays => Distribution::new().along(&two, 5).along(&one, 6),
+                    Faults::TwoNew => Distribution::new().along(&b_arc, 7).along(&a, 8),
+                    Faults::NewThenStray => Distribution::new().along(&a, 8).along(&two, 5),
+                },
+            )
+            .id();
+        let mut net = b.build().expect("a distribution needs no routing table");
+
+        let Err(NetError::FiringFailed(failure)) = net.fire_and_wait(weigh) else {
+            panic!("two pairs are at fault: {faults:?}")
+        };
+        assert_eq!(failure.kind, FailureKind::Unplaced, "{faults:?}");
+        let stray = |arc: &str| DistributionError::NotAnOutputArc {
+            transition: weigh,
+            transition_name: String::from("Weigh"),
+            arc: String::from(arc),
+            place: strays.id(),
+            name: String::from("Strays"),
+        };
+        match faults {
+            Faults::TwoStrays | Faults::NewThenStray => assert_eq!(
+                failure.error.downcast_ref::<DistributionError>(),
+                Some(&stray("two")),
+                "{faults:?}"
+            ),
+            Faults::TwoNew => {
+                let refused = failure
+                    .error
+                    .downcast_ref::<OutputRefused>()
+                    .expect("an output arc's refusal");
+                assert_eq!(
+                    (refused.arc.as_str(), &refused.why),
+                    (
+                        "a",
+                        &OutputFault::New {
+                            passes_on: String::from("x")
+                        }
+                    )
+                );
+            }
+        }
+        assert_eq!((net.count(xs.id()), net.count(ys.id())), (1, 1));
+        assert_eq!(net.count(strays.id()), 0);
     }
 }
 

@@ -320,7 +320,8 @@ impl<T: RoutedOutput> RoutedOutput for Option<T> {
     }
 }
 
-/// A batch: every element emits, in order.
+/// A batch: every element emits, in order. They land arc by arc, as the arcs
+/// are declared, each arc's in this order.
 ///
 /// A routed `Vec<T>` is always the batch reading, never one token holding a
 /// vector. For the latter, make the `Vec` the payload of a variant:

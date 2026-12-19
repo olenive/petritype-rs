@@ -491,6 +491,12 @@ fn an_err_from_a_routed_body_is_a_failure_and_loses_its_inputs() {
     );
 }
 
+/// `Spread` has the output arcs `complaints` and `receipts`, declared in
+/// that order, and returns a receipt, a complaint and a second receipt, in
+/// that order. They land arc by arc as declared, the complaint first, then
+/// the receipts in the order given; their ids are minted in that order, and
+/// the `Landed` lists them so, each with the arc its type chose and the
+/// arc's place.
 #[test]
 fn landed_names_the_place_each_routed_token_landed_in() {
     let mut b = NetBuilder::new();
@@ -521,10 +527,19 @@ fn landed_names_the_place_each_routed_token_landed_in() {
     let tokens = taken(&net, 0, inbox.id());
     assert_eq!(net.step_one().expect("this body cannot fail"), Some(spread));
 
-    // Produced in emission order, each naming the output arc its type chose
-    // and the arc's place.
+    assert_eq!(
+        values::<Receipt>(&net, receipts.id()),
+        [Receipt(1), Receipt(2)]
+    );
+    assert_eq!(values::<Complaint>(&net, complaints.id()), [Complaint(1)]);
     let receipt_tokens = placed(&net, 1, receipts.id());
     let complaint_tokens = placed(&net, 0, complaints.id());
+    let minted = [
+        complaint_tokens[0].id,
+        receipt_tokens[0].id,
+        receipt_tokens[1].id,
+    ];
+    assert!(minted.is_sorted(), "minted arc by arc: {minted:?}");
     let firing = FiringId::new(1);
     assert_eq!(
         timeless(net.drain_events()),
@@ -544,7 +559,7 @@ fn landed_names_the_place_each_routed_token_landed_in() {
             Event::Landed {
                 firing,
                 transition: spread,
-                produced: vec![receipt_tokens[0], complaint_tokens[0], receipt_tokens[1]],
+                produced: vec![complaint_tokens[0], receipt_tokens[0], receipt_tokens[1]],
                 note: None,
             },
         ]

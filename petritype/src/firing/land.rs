@@ -468,7 +468,9 @@ impl Net {
         // routed payload's from the table resolved when the transition was
         // declared, so their target is an index and the bound stays a
         // `debug_assert!`. A [`Distribution`](crate::Distribution) names its
-        // arcs itself, from data, so its targets are checked here.
+        // arcs itself, from data, so its targets are checked here, in the
+        // order given: an arc that is not the transition's has no place in
+        // the order below.
         let mut passed = vec![false; firing.consumed.len()];
         let mut resolved = Vec::with_capacity(produced.len());
         // Beside `resolved`, the output arc each token goes by.
@@ -481,6 +483,17 @@ impl Net {
                 }
                 Err(error) => return Err(self.fail(firing, error, result, refused_nets)),
             }
+        }
+        // Every form lands arc by arc, in the order the arcs are declared,
+        // each arc's tokens in the order the result gave them. A tuple or a
+        // struct of outputs gives them so already; a `Distribution` or a
+        // routed `Vec` may not, and a stable sort puts them so. Everything
+        // after follows this order: the checks of each arc, the order tokens
+        // enter their places and are given ids, and the `Landed`.
+        if !out_arcs.is_sorted() {
+            let mut by_arc: Vec<_> = out_arcs.into_iter().zip(resolved).collect();
+            by_arc.sort_by_key(|&(arc, _)| arc);
+            (out_arcs, resolved) = by_arc.into_iter().unzip();
         }
         for write in &writes {
             if let Act::Move(ticket) = write.act

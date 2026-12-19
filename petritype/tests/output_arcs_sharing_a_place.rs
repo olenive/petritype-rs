@@ -182,8 +182,9 @@ fn tokens_into_one_place_arrive_in_the_order_the_arcs_are_declared() {
 /// `T` takes x from `Q` and has two output arcs into `P`, `passes`, passing
 /// x on, and `new`, of a new token y, declared in that order; a
 /// `Distribution` given by its body or by an output distribution function
-/// sends each token along the arc it names. They arrive in the order given,
-/// x keeping its id.
+/// sends each token along the arc it names. Whichever pair the list gives
+/// first, they arrive in the order the arcs are declared, x then y, x
+/// keeping its id.
 #[test]
 fn a_distribution_sends_each_token_along_the_arc_it_names_into_one_place() {
     for function in [false, true] {
@@ -221,10 +222,9 @@ fn a_distribution_sends_each_token_along_the_arc_it_names_into_one_place() {
             net.record_events(true);
             net.fire_and_wait(t).unwrap();
             let case = format!("function: {function}, passes first: {passes_first}");
-            let landed = if passes_first { [0, 1, 7] } else { [0, 7, 1] };
-            assert_eq!(values(&net, p), landed, "{case}");
-            let at = if passes_first { 1 } else { 2 };
-            assert_eq!(ids(&net, p)[at], x, "x keeps its id: {case}");
+            assert_eq!(values(&net, p), [0, 1, 7], "{case}");
+            let in_p = ids(&net, p);
+            assert_eq!(in_p[1], x, "x keeps its id: {case}");
             let produced = net
                 .drain_events()
                 .find_map(|event| match event {
@@ -232,9 +232,13 @@ fn a_distribution_sends_each_token_along_the_arc_it_names_into_one_place() {
                     _ => None,
                 })
                 .expect("landed");
-            let arcs: Vec<usize> = produced.iter().map(|token| token.arc).collect();
-            let along = if passes_first { [0, 1] } else { [1, 0] };
-            assert_eq!(arcs, along, "each along the arc named: {case}");
+            let landed: Vec<(usize, TokenId)> =
+                produced.iter().map(|token| (token.arc, token.id)).collect();
+            assert_eq!(
+                landed,
+                [(0, x), (1, in_p[2])],
+                "each along the arc named: {case}"
+            );
         }
     }
 }

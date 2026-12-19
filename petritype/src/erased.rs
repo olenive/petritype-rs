@@ -232,7 +232,8 @@ impl<T: Send + Sync + 'static> From<Out<T>> for ErasedOutput {
 }
 
 /// What a body produced, each token with the output it is addressed to, in
-/// the order they land.
+/// the order the result gave them. They land arc by arc, as the arcs are
+/// declared, each arc's in this order.
 pub(crate) type Produced = Vec<(OutputTarget, ErasedOutput)>;
 
 /// What a body produced: tokens for its output places, or a failure.
@@ -244,7 +245,7 @@ pub(crate) type Produced = Vec<(OutputTarget, ErasedOutput)>;
 /// output arc named outright, checked when the tokens land).
 pub enum ErasedOutcome {
     /// Tokens to land, each tagged with the output arc it is addressed
-    /// to. Order is the order they will be pushed.
+    /// to, in the order the result gave them.
     Ok(Produced),
     /// The body returned `Err`, or panicked: a caught panic is a
     /// [`BodyPanicked`](crate::BodyPanicked) in this box, and nothing

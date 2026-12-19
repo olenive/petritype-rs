@@ -2344,15 +2344,8 @@ pub enum NetError {
         /// The way down to that net from the net asked, the token first, as
         /// [`FiringFailed::path`] names it.
         path: Vec<PathStep>,
-        /// Whether the transition would take the token, `Some(true)`, or
-        /// read it, `Some(false)`; `None` for one it would do neither with:
-        /// one its reset arc's filter over all would be handed (`handed`),
-        /// or another at one of its places, named where none of those is in
-        /// use.
-        takes: Option<bool>,
-        /// Whether the token is one its reset arc's filter over all would be
-        /// handed and not take.
-        handed: bool,
+        /// What the transition would do with the token.
+        token_use: TokenUse,
         /// Whether the firing is reserved, waiting for its launch; false for
         /// one in flight. A firing in flight is named first.
         reserved: bool,
@@ -5164,6 +5157,24 @@ pub struct CarrierNames {
     pub carrier: Option<String>,
 }
 
+/// What a transition that waits would do with the token a
+/// [`NetError::CarrierBusy`] names, whose net has a firing in flight or
+/// reserved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TokenUse {
+    /// Take it.
+    Take,
+    /// Read it.
+    Read,
+    /// Neither: its reset arc's filter over all would be handed it, and not
+    /// take it.
+    Handed,
+    /// Neither: it is another token at one of its places, named where none
+    /// of those above is in use.
+    AtPlace,
+}
+
 /// [`NetError::CarrierBusy`]'s message: the firing that holds the token,
 /// with the net it is in and the place of the token that carries that net,
 /// and why the arc passes the token over, or, for a token a filter over all
@@ -5172,8 +5183,7 @@ fn carrier_busy_words(error: &NetError) -> String {
     let NetError::CarrierBusy {
         name,
         busy_name,
-        takes,
-        handed,
+        token_use,
         reserved,
         names,
         ..
@@ -5208,12 +5218,11 @@ fn carrier_busy_words(error: &NetError) -> String {
             "that firing has landed",
         )
     };
-    let why = if *handed { HANDED_WHY } else { passed_over };
-    let what = match (takes, handed) {
-        (_, true) => "a token its filter would be handed",
-        (Some(true), _) => "a token it would take",
-        (Some(false), _) => "a token it would read",
-        (None, false) => "a token",
+    let (what, why) = match token_use {
+        TokenUse::Take => ("a token it would take", passed_over),
+        TokenUse::Read => ("a token it would read", passed_over),
+        TokenUse::Handed => ("a token its filter would be handed", HANDED_WHY),
+        TokenUse::AtPlace => ("a token", passed_over),
     };
     format!(
         "transition {name:?} cannot launch now: a firing of transition {busy_name:?} is {stage} in \

@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::deep::{Busy, FiringInside};
 use crate::error::{
-    NetError, NotEnabledReason, Outranked, PathStep, SelectionFailed, SelectionFault,
+    NetError, NotEnabledReason, Outranked, PathStep, SelectionFailed, SelectionFault, TokenUse,
 };
 use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
 use crate::kept::{Answer, Part};
@@ -1002,8 +1002,7 @@ impl Net {
                 reserved,
                 place,
                 carrier,
-                takes,
-                handed,
+                token_use,
             }) => NetError::CarrierBusy {
                 transition,
                 name,
@@ -1017,8 +1016,7 @@ impl Net {
                 busy: inside.transition,
                 busy_name: inside.name,
                 path: inside.path,
-                takes,
-                handed,
+                token_use,
                 reserved,
             },
             // Nothing at its places is in use, so a guard answered otherwise
@@ -1077,8 +1075,12 @@ impl Net {
                     reserved,
                     place,
                     carrier: carrier.display_name(),
-                    takes: (role == Role::Chosen).then_some(kind.consumes()),
-                    handed: role == Role::Handed,
+                    token_use: match role {
+                        Role::Chosen if kind.consumes() => TokenUse::Take,
+                        Role::Chosen => TokenUse::Read,
+                        Role::Handed => TokenUse::Handed,
+                        Role::AtPlace => TokenUse::AtPlace,
+                    },
                 })
             })
     }
@@ -1427,8 +1429,8 @@ enum Role {
 /// What holds a token a transition cannot launch for: a firing that reads
 /// it, with whether the arc would take it rather than hand it its filter,
 /// or a firing in flight, or reserved, in a net it carries, with the place,
-/// the name of the net the token carries, whether the arc would take it or
-/// read it, `None` for neither, and whether its filter would be handed it.
+/// the name of the net the token carries and what the transition would do
+/// with it.
 enum Held {
     Read(PlaceId, TokenId, bool),
     Inside {
@@ -1436,8 +1438,7 @@ enum Held {
         reserved: bool,
         place: PlaceId,
         carrier: String,
-        takes: Option<bool>,
-        handed: bool,
+        token_use: TokenUse,
     },
 }
 

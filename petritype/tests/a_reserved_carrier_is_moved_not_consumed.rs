@@ -16,7 +16,7 @@ use petritype::control::Value;
 use petritype::{
     FailureKind, Firing, FiringInfo, Launch, Lent, Net, NetBuilder, NetError, NetId, Outcome,
     PassOn, PathStep, PlaceId, PlaceRef, Reach, ReadArc, ResetArc, Stepping, TakeArc, TokenId,
-    TransitionId,
+    TokenUse, TransitionId,
 };
 use support::gate::Gate;
 
@@ -231,7 +231,7 @@ fn waits(net: &mut Net, dock: PlaceId, depth: usize, t: TransitionId, name: &str
     assert!(
         matches!(
             &refused,
-            NetError::CarrierBusy { transition, net: n, busy, path, reserved: true, takes: Some(true), names, .. }
+            NetError::CarrierBusy { transition, net: n, busy, path, reserved: true, token_use: TokenUse::Take, names, .. }
                 if *transition == t && *n == worker && *busy == work
                     && names.place == "Dock"
                     && names.net == format!("{worker:?}")
@@ -854,7 +854,7 @@ fn a_carrier_busy_refusal_names_the_nets_and_the_place_for_a_firing_in_flight_to
             &refused,
             NetError::CarrierBusy {
                 reserved: false,
-                takes: Some(false),
+                token_use: TokenUse::Read,
                 names,
                 ..
             } if names.carrier == Some(format!("{carried:?}"))

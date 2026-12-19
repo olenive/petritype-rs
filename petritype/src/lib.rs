@@ -589,7 +589,7 @@ pub use error::{
     GuardRefusal, KeyFault, KeyRefused, Named, NetError, NetHeld, NoSpawner, NotDue,
     NotEnabledReason, NotReserved, OutputFault, OutputRefused, Outranked, Panicked, PassOnFault,
     PassOnRefused, PathStep, PressError, ReachRefused, SelectionFailed, SelectionFault,
-    ThreadUnavailable, TimedOut, WaitFailed, WaitWouldBlock, WaitingForThread,
+    ThreadUnavailable, TimedOut, TokenUse, WaitFailed, WaitWouldBlock, WaitingForThread,
 };
 #[cfg(feature = "serde")]
 pub use error::{NoJsonForm, TemplateError};

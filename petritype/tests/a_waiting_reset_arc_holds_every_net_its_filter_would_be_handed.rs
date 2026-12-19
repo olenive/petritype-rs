@@ -19,7 +19,7 @@ use petritype::control::Value;
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
     Filter, Firing, Lent, Net, NetBuilder, NetError, PlaceId, PlaceRef, ReadArc, ResetArc,
-    Stepping, TakeArc, TokenId, TransitionId,
+    Stepping, TakeArc, TokenId, TokenUse, TransitionId,
 };
 
 mod support;
@@ -501,7 +501,7 @@ fn a_fire_of_sweep_by_name_neither_begins_nor_ends_the_hold() {
     assert!(
         matches!(
             &refused,
-            NetError::CarrierBusy { busy, takes: None, handed: true, .. } if *busy == one.work
+            NetError::CarrierBusy { busy, token_use: TokenUse::Handed, .. } if *busy == one.work
         ),
         "{refused:?}"
     );

@@ -18,7 +18,7 @@ use petritype::drivers::{self, Limits, Mode, RunSignal};
 use petritype::{
     Command, CommandError, Does, Event, Filter, Firing, InhibitorArc, Inputs, Launch, Lent, Net,
     NetBuilder, NetError, Outcome, PathStep, PlaceRef, ReadArc, ResetArc, Stepping, SurveyArc,
-    TakeArc, TokenId, TransitionId, Waited,
+    TakeArc, TokenId, TokenUse, TransitionId, Waited,
 };
 
 mod support;
@@ -1201,11 +1201,10 @@ fn a_reset_arc_whose_filter_is_over_all_waits_for_a_carrier_it_would_not_take() 
         assert!(
             matches!(
                 &refused,
-                NetError::CarrierBusy { busy, path, takes, handed, reserved: false, .. }
+                NetError::CarrierBusy { busy, path, token_use, reserved: false, .. }
                     if *busy == work
                         && path[0] == PathStep::Token { place: yard.id(), token: named, net: String::new() }
-                        && *takes == would.then_some(true)
-                        && *handed == !would
+                        && *token_use == if would { TokenUse::Take } else { TokenUse::Handed }
             ),
             "{busy:?}: {refused:?}"
         );
@@ -1308,7 +1307,7 @@ fn a_reset_arc_whose_filter_is_over_all_waits_for_a_reserved_carrier_saying_why(
     assert!(
         matches!(
             &refused,
-            NetError::CarrierBusy { takes: None, handed: true, reserved: true, path, .. }
+            NetError::CarrierBusy { token_use: TokenUse::Handed, reserved: true, path, .. }
                 if path[0] == PathStep::Token { place: yard.id(), token: workers[0], net: String::new() }
         ),
         "{refused:?}"
@@ -1467,7 +1466,7 @@ fn a_take_of_two_is_refused_for_the_first_of_its_tokens_in_use_a_busy_carrier_be
     assert!(
         matches!(
             &refused,
-            NetError::CarrierBusy { busy: b, takes: Some(true), handed: false, path, .. }
+            NetError::CarrierBusy { busy: b, token_use: TokenUse::Take, path, .. }
                 if *b == file
                     && path[0] == PathStep::Token { place: room.posts.id(), token: first, net: String::new() }
         ),
@@ -1532,7 +1531,7 @@ fn a_refusal_names_the_first_token_in_use_by_its_arcs_in_declaration_order_a_rea
     assert!(
         matches!(
             &refused,
-            NetError::CarrierBusy { busy: b, takes: Some(false), handed: false, .. } if *b == file
+            NetError::CarrierBusy { busy: b, token_use: TokenUse::Read, .. } if *b == file
         ),
         "{refused:?}"
     );
@@ -1586,7 +1585,7 @@ fn a_survey_whose_filter_over_all_answers_otherwise_without_a_busy_carrier_is_re
     assert!(
         matches!(
             &refused,
-            NetError::CarrierBusy { busy: b, takes: None, handed: false, reserved: false, path, .. }
+            NetError::CarrierBusy { busy: b, token_use: TokenUse::AtPlace, reserved: false, path, .. }
                 if *b == file
                     && path[0] == PathStep::Token { place: room.posts.id(), token: first, net: String::new() }
         ),

@@ -2315,7 +2315,8 @@ pub enum NetError {
     /// does not pass on every token it takes and does not
     /// [cancel what is reserved](crate::TakeArc::cancels_reserved), one whose
     /// carried net has a firing reserved, at any depth; or, for a reset arc, one of the tokens
-    /// it would take carries such a net. A landing inside never waits for an
+    /// it would take carries such a net, or, where its filter is handed the
+    /// tokens, any token the other arcs leave. A landing inside never waits for an
     /// arc of the net around it, so every arc but an inhibitor arc passes the
     /// token over until the firing lands; and a reservation lands in the tree
     /// it was made in, so an arc that would take it out of the tree passes it
@@ -2338,8 +2339,13 @@ pub enum NetError {
         /// The way down to that net from the net asked, the token first, as
         /// [`FiringFailed::path`] names it.
         path: Vec<PathStep>,
-        /// Whether the arc takes the token; false for one that reads it.
+        /// Whether the transition would take the token; false for one it
+        /// would read, or one its reset arc's filter over all would be handed
+        /// and not take.
         takes: bool,
+        /// Whether the token is one its reset arc's filter over all would be
+        /// handed and not take.
+        handed: bool,
         /// Whether the firing is reserved, waiting for its launch; false for
         /// one in flight. A firing in flight is named first.
         reserved: bool,
@@ -5193,6 +5199,7 @@ fn carrier_busy_words(error: &NetError) -> String {
         name,
         busy_name,
         takes,
+        handed,
         reserved,
         names,
         ..
@@ -5227,11 +5234,16 @@ fn carrier_busy_words(error: &NetError) -> String {
              that firing has landed",
         )
     };
-    let does = if *takes { "take" } else { "read" };
+    let what = if *handed {
+        "a token its filter would be handed"
+    } else if *takes {
+        "a token it would take"
+    } else {
+        "a token it would read"
+    };
     format!(
         "transition {name:?} cannot launch now: a firing of transition {busy_name:?} is {stage} in \
-         net {net_name:?}{within}, which a token it would {does} at place {place_name:?} carries, \
-         {until}, and {why}"
+         net {net_name:?}{within}, which {what} at place {place_name:?} carries, {until}, and {why}"
     )
 }
 

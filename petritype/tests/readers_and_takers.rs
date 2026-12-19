@@ -1139,67 +1139,107 @@ fn every_arc_but_an_inhibitor_passes_over_a_carrier_whose_net_has_a_firing_in_fl
     assert_eq!(net.count(swept.id()), 2);
 }
 
-/// Two worker nets in a passive yard, the older with its one job launched by
-/// the program. `Sweep`'s reset arc has a filter over all that returns the
-/// workers with two jobs to do, the younger alone: its filter is handed no
-/// token in use, so it cannot say it would not take the older, and `Sweep`
-/// waits for it, refused for the firing in its net.
+/// Workers with 1, 3 and 2 jobs in a passive yard, `Work` launched by the
+/// program, taking a job, in the first, and in the second where it is `busy`
+/// too. `Sweep`'s reset arc has a filter over all that returns the workers
+/// with two jobs to do: its filter is handed no token in use, so it cannot
+/// say it would not take the first, and `Sweep` waits for it, refused for the
+/// firing in its net, a token its filter would be handed. Where the second,
+/// then with two to do, is busy too, the refusal names it first, a token it
+/// would take. Once the firings have landed, `Sweep` takes those with two to
+/// do.
 #[test]
 fn a_reset_arc_whose_filter_is_over_all_waits_for_a_carrier_it_would_not_take() {
-    let mut b = NetBuilder::new();
-    b.exposed();
-    let yard = b.place_nested::<Net>("Yard");
-    let swept = b.place_nested::<Net>("Swept");
-    b.seed(yard, [worker(1, None), worker(2, None)]);
-    b.stepping(yard, Stepping::Passive);
-    b.stepping(swept, Stepping::Passive);
-    let sweep = b
-        .transition(
-            "Sweep",
-            (ResetArc::new(yard)
-                .filter_all("two_to_do", |nets: &[&Net]| {
-                    nets.iter()
-                        .copied()
-                        .filter(|net| count(net, "Todo") == 2)
-                        .collect()
+    for busy in [&[0][..], &[0, 1]] {
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let yard = b.place_nested::<Net>("Yard");
+        let swept = b.place_nested::<Net>("Swept");
+        b.seed(yard, [worker(1, None), worker(3, None), worker(2, None)]);
+        b.stepping(yard, Stepping::Passive);
+        b.stepping(swept, Stepping::Passive);
+        let sweep = b
+            .transition(
+                "Sweep",
+                (ResetArc::new(yard)
+                    .filter_all("two_to_do", |nets: &[&Net]| {
+                        nets.iter()
+                            .copied()
+                            .filter(|net| count(net, "Todo") == 2)
+                            .collect()
+                    })
+                    .named("yard"),),
+                (swept.named("swept").passing_on("yard"),),
+                |all: Vec<Lent<Net>>| (all.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),),
+            )
+            .id();
+        let mut net = b.build().expect("a yard");
+        let workers = ids(&net, yard);
+        let mut working = Vec::new();
+        for &at in busy {
+            let inner = net.nested(yard.id(), workers[at]).unwrap()[0].1;
+            let work = inner.transition_named("Work").unwrap();
+            let firing = net
+                .nested_scope(yard.id(), workers[at], |nets| {
+                    nets[0].1.fire_with(work, ROOM)
                 })
-                .named("yard"),),
-            (swept.named("swept").passing_on("yard"),),
-            |all: Vec<Lent<Net>>| (all.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),),
-        )
-        .id();
-    let mut net = b.build().expect("a yard");
-    let [older, _] = ids(&net, yard)[..] else {
-        panic!("two")
-    };
-    let work = net.nested(yard.id(), older).unwrap()[0]
-        .1
-        .transition_named("Work")
-        .unwrap();
-    let working = net
-        .nested_scope(yard.id(), older, |nets| nets[0].1.fire_with(work, ROOM))
-        .expect("the older worker")
-        .expect("Work is enabled")
-        .expect("named");
+                .expect("the worker")
+                .expect("Work is enabled")
+                .expect("named");
+            working.push((workers[at], work, firing));
+        }
 
-    assert!(net.is_enabled(sweep));
-    assert!(net.is_waiting_for_free_token(sweep));
-    let refused = net.fire(sweep).unwrap_err();
-    assert!(
-        matches!(
-            &refused,
-            NetError::CarrierBusy { busy, path, .. }
-                if *busy == work
-                    && path[0] == PathStep::Token { place: yard.id(), token: older, net: String::new() }
-        ),
-        "{refused:?}"
-    );
+        assert!(net.is_enabled(sweep), "{busy:?}");
+        assert!(net.is_waiting_for_free_token(sweep), "{busy:?}");
+        let refused = net.fire(sweep).unwrap_err();
+        let (named, would) = if busy.len() == 1 {
+            (workers[0], false)
+        } else {
+            (workers[1], true)
+        };
+        let work = working[usize::from(would)].1;
+        assert!(
+            matches!(
+                &refused,
+                NetError::CarrierBusy { busy, path, takes, handed, reserved: false, .. }
+                    if *busy == work
+                        && path[0] == PathStep::Token { place: yard.id(), token: named, net: String::new() }
+                        && *takes == would
+                        && *handed == !would
+            ),
+            "{busy:?}: {refused:?}"
+        );
+        let inner = net.nested(yard.id(), named).unwrap()[0].1.id();
+        let what = if would {
+            "a token it would take"
+        } else {
+            "a token its filter would be handed"
+        };
+        assert!(
+            refused.to_string().starts_with(&format!(
+                "transition \"Sweep\" cannot launch now: a firing of transition \"Work\" is in \
+                 flight in net \"{inner:?}\", which {what} at place \"Yard\" carries, until it \
+                 lands, and "
+            )),
+            "{busy:?}: {refused}"
+        );
 
-    net.nested_scope(yard.id(), older, |nets| lands(nets[0].1, &working))
-        .expect("the older worker");
-    net.fire_and_wait(sweep).expect("both at rest");
-    assert_eq!(net.count(swept.id()), 1, "the younger alone has two to do");
-    assert_eq!(ids(&net, yard), [older]);
+        for (worker, _, firing) in &working {
+            net.nested_scope(yard.id(), *worker, |nets| lands(nets[0].1, firing))
+                .expect("the worker");
+        }
+        net.fire_and_wait(sweep).expect("at rest");
+        let left = if busy.len() == 1 {
+            &workers[..2]
+        } else {
+            &workers[..1]
+        };
+        assert_eq!(
+            ids(&net, yard),
+            left,
+            "{busy:?}: those with two to do are taken"
+        );
+    }
 }
 
 /// `each_round` cannot start a reader of a carrier inside which the

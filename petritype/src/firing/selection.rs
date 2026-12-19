@@ -989,14 +989,16 @@ impl Net {
                     } else {
                         Vec::new()
                     };
+                    // Each token with whether the arc chose it, or else its
+                    // filter would be handed it.
                     taken
                         .iter()
                         .map(|&at| (at, true))
                         .chain(handed.into_iter().map(|at| (at, false)))
-                        .filter_map(|(at, takes)| Some((holder.tokens.get(at)?, takes)))
-                        .find_map(|((token, value), takes)| {
+                        .filter_map(|(at, chose)| Some((holder.tokens.get(at)?, chose)))
+                        .find_map(|((token, value), chose)| {
                             if kind.consumes() && is_read(value) {
-                                return Some(Held::Read(place, *token, takes));
+                                return Some(Held::Read(place, *token, chose));
                             }
                             let nested = holder.meta.nested?;
                             let nets = (nested.nets)(&**value);
@@ -1022,7 +1024,8 @@ impl Net {
                                 reserved,
                                 place,
                                 carrier: carrier.display_name(),
-                                takes: kind.consumes(),
+                                takes: kind.consumes() && chose,
+                                handed: !chose,
                             })
                         })
                 })
@@ -1045,6 +1048,7 @@ impl Net {
                 place,
                 carrier,
                 takes,
+                handed,
             }) => NetError::CarrierBusy {
                 transition,
                 name,
@@ -1059,6 +1063,7 @@ impl Net {
                 busy_name: inside.name,
                 path: inside.path,
                 takes,
+                handed,
                 reserved,
             },
             // Nothing of its binding is held, so a guard answered otherwise
@@ -1371,7 +1376,8 @@ impl Net {
 /// What holds a token of a binding: a firing that reads it, with whether
 /// the arc would take it rather than hand it its filter, or a firing in
 /// flight, or reserved, in a net it carries, with the place, the name of the
-/// net the token carries, and whether the arc takes it.
+/// net the token carries, whether the arc would take it, and whether its
+/// filter would be handed it.
 enum Held {
     Read(PlaceId, TokenId, bool),
     Inside {
@@ -1380,6 +1386,7 @@ enum Held {
         place: PlaceId,
         carrier: String,
         takes: bool,
+        handed: bool,
     },
 }
 

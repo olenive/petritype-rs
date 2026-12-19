@@ -1176,7 +1176,7 @@ fn run_sequential(
             match net.run_blocked() {
                 Some(Ok(watches)) => {
                     if crew.airborne() == 0 {
-                        crew.wait_for_returns(net, &watches);
+                        crew.wait_for_returns(net, &watches, None);
                     } else {
                         crew.wait_for_change(None);
                     }
@@ -1551,7 +1551,7 @@ fn run_rounds(
             // A function the engine abandoned whose transition is switched
             // off when its firing fails is waited for.
             if let Some(Ok(watches)) = net.run_blocked() {
-                crew.wait_for_returns(net, &watches);
+                crew.wait_for_returns(net, &watches, None);
                 continue;
             }
             // Every net had its turn, and none had a firing.
@@ -2530,11 +2530,20 @@ impl Crew {
     /// that `watches` watch returns, or the run is woken: what a run with
     /// nothing airborne does while such functions keep its net from
     /// launching and their transitions are switched off when their firings
-    /// fail ([`Net::run_blocked`]).
+    /// fail ([`Net::run_blocked`]). Not once `signal` is stopped: a look
+    /// at the run's channel since may have taken what the stop told it.
     ///
     /// One whose executor runs on the calling thread is not waited for: the
     /// run is blocked, and ends.
-    fn wait_for_returns(&mut self, net: &Net, watches: &[Arc<BodyWatch>]) {
+    fn wait_for_returns(
+        &mut self,
+        net: &Net,
+        watches: &[Arc<BodyWatch>],
+        signal: Option<&RunSignal>,
+    ) {
+        if signal.is_some_and(RunSignal::is_stopped) {
+            return;
+        }
         let blocking = net.abandoned_everywhere().into_iter().find(|each| {
             each.watch.would_block() && watches.iter().any(|watch| Arc::ptr_eq(watch, &each.watch))
         });
@@ -2678,7 +2687,7 @@ impl Crew {
         if self.airborne() == 0
             && let Some(Ok(watches)) = net.run_blocked()
         {
-            self.wait_for_returns(net, &watches);
+            self.wait_for_returns(net, &watches, Some(signal));
             return;
         }
         let waking = net.waking(since);

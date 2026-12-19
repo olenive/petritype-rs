@@ -14,18 +14,18 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use petritype::control::{Control, Pressed, Value};
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal, RunSummary};
 use petritype::{
-    Command, Counts, Does, Event, FailureKind, Firing, FiringId, InputToken, Launch, Lent, Net,
-    NetBuilder, NetError, Offered, Outcome, PlaceId, PlaceRef, PlacedToken, ReadArc,
-    SelectionFault, Selector, Stepping, TakeArc, TransitionId,
+    Clock, Command, Counts, Does, Event, FailureKind, Firing, FiringId, InputToken, Launch, Lent,
+    ManualTime, Net, NetBuilder, NetError, Offered, Outcome, PlaceId, PlaceRef, PlacedToken,
+    ReadArc, SelectionFault, Selector, Stepping, TakeArc, TransitionId,
 };
 
 mod support;
-use support::gate::{Gate, PATIENCE, Returns};
+use support::gate::{Gate, PATIENCE, Returns, within_patience};
 use support::{UNTIMED, Waiting, timeless};
 
 /// A body's failure, erased into `petritype::FiringFailed` by the engine.
@@ -877,6 +877,97 @@ fn run_indefinitely_waits_for_stop_on_an_idle_net() {
         assert_eq!(summary.counts.landed, 0);
         assert_eq!(summary.counts.failed, 0);
         assert!(summary.quiesced, "nothing was enabled when it returned");
+    }
+}
+
+/// A stop ends a concurrent run about to wait for the return of a function
+/// the engine abandoned, its transition switched off when its firing fails,
+/// though the stop came in the round before that wait, and the round's
+/// looks at the run's channel took what it told: here an observer stops
+/// the run as the round's look at the net finds another such function
+/// returned. Two firings run past their limit at once and fail, their
+/// functions abandoned; the first returns once both have failed, and the
+/// second only once the run has ended.
+#[test]
+fn a_stop_in_the_round_before_a_wait_for_a_return_ends_the_run() {
+    let hand = ManualTime::new(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000));
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    let (first, second) = (Gate::new(), Gate::new());
+    let inbox = b.place::<u32>("Inbox");
+    let outbox = b.place::<u32>("Outbox");
+    b.seed(inbox, [1]);
+    b.seed(outbox, [2]);
+    let held = first.clone();
+    let send = b
+        .transition(
+            "Send",
+            (TakeArc::new(inbox).named("n"),),
+            (),
+            move |_: Lent<u32>| {
+                held.pass();
+            },
+        )
+        .real_time_limit(Duration::from_secs(5))
+        .switched_off_when_failed(true)
+        .id();
+    let held = second.clone();
+    let post = b
+        .transition(
+            "Post",
+            (TakeArc::new(outbox).named("n"),),
+            (),
+            move |_: Lent<u32>| {
+                held.pass();
+            },
+        )
+        .real_time_limit(Duration::from_secs(5))
+        .switched_off_when_failed(true)
+        .id();
+    let mut net = b.build().unwrap();
+    let bell = RunSignal::new();
+    let stops = bell.clone();
+    let (tell, heard) = mpsc::channel();
+    net.observe(move |event, _, _| match event {
+        Event::Failed { .. } => {
+            let _ = tell.send(());
+        }
+        Event::FunctionReturned { .. } => stops.stop(),
+        _ => {}
+    });
+    let returns = Returns::of(&mut net);
+    let sending = net.fire(send).unwrap().unwrap();
+    let posting = net.fire(post).unwrap().unwrap();
+    first.arrivals(1);
+    second.arrivals(1);
+    hand.move_on(Duration::from_secs(6));
+    let opens = first.clone();
+    let opener = thread::spawn(move || {
+        for _ in 0..2 {
+            heard.recv_timeout(PATIENCE).expect("both fail");
+        }
+        opens.open();
+    });
+
+    let (run, net) = within_patience("the run", move || {
+        let run = drivers::run_indefinitely(&mut net, Mode::Concurrent, None, &bell, |_| {});
+        (run, net)
+    });
+    opener.join().unwrap();
+    let abandoned = net.abandoned().len();
+    second.open();
+    returns.take(2);
+    let summary = run.expect("a switched-off failure ends no run");
+    assert_eq!(summary.counts.failed, 2);
+    assert_eq!(
+        abandoned, 1,
+        "the second function still ran as the run ended"
+    );
+    for firing in [&sending, &posting] {
+        let Some(Outcome::Failed(failed)) = firing.outcome() else {
+            panic!("failed, not {:?}", firing.outcome());
+        };
+        assert_eq!(failed.kind, FailureKind::TimedOut);
     }
 }
 

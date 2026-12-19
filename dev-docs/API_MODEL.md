@@ -581,6 +581,7 @@ repository's `AGENTS.md`).
 | stepping rule: inner first, take turns, outer first | removed | One fair rotation; an arc filters on the `quiescent` key |
 | stepping rule: passive | driven (the default is autonomous) | "Autonomous" is the literature's word for a net in a token firing on its own |
 | path (where an inner net sits) | location | "Path" keeps the literature's meaning, a route along arcs; a location describes where a net sits now and is never its address |
+| body | transition function (`TransitionFn` in Rust) | Named as its peers, the guard and the placement function, are; a body is the code inside a function |
 
 Kept: launched and in flight; value and type (the literature's colour and
 colour set, to be said once; "colour" is never used without saying which

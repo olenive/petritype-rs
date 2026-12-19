@@ -23,6 +23,7 @@ The words the two libraries share. Each rename and its reason is in
 | A place that stands for one net | subnet place, its subnet | `SubnetPlace` in Python |
 | A place of a net that the net around it may use | port | In, out, or both from stage 6 |
 | An executable node | transition | `Transition` in Python |
+| A transition's own function | transition function | `TransitionFn` in Rust; never "body" |
 | A connection | arc | Never "edge", which is a graph's word |
 | An arc that takes a number of tokens | arc | `TakeArc` in Rust; the number is the arc weight |
 | An arc that takes all | reset arc | With a least, it holds its transition back |

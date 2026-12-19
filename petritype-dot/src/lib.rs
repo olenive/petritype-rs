@@ -29,7 +29,7 @@
 //! | element | drawn as |
 //! |---|---|
 //! | place | `shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1`; the label is the place name; then its limits, each on a line of its own where declared, `capacity 5` for its [capacity](petritype::NetBuilder::capacity) and `keeps 2` for its [minimum](petritype::NetBuilder::minimum); then, for a place with a capacity that has tokens out with a firing or room reserved for tokens coming ([`Net::holding`]), one line `3 here, 1 out, 1 coming`, a part that is 0 left out; then one line per token |
-//! | transition | `shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1`; straight under its name `×3`, its [auto-concurrency](petritype::TransitionBuilder::auto_concurrency), when it is above 1; then its [batch firing](petritype::TransitionBuilder::batch), `batch`, or with a bound `batch 5..any`, `batch 1..10` or `batch 5..10`; then `10 per thread`, how many of its bodies [are counted for each thread](petritype::TransitionBuilder::per_thread) of the capacity, when it is not 1; then its [priority](petritype::priority) in words, `priority 5` for a number other than 0 and `priority urgency` for a function named `urgency`; then its [guard](petritype::Guard) as one bracketed line, as coloured Petri nets draw one, never cut short: `[parcel.zone = van.zone and fits]`, a `same_key` as `arc.key = arc.key`, a designer's guard by its name, `all_of` joined by `and` with an inner one in round brackets; then `reads external state` for a transition that [declares](petritype::TransitionBuilder::reads_external_state) one of its functions reads what the net does not hold, with `: the clock` when it says what and `, rechecked every 1s` when it says how often; then its [timing](petritype::timing) as it writes itself, `after 30s`, `every 5min`, `every 1min from 2027-01-15T00:00:07.000Z`, `daily at 08:00 +01:00`, a designer's function by its name and a parameter in angle brackets, `after <wait>`; then its [net-time deadline](petritype::TransitionBuilder::net_time_deadline) as `lands by` and the same words, `lands by after 5min`, `lands by daily at 17:00 +00:00`, `lands by <name>` for a designer's function; then, for a transition of more than 1 [try](petritype::TransitionBuilder::tries), `tries 3,` and its [wait between tries](petritype::TransitionBuilder::wait_between_tries): `at once` for a wait of 0, `waits 30s`, `waits 1s doubling`, `waits until every 5min`, `waits until daily at 08:00 +01:00`, `waits` and a designer's function by its name; then `switched off when failed` for a transition [so declared](petritype::TransitionBuilder::switched_off_when_failed); then `waits for launch` for a transition whose firings [wait for their launch](petritype::TransitionBuilder::waits_for_launch); a last line `<paused>` or `<lower, upper>` names the net [parameters](petritype::Param) its body is handed, in the body's order, so square brackets mean its guard alone. A `tooltip` has a line for each row the box has, in its order, starting with what the row shows: `Cook: the transition's name`, `×3: auto-concurrency, up to 3 firings in flight at once`, `batch 5..10: batch firing: each firing does the transition as many times as fit, from 5 to 10, as one firing`, `10 per thread: 10 of its bodies are counted for each thread of the capacity, each running on a thread of its own`, `priority 5: holds back transitions of lower priority in this net`, `[open]: guard, which must pass for the transition to be enabled`, `reads external state: the clock: its guard, a filter or its priority reads what the net does not hold, so the net asks again rather than keeping the answer`, `after 30s: timing: due then, counted from the instant it became enabled, and firable no sooner`, `lands by after 5min: net-time deadline: each firing must have landed by then, counted from its launch, or it fails`, `tries 3, waits 1s doubling: tries: a firing's function is started up to 3 times, each try after one that failed or ran out of its real-time limit once the wait is over`, `switched off when failed: a firing that fails, a cancel excepted, switches the transition off`, `waits for launch: a firing chosen is reserved, its tokens taken, and its body runs once it is launched`, `<rush>: parameters the body reads`. A length, a recheck's interval as a timing's, is written by [`Timing::length_words`](petritype::Timing::length_words): `2h`, `5min`, `90s`, `1500ms`, `0.5ms`, `0s` |
+//! | transition | `shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1`; straight under its name `×3`, its [auto-concurrency](petritype::TransitionBuilder::auto_concurrency), when it is above 1; then its [batch firing](petritype::TransitionBuilder::batch), `batch`, or with a bound `batch 5..any`, `batch 1..10` or `batch 5..10`; then `10 per thread`, how many of its bodies [are counted for each thread](petritype::TransitionBuilder::per_thread) of the capacity, when it is not 1; then its [priority](petritype::priority) in words, `priority 5` for a number other than 0 and `priority urgency` for a function named `urgency`; then its [guard](petritype::Guard) as one bracketed line, as coloured Petri nets draw one, never cut short: `[parcel.zone = van.zone and fits]`, a `same_key` as `arc.key = arc.key`, a designer's guard by its name, `all_of` joined by `and` with an inner one in round brackets; then `placement route` for a transition whose body has a [placement function](petritype::PlacementFunction) named `route`; then `reads external state` for a transition that [declares](petritype::TransitionBuilder::reads_external_state) one of its functions reads what the net does not hold, with `: the clock` when it says what and `, rechecked every 1s` when it says how often; then its [timing](petritype::timing) as it writes itself, `after 30s`, `every 5min`, `every 1min from 2027-01-15T00:00:07.000Z`, `daily at 08:00 +01:00`, a designer's function by its name and a parameter in angle brackets, `after <wait>`; then its [net-time deadline](petritype::TransitionBuilder::net_time_deadline) as `lands by` and the same words, `lands by after 5min`, `lands by daily at 17:00 +00:00`, `lands by <name>` for a designer's function; then, for a transition of more than 1 [try](petritype::TransitionBuilder::tries), `tries 3,` and its [wait between tries](petritype::TransitionBuilder::wait_between_tries): `at once` for a wait of 0, `waits 30s`, `waits 1s doubling`, `waits until every 5min`, `waits until daily at 08:00 +01:00`, `waits` and a designer's function by its name; then `switched off when failed` for a transition [so declared](petritype::TransitionBuilder::switched_off_when_failed); then `waits for launch` for a transition whose firings [wait for their launch](petritype::TransitionBuilder::waits_for_launch); a last line `<paused>` or `<lower, upper>` names the net [parameters](petritype::Param) its body is handed, in the body's order, so square brackets mean its guard alone. A `tooltip` has a line for each row the box has, in its order, starting with what the row shows: `Cook: the transition's name`, `×3: auto-concurrency, up to 3 firings in flight at once`, `batch 5..10: batch firing: each firing does the transition as many times as fit, from 5 to 10, as one firing`, `10 per thread: 10 of its bodies are counted for each thread of the capacity, each running on a thread of its own`, `priority 5: holds back transitions of lower priority in this net`, `[open]: guard, which must pass for the transition to be enabled`, `placement route: placement function, which says what goes along which output arc and in what order`, `reads external state: the clock: its guard, a filter or its priority reads what the net does not hold, so the net asks again rather than keeping the answer`, `after 30s: timing: due then, counted from the instant it became enabled, and firable no sooner`, `lands by after 5min: net-time deadline: each firing must have landed by then, counted from its launch, or it fails`, `tries 3, waits 1s doubling: tries: a firing's function is started up to 3 times, each try after one that failed or ran out of its real-time limit once the wait is over`, `switched off when failed: a firing that fails, a cancel excepted, switches the transition off`, `waits for launch: a firing chosen is reserved, its tokens taken, and its body runs once it is launched`, `<rush>: parameters the body reads`. A length, a recheck's interval as a timing's, is written by [`Timing::length_words`](petritype::Timing::length_words): `2h`, `5min`, `90s`, `1500ms`, `0.5ms`, `0s` |
 //! | transition, in flight | `fillcolor=gold, color=darkorange, penwidth=2` (this one is *working*) |
 //! | transition, a firing reserved and none in flight | `fillcolor=lightgoldenrod1`: it waits for someone to [launch](petritype::Net::launch) it and is not working; a highlight outlines it as any other |
 //! | transition, switched off | `fillcolor=lightgray, style="filled,dashed"` (*new*: the Python renderer had no switched-off state) |
@@ -1022,6 +1022,7 @@ fn transition_node(
         info.per_thread,
         info.priority,
         info.guard,
+        info.placement_function,
         info.reads_external_state,
         info.timing,
         info.net_time_deadline,
@@ -1183,7 +1184,8 @@ fn record_text(text: &str) -> String {
 /// thread of the capacity, `10 per thread`, when it is not 1; its priority in
 /// words, `priority 5` for a number other than 0, the default, which draws
 /// nothing, and `priority urgency` for a function named `urgency`; its guard
-/// in square brackets;
+/// in square brackets; `placement route` for a placement function named
+/// `route`;
 /// `reads external state` when it declares that one of its functions reads
 /// what the net does not hold, with `: the clock` when it says what and
 /// `, rechecked every 1s` when it says how often
@@ -1207,6 +1209,7 @@ fn transition_rows(
     per_thread: u32,
     priority: &PriorityInfo,
     guard: Option<&GuardInfo>,
+    placement: Option<&str>,
     external: Option<&ExternalState>,
     timing: Option<&Timing>,
     deadline: Option<&Timing>,
@@ -1260,6 +1263,13 @@ fn transition_rows(
         rows.push((
             format!("[{}]", guard_label(guard)),
             "guard, which must pass for the transition to be enabled".to_owned(),
+        ));
+    }
+    if let Some(placement) = placement {
+        rows.push((
+            format!("placement {placement}"),
+            "placement function, which says what goes along which output arc and in what order"
+                .to_owned(),
         ));
     }
     if let Some(external) = external {
@@ -1594,6 +1604,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             Tries::NONE,
             false,
             params,
@@ -1609,6 +1620,7 @@ mod tests {
             None,
             1,
             &priority,
+            None,
             None,
             None,
             None,
@@ -1633,6 +1645,7 @@ mod tests {
                 None,
                 1,
                 priority.info(),
+                None,
                 None,
                 None,
                 None,
@@ -1676,11 +1689,60 @@ mod tests {
             None,
             None,
             None,
+            None,
             Tries::NONE,
             false,
             &[],
         );
         assert_eq!(transition_label(&rows), "Cook\npriority 2\n[open]");
+    }
+
+    /// A placement function is a row by its name, `placement route`, right
+    /// after the guard row where there is one and before what is read from
+    /// outside, its tooltip line saying what it does; a transition without
+    /// one has no such row.
+    #[test]
+    fn a_placement_function_is_a_row_by_its_name_after_the_guard() {
+        let guard = petritype::Guard::function("open", ("order",), |_: &u32| true);
+        let external = petritype::ExternalState::new().what("the clock");
+        let rows = |guard: Option<&petritype::GuardInfo>, placement: Option<&str>| {
+            let rows = transition_rows(
+                "Sort",
+                1,
+                None,
+                1,
+                Priority::number(0.0).info(),
+                guard,
+                placement,
+                Some(&external),
+                None,
+                None,
+                Tries::NONE,
+                false,
+                &[],
+            );
+            (transition_label(&rows), transition_tooltip(&rows))
+        };
+        let (label, tooltip) = rows(Some(guard.info()), Some("route"));
+        assert_eq!(
+            label,
+            "Sort\n[open]\nplacement route\nreads external state: the clock"
+        );
+        assert!(
+            tooltip.contains(
+                "\nplacement route: placement function, which says what goes along which \
+                 output arc and in what order\n"
+            ),
+            "{tooltip}"
+        );
+        assert_eq!(
+            rows(None, Some("route")).0,
+            "Sort\nplacement route\nreads external state: the clock"
+        );
+        assert_eq!(
+            rows(Some(guard.info()), None).0,
+            "Sort\n[open]\nreads external state: the clock"
+        );
     }
 
     /// How many bodies count for each thread is a row when it is not 1,
@@ -1696,6 +1758,7 @@ mod tests {
                 None,
                 per_thread,
                 Priority::number(5.0).info(),
+                None,
                 None,
                 None,
                 None,
@@ -1728,6 +1791,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             Tries::NONE,
             false,
             &[],
@@ -1755,6 +1819,7 @@ mod tests {
                 1,
                 &PriorityInfo::default(),
                 Some(guard.info()),
+                None,
                 external,
                 None,
                 None,
@@ -1827,6 +1892,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
                 Some(&deadline),
                 tries,
                 true,
@@ -1889,6 +1955,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             Tries {
                 tries: 2,
                 wait: Some(&wait),
@@ -1937,6 +2004,7 @@ mod tests {
                 None,
                 1,
                 &PriorityInfo::default(),
+                None,
                 None,
                 Some(&external),
                 timing,
@@ -1999,6 +2067,7 @@ mod tests {
                 None,
                 1,
                 &PriorityInfo::default(),
+                None,
                 None,
                 None,
                 Some(&timing),
@@ -2069,6 +2138,7 @@ mod tests {
                 None,
                 1,
                 &PriorityInfo::default(),
+                None,
                 None,
                 Some(&ExternalState::new().recheck_every(interval)),
                 Some(&Timing::after(interval)),
@@ -2199,6 +2269,7 @@ mod tests {
             None,
             1,
             &PriorityInfo::default(),
+            None,
             None,
             None,
             None,

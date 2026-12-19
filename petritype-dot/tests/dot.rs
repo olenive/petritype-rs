@@ -12,8 +12,8 @@ use std::fmt;
 
 use petritype::{
     Event, Filter, FiringFailed, Guard, InhibitorArc, Launch, Lent, Net, NetBuilder, NetError,
-    Param, Parameter, PassOnAll, PlaceRef, Reach, ReadArc, ResetArc, SurveyArc, TakeArc,
-    TransitionId,
+    Param, Parameter, PassOnAll, PlaceRef, Placement, PlacementFunction, Reach, ReadArc, ResetArc,
+    SurveyArc, TakeArc, TransitionId,
 };
 use petritype_dot::{Highlight, RankDir, Style, dot, dot_with};
 
@@ -922,6 +922,57 @@ fn auto_concurrency_above_one_is_drawn_straight_after_the_name() {
              &lt;rush&gt;: parameters the body reads\""
         ),
         "{svg}"
+    );
+}
+
+/// A transition whose body has a placement function draws it by its name,
+/// `placement route`, straight after its guard, beside the parameters'
+/// line; one without draws no such row.
+#[test]
+fn a_placement_function_is_drawn_by_its_name_after_the_guard() {
+    let mut b = NetBuilder::new();
+    let orders = b.place::<f64>("Orders");
+    let small = b.place::<f64>("Small");
+    let large = b.place::<f64>("Large");
+    b.param("rush", false);
+    let (to_small, to_large) = (
+        small.named("small").at_most(1),
+        large.named("large").at_most(1),
+    );
+    let (small_arc, large_arc) = (to_small.arc_ref(), to_large.arc_ref());
+    b.transition(
+        "Sort",
+        (
+            TakeArc::new(orders).named("order"),
+            Param::<bool>::named("rush"),
+        ),
+        (to_small, to_large),
+        (|order: Lent<f64>, _: bool| *order).placement_function("route", move |order: f64| {
+            Placement::new().along(if order < 5.0 { &small_arc } else { &large_arc }, order)
+        }),
+    )
+    .guard(Guard::function("open", ("rush",), |rush: &bool| !*rush));
+    b.transition(
+        "Serve",
+        (TakeArc::new(small).named("plate"),),
+        (),
+        |_: Lent<f64>| (),
+    );
+    let net = b.build().expect("the net builds");
+    let text = dot(&net);
+    assert!(
+        text.contains(concat!(
+            r#"label="Sort\n[open]\nplacement route\n<rush>", tooltip="Sort: the transition's name\n"#,
+            r#"[open]: guard, which must pass for the transition to be enabled\n"#,
+            r#"placement route: placement function, which says what goes along which output arc "#,
+            r#"and in what order\n"#,
+            r#"<rush>: parameters the body reads"];"#,
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#"label="Serve", tooltip="Serve: the transition's name"];"#),
+        "{text}"
     );
 }
 

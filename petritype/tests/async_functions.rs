@@ -690,6 +690,17 @@ fn a_task_its_executor_lets_go_of_fails_its_firing_as_cancelled() {
     }
 }
 
+/// What a future holds to run code of the program's as it is dropped.
+struct OnDrop(Option<Box<dyn FnOnce() + Send>>);
+
+impl Drop for OnDrop {
+    fn drop(&mut self) {
+        if let Some(then) = self.0.take() {
+            then();
+        }
+    }
+}
+
 /// A wait finds a firing ended whose task the executor let go of on
 /// another thread, though the task let go of the firing after the wait's
 /// sweep had looked at it and before the wait asked to be told: here, as
@@ -701,17 +712,6 @@ fn a_wait_finds_a_task_let_go_of_between_its_look_and_its_asking() {
     use std::task::{Context, Waker};
 
     use petritype::BodyTask;
-
-    /// What a future holds to run code of the program's as it is dropped.
-    struct OnDrop(Option<Box<dyn FnOnce() + Send>>);
-
-    impl Drop for OnDrop {
-        fn drop(&mut self) {
-            if let Some(then) = self.0.take() {
-                then();
-            }
-        }
-    }
 
     let hand = ManualTime::new(start());
     let mut b = NetBuilder::new();
@@ -802,6 +802,148 @@ fn a_wait_finds_a_task_let_go_of_between_its_look_and_its_asking() {
     assert_eq!(failure(&slowing).kind, FailureKind::TimedOut);
     assert_eq!(values(&net, inbox), [7]);
     assert_eq!(values(&net, other), [8]);
+}
+
+/// On an executor of the calling thread, a wait for a firing whose task
+/// the executor let go of on another thread waits while that thread lets
+/// go of it, since nothing need run the task, and finds the firing
+/// cancelled. Here the task's future, dropped, holds it marked let go of
+/// from before the wait; the wait's first sweep stops another function,
+/// whose drop moves the time past a third's limit, so that the wait looks
+/// again rather than sleep, and its second sweep stops the third, whose
+/// drop lets the task finish letting go and waits until it has.
+#[test]
+fn a_wait_waits_for_a_task_being_let_go_of_on_another_thread() {
+    use std::pin::Pin;
+    use std::task::{Context, Waker};
+
+    use petritype::BodyTask;
+
+    let hand = ManualTime::new(start());
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    let inbox = b.place::<u32>("Inbox");
+    let first = b.place::<u32>("First");
+    let second = b.place::<u32>("Second");
+    b.seed(inbox, [7]);
+    b.seed(first, [8]);
+    b.seed(second, [9]);
+    // Fetch's future, dropped as its task is let go of, waits at `held`.
+    let held = Gate::new();
+    let at = held.clone();
+    let fetch = b
+        .transition_async(
+            "Fetch",
+            (TakeArc::new(inbox).named("n"),),
+            (),
+            move |n: Loan<u32>| {
+                let at = at.clone();
+                let waits = OnDrop(Some(Box::new(move || at.pass())));
+                async move {
+                    let _held = (waits, n);
+                    std::future::pending::<()>().await;
+                }
+            },
+        )
+        .real_time_limit(secs(60))
+        .id();
+    // Stopped by the wait's first sweep, Soon moves the time past Later's
+    // limit.
+    let moves = hand.clone();
+    let soon = b
+        .transition_async(
+            "Soon",
+            (TakeArc::new(first).named("n"),),
+            (),
+            move |n: Loan<u32>| {
+                let moves = moves.clone();
+                let moves_on = OnDrop(Some(Box::new(move || moves.move_on(secs(5)))));
+                async move {
+                    let _held = (moves_on, n);
+                    std::future::pending::<()>().await;
+                }
+            },
+        )
+        .real_time_limit(secs(5))
+        .id();
+    // Stopped by the second, Later lets Fetch's task go on.
+    let (gone, went) = mpsc::channel::<()>();
+    let went = Arc::new(Mutex::new(went));
+    let opens = held.clone();
+    let later = b
+        .transition_async(
+            "Later",
+            (TakeArc::new(second).named("n"),),
+            (),
+            move |n: Loan<u32>| {
+                let (opens, went) = (opens.clone(), Arc::clone(&went));
+                let lets_go_on = OnDrop(Some(Box::new(move || {
+                    opens.open();
+                    let _ = went.lock().unwrap().recv_timeout(support::gate::PATIENCE);
+                })));
+                async move {
+                    let _held = (lets_go_on, n);
+                    std::future::pending::<()>().await;
+                }
+            },
+        )
+        .real_time_limit(secs(10))
+        .id();
+    let mut net = b.build().unwrap();
+    let tasks: Arc<Mutex<Vec<BodyTask>>> = Arc::default();
+    let keeps = Arc::clone(&tasks);
+    net.set_spawner(Spawner::on_calling_thread(move |task| {
+        keeps.lock().unwrap().push(task);
+        Ok(())
+    }))
+    .unwrap();
+
+    let fetching = net.fire(fetch).unwrap().unwrap();
+    let soon_firing = net.fire(soon).unwrap().unwrap();
+    let later_firing = net.fire(later).unwrap().unwrap();
+    let mut tasks = std::mem::take(&mut *tasks.lock().unwrap());
+    for task in &mut tasks {
+        let polled = Pin::new(task).poll(&mut Context::from_waker(Waker::noop()));
+        assert!(polled.is_pending(), "each function waits");
+    }
+    let fetch_task = tasks.remove(0);
+    let letting_go = thread::spawn(move || {
+        drop(fetch_task);
+        let _ = gone.send(());
+    });
+    held.arrivals(1);
+    hand.move_on(secs(6));
+
+    // On a thread of its own, so that a wait that is never told fails the
+    // test rather than hang it.
+    let (answer, answered) = mpsc::channel();
+    let waiting = fetching.clone();
+    thread::spawn(move || {
+        let waited = net.wait(std::slice::from_ref(&waiting));
+        let _ = answer.send((waited, net));
+    });
+    let answer = answered.recv_timeout(support::gate::PATIENCE);
+    // A wait that answered while the task was held leaves it to go on.
+    held.open();
+    letting_go.join().unwrap();
+    let (waited, net) = answer.expect("the wait ends");
+    let waited = waited.expect("the wait waits");
+    assert!(
+        matches!(&waited[..], [Waited::Ended(Outcome::Failed(failed))]
+            if failed.kind == FailureKind::Cancelled),
+        "{waited:?}"
+    );
+    assert!(
+        failure(&fetching)
+            .error
+            .to_string()
+            .contains("let go of its task")
+    );
+    assert_eq!(failure(&soon_firing).kind, FailureKind::TimedOut);
+    assert_eq!(failure(&later_firing).kind, FailureKind::TimedOut);
+    assert_eq!(values(&net, inbox), [7]);
+    assert_eq!(values(&net, first), [8]);
+    assert_eq!(values(&net, second), [9]);
 }
 
 /// Each try is a new task, handed its token afresh; a try stopped at its

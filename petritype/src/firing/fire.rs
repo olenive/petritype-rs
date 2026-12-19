@@ -858,7 +858,9 @@ impl Net {
     /// What a wait that would block now for `awaited` and the returns of
     /// `functions` would block on, if anything: an async function whose
     /// executor runs tasks only on this thread, of a firing in flight, a
-    /// try not yet launched, or a function the engine abandoned.
+    /// try not yet launched, or a function the engine abandoned. Not a
+    /// firing whose task the executor let go of, which nothing need run:
+    /// the wait waits for the task to let go of the firing, which tells it.
     fn would_block(
         &self,
         awaited: &[&Firing],
@@ -875,7 +877,7 @@ impl Net {
             let blocks = if flight.is_between_tries() {
                 self.waits_on_calling_thread(firing.transition)
             } else {
-                slot.body.is_async() && flight.watch.would_block()
+                slot.body.is_async() && !flight.watch.let_go() && flight.watch.would_block()
             };
             if blocks {
                 return Some(self.wait_would_block(firing.transition, Some(firing.id)));

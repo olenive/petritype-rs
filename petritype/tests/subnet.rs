@@ -23,11 +23,11 @@ use std::num::NonZeroUsize;
 
 use petritype::drivers::{self, Limits, Mode, RunSignal};
 use petritype::{
-    ArcInfo, ArcKind, BuildError, Command, Count, Distribution, Does, Either, Event, FailureKind,
-    Filter, Firing, FiringFailed, FiringId, InputToken, KeyValue, Launch, Lent, Net, NetBuilder,
-    NetError, NetId, Outcome, OutputCount, PathStep, PlaceId, PlaceInfo, PlaceRef, PlacedToken,
-    Query, ReadArc, ResetArc, Routed, Stepping, SubnetRef, SurveyArc, TakeArc, TokenId,
-    TransitionId, Waited,
+    ArcInfo, ArcKind, BuildError, Command, Count, Does, Either, Event, FailureKind, Filter, Firing,
+    FiringFailed, FiringId, InputToken, KeyValue, Launch, Lent, Net, NetBuilder, NetError, NetId,
+    Outcome, OutputCount, PassOn, PathStep, PlaceId, PlaceInfo, PlaceRef, PlacedToken, Placement,
+    PlacementFunction, Query, ReadArc, ResetArc, Routed, Stepping, SubnetRef, SurveyArc, TakeArc,
+    TokenId, TransitionId, Waited,
 };
 
 mod support;
@@ -596,22 +596,21 @@ fn every_way_of_choosing_an_output_can_choose_a_port() {
     );
     let (lobby, hall) = (ports.0.arc_ref(), ports.1.arc_ref());
     w.b.transition(
-        "By Distribution",
+        "By Placement",
         (TakeArc::new(w.door).named("door"),),
         ports,
-        move |h: Lent<Hero>| {
-            if h.class == "Rogue" {
-                Distribution::new().along(&hall, h.pass_on())
-            } else {
-                Distribution::new().along(&lobby, h.pass_on())
-            }
-        },
+        (|h: Lent<Hero>| (h.class == "Rogue", h.pass_on())).placement_function(
+            "by_class",
+            move |(rogue, h): (bool, PassOn<Hero>)| {
+                Placement::new().along(if rogue { &hall } else { &lobby }, h)
+            },
+        ),
     );
     let mut net = w.b.build().expect("a world");
 
     fire(&mut net, "By Position").expect("Ada in");
     fire(&mut net, "By Type").expect("Bo in, by type");
-    fire(&mut net, "By Distribution").expect("Cy to the hall");
+    fire(&mut net, "By Placement").expect("Cy to the hall");
     assert_eq!(names(&net, w.lobby.id()), ["Ada", "Bo"]);
     assert_eq!(names(&net, w.hall.id()), ["Cy"]);
     assert_eq!(net.count(notes.id()), 0);

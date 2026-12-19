@@ -10,17 +10,16 @@
 //!    [`IntoTokens`] deciding how many tokens one position is worth; a
 //!    struct bound **by name** to the struct of outputs `#[derive(Outputs)]`
 //!    generated for it, field by field, with [`Accepts`] deciding what may
-//!    go where; [`RoutedOutput`](crate::RoutedOutput), payload type by
-//!    payload type; or nothing at all for a
-//!    [`Distribution`](crate::Distribution), which names its output arcs
-//!    itself and is checked when its tokens land.
+//!    go where; or [`RoutedOutput`](crate::RoutedOutput), payload type by
+//!    payload type.
 //! 3. Is the return value an outcome at all? Answered by [`IntoOutcome`],
 //!    which also recognises `Result` as failure rather than as data.
 //!
-//! What answers question 2 may be the return type of the body or of an
-//! [output distribution function](crate::OutputDistribution) composed after
-//! it; the pair is a body too, and the impls for it are written by the same
-//! arity macro.
+//! A body with a [placement function](crate::PlacementFunction) composed
+//! after it answers none of question 2: it may return any type, which the
+//! function is handed, and the [`Placement`] the function answers names its
+//! output arcs itself and is checked when its tokens land. The pair is a
+//! body too, and the impls for it are written by the same arity macro.
 //!
 //! The answers are wrapped, once, into an
 //! [`ErasedBody`](crate::erased::ErasedBody) at declaration time, so firing
@@ -32,13 +31,13 @@ use std::sync::Arc;
 
 use crate::arc::{InputArc, OutputArc, OutputArcRef, OutputSpec};
 use crate::arity::for_each_arity;
-use crate::distribution::WithOutputDistribution;
 use crate::erased::{
     ErasedAsyncBody, ErasedBody, ErasedFuture, ErasedInputs, ErasedOutcome, ErasedOutput,
     OutputTarget, OwnedInputs, Produced, RouteTable, RoutingProblem,
 };
 use crate::ids::PlaceRef;
 use crate::lent::{CarryOn, Out, PassOn};
+use crate::placement::{Placement, WithPlacementFunction};
 use crate::routing::{RouteSink, RouteSpec, RoutedOutput};
 use crate::sealed::{
     AcceptsSealed, ArcSealed, BodySealed, OutcomeSealed, PlaceTupleSealed, PositionalSealed,
@@ -77,24 +76,25 @@ pub mod marker {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Named;
 
-    /// The body returned a [`Distribution`](crate::Distribution): the output
-    /// arcs were named outright, so neither order nor type picks them.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub struct Distributed;
-
     /// The body returned `Result<O, E>`, where `O` is itself an outcome in
     /// the form `M`. Failure wraps any other form rather than replacing it.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Failing<M>(PhantomData<fn() -> M>);
 
-    /// An [output distribution function](crate::OutputDistribution) composed
-    /// after a body that returns its result directly.
+    /// A [placement function](crate::PlacementFunction) composed after the
+    /// body: the outputs are the [`Placement`](crate::Placement) it
+    /// answers, whatever the body returned.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct Placed;
+
+    /// A placement function composed after a body that returns its result
+    /// directly.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Plain;
 
-    /// An [output distribution function](crate::OutputDistribution) composed
-    /// after a body that returns `Result<R, E>`: the function takes the `R`,
-    /// and an `Err` fails the firing without calling it.
+    /// A placement function composed after a body that returns
+    /// `Result<R, E>`: the function takes the `R`, and an `Err` fails the
+    /// firing without calling it.
     ///
     /// The tag is what keeps the two wrapper impls apart: they differ only
     /// in the shape of the body's return type, which no where-clause of the
@@ -511,7 +511,7 @@ pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
 /// means failure, never routing: a body that wants to send a
 /// value to one place or another returns data that says so, not an `Err`.
 ///
-/// The four forms are told apart by the return type, and the outputs:
+/// The three forms are told apart by the return type, and the outputs:
 ///
 /// - **positional**: a tuple, one return position per output arc,
 ///   matched by order ([`PositionalOutputs`]);
@@ -521,31 +521,30 @@ pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
 /// - **routed**: a value that is not a tuple, matched by type
 ///   ([`RoutedOutput`](crate::RoutedOutput)), which is what
 ///   [`#[derive(Routed)]`](crate::Routed) implements, when the outputs are a
-///   tuple;
-/// - **distribution**: a [`Distribution`](crate::Distribution), whose pairs
-///   name their output arcs outright, for the decisions only the data can
-///   make.
+///   tuple.
+///
+/// A [`Placement`] is none of them: only a
+/// [placement function](crate::PlacementFunction) answers one, and a body
+/// that returns one does not compile.
 ///
 /// # How the output forms plug in
 ///
 /// The `Marker` parameter is what keeps them from colliding. Positional
 /// outputs are `impl<O: PositionalOutputs<Outputs>> IntoOutcome<Outputs,
-/// marker::Positional> for O`, named and routed ones the same shape under
-/// [`marker::Named`] and [`marker::Routed`], and the distribution form is
-/// written for the concrete [`Distribution`](crate::Distribution) under
-/// [`marker::Distributed`]. Because the tags differ, none of the impls
-/// overlaps another, and the compiler picks the form by picking the impl
-/// whose bounds hold. The routed impl asks for a tuple of outputs, so that
-/// a struct that derives both `Routed` and `Outputs` is read by name where
-/// its own struct of outputs is the outputs, and by type where a tuple is.
-/// `Result` needs no new impl for any of them: [`marker::Failing<M>`]
-/// carries the inner form's tag.
+/// marker::Positional> for O`, and named and routed ones the same shape
+/// under [`marker::Named`] and [`marker::Routed`]. Because the tags differ,
+/// none of the impls overlaps another, and the compiler picks the form by
+/// picking the impl whose bounds hold. The routed impl asks for a tuple of
+/// outputs, so that a struct that derives both `Routed` and `Outputs` is
+/// read by name where its own struct of outputs is the outputs, and by type
+/// where a tuple is. `Result` needs no new impl for any of them:
+/// [`marker::Failing<M>`] carries the inner form's tag.
 ///
 /// A body wrapped with
-/// [`output_distribution`](crate::OutputDistribution::output_distribution)
-/// adds nothing here either: the wrapper is a *body*, and the form is read
-/// from what the distribution function returns, which is again one of these
-/// three.
+/// [`placement_function`](crate::PlacementFunction::placement_function)
+/// adds nothing here: the wrapper is a *body* whose outputs are the
+/// placement its function answers, so what the body inside returns need not
+/// be an outcome at all.
 #[diagnostic::on_unimplemented(
     message = "a transition body must return its outputs, or a `Result` of them",
     label = "`{Self}` is not a transition outcome",
@@ -556,12 +555,12 @@ pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
             struct, each field going to the output of the same name",
     note = "routed: a value that is not a tuple, whose every payload goes along the output arc \
             its type fits. Derive `Routed` on the enum or struct you return",
-    note = "distribution: a `Distribution` of (output arc, token) pairs, built with \
-            `Distribution::new().along(&arc, token)` from each arc's `arc_ref()`, for choosing \
-            between output arcs into places of the same type",
     note = "any of these may be wrapped in `Result<_, E>` where \
             `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, \
-            never routing"
+            never routing",
+    note = "a `Placement` is answered by a placement function, never by a body: return the \
+            value and declare `body.placement_function(\"name\", |value| \
+            Placement::new().along(&arc, token))`, with each arc's handle from `arc_ref()`"
 )]
 pub trait IntoOutcome<Outputs, Marker>: OutcomeSealed<Outputs, Marker> {}
 
@@ -699,12 +698,12 @@ where
 /// lock or an atomic. It is `Send + Sync + 'static`, because it may run on
 /// another thread and the net itself must stay `Send + Sync`.
 ///
-/// It is also implemented for such a closure with an
-/// [output distribution function](crate::OutputDistribution) composed after
-/// it: a [`WithOutputDistribution`], which is a body of the same arity whose
-/// outputs are read from what the *function* returns. The function takes the
-/// body's result, or, when the body returns `Result<R, E>`, the `R` inside an
-/// `Ok`.
+/// It is also implemented for such a closure with a
+/// [placement function](crate::PlacementFunction) composed after it: a
+/// [`WithPlacementFunction`], which is a body of the same arity whose outputs
+/// are the [`Placement`] the *function* answers. The function takes the
+/// body's result, of any type, or, when the body returns `Result<R, E>`, the
+/// `R` inside an `Ok`.
 ///
 /// `Marker` is inferred; see [`marker`].
 #[diagnostic::on_unimplemented(
@@ -714,9 +713,9 @@ where
             `Vec<Lent<T>>`, `ReadArc` gives `&T` and `SurveyArc` gives `Vec<&T>`, whatever their \
             filter, least or reach; `Param::<T>::named(..)` gives `T`; a struct of arcs from `#[derive(Inputs)]` gives the \
             struct it was derived from",
-    note = "with `.output_distribution(f)`, the output distribution function `f` takes exactly \
-            what the body returns (the value inside the `Ok` if that is a `Result`) and \
-            returns the outputs in any form, usually a `Distribution`",
+    note = "with `.placement_function(\"name\", f)`, the placement function `f` takes exactly \
+            what the body returns (the value inside the `Ok` if that is a `Result`) and answers \
+            a `Placement`, and nothing else",
     note = "a body must be `Fn` and `Send + Sync + 'static`: it keeps no state between \
             firings, so what it must remember is a token, and it captures an `Arc`, a `Mutex` \
             or an atomic rather than an `Rc` or a `RefCell`"
@@ -724,9 +723,9 @@ where
 pub trait TransitionBody<Arcs, Outputs, Marker>: BodySealed<Arcs, Outputs, Marker> {}
 
 /// The heart of declaring a transition: three impls per input arity.
-/// They cover a bare closure, and a closure with an
-/// [output distribution function](crate::OutputDistribution) composed after
-/// it, whose body returns its result either directly or in a `Result`.
+/// They cover a bare closure, and a closure with a
+/// [placement function](crate::PlacementFunction) composed after it, whose
+/// body returns its result either directly or in a `Result`.
 ///
 /// The marker is `(M, R)` for a bare body (the outcome form and the body's
 /// return type), because an impl may not leave a type parameter to be pinned
@@ -734,19 +733,18 @@ pub trait TransitionBody<Arcs, Outputs, Marker>: BodySealed<Arcs, Outputs, Marke
 /// it in the marker constrains it and costs nothing: the compiler infers the
 /// whole marker at the call site.
 ///
-/// The wrapped forms need the same trick twice over, so their marker is
-/// `(M, R, R2, tag)`: `R` is what the body returns, `R2` what the
-/// distribution function returns and therefore what the output form is read
-/// from, and the tag is [`marker::Plain`] or [`marker::Fallible`]. The two
-/// tags exist because the impls differ only in the *shape* of `R` (`R`
-/// against `Result<R, E>`), which coherence cannot see, since a `Result` is a
-/// perfectly good `R`. With different tags the impls cannot overlap, and at a
-/// call site the compiler discards whichever one the distribution function's
-/// own parameter type contradicts: a function taking `Ball` rules out the
-/// fallible reading of a body returning `Ball`, and a function taking `Ball`
-/// after a body returning `Result<Ball, E>` rules out the plain one. That is
-/// also why the crate asks for annotated closure parameters: an unannotated
-/// `|ball|` leaves nothing to choose by.
+/// The wrapped forms need the same trick, so their marker is
+/// `(marker::Placed, R, tag)`: `R` is what the body returns, and the tag is
+/// [`marker::Plain`] or [`marker::Fallible`]. The two tags exist because the
+/// impls differ only in the *shape* of `R` (`R` against `Result<R, E>`),
+/// which coherence cannot see, since a `Result` is a perfectly good `R`.
+/// With different tags the impls cannot overlap, and at a call site the
+/// compiler discards whichever one the placement function's own parameter
+/// type contradicts: a function taking `Ball` rules out the fallible reading
+/// of a body returning `Ball`, and a function taking `Ball` after a body
+/// returning `Result<Ball, E>` rules out the plain one. That is also why the
+/// crate asks for annotated closure parameters: an unannotated `|ball|`
+/// leaves nothing to choose by.
 macro_rules! impl_body {
     ($(($t:ident, $r:ident, $i:tt)),*) => {
         impl<F, R, M, Outputs, $($t,)*> BodySealed<($($t,)*), Outputs, (M, R)> for F
@@ -793,104 +791,98 @@ macro_rules! impl_body {
         {
         }
 
-        // ----- the same body, with an output distribution function after it -
+        // ----- the same body, with a placement function after it ----------
 
-        impl<F, G, R, R2, M, Outputs, $($t,)*>
-            BodySealed<($($t,)*), Outputs, (M, R, R2, marker::Plain)>
-            for WithOutputDistribution<F, G>
+        impl<F, G, R, Outputs, $($t,)*>
+            BodySealed<($($t,)*), Outputs, (marker::Placed, R, marker::Plain)>
+            for WithPlacementFunction<F, G>
         where
             $($t: InputArc,)*
             F: for<'a> Fn($(<$t as ArcSealed>::Arg<'a>,)*) -> R + Send + Sync + 'static,
-            G: Fn(R) -> R2 + Send + Sync + 'static,
-            R2: IntoOutcome<Outputs, M>,
+            G: Fn(R) -> Placement + Send + Sync + 'static,
         {
             #[allow(unused_mut, unused_variables)]
             fn into_erased(self) -> (ErasedBody, Option<RoutingProblem>) {
-                // `R2` and not `R`: the distribution function's return type is
-                // what decides the output form, so the body's is merely its
-                // input (DESIGN §4.5).
-                let (routes, problem) = match <R2 as OutcomeSealed<Outputs, M>>::routing() {
-                    Ok(routes) => (routes, None),
-                    Err(problem) => (RouteTable::empty(), Some(problem)),
-                };
+                // Nothing to resolve: a placement names its arcs from data,
+                // and is checked when the firing lands.
                 let body: ErasedBody = Arc::new(move |mut inputs: ErasedInputs<'_>| {
                     let mut cursor = inputs.cursor();
                     let returned = (self.body)($(<$t as ArcSealed>::extract(&mut cursor),)*);
                     cursor.finish();
-                    // Both halves run in flight, so the routing decision runs
+                    // Both halves run in flight, so the placement runs
                     // wherever the body ran (off-thread in concurrent mode).
-                    OutcomeSealed::into_outcome((self.distribute)(returned), &routes)
+                    ErasedOutcome::Ok((self.place)(returned).into_produced())
                 });
-                (body, problem)
+                (body, None)
             }
 
+            /// Nothing told: a firing names its arcs from data.
             fn shapes() -> Vec<Shape> {
-                <R2 as OutcomeSealed<Outputs, M>>::shapes()
+                Vec::new()
+            }
+
+            fn placement_function(&self) -> Option<(String, TypeId)> {
+                Some(self.named())
             }
         }
 
         #[diagnostic::do_not_recommend]
-        impl<F, G, R, R2, M, Outputs, $($t,)*>
-            TransitionBody<($($t,)*), Outputs, (M, R, R2, marker::Plain)>
-            for WithOutputDistribution<F, G>
+        impl<F, G, R, Outputs, $($t,)*>
+            TransitionBody<($($t,)*), Outputs, (marker::Placed, R, marker::Plain)>
+            for WithPlacementFunction<F, G>
         where
             $($t: InputArc,)*
             F: for<'a> Fn($(<$t as ArcSealed>::Arg<'a>,)*) -> R + Send + Sync + 'static,
-            G: Fn(R) -> R2 + Send + Sync + 'static,
-            R2: IntoOutcome<Outputs, M>,
+            G: Fn(R) -> Placement + Send + Sync + 'static,
         {
         }
 
-        impl<F, G, R, E, R2, M, Outputs, $($t,)*>
-            BodySealed<($($t,)*), Outputs, (M, Result<R, E>, R2, marker::Fallible)>
-            for WithOutputDistribution<F, G>
+        impl<F, G, R, E, Outputs, $($t,)*>
+            BodySealed<($($t,)*), Outputs, (marker::Placed, Result<R, E>, marker::Fallible)>
+            for WithPlacementFunction<F, G>
         where
             $($t: InputArc,)*
             F: for<'a> Fn($(<$t as ArcSealed>::Arg<'a>,)*) -> Result<R, E>
                 + Send + Sync + 'static,
-            G: Fn(R) -> R2 + Send + Sync + 'static,
+            G: Fn(R) -> Placement + Send + Sync + 'static,
             E: Error + Send + Sync + 'static,
-            R2: IntoOutcome<Outputs, M>,
         {
             #[allow(unused_mut, unused_variables)]
             fn into_erased(self) -> (ErasedBody, Option<RoutingProblem>) {
-                let (routes, problem) = match <R2 as OutcomeSealed<Outputs, M>>::routing() {
-                    Ok(routes) => (routes, None),
-                    Err(problem) => (RouteTable::empty(), Some(problem)),
-                };
                 let body: ErasedBody = Arc::new(move |mut inputs: ErasedInputs<'_>| {
                     let mut cursor = inputs.cursor();
                     let returned = (self.body)($(<$t as ArcSealed>::extract(&mut cursor),)*);
                     cursor.finish();
                     match returned {
-                        Ok(value) => {
-                            OutcomeSealed::into_outcome((self.distribute)(value), &routes)
-                        }
-                        // A failure is a failure whatever would have routed
-                        // it: the distribution function is not called at all,
-                        // because there is no result to distribute.
+                        Ok(value) => ErasedOutcome::Ok((self.place)(value).into_produced()),
+                        // A failure is a failure whatever would have placed
+                        // it: the placement function is not called at all,
+                        // because there is no result to place.
                         Err(error) => ErasedOutcome::Err(Box::new(error)),
                     }
                 });
-                (body, problem)
+                (body, None)
             }
 
             fn shapes() -> Vec<Shape> {
-                <R2 as OutcomeSealed<Outputs, M>>::shapes()
+                Vec::new()
+            }
+
+            fn placement_function(&self) -> Option<(String, TypeId)> {
+                Some(self.named())
             }
         }
 
         #[diagnostic::do_not_recommend]
-        impl<F, G, R, E, R2, M, Outputs, $($t,)*>
-            TransitionBody<($($t,)*), Outputs, (M, Result<R, E>, R2, marker::Fallible)>
-            for WithOutputDistribution<F, G>
+        impl<F, G, R, E, Outputs, $($t,)*>
+            TransitionBody<($($t,)*), Outputs, (marker::Placed, Result<R, E>, marker::Fallible)>
+            for WithPlacementFunction<F, G>
         where
             $($t: InputArc,)*
             F: for<'a> Fn($(<$t as ArcSealed>::Arg<'a>,)*) -> Result<R, E>
                 + Send + Sync + 'static,
-            G: Fn(R) -> R2 + Send + Sync + 'static,
+            G: Fn(R) -> Placement + Send + Sync + 'static,
             E: Error + Send + Sync + 'static,
-            R2: IntoOutcome<Outputs, M>,
         {
         }
     };
@@ -905,10 +897,10 @@ for_each_arity!(impl_body);
 ///
 /// Implemented for every `Fn` of arity 0 to 16 whose parameters are what
 /// the arcs hand an async function, owned, and that returns a future whose
-/// output is an [`IntoOutcome`], and for such a closure with an
-/// [output distribution function](crate::OutputDistribution) composed
-/// after it, which is never async and runs in the same task once the
-/// future's value is ready. The closure is `Fn + Send + Sync + 'static`, so
+/// output is an [`IntoOutcome`], and for such a closure, its future's output
+/// of any type, with a [placement function](crate::PlacementFunction)
+/// composed after it, which is never async and runs in the same task once
+/// the future's value is ready. The closure is `Fn + Send + Sync + 'static`, so
 /// it keeps no state, and its future owns all it uses (`'static`) and is
 /// `Send`, on every target.
 ///
@@ -923,6 +915,9 @@ for_each_arity!(impl_body);
             arcs is not taken",
     note = "the closure returns a future, usually `async move {{ .. }}`, that owns all it uses and \
             is `Send`, and whose output is the transition's outputs, or a `Result` of them",
+    note = "with `.placement_function(\"name\", f)`, the placement function `f` is never async: \
+            it takes exactly what the future gives (the value inside the `Ok` if that is a \
+            `Result`) and answers a `Placement`",
     note = "the closure is `Fn + Send + Sync + 'static`: it keeps no state between firings"
 )]
 pub trait AsyncTransitionBody<Arcs, Outputs, Marker>:
@@ -931,8 +926,8 @@ pub trait AsyncTransitionBody<Arcs, Outputs, Marker>:
 }
 
 /// The async twin of [`impl_body`]: three impls per input arity, a bare
-/// closure and a closure with an output distribution function after it,
-/// plain or fallible. The future's type and its output are in the marker,
+/// closure and a closure with a placement function after it, plain or
+/// fallible. The future's type and its output are in the marker,
 /// as the body's return type is in [`impl_body`]'s.
 macro_rules! impl_async_body {
     ($(($t:ident, $r:ident, $i:tt)),*) => {
@@ -983,131 +978,125 @@ macro_rules! impl_async_body {
         {
         }
 
-        impl<F, G, Fut, R, R2, M, Outputs, $($t,)*>
-            crate::sealed::AsyncBodySealed<($($t,)*), Outputs, (M, R, Fut, R2, marker::Plain)>
-            for WithOutputDistribution<F, G>
+        impl<F, G, Fut, R, Outputs, $($t,)*>
+            crate::sealed::AsyncBodySealed<
+                ($($t,)*),
+                Outputs,
+                (marker::Placed, R, Fut, marker::Plain),
+            >
+            for WithPlacementFunction<F, G>
         where
             $($t: InputArc + crate::sealed::AsyncArcSealed,)*
             F: Fn($(<$t as crate::sealed::AsyncArcSealed>::Owned,)*) -> Fut
                 + Send + Sync + 'static,
             Fut: std::future::Future<Output = R> + Send + 'static,
-            G: Fn(R) -> R2 + Send + Sync + 'static,
-            R2: IntoOutcome<Outputs, M>,
+            G: Fn(R) -> Placement + Send + Sync + 'static,
         {
             #[allow(unused_mut, unused_variables)]
             fn into_erased_async(self) -> (ErasedAsyncBody, Option<RoutingProblem>) {
-                let (routes, problem) = match <R2 as OutcomeSealed<Outputs, M>>::routing() {
-                    Ok(routes) => (routes, None),
-                    Err(problem) => (RouteTable::empty(), Some(problem)),
-                };
-                let routes = Arc::new(routes);
-                let WithOutputDistribution { body, distribute } = self;
-                let distribute = Arc::new(distribute);
+                let WithPlacementFunction { body, place, .. } = self;
+                let place = Arc::new(place);
                 let erased: ErasedAsyncBody = Arc::new(move |mut inputs: OwnedInputs| {
                     let mut cursor = inputs.cursor();
                     let future = (body)(
                         $(<$t as crate::sealed::AsyncArcSealed>::extract_owned(&mut cursor),)*
                     );
                     cursor.finish();
-                    let (routes, distribute) = (Arc::clone(&routes), Arc::clone(&distribute));
-                    // The distribution function runs in the same task, right
+                    let place = Arc::clone(&place);
+                    // The placement function runs in the same task, right
                     // after the function's value is ready.
                     let erased: ErasedFuture = Box::pin(async move {
-                        let value = future.await;
-                        OutcomeSealed::into_outcome((distribute)(value), &routes)
+                        ErasedOutcome::Ok((place)(future.await).into_produced())
                     });
                     erased
                 });
-                (erased, problem)
+                (erased, None)
             }
 
             fn shapes() -> Vec<Shape> {
-                <R2 as OutcomeSealed<Outputs, M>>::shapes()
+                Vec::new()
+            }
+
+            fn placement_function(&self) -> Option<(String, TypeId)> {
+                Some(self.named())
             }
         }
 
         #[diagnostic::do_not_recommend]
-        impl<F, G, Fut, R, R2, M, Outputs, $($t,)*>
-            AsyncTransitionBody<($($t,)*), Outputs, (M, R, Fut, R2, marker::Plain)>
-            for WithOutputDistribution<F, G>
+        impl<F, G, Fut, R, Outputs, $($t,)*>
+            AsyncTransitionBody<($($t,)*), Outputs, (marker::Placed, R, Fut, marker::Plain)>
+            for WithPlacementFunction<F, G>
         where
             $($t: InputArc + crate::sealed::AsyncArcSealed,)*
             F: Fn($(<$t as crate::sealed::AsyncArcSealed>::Owned,)*) -> Fut
                 + Send + Sync + 'static,
             Fut: std::future::Future<Output = R> + Send + 'static,
-            G: Fn(R) -> R2 + Send + Sync + 'static,
-            R2: IntoOutcome<Outputs, M>,
+            G: Fn(R) -> Placement + Send + Sync + 'static,
         {
         }
 
-        impl<F, G, Fut, R, E, R2, M, Outputs, $($t,)*>
+        impl<F, G, Fut, R, E, Outputs, $($t,)*>
             crate::sealed::AsyncBodySealed<
                 ($($t,)*),
                 Outputs,
-                (M, Result<R, E>, Fut, R2, marker::Fallible),
+                (marker::Placed, Result<R, E>, Fut, marker::Fallible),
             >
-            for WithOutputDistribution<F, G>
+            for WithPlacementFunction<F, G>
         where
             $($t: InputArc + crate::sealed::AsyncArcSealed,)*
             F: Fn($(<$t as crate::sealed::AsyncArcSealed>::Owned,)*) -> Fut
                 + Send + Sync + 'static,
             Fut: std::future::Future<Output = Result<R, E>> + Send + 'static,
-            G: Fn(R) -> R2 + Send + Sync + 'static,
+            G: Fn(R) -> Placement + Send + Sync + 'static,
             E: Error + Send + Sync + 'static,
-            R2: IntoOutcome<Outputs, M>,
         {
             #[allow(unused_mut, unused_variables)]
             fn into_erased_async(self) -> (ErasedAsyncBody, Option<RoutingProblem>) {
-                let (routes, problem) = match <R2 as OutcomeSealed<Outputs, M>>::routing() {
-                    Ok(routes) => (routes, None),
-                    Err(problem) => (RouteTable::empty(), Some(problem)),
-                };
-                let routes = Arc::new(routes);
-                let WithOutputDistribution { body, distribute } = self;
-                let distribute = Arc::new(distribute);
+                let WithPlacementFunction { body, place, .. } = self;
+                let place = Arc::new(place);
                 let erased: ErasedAsyncBody = Arc::new(move |mut inputs: OwnedInputs| {
                     let mut cursor = inputs.cursor();
                     let future = (body)(
                         $(<$t as crate::sealed::AsyncArcSealed>::extract_owned(&mut cursor),)*
                     );
                     cursor.finish();
-                    let (routes, distribute) = (Arc::clone(&routes), Arc::clone(&distribute));
+                    let place = Arc::clone(&place);
                     let erased: ErasedFuture = Box::pin(async move {
                         match future.await {
-                            Ok(value) => {
-                                OutcomeSealed::into_outcome((distribute)(value), &routes)
-                            }
-                            // No result to distribute: the function is not
-                            // called.
+                            Ok(value) => ErasedOutcome::Ok((place)(value).into_produced()),
+                            // No result to place: the function is not called.
                             Err(error) => ErasedOutcome::Err(Box::new(error)),
                         }
                     });
                     erased
                 });
-                (erased, problem)
+                (erased, None)
             }
 
             fn shapes() -> Vec<Shape> {
-                <R2 as OutcomeSealed<Outputs, M>>::shapes()
+                Vec::new()
+            }
+
+            fn placement_function(&self) -> Option<(String, TypeId)> {
+                Some(self.named())
             }
         }
 
         #[diagnostic::do_not_recommend]
-        impl<F, G, Fut, R, E, R2, M, Outputs, $($t,)*>
+        impl<F, G, Fut, R, E, Outputs, $($t,)*>
             AsyncTransitionBody<
                 ($($t,)*),
                 Outputs,
-                (M, Result<R, E>, Fut, R2, marker::Fallible),
+                (marker::Placed, Result<R, E>, Fut, marker::Fallible),
             >
-            for WithOutputDistribution<F, G>
+            for WithPlacementFunction<F, G>
         where
             $($t: InputArc + crate::sealed::AsyncArcSealed,)*
             F: Fn($(<$t as crate::sealed::AsyncArcSealed>::Owned,)*) -> Fut
                 + Send + Sync + 'static,
             Fut: std::future::Future<Output = Result<R, E>> + Send + 'static,
-            G: Fn(R) -> R2 + Send + Sync + 'static,
+            G: Fn(R) -> Placement + Send + Sync + 'static,
             E: Error + Send + Sync + 'static,
-            R2: IntoOutcome<Outputs, M>,
         {
         }
     };

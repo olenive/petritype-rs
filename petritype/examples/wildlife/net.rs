@@ -41,8 +41,8 @@ use std::error::Error;
 use std::fmt;
 
 use petritype::{
-    BuildError, Distribution, Filter, Guard, KeyValue, Lent, Net, NetBuilder, Parameter, PlaceRef,
-    Priority, TakeArc, TransitionId,
+    BuildError, Filter, Guard, KeyValue, Lent, Net, NetBuilder, Parameter, PlaceRef, Placement,
+    PlacementFunction, Priority, TakeArc, TransitionId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -372,7 +372,8 @@ pub fn build_wildlife() -> Result<Wildlife, BuildError> {
     let migrate_tundra = migrate(&mut b, Habitat::Tundra, tundra, migrating);
 
     // One output arc into each habitat, a species settling along the one
-    // for its destination.
+    // for its destination: the body says where it settles, and the
+    // placement function `route_settlement` puts it along that arc.
     let settling = (
         forest.named("forest").at_most(1),
         wetland.named("wetland").at_most(1),
@@ -392,7 +393,7 @@ pub fn build_wildlife() -> Result<Wildlife, BuildError> {
             "Settle",
             (TakeArc::new(migrating).named("species"),),
             settling,
-            move |species: Lent<Species>| -> Result<Distribution, WildlifeError> {
+            (|species: Lent<Species>| -> Result<(Habitat, Species), WildlifeError> {
                 // Settled, it goes nowhere: a new token, built from a copy.
                 let mut settled = (*species).clone();
                 let destination =
@@ -407,8 +408,14 @@ pub fn build_wildlife() -> Result<Wildlife, BuildError> {
                         species: species.name.clone(),
                         habitat: destination,
                     })?;
-                Ok(Distribution::new().along(&settles[habitat as usize], settled))
-            },
+                Ok((habitat, settled))
+            })
+            .placement_function(
+                "route_settlement",
+                move |(habitat, settled): (Habitat, Species)| {
+                    Placement::new().along(&settles[habitat as usize], settled)
+                },
+            ),
         )
         .id();
 

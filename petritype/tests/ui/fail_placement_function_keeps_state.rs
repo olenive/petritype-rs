@@ -1,10 +1,10 @@
-//! An output distribution function that changes what it captured, which
-//! makes it `FnMut`.
+//! A placement function that changes what it captured, which makes it
+//! `FnMut`.
 //!
 //! It runs with the body, wherever the body runs, and keeps no state between
 //! firings for the same reasons: it is `Fn` too.
 
-use petritype::{Distribution, Lent, NetBuilder, OutputDistribution, TakeArc};
+use petritype::{Lent, NetBuilder, Placement, PlacementFunction, TakeArc};
 
 fn main() {
     let mut b = NetBuilder::new();
@@ -19,9 +19,9 @@ fn main() {
         "Take turns",
         (TakeArc::new(inbox).named("inbox"),),
         numbers,
-        (|n: Lent<u32>| *n).output_distribution(move |n: u32| {
+        (|n: Lent<u32>| *n).placement_function("in_turn", move |n: u32| {
             turn += 1;
-            Distribution::new().along(if turn % 2 == 0 { &to_even } else { &to_odd }, n)
+            Placement::new().along(if turn % 2 == 0 { &to_even } else { &to_odd }, n)
         }),
     );
 }

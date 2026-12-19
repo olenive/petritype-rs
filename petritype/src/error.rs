@@ -131,8 +131,8 @@ pub enum BuildError {
     /// or `CarryOn<T>`) where it [passes on](crate::OutputArc::passing_on),
     /// or tokens passed on (`PassOn<T>`) where it does not. Checked where the type
     /// tells: a tuple's element or a field of a struct of outputs, not a
-    /// value routed by type or a [`Distribution`](crate::Distribution),
-    /// which the landing checks.
+    /// value routed by type or a [`Placement`](crate::Placement), which the
+    /// landing checks.
     #[error("output arc {arc:?} of transition {transition:?} {why}")]
     OutputDoesNotFit {
         /// The transition whose arc it is.
@@ -827,7 +827,8 @@ pub enum BuildError {
     /// expression, or one function by name, are one function, what they
     /// capture aside. A guard's name counts too: one name stands for one
     /// function in a net, guards and filters together, and two guards of
-    /// one function that ask for different names are two.
+    /// one function that ask for different names are two. So do the names
+    /// of placement, priority and timing functions and of the selector.
     #[error("two different functions are named {name:?}")]
     DuplicateFunctionName {
         /// The name given to more than one function.
@@ -1087,6 +1088,12 @@ pub enum Named {
         /// The transition, by its name.
         transition: String,
     },
+    /// A transition's placement function
+    /// ([`PlacementFunction::placement_function`](crate::PlacementFunction::placement_function)).
+    PlacementOf {
+        /// The transition, by its name.
+        transition: String,
+    },
     /// A transition's priority function
     /// ([`Priority::function`](crate::Priority::function)). Not `Priority`,
     /// nor `Timing` and `Selector` below: a variant of a type's name makes the
@@ -1145,6 +1152,9 @@ impl std::fmt::Display for Named {
             Named::Arc { transition } => write!(f, "an arc of transition {transition:?}"),
             Named::Function { transition } => {
                 write!(f, "a filter or guard of transition {transition:?}")
+            }
+            Named::PlacementOf { transition } => {
+                write!(f, "the placement function of transition {transition:?}")
             }
             Named::PriorityOf { transition } => {
                 write!(f, "the priority function of transition {transition:?}")

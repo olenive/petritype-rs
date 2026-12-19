@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use petritype::control::Value;
 use petritype::{
-    AskFiring, Distribution, Event, FailureKind, Firing, FiringInfo, Launch, Lent, Net, NetBuilder,
-    Outcome, TakeArc,
+    AskFiring, Event, FailureKind, Firing, FiringInfo, Launch, Lent, Net, NetBuilder, Outcome,
+    PassOn, Placement, PlacementFunction, TakeArc,
 };
 
 mod support;
@@ -229,10 +229,13 @@ fn a_firing_that_fails_tells_no_note() {
             "Misplace",
             (TakeArc::new(inboxes[2]).named("inbox"), AskFiring),
             (out.named("out"),),
-            move |n: Lent<u32>, firing: FiringInfo| {
+            (|n: Lent<u32>, firing: FiringInfo| {
                 firing.note("misplaced");
-                Distribution::new().along(&elsewhere, n.pass_on())
-            },
+                n.pass_on()
+            })
+            .placement_function("astray", move |n: PassOn<u32>| {
+                Placement::new().along(&elsewhere, n)
+            }),
         )
         .id();
     let mut net = b.build().unwrap();

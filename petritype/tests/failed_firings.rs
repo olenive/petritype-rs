@@ -13,9 +13,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use petritype::{
-    BodyPanicked, Distribution, DistributionError, Does, Event, FailureKind, FiringFailed,
-    FiringId, InputToken, Lent, Net, NetBuilder, NetError, Outcome, PlaceId, PlacedToken, ReadArc,
-    ResetArc, TakeArc, TokenId, TransitionId, Waited,
+    BodyPanicked, Does, Event, FailureKind, FiringFailed, FiringId, InputToken, Lent, Net,
+    NetBuilder, NetError, Outcome, PassOn, PlaceId, PlacedToken, Placement, PlacementError,
+    PlacementFunction, ReadArc, ResetArc, TakeArc, TokenId, TransitionId, Waited,
 };
 
 mod support;
@@ -598,18 +598,20 @@ fn a_firing_that_named_an_arc_it_may_not_send_along_has_its_tokens_back() {
             "Make",
             (TakeArc::new(inbox).named("inbox"),),
             (out.named("out"),),
-            move |n: Lent<u32>| Distribution::new().along(&to_elsewhere, n.pass_on()),
+            (|n: Lent<u32>| n.pass_on()).placement_function("astray", move |n: PassOn<u32>| {
+                Placement::new().along(&to_elsewhere, n)
+            }),
         )
         .id();
-    let mut net = b.build().expect("a distribution needs no routing table");
+    let mut net = b.build().expect("a placement needs no routing table");
     net.record_events(true);
     let before = pairs(&net, inbox.id());
 
     let failure = fails(&mut net, "the pair names an arc it may not");
 
     assert!(matches!(
-        failure.error.downcast_ref::<DistributionError>(),
-        Some(DistributionError::NotAnOutputArc { transition, place, .. })
+        failure.error.downcast_ref::<PlacementError>(),
+        Some(PlacementError::NotAnOutputArc { transition, place, .. })
             if *transition == make && *place == elsewhere.id()
     ));
     assert_eq!(

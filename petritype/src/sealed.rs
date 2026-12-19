@@ -272,6 +272,13 @@ pub trait BodySealed<E, O, M> {
     /// What the type of the outcome tells of each output arc's tokens:
     /// [`OutcomeSealed::shapes`] of the form the outputs are read from.
     fn shapes() -> Vec<Shape>;
+
+    /// The name of the [placement function](crate::PlacementFunction)
+    /// composed after this body, with the function's type, which tells two
+    /// functions of one name apart; `None` for a body without one.
+    fn placement_function(&self) -> Option<(String, TypeId)> {
+        None
+    }
 }
 
 /// What an input position hands an async function: the owned argument in
@@ -299,6 +306,12 @@ pub trait AsyncBodySealed<E, O, M> {
 
     /// What the type of the outcome tells of each output arc's tokens.
     fn shapes() -> Vec<Shape>;
+
+    /// The name and the type of the placement function composed after this
+    /// function: [`BodySealed::placement_function`].
+    fn placement_function(&self) -> Option<(String, TypeId)> {
+        None
+    }
 }
 
 /// The engine half of [`PlaceHandle`](crate::PlaceHandle): which place of

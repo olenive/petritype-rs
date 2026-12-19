@@ -56,9 +56,9 @@ use std::error::Error;
 use std::fmt;
 
 use petritype::{
-    Distribution, Guard, InhibitorArc, Lent, NamedArc, Nested, Net, NetBuilder, NetError,
-    OutputArc, Param, Params, PassOn, PlaceRef, Reach, ReadArc, Stepping, SurveyArc, TakeArc,
-    TemplateError, Templates, TieBreak, TokenId, TransitionId,
+    CarryOn, Guard, InhibitorArc, Lent, NamedArc, Nested, Net, NetBuilder, NetError, OutputArc,
+    Param, Params, PassOn, PlaceRef, Placement, PlacementFunction, Reach, ReadArc, Stepping,
+    SurveyArc, TakeArc, TemplateError, Templates, TieBreak, TokenId, TransitionId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -869,7 +869,8 @@ pub fn build_city_tied(
         .id()
     });
     // One output arc into each station, a vehicle arriving along the one
-    // for its destination.
+    // for its destination: the body says where it arrives, and the
+    // placement function `route_arrival` puts it along that arc.
     let arrivals = (
         stations.at(Location::Depot).named("depot").at_most(1),
         stations.at(Location::Central).named("central").at_most(1),
@@ -894,7 +895,7 @@ pub fn build_city_tied(
                 ])
                 .named("vehicle"),),
             arrivals,
-            move |vehicle: Lent<Vehicle>| -> Result<Distribution, TransitError> {
+            (|vehicle: Lent<Vehicle>| -> Result<(Location, CarryOn<Vehicle>), TransitError> {
                 let destination =
                     vehicle
                         .destination
@@ -928,9 +929,14 @@ pub fn build_city_tied(
                     destination: None,
                     ..vehicle.with_stand_in()
                 };
-                let arrived = vehicle.carry_on(standing);
-                Ok(Distribution::new().along(&arriving[destination as usize], arrived))
-            },
+                Ok((destination, vehicle.carry_on(standing)))
+            })
+            .placement_function(
+                "route_arrival",
+                move |(destination, arrived): (Location, CarryOn<Vehicle>)| {
+                    Placement::new().along(&arriving[destination as usize], arrived)
+                },
+            ),
         )
         .id();
 

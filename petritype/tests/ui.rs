@@ -17,10 +17,10 @@
 //! That is why `IntoOutcome`'s notes spell out all three forms and name the
 //! output places: the message has to carry what the deeper one would.
 //!
-//! The impls for a body with an output distribution function after it carry
+//! The impls for a body with a placement function after it carry
 //! `#[diagnostic::do_not_recommend]`, or every mismatch anywhere near
-//! `transition()` would be followed by the twenty-six ways
-//! `WithOutputDistribution` implements `TransitionBody`.
+//! `transition()` would be followed by the many ways
+//! `WithPlacementFunction` implements `TransitionBody`.
 
 #[test]
 fn declarations_that_must_not_compile() {

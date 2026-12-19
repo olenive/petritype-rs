@@ -1,18 +1,19 @@
 error[E0277]: an async function's parameters or its future do not fit its arcs
-  --> tests/ui/fail_an_output_distribution_function_is_never_async.rs:16:9
+  --> tests/ui/fail_a_placement_function_is_never_async.rs:16:9
    |
 12 |       b.transition_async(
    |         ---------------- required by a bound introduced by this call
 ...
-16 | /         (|n: Loan<u32>| async move { *n }).output_distribution(move |n: u32| {
+16 | /         (|n: Loan<u32>| async move { *n }).placement_function("later", move |n: u32| {
 17 | |             let to_out = to_out.clone();
-18 | |             async move { Distribution::new().along(&to_out, n) }
+18 | |             async move { Placement::new().along(&to_out, n) }
 19 | |         }),
    | |__________^ this cannot be the async function of `(NamedArc<TakeArc<u32>>,)`
    |
-   = help: the trait `AsyncTransitionBody<(NamedArc<TakeArc<u32>>,), (OutputArc<u32>,), _>` is not implemented for `WithOutputDistribution<{closure@$DIR/tests/ui/fail_an_output_distribution_function_is_never_async.rs:16:10: 16:24}, {closure@$DIR/tests/ui/fail_an_output_distribution_function_is_never_async.rs:16:64: 16:77}>`
+   = help: the trait `AsyncTransitionBody<(NamedArc<TakeArc<u32>>,), (OutputArc<u32>,), _>` is not implemented for `WithPlacementFunction<{closure@$DIR/tests/ui/fail_a_placement_function_is_never_async.rs:16:10: 16:24}, {closure@$DIR/tests/ui/fail_a_placement_function_is_never_async.rs:16:72: 16:85}>`
    = note: one parameter per input, in order, each owned: `TakeArc` gives `Loan<T>`, `ResetArc` and `TakeArc::list_of` give `Vec<Loan<T>>`, `ReadArc` gives `ReadLoan<T>`, `SurveyArc` and `ReadArc::list_of` give `Vec<ReadLoan<T>>`, `Param::<T>::named(..)` gives `T` and `AskFiring` gives `FiringInfo`; a struct of arcs is not taken
    = note: the closure returns a future, usually `async move { .. }`, that owns all it uses and is `Send`, and whose output is the transition's outputs, or a `Result` of them
+   = note: with `.placement_function("name", f)`, the placement function `f` is never async: it takes exactly what the future gives (the value inside the `Ok` if that is a `Result`) and answers a `Placement`
    = note: the closure is `Fn + Send + Sync + 'static`: it keeps no state between firings
 note: required by a bound in `NetBuilder::transition_async`
   --> src/builder/mod.rs

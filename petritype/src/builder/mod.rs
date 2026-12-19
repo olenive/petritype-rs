@@ -569,8 +569,8 @@ impl NetBuilder {
     /// the port's name and its own [`PlaceId`] here. Its tokens are the
     /// port's: one queue, ids minted by the subnet, whichever net reads or
     /// changes them. An arc on it is an ordinary arc, of any kind, and any
-    /// way of choosing an output (by position, by type, by a
-    /// [`Distribution`](crate::Distribution)) can choose it. A change this
+    /// way of choosing an output (by position, by name, by type, by a
+    /// [`Placement`](crate::Placement)) can choose it. A change this
     /// net makes to it is told once, in this net's record, under this place;
     /// a change the subnet makes is told in the subnet's, and lifted here as
     /// an [`Event::Subnet`](crate::Event::Subnet).
@@ -1366,9 +1366,7 @@ impl NetBuilder {
     ///   or many ([`IntoTokens`](crate::IntoTokens)), unless the body
     ///   returns a value that is not a tuple, which is
     ///   [routed](crate::RoutedOutput) by type instead, in which case the
-    ///   order of the outputs does not matter, or
-    ///   a [`Distribution`](crate::Distribution), which names its output arcs
-    ///   itself and is checked when its tokens land;
+    ///   order of the outputs does not matter;
     /// - the return value as a whole is the outputs, or a `Result` of them
     ///   ([`IntoOutcome`](crate::IntoOutcome)).
     ///
@@ -1379,10 +1377,11 @@ impl NetBuilder {
     /// on to heavy or to light, and the count may be none.
     ///
     /// The body may be a closure, a function by name, or either of those with
-    /// an output distribution function composed after it by
-    /// [`output_distribution`](crate::OutputDistribution::output_distribution),
-    /// in which case it is *that* function's return type that answers the
-    /// second and third questions.
+    /// a placement function composed after it by
+    /// [`placement_function`](crate::PlacementFunction::placement_function),
+    /// in which case the body may return any type, which the function is
+    /// handed, and the [`Placement`](crate::Placement) it answers names its
+    /// output arcs itself and is checked when its tokens land.
     ///
     /// Annotate the closure's parameter types. Inference through the arity
     /// traits is not reliable, and the annotation doubles as documentation of
@@ -1407,6 +1406,7 @@ impl NetBuilder {
         Body: TransitionBody<Arcs, Outputs, Marker>,
     {
         let shapes = <Body as BodySealed<Arcs, Outputs, Marker>>::shapes();
+        let placement = BodySealed::placement_function(&body);
         // Wrapping the body also resolves its routing, if it has any; the
         // problem it may find is kept until `build`.
         let (body, problem) = BodySealed::into_erased(body);
@@ -1414,7 +1414,7 @@ impl NetBuilder {
             name.into(),
             &inputs,
             &outputs,
-            shapes,
+            (shapes, placement),
             (Function::Called(body), problem),
         )
     }
@@ -1433,10 +1433,9 @@ impl NetBuilder {
     /// firing), a parameter's clone, and its firing
     /// ([`AskFiring`](crate::AskFiring)). The closure keeps no state, and
     /// its future owns all it uses and is `Send`
-    /// ([`AsyncTransitionBody`](crate::AsyncTransitionBody)). An
-    /// [output distribution function](crate::OutputDistribution) after it is
-    /// never async, and runs in the same task once the future's value is
-    /// ready.
+    /// ([`AsyncTransitionBody`](crate::AsyncTransitionBody)). A
+    /// [placement function](crate::PlacementFunction) after it is never
+    /// async, and runs in the same task once the future's value is ready.
     ///
     /// Its firings launch through the [`Spawner`](crate::Spawner) of the
     /// outermost net of the tree ([`Net::set_spawner`]): a launch with
@@ -1494,26 +1493,28 @@ impl NetBuilder {
         Body: AsyncTransitionBody<Arcs, Outputs, Marker>,
     {
         let shapes = <Body as AsyncBodySealed<Arcs, Outputs, Marker>>::shapes();
+        let placement = AsyncBodySealed::placement_function(&function);
         let (function, problem) = AsyncBodySealed::into_erased_async(function);
         self.declare(
             name.into(),
             &inputs,
             &outputs,
-            shapes,
+            (shapes, placement),
             (Function::Awaited(function), problem),
         )
     }
 
     /// The declaration of a transition, written once for both forms of its
     /// function: its arcs, parameters and outputs read off `inputs` and
-    /// `outputs`, beside its function, wrapped, and what the type of its
-    /// outcome tells of its outputs.
+    /// `outputs`, beside its function, wrapped, what the type of its
+    /// outcome tells of its outputs, and its placement function's name and
+    /// type, if it has one.
     fn declare<Arcs: InputArcs, Outputs: OutputPlaces>(
         &mut self,
         name: String,
         inputs: &Arcs,
         outputs: &Outputs,
-        shapes: Vec<crate::body::Shape>,
+        (shapes, placement_function): (Vec<crate::body::Shape>, Option<(String, std::any::TypeId)>),
         (body, problem): (Function, Option<crate::erased::RoutingProblem>),
     ) -> TransitionBuilder<'_> {
         let mut described = Vec::new();
@@ -1617,6 +1618,7 @@ impl NetBuilder {
             per_thread: 1,
             counts: crate::transition::Counts::default(),
             guard: None,
+            placement_function,
             pins: Vec::new(),
             asked: Vec::new(),
             priority: crate::priority::PriorityInfo::default(),

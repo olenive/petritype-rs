@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use petritype::{
-    Distribution, Event, FailureKind, Filter, FiringFailed, Inputs, KeyFault, KeyRefused, Launch,
-    Lent, Nested, Net, NetBuilder, NetError, NetId, OutputArc, Outputs, PassOn, PassOnFault,
-    PassOnRefused, PlaceId, PlaceRef, Query, TakeArc, TokenId,
+    Event, FailureKind, Filter, FiringFailed, Inputs, KeyFault, KeyRefused, Launch, Lent, Nested,
+    Net, NetBuilder, NetError, NetId, OutputArc, Outputs, PassOn, PassOnFault, PassOnRefused,
+    PlaceId, PlaceRef, Placement, PlacementFunction, Query, TakeArc, TokenId,
 };
 
 mod support;
@@ -535,11 +535,11 @@ fn a_failed_landing_after_carry_on_leaves_the_old_token_and_its_net() {
 
 // ----- landing is all or nothing --------------------------------------------------
 
-/// A `Distribution` that names an arc that is not one of the transition's
+/// A `Placement` that names an arc that is not one of the transition's
 /// fails the firing at landing: nothing lands, the token along an arc it
 /// has included, and the input is back.
 #[test]
-fn a_distribution_along_an_arc_not_its_own_lands_nothing_and_leaves_the_input() {
+fn a_placement_along_an_arc_not_its_own_lands_nothing_and_leaves_the_input() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
@@ -554,11 +554,12 @@ fn a_distribution_along_an_arc_not_its_own_lands_nothing_and_leaves_the_input() 
                 .filter(Filter::function("two", |n: &u32| *n == 2))
                 .named("n"),),
             (to_out,),
-            move |n: Lent<u32>| {
-                Distribution::new()
-                    .along(&along, *n)
-                    .along(&stray, n.pass_on())
-            },
+            (|n: Lent<u32>| (*n, n.pass_on())).placement_function(
+                "astray",
+                move |(copy, n): (u32, PassOn<u32>)| {
+                    Placement::new().along(&along, copy).along(&stray, n)
+                },
+            ),
         )
         .id();
     let mut net = b.build().unwrap();
@@ -781,10 +782,10 @@ fn a_token_is_passed_on_through_a_wiring_struct() {
     assert_eq!(values(&net, others), [2, 3]);
 }
 
-/// A `Distribution` names the arc of a token passed on, beside a new one
+/// A `Placement` names the arc of a token passed on, beside a new one
 /// along an arc of its own.
 #[test]
-fn a_token_is_passed_on_through_a_distribution() {
+fn a_token_is_passed_on_through_a_placement() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let small = b.place::<u32>("Small");
@@ -801,12 +802,13 @@ fn a_token_is_passed_on_through_a_distribution() {
         "Route",
         (TakeArc::new(inbox).named("n"),),
         arcs,
-        move |n: Lent<u32>| {
-            let to = if *n < 10 { &to_small } else { &to_large };
-            Distribution::new()
-                .along(&to_next, *n + 1)
-                .along(to, n.pass_on())
-        },
+        (|n: Lent<u32>| (*n, n.pass_on())).placement_function(
+            "by_size",
+            move |(value, n): (u32, PassOn<u32>)| {
+                let to = if value < 10 { &to_small } else { &to_large };
+                Placement::new().along(&to_next, value + 1).along(to, n)
+            },
+        ),
     );
     let mut net = b.build().unwrap();
     net.step_one().unwrap();

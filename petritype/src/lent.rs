@@ -106,7 +106,7 @@ impl<'a, T> Lent<'a, T> {
     /// Passes the token on, as it is, to the output arc whose result this
     /// goes in, which declares [`passing_on`](crate::OutputArc::passing_on)
     /// with the name of the arc that took it: one token, an `Option`, a
-    /// list or a [`Distribution`](crate::Distribution); a list of loans is
+    /// list or a [`Placement`](crate::Placement); a list of loans is
     /// passed on at once by [`PassOnAll`]. The engine moves the token it kept when
     /// the firing lands. Back to the place it was taken from, the token
     /// keeps the position it had there, since it never left; to another

@@ -55,8 +55,8 @@
 //! [`OutputArc`], which carries one new token each firing unless it
 //! declares how many and whose; in a struct of outputs its field names it,
 //! and a bare place there is an arc that declares nothing. A
-//! [`Distribution`](crate::Distribution) names an output arc by its handle,
-//! an [`OutputArcRef`].
+//! [`Placement`](crate::Placement) names an output arc by its handle, an
+//! [`OutputArcRef`].
 //!
 //! A reset or a survey arc with a [least](ResetArc::at_least) holds its
 //! transition back until its place has that many tokens its filter
@@ -1243,13 +1243,12 @@ impl<T> OutputArc<T> {
         &self.name
     }
 
-    /// A handle to this arc, for a [`Distribution`](crate::Distribution) to
-    /// send tokens along: taken before the arc is handed to its transition,
-    /// and moved into the body or the output distribution function that
-    /// uses it.
+    /// A handle to this arc, for a [`Placement`](crate::Placement) to put
+    /// tokens along: taken before the arc is handed to its transition, and
+    /// moved into the placement function that uses it.
     ///
     /// ```
-    /// # use petritype::{Distribution, Lent, NetBuilder, TakeArc};
+    /// # use petritype::{Lent, NetBuilder, Placement, PlacementFunction, TakeArc};
     /// # let mut b = NetBuilder::new();
     /// # let inbox = b.place::<u32>("Inbox");
     /// # let small = b.place::<u32>("Small");
@@ -1261,10 +1260,10 @@ impl<T> OutputArc<T> {
     ///     "Sort",
     ///     (TakeArc::new(inbox).named("inbox"),),
     ///     (small, large),
-    ///     move |n: Lent<u32>| {
-    ///         let arc = if *n < 10 { &to_small } else { &to_large };
-    ///         Distribution::new().along(arc, *n)
-    ///     },
+    ///     (|n: Lent<u32>| *n).placement_function("by_size", move |n: u32| {
+    ///         let arc = if n < 10 { &to_small } else { &to_large };
+    ///         Placement::new().along(arc, n)
+    ///     }),
     /// );
     /// ```
     pub fn arc_ref(&self) -> OutputArcRef<T> {
@@ -1356,8 +1355,8 @@ impl<T, Name> OutputArc<T, Name> {
     }
 }
 
-/// A handle to an output arc, for a [`Distribution`](crate::Distribution) to
-/// send tokens along: [`OutputArc::arc_ref`] for an arc of a tuple of
+/// A handle to an output arc, for a [`Placement`](crate::Placement) to put
+/// tokens along: [`OutputArc::arc_ref`] for an arc of a tuple of
 /// outputs, and for a field of a struct of outputs that `#[derive(Outputs)]`
 /// generated, which names its arc, the method of that struct named for the
 /// field with `_arc_ref` after it, `arcs.heavy_arc_ref()`.
@@ -1366,9 +1365,10 @@ impl<T, Name> OutputArc<T, Name> {
 /// token type, so that a token of another type does not compile. As a firing
 /// lands, the arc is found among its transition's output arcs; a handle that
 /// names none of them, or a place of another net, fails the firing with a
-/// [`DistributionError`](crate::DistributionError).
+/// [`PlacementError`](crate::PlacementError).
 ///
-/// A body is called for every firing, so a handle is used by reference:
+/// A placement function is called for every firing, so a handle is used by
+/// reference:
 /// each token sent along it shares the handle's name and copies no string.
 /// Cloning a handle is as cheap, for one wanted in two bodies.
 pub struct OutputArcRef<T> {

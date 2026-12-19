@@ -12,7 +12,7 @@
 //! Three of the variants are not reachable from out here and are tested
 //! beside the code that raises them: [`NetError::NoClonePlace`] in
 //! `parameters_and_snapshots.rs`, and `NetError::NotInFlight` and
-//! `DistributionError::WrongType` in the crate's own `firing` tests, both of
+//! `PlacementError::WrongType` in the crate's own `firing` tests, both of
 //! which need a handle or a `Completed` only the crate can mint.
 //!
 //! A not-found error ([`NetError::NoSuchPlace`],
@@ -23,8 +23,8 @@ use std::any::Any;
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    BodyPanicked, BuildError, Command, CommandError, Distribution, DistributionError, FiringFailed,
-    Lent, Net, NetBuilder, NetError, NotEnabledReason, TakeArc, TransitionId,
+    BodyPanicked, BuildError, Command, CommandError, FiringFailed, Lent, Net, NetBuilder, NetError,
+    NotEnabledReason, PassOn, Placement, PlacementError, PlacementFunction, TakeArc, TransitionId,
 };
 
 mod support;
@@ -271,7 +271,7 @@ fn a_spent_fuse_names_the_transition_it_refused() {
 }
 
 #[test]
-fn a_distribution_outside_the_declaration_names_the_transition_the_arc_and_the_place() {
+fn a_placement_outside_the_declaration_names_the_transition_the_arc_and_the_place() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let uploads = b.place::<u32>("Uploads");
@@ -283,20 +283,22 @@ fn a_distribution_outside_the_declaration_names_the_transition_the_arc_and_the_p
             "Weigh",
             (TakeArc::new(inbox).named("inbox"),),
             (uploads.named("uploads"),),
-            move |n: Lent<u32>| Distribution::new().along(&to_elsewhere, n.pass_on()),
+            (|n: Lent<u32>| n.pass_on()).placement_function("astray", move |n: PassOn<u32>| {
+                Placement::new().along(&to_elsewhere, n)
+            }),
         )
         .id();
-    let mut net = b.build().expect("a distribution needs no routing table");
+    let mut net = b.build().expect("a placement needs no routing table");
 
     let failure = failed_firing(net.step_one());
     let refused = failure
         .error
-        .downcast_ref::<DistributionError>()
-        .expect("the firing failed on its distribution");
+        .downcast_ref::<PlacementError>()
+        .expect("the firing failed on its placement");
     assert!(
         matches!(
             refused,
-            DistributionError::NotAnOutputArc { transition, arc, place, .. }
+            PlacementError::NotAnOutputArc { transition, arc, place, .. }
                 if *transition == weigh && arc == "elsewhere" && *place == elsewhere.id()
         ),
         "{refused:?}",
@@ -304,18 +306,18 @@ fn a_distribution_outside_the_declaration_names_the_transition_the_arc_and_the_p
     assert_eq!(
         refused.to_string(),
         format!(
-            "transition \"Weigh\" ({weigh:?}) distributed a token along arc \"elsewhere\" into \
+            "transition \"Weigh\" ({weigh:?}) placed a token along arc \"elsewhere\" into \
              place \"Elsewhere\" ({:?}), which is not one of its output arcs",
             elsewhere.id(),
         ),
     );
 }
 
-/// `BuildError`, `DistributionError` and `BodyPanicked` are `Clone`,
+/// `BuildError`, `PlacementError` and `BodyPanicked` are `Clone`,
 /// `PartialEq` and `Eq`: a copy compares equal to the error
 /// it was taken from, and a test compares one with `assert_eq!`.
 #[test]
-fn the_build_distribution_and_panic_errors_compare_and_copy() {
+fn the_build_placement_and_panic_errors_compare_and_copy() {
     fn clone_eq<E: Clone + PartialEq + Eq + std::fmt::Debug>(error: &E) {
         assert_eq!(&error.clone(), error);
     }
@@ -342,18 +344,21 @@ fn the_build_distribution_and_panic_errors_compare_and_copy() {
         "Weigh",
         (TakeArc::new(inbox).named("inbox"),),
         (uploads.named("uploads"),),
-        move |n: Lent<u32>| {
+        (|n: Lent<u32>| {
             assert_ne!(*n, 2, "the scales broke");
-            Distribution::new().along(&elsewhere, n.pass_on())
-        },
+            n.pass_on()
+        })
+        .placement_function("astray", move |n: PassOn<u32>| {
+            Placement::new().along(&elsewhere, n)
+        }),
     );
     let mut net = b.build().expect("a net");
     let failed = failed_firing(net.step_one());
     clone_eq(
         failed
             .error
-            .downcast_ref::<DistributionError>()
-            .expect("a distribution error"),
+            .downcast_ref::<PlacementError>()
+            .expect("a placement error"),
     );
     // The failed firing's token is back; the next is the one that breaks.
     net.set_tokens(inbox, [2]);

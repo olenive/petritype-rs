@@ -172,10 +172,10 @@ pub enum OutputTarget {
     /// it resolved when the transition was declared. Both were checked
     /// before the net ran, so landing only indexes.
     Index(usize),
-    /// An output arc the author named by its handle: the
-    /// [`Distribution`](crate::Distribution) form, whose targets no static
-    /// check could have seen. Landing resolves it against the transition's
-    /// output arcs, and fails the firing if it is not one of them.
+    /// An output arc a placement function named by its handle: a
+    /// [`Placement`](crate::Placement)'s, whose targets no static check
+    /// could have seen. Landing resolves it against the transition's output
+    /// arcs, and fails the firing if it is not one of them.
     Arc(ArcAddress),
 }
 
@@ -232,17 +232,19 @@ impl<T: Send + Sync + 'static> From<Out<T>> for ErasedOutput {
 }
 
 /// What a body produced, each token with the output it is addressed to, in
-/// the order the result gave them. They land arc by arc, as the arcs are
-/// declared, each arc's in this order.
+/// the order the result gave them. Tokens addressed by index land arc by
+/// arc, as the arcs are declared, each arc's in this order; a placement's,
+/// addressed by arc, land in this order.
 pub(crate) type Produced = Vec<(OutputTarget, ErasedOutput)>;
 
 /// What a body produced: tokens for its output places, or a failure.
 ///
 /// The `Ok` form is one list of `(target, token)` pairs rather than a list per
 /// place, because that single shape carries every output form: positional
-/// (element *i* to output *i*), routed (index resolved from the payload type when
-/// the transition was declared) and [`Distribution`](crate::Distribution) (the
-/// output arc named outright, checked when the tokens land).
+/// (element *i* to output *i*), by name (the field's index), routed (index
+/// resolved from the payload type when the transition was declared) and a
+/// [`Placement`](crate::Placement) (the output arc named outright, checked
+/// when the tokens land).
 pub enum ErasedOutcome {
     /// Tokens to land, each tagged with the output arc it is addressed
     /// to, in the order the result gave them.
@@ -274,7 +276,7 @@ impl fmt::Debug for ErasedOutcome {
 pub(crate) type ErasedBody = Arc<dyn for<'a> Fn(ErasedInputs<'a>) -> ErasedOutcome + Send + Sync>;
 
 /// What an async function's call gives, its type erased: the work its task
-/// runs to its end, the output distribution function after it, giving
+/// runs to its end, the placement function after it, giving
 /// what the firing produced or its failure. `Send`, on every target.
 pub(crate) type ErasedFuture =
     std::pin::Pin<Box<dyn std::future::Future<Output = ErasedOutcome> + Send>>;

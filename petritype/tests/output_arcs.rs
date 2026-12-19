@@ -5,9 +5,9 @@
 //! tokens put back.
 
 use petritype::{
-    ArcInfo, AtMost, BuildError, Distribution, FailureKind, Inputs, Lent, Nested, Net, NetBuilder,
+    ArcInfo, AtMost, BuildError, CarryOn, FailureKind, Inputs, Lent, Nested, Net, NetBuilder,
     NetError, Out, OutputArc, OutputCount, OutputFault, OutputRefused, Outputs, PassOn, PlaceId,
-    PlaceRef, ReadArc, ResetArc, Routed, TakeArc,
+    PlaceRef, Placement, PlacementFunction, ReadArc, ResetArc, Routed, TakeArc,
 };
 
 mod support;
@@ -513,8 +513,8 @@ fn refused(net: &mut Net, inbox: PlaceId, before: usize, outs: &[PlaceId]) -> Ou
         .clone()
 }
 
-/// A distribution's type tells nothing per arc, so each arc is checked as
-/// its firing lands: two tokens along an arc of one fail it, and none
+/// A placement's type tells nothing per arc, so each arc is checked as its
+/// firing lands: two tokens along an arc of one fail it, and none
 /// along it does too, every way of producing no token counting as 0.
 #[test]
 fn a_firing_that_produces_another_number_than_its_arc_allows_fails() {
@@ -530,16 +530,16 @@ fn a_firing_that_produces_another_number_than_its_arc_allows_fails() {
             "Split",
             (TakeArc::new(inbox).named("n"),),
             arcs,
-            move |n: Lent<u32>| {
+            (|n: Lent<u32>| *n).placement_function("split", move |n: u32| {
                 if two {
-                    Distribution::new()
-                        .along(&to_a, *n)
-                        .along(&to_a, *n + 1)
+                    Placement::new()
+                        .along(&to_a, n)
+                        .along(&to_a, n + 1)
                         .along(&to_other, 0)
                 } else {
-                    Distribution::new().along(&to_other, *n)
+                    Placement::new().along(&to_other, n)
                 }
-            },
+            }),
         );
         (b.build().unwrap(), inbox.id(), [a.id(), other.id()])
     };
@@ -745,11 +745,11 @@ fn a_token_passed_on_along_an_arc_that_does_not_declare_it_fails() {
         "Move",
         (TakeArc::new(inbox).named("n"),),
         (to_out,),
-        move |n: Lent<u32>| Distribution::new().along(&along, n.pass_on()),
+        (|n: Lent<u32>| n.pass_on()).placement_function("along_out", move |n: PassOn<u32>| {
+            Placement::new().along(&along, n)
+        }),
     );
-    let mut net = b
-        .build()
-        .expect("a distribution's type tells nothing per arc");
+    let mut net = b.build().expect("a placement's type tells nothing per arc");
     let refusal = refused(&mut net, inbox.id(), 1, &[out.id()]);
     assert_eq!(
         refusal.why,
@@ -874,11 +874,11 @@ fn a_token_carried_on_is_new_and_goes_along_an_arc_that_does_not_pass_on() {
     ));
 }
 
-/// `Out` and a `Distribution` take a token carried on too; their types do
-/// not tell, so the landing finds it new: it lands along an arc that does
-/// not pass on, and fails its firing along one that does.
+/// `Out` and a `Placement` take a token carried on too; their types do not
+/// tell, so the landing finds it new: it lands along an arc that does not
+/// pass on, and fails its firing along one that does.
 #[test]
-fn a_token_carried_on_in_an_out_or_a_distribution_is_new_as_it_lands() {
+fn a_token_carried_on_in_an_out_or_a_placement_is_new_as_it_lands() {
     let (mut net, vans, loaded) = load!(|to| to.named("van").passing_on("van"), |van| {
         let new = next(&van);
         Out::from(van.carry_on(new))
@@ -913,10 +913,13 @@ fn a_token_carried_on_in_an_out_or_a_distribution_is_new_as_it_lands() {
             "Load",
             (TakeArc::new(vans).named("van"),),
             (arc,),
-            move |van: Lent<Van>| {
+            (|van: Lent<Van>| {
                 let new = next(&van);
-                Distribution::new().along(&along, van.carry_on(new))
-            },
+                van.carry_on(new)
+            })
+            .placement_function("along_van", move |van: CarryOn<Van>| {
+                Placement::new().along(&along, van)
+            }),
         );
         (b.build().unwrap(), vans.id(), loaded.id())
     };

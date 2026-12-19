@@ -17,9 +17,9 @@ use std::collections::BTreeMap;
 
 use petritype::{
     ArcInfo, ArcKind, BuildError, Count, Does, Event, FailureKind, Filter, FiringId, InputToken,
-    Inputs, Lent, Net, NetBuilder, NetError, OutputArc, OutputDistribution, Outputs, Param,
-    PlaceId, PlaceRef, PlacedToken, ReadArc, ResetArc, Routed, SurveyArc, TakeArc, TokenId,
-    TransitionBody, TransitionId,
+    Inputs, Lent, Net, NetBuilder, NetError, OutputArc, Outputs, Param, PlaceId, PlaceRef,
+    PlacedToken, ReadArc, ResetArc, Routed, SurveyArc, TakeArc, TokenId, TransitionBody,
+    TransitionId,
 };
 
 mod support;
@@ -746,7 +746,7 @@ fn each_field_goes_to_the_place_wired_to_its_name() {
 }
 
 /// `Result<Sale, E>` wraps the named form as it wraps the others: `Ok` is
-/// distributed by name, `Err` fails the firing and writes nothing.
+/// given by name, `Err` fails the firing and writes nothing.
 #[test]
 fn a_result_of_a_named_return_is_failure_or_outputs() {
     let mut b = NetBuilder::new();
@@ -949,36 +949,6 @@ fn a_builder_generic_over_the_body_takes_a_plain_body_and_a_failing_one() {
     );
     assert_eq!(ids(&jammed.net, jammed.many), many);
     assert_eq!(jammed.net.count(jammed.totals.id()), 0, "nothing written");
-}
-
-/// An output distribution function may return a named struct: the body
-/// keeps its own return type, and the function decides the form.
-#[test]
-fn an_output_distribution_function_may_return_by_name() {
-    let mut b = NetBuilder::new();
-    let baskets = b.place::<Vec<String>>("Baskets");
-    let totals = b.place::<u32>("Totals");
-    let discounts = b.place::<String>("Discounts");
-    let lines = b.place::<String>("Lines");
-    b.seed(baskets, [vec![s("tea"), s("cake")]]);
-    let count = |basket: Lent<Vec<String>>| basket.len() as u32;
-    b.transition(
-        "Count",
-        (TakeArc::new(baskets).named("baskets"),),
-        SaleArcs {
-            total: totals,
-            discount: OutputArc::new(discounts).at_most(1),
-            lines: OutputArc::new(lines).at_most_any(),
-        },
-        count.output_distribution(|n: u32| Sale {
-            total: n,
-            discount: None,
-            lines: vec![],
-        }),
-    );
-    let mut net = b.build().unwrap();
-    net.step_one().unwrap();
-    assert_eq!(values(&net, totals), [2]);
 }
 
 /// A struct that derives both `Routed` and `Outputs` is never ambiguous:

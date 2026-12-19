@@ -439,6 +439,7 @@ impl Net {
                 counts: slot.counts,
                 group: group_name(&self.groups, slot.group),
                 guard: slot.guard.as_ref(),
+                placement_function: slot.placement_function.as_ref().map(|(name, _)| &**name),
                 priority: &slot.priority,
                 runs: slot.runs(),
                 waits_for_launch: slot.waits_for_launch,

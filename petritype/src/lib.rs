@@ -18,11 +18,12 @@
 //! landed, and the tokens the firing took are back where they were, with
 //! their ids, since a body is only lent what it takes ([`Lent`]). The wiring
 //! below is checked when it compiles. A body may return its outputs as a
-//! tuple with one element per output arc, as one value
-//! [routed by type](routing) along the output arcs its payloads fit, or as a
-//! [`Distribution`] of `(arc, token)` pairs it names itself, which
-//! [`output_distribution`](OutputDistribution::output_distribution) lets an
-//! author write beside the net, leaving the domain function unchanged. What
+//! tuple with one element per output arc, as a struct by name, or as one
+//! value [routed by type](routing) along the output arcs its payloads fit;
+//! or it returns any value, and a
+//! [placement function](PlacementFunction::placement_function) written
+//! beside the net answers a [`Placement`] of `(arc, token)` pairs, leaving
+//! the domain function unchanged. What
 //! the compiler cannot check is checked when the net is built, including two
 //! opt-in assertions, [`NetBuilder::assert_acyclic`] and
 //! [`NetBuilder::assert_no_source_transitions`], which together prove that a
@@ -241,14 +242,15 @@
 //!   rather than a tuple has each payload sent along the output arc its
 //!   type fits, which is what [`#[derive(Routed)]`](Routed) and [`Either`] are
 //!   for. See the [`routing`] module.
-//! - [`Distribution`] is the third: `(arc, token)` pairs the body names
-//!   itself, each output arc by its handle ([`OutputArcRef`]), for choosing
-//!   between output arcs into places of the same type or for fanning out.
-//!   [`OutputDistribution::output_distribution`] composes the function that
-//!   builds one *after* a body, so the domain function keeps knowing nothing
-//!   about the net, and a pair along an arc that is not one of the
-//!   transition's is a [`DistributionError`] that fails the firing without
-//!   writing anything.
+//! - [`Placement`] is what a placement function answers: an ordered list of
+//!   `(arc, token)` pairs, each output arc named by its handle
+//!   ([`OutputArcRef`]), for choosing between output arcs into places of the
+//!   same type, for fanning out, or for the order tokens of several arcs
+//!   arrive in one place. [`PlacementFunction::placement_function`]
+//!   composes the function *after* a body, under a name, so the domain
+//!   function keeps knowing nothing about the net, and a pair along an arc
+//!   that is not one of the transition's is a [`PlacementError`] that fails
+//!   the firing without writing anything.
 //! - [`Net::places`], [`Net::transitions`], [`Net::tokens`], [`Net::label`]
 //!   and [`Net::token`] read the net. [`Net::observe`] follows it: an
 //!   observer is called at every change, with the event, the way down to the
@@ -516,7 +518,6 @@ mod clock;
 mod command;
 pub mod control;
 mod deep;
-mod distribution;
 pub mod drivers;
 mod encapsulated;
 mod erased;
@@ -542,6 +543,7 @@ mod net;
 mod observe;
 mod param;
 mod place;
+mod placement;
 pub mod priority;
 mod reach;
 pub mod routing;
@@ -581,9 +583,6 @@ pub use clock::{Clock, ManualTime, RealTime};
 pub use command::Command;
 #[cfg(feature = "serde")]
 pub use command::JsonCommand;
-pub use distribution::{
-    Distribution, DistributionError, OutputDistribution, WithOutputDistribution,
-};
 pub use error::{
     BodyPanicked, BuildError, CarrierNames, CommandError, ControlError, DeadlineFailed,
     DeadlinePassed, DueFirst, EncapsulatedRefusal, FilterRefusal, FiringFailed, FunctionRefusal,
@@ -615,6 +614,7 @@ pub use nested::{Nested, Stepping};
 pub use net::{Net, PlaceInfo};
 pub use observe::{Inside, ObserverId, Observing};
 pub use param::Param;
+pub use placement::{Placement, PlacementError, PlacementFunction, WithPlacementFunction};
 pub use priority::{
     Offered, Priority, PriorityFn, PriorityFunction, PriorityInfo, Selector, SelectorFn,
 };

@@ -15,9 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, mpsc};
 
 use petritype::{
-    Distribution, Does, Event, FailureKind, Firing, FiringId, InputToken, Launch, Lent, Net,
-    NetBuilder, NetError, NotEnabledReason, Outcome, PlaceId, PlaceRef, PlacedToken, ReadArc,
-    Routed, TakeArc, TokenId, TransitionId,
+    Does, Event, FailureKind, Firing, FiringId, InputToken, Launch, Lent, Net, NetBuilder,
+    NetError, NotEnabledReason, Outcome, PlaceId, PlaceRef, PlacedToken, Placement,
+    PlacementFunction, ReadArc, Routed, TakeArc, TokenId, TransitionId,
 };
 
 mod support;
@@ -884,25 +884,25 @@ fn balls_net() -> (Net, TransitionId, [PlaceId; 3]) {
             "Make a Ball",
             (TakeArc::new(paint).named("paint"),),
             arcs,
-            move |color: Lent<String>| {
-                let ball = Ball {
-                    color: (*color).clone(),
-                };
+            (|color: Lent<String>| Ball {
+                color: (*color).clone(),
+            })
+            .placement_function("by_colour", move |ball: Ball| {
                 let arc = match ball.color.as_str() {
                     "red" => &to_red,
                     "blue" => &to_blue,
                     _ => &to_other,
                 };
-                Distribution::new().along(arc, ball)
-            },
+                Placement::new().along(arc, ball)
+            }),
         )
         .id();
-    let net = b.build().expect("a distribution needs no routing table");
+    let net = b.build().expect("a placement needs no routing table");
     (net, make, [red.id(), blue.id(), other.id()])
 }
 
 #[test]
-fn a_distribution_lands_where_it_says_through_launch_and_land() {
+fn a_placement_lands_where_it_says_through_launch_and_land() {
     let (mut split, make, places) = balls_net();
     let (mut sequential, _, _) = balls_net();
 

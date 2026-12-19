@@ -238,6 +238,18 @@ pub struct TopologyTransition {
     /// written only for a transition with one, in the protocol's shape.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub guard: Option<GuardInfo>,
+    /// [`TransitionInfo::placement_function`]: the name of the placement
+    /// function composed after its body. With `serde`, written only for a
+    /// transition with one, in the shape of a designer's guard:
+    /// `{"function": "route"}`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            skip_serializing_if = "Option::is_none",
+            serialize_with = "named_function"
+        )
+    )]
+    pub placement_function: Option<String>,
     /// [`TransitionInfo::priority`]. With `serde`, a
     /// number or a function's name, always written.
     pub priority: PriorityInfo,
@@ -293,6 +305,21 @@ fn batch<S: serde::Serializer>(
     match batch.at_most {
         Some(most) => map.serialize_entry("batch_at_most", &most)?,
         None => map.serialize_entry("batch_at_most", "any")?,
+    }
+    map.end()
+}
+
+/// A designer's function by its name alone, as the protocol writes a
+/// placement function: `{"function": "route"}`.
+#[cfg(feature = "serde")]
+fn named_function<S: serde::Serializer>(
+    name: &Option<String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut map = serializer.serialize_map(Some(1))?;
+    if let Some(name) = name {
+        map.serialize_entry("function", name)?;
     }
     map.end()
 }
@@ -385,6 +412,7 @@ impl Topology {
                     passes_on: info.passes_on.to_vec(),
                     group: info.group.map(str::to_owned),
                     guard: info.guard.cloned(),
+                    placement_function: info.placement_function.map(str::to_owned),
                     priority: info.priority.clone(),
                     auto_concurrency: info.auto_concurrency,
                     batch: info.batch,

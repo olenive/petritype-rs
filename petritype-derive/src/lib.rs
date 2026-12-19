@@ -302,8 +302,8 @@ pub fn derive_inputs(input: TokenStream) -> TokenStream {
 ///
 /// For each field the struct of outputs has a method named for it with
 /// `_arc_ref` after it, `arcs.note_arc_ref()`, giving the handle of that
-/// arc (`petritype::OutputArcRef`), for a `Distribution` to send tokens
-/// along.
+/// arc (`petritype::OutputArcRef`), for a placement function's
+/// `Placement` to put tokens along.
 ///
 /// The struct may not have lifetimes (a token is an owned value), type or
 /// const parameters, and needs at least one named field.

@@ -173,6 +173,10 @@ pub(crate) struct TransitionSlot {
     pub(crate) counts: Counts,
     /// The transition's guard, or `None` for no guard.
     pub(crate) guard: Option<GuardInfo>,
+    /// The name of the placement function composed after its body, with the
+    /// function's type, which tells two functions of one name apart; `None`
+    /// for a body without one.
+    pub(crate) placement_function: Option<(String, std::any::TypeId)>,
     /// Each `same_key` of the guard, its arcs found by name, checked and
     /// found by [`build`](crate::NetBuilder::build): what the search pairs
     /// by. Empty until then, and for a transition with none.
@@ -944,6 +948,9 @@ pub struct TransitionInfo<'a> {
     /// The transition's guard, as [`TransitionBuilder::guard`] gave it, or
     /// `None` for none.
     pub guard: Option<&'a GuardInfo>,
+    /// The name of the [placement function](crate::PlacementFunction)
+    /// composed after its body, or `None` for a body without one.
+    pub placement_function: Option<&'a str>,
     /// Its priority, as [`TransitionBuilder::priority`] gave it: the
     /// number 0 for one that declared none.
     pub priority: &'a PriorityInfo,
@@ -1056,11 +1063,11 @@ impl ExternalState {
 ///     .id();
 /// ```
 ///
-/// `output_distribution` is deliberately *not* one of these options: by the
-/// time this handle exists the body's return type has been erased, and the
-/// point of an output distribution function is that its own return type
-/// decides the output form. It is a method on the body instead:
-/// [`OutputDistribution::output_distribution`](crate::OutputDistribution::output_distribution),
+/// `placement_function` is deliberately *not* one of these options: by the
+/// time this handle exists the body's return type has been erased, and a
+/// placement function is handed exactly what the body returns. It is a
+/// method on the body instead:
+/// [`PlacementFunction::placement_function`](crate::PlacementFunction::placement_function),
 /// applied before `transition()` is called.
 pub struct TransitionBuilder<'a> {
     /// The builder to write the options into.

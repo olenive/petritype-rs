@@ -185,10 +185,10 @@ impl NetBuilder {
     /// together, the first declared of them named. An inhibitor arc is not
     /// judged against a capacity.
     /// Then, over the net,
-    /// [`BuildError::StandardFunctionName`] for a designer's filter or guard
-    /// named as a standard function is, and
+    /// [`BuildError::StandardFunctionName`] for a designer's filter, guard
+    /// or placement function named as a standard function is, and
     /// [`BuildError::DuplicateFunctionName`] if two different designer's
-    /// filters or guards share a name.
+    /// functions share a name.
     ///
     /// Then [`BuildError::DuplicateControlName`] if two
     /// [controls](NetBuilder::control) share a name, and then the
@@ -618,9 +618,9 @@ impl NetBuilder {
             });
         }
 
-        // A designer's filter, guard, priority or selector is known by its
-        // name on the wire and in a drawing, so one name stands for one
-        // function in a net.
+        // A designer's filter, guard, placement function, priority, timing or
+        // selector is known by its name on the wire and in a drawing, so one
+        // name stands for one function in a net.
         let mut named = std::collections::HashMap::new();
         let selector = self
             .selector
@@ -660,7 +660,15 @@ impl NetBuilder {
                                 Designed::Timing(function.function, function.asks()),
                             )
                         });
-                    filters.chain(guards).chain(priority).chain(timing)
+                    let placement = slot
+                        .placement_function
+                        .iter()
+                        .map(|(name, function)| (name.as_str(), Designed::Placement(*function)));
+                    filters
+                        .chain(guards)
+                        .chain(placement)
+                        .chain(priority)
+                        .chain(timing)
                 })
                 .chain(selector)
                 .chain(
@@ -1284,6 +1292,15 @@ impl NetBuilder {
             };
             let transition = || slot.name.clone();
             if slot
+                .placement_function
+                .as_ref()
+                .is_some_and(|(name, _)| name.is_empty())
+            {
+                return Some(Named::PlacementOf {
+                    transition: transition(),
+                });
+            }
+            if slot
                 .priority
                 .function()
                 .is_some_and(|function| function.name().is_empty())
@@ -1365,6 +1382,7 @@ enum Designed<'a> {
     Priority(std::any::TypeId, &'a [String]),
     Selector(std::any::TypeId),
     Timing(std::any::TypeId, &'a [String]),
+    Placement(std::any::TypeId),
 }
 
 /// [`BuildError::InFlight`] for `place`, given a net that `refusal`, a

@@ -6,7 +6,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use crate::carried::{Act, Write};
-use crate::distribution::DistributionError;
 use crate::encapsulated::{Hold, RefusedNets};
 use crate::erased::{ArcAddress, ErasedOutcome, ErasedOutput, OutputTarget};
 use crate::error::{
@@ -21,6 +20,7 @@ use crate::nested::{NestedVtable, wrap_token};
 use crate::net::{Net, slot_of};
 use crate::observe::Panic;
 use crate::place::{ErasedToken, PlaceSlot, Taken};
+use crate::placement::PlacementError;
 use crate::said::Said;
 use crate::transition::{Amount, OutputRule};
 
@@ -463,14 +463,22 @@ impl Net {
     ) -> Result<(), FiringFailed> {
         let result = FailureKind::Unplaced;
 
-        // A positional element's index came from the body's return type, which
-        // was matched against the output arcs at compile time, and a
-        // routed payload's from the table resolved when the transition was
-        // declared, so their target is an index and the bound stays a
-        // `debug_assert!`. A [`Distribution`](crate::Distribution) names its
-        // arcs itself, from data, so its targets are checked here, in the
-        // order given: an arc that is not the transition's has no place in
-        // the order below.
+        // A positional element's or a field's index came from the body's
+        // return type, which was matched against the output arcs at compile
+        // time, and a routed payload's from the table resolved when the
+        // transition was declared, so their target is an index and the bound
+        // stays a `debug_assert!`. A [`Placement`](crate::Placement) names
+        // its arcs itself, from data, so its targets are checked here, in
+        // the order of its list.
+        //
+        // A placement's tokens land in the order of its list, so two arcs
+        // into one place may be interleaved; every other result lands arc by
+        // arc, in the order the arcs are declared, each arc's tokens in the
+        // order the result gave them. A placement is the one result whose
+        // tokens are addressed by arc.
+        let placed = produced
+            .iter()
+            .any(|(target, _)| matches!(target, OutputTarget::Arc(_)));
         let mut passed = vec![false; firing.consumed.len()];
         let mut resolved = Vec::with_capacity(produced.len());
         // Beside `resolved`, the output arc each token goes by.
@@ -484,13 +492,12 @@ impl Net {
                 Err(error) => return Err(self.fail(firing, error, result, refused_nets)),
             }
         }
-        // Every form lands arc by arc, in the order the arcs are declared,
-        // each arc's tokens in the order the result gave them. A tuple or a
-        // struct of outputs gives them so already; a `Distribution` or a
-        // routed `Vec` may not, and a stable sort puts them so. Everything
-        // after follows this order: the checks of each arc, the order tokens
-        // enter their places and are given ids, and the `Landed`.
-        if !out_arcs.is_sorted() {
+        // A tuple or a struct of outputs gives its tokens arc by arc
+        // already; a routed `Vec` may not, and a stable sort puts them so.
+        // Everything after follows the order then settled: the checks of
+        // each token, the order tokens enter their places and are given ids,
+        // and the `Landed`.
+        if !placed && !out_arcs.is_sorted() {
             let mut by_arc: Vec<_> = out_arcs.into_iter().zip(resolved).collect();
             by_arc.sort_by_key(|&(arc, _)| arc);
             (out_arcs, resolved) = by_arc.into_iter().unzip();
@@ -769,7 +776,7 @@ impl Net {
             }
             OutputTarget::Arc(arc) => {
                 let arc = self
-                    .distributed_arc(transition, &arc, value)
+                    .placed_arc(transition, &arc, value)
                     .map_err(|error| Box::new(error) as BoxedError)?;
                 (arc, outputs[arc])
             }
@@ -1517,7 +1524,7 @@ impl Net {
         });
     }
 
-    /// Checks one pair of a [`Distribution`](crate::Distribution) against this
+    /// Checks one pair of a [`Placement`](crate::Placement) against this
     /// transition, and answers with the output arc to send its token along.
     ///
     /// Three things are asked, in the order they can go wrong:
@@ -1529,18 +1536,18 @@ impl Net {
     ///   into its place, because the outputs are what a diagram draws and a
     ///   firing may not write outside them;
     /// - the token really is of that place's type. The typed API has already
-    ///   guaranteed this ([`Distribution::along`](crate::Distribution::along)
+    ///   guaranteed this ([`Placement::along`](crate::Placement::along)
     ///   takes an `OutputArcRef<T>` and a `T`), so it is a cheap defence,
     ///   and not a check the author is meant to rely on.
-    fn distributed_arc(
+    fn placed_arc(
         &self,
         transition: TransitionId,
         arc: &ArcAddress,
         token: &ErasedToken,
-    ) -> Result<usize, DistributionError> {
+    ) -> Result<usize, PlacementError> {
         let slot = &self.transitions[transition.0 as usize];
         if arc.net != self.id {
-            return Err(DistributionError::ForeignArc {
+            return Err(PlacementError::ForeignArc {
                 transition,
                 transition_name: slot.name.clone(),
                 arc: arc.name.to_string(),
@@ -1553,7 +1560,7 @@ impl Net {
             .zip(&slot.outputs)
             .position(|(name, &place)| **name == *arc.name && place == arc.place)
         else {
-            return Err(DistributionError::NotAnOutputArc {
+            return Err(PlacementError::NotAnOutputArc {
                 transition,
                 transition_name: slot.name.clone(),
                 arc: arc.name.to_string(),
@@ -1565,7 +1572,7 @@ impl Net {
         // `(**token)` and not `token`: an `Arc<dyn Any + ..>` is itself `Any`,
         // so asking the pointer would answer with the pointer's own type.
         if (**token).type_id() != meta.type_id {
-            return Err(DistributionError::WrongType {
+            return Err(PlacementError::WrongType {
                 transition,
                 transition_name: slot.name.clone(),
                 arc: arc.name.to_string(),
@@ -1787,15 +1794,15 @@ mod tests {
         );
     }
 
-    /// The [`DistributionError`] messages, taken straight from the check
-    /// that produces them.
+    /// The [`PlacementError`] messages, taken straight from the check that
+    /// produces them.
     ///
-    /// [`WrongType`](DistributionError::WrongType) cannot be reached through
-    /// the safe API at all ([`Distribution::along`](crate::Distribution::along)
+    /// [`WrongType`](PlacementError::WrongType) cannot be reached through
+    /// the safe API at all ([`Placement::along`](crate::Placement::along)
     /// takes an `OutputArcRef<T>` and a `T`), so each is asked of
-    /// `distributed_arc` directly.
+    /// `placed_arc` directly.
     #[test]
-    fn a_refused_distribution_names_the_transition_the_arc_and_the_place() {
+    fn a_refused_placement_names_the_transition_the_arc_and_the_place() {
         let mut b = NetBuilder::new();
         let inbox = b.place::<u32>("Inbox");
         let uploads = b.place::<u32>("Uploads");
@@ -1815,7 +1822,7 @@ mod tests {
 
         // The arc found is the output arc of that name into that place.
         assert_eq!(
-            net.distributed_arc(weigh, &arc(uploads, "uploads"), &erased(1u32)),
+            net.placed_arc(weigh, &arc(uploads, "uploads"), &erased(1u32)),
             Ok(0)
         );
 
@@ -1826,12 +1833,12 @@ mod tests {
             (uploads, "downloads", "Uploads"),
         ] {
             let error = net
-                .distributed_arc(weigh, &arc(place, name), &erased(1u32))
+                .placed_arc(weigh, &arc(place, name), &erased(1u32))
                 .expect_err("no output arc of Weigh");
             assert_eq!(
                 error.to_string(),
                 format!(
-                    "transition \"Weigh\" ({weigh:?}) distributed a token along arc {name:?} \
+                    "transition \"Weigh\" ({weigh:?}) placed a token along arc {name:?} \
                      into place {place_name:?} ({:?}), which is not one of its output arcs",
                     place.id(),
                 ),
@@ -1845,11 +1852,11 @@ mod tests {
             ..arc(uploads, "uploads")
         };
         let error = net
-            .distributed_arc(weigh, &foreign, &erased(1u32))
+            .placed_arc(weigh, &foreign, &erased(1u32))
             .expect_err("the stamp is checked before the index is used");
         assert_eq!(
             error,
-            DistributionError::ForeignArc {
+            PlacementError::ForeignArc {
                 transition: weigh,
                 transition_name: String::from("Weigh"),
                 arc: String::from("uploads"),
@@ -1859,7 +1866,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "transition \"Weigh\" ({weigh:?}) distributed a token along arc \"uploads\" into \
+                "transition \"Weigh\" ({weigh:?}) placed a token along arc \"uploads\" into \
                  a place of another net"
             ),
         );
@@ -1867,12 +1874,12 @@ mod tests {
         // An output arc of this transition, and a token its place cannot
         // hold.
         let error = net
-            .distributed_arc(weigh, &arc(uploads, "uploads"), &erased(String::from("x")))
+            .placed_arc(weigh, &arc(uploads, "uploads"), &erased(String::from("x")))
             .expect_err("Uploads holds u32");
         assert_eq!(
             error.to_string(),
             format!(
-                "transition \"Weigh\" ({weigh:?}) distributed a token along output arc \
+                "transition \"Weigh\" ({weigh:?}) placed a token along output arc \
                  \"uploads\" into place \"Uploads\" ({:?}), which holds u32",
                 uploads.id(),
             ),
@@ -1880,7 +1887,7 @@ mod tests {
     }
 
     /// One token with its type forgotten, as a firing's outputs reach
-    /// [`Net::distributed_target`].
+    /// [`Net::placed_arc`].
     fn erased<T: Send + Sync + 'static>(token: T) -> ErasedToken {
         std::sync::Arc::new(token)
     }

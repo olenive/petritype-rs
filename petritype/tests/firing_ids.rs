@@ -4,8 +4,9 @@
 
 use petritype::control::{Control, Pressed, Value};
 use petritype::{
-    Distribution, Does, Event, FailureKind, FiringId, InputToken, Lent, Net, NetBuilder, PlaceId,
-    PlaceRef, PlacedToken, ReadArc, ResetArc, TakeArc, TokenId, TransitionId,
+    Does, Event, FailureKind, FiringId, InputToken, Lent, Net, NetBuilder, PassOn, PlaceId,
+    PlaceRef, PlacedToken, Placement, PlacementFunction, ReadArc, ResetArc, TakeArc, TokenId,
+    TransitionId,
 };
 
 mod support;
@@ -303,7 +304,9 @@ fn a_result_that_cannot_be_placed_fails_as_result() {
             "Make",
             (TakeArc::new(inbox).named("inbox"),),
             (out.named("out"),),
-            move |n: Lent<u32>| Distribution::new().along(&elsewhere, n.pass_on()),
+            (|n: Lent<u32>| n.pass_on()).placement_function("astray", move |n: PassOn<u32>| {
+                Placement::new().along(&elsewhere, n)
+            }),
         )
         .id();
     let mut net = b.build().expect("builds");
@@ -375,7 +378,7 @@ fn launched_lists_every_token_taken_or_read_in_arc_order() {
 }
 
 #[test]
-fn landed_names_the_output_arc_of_each_token_a_distribution_included() {
+fn landed_names_the_output_arc_of_each_token_a_placement_included() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let small = b.place::<u32>("Small");
@@ -391,7 +394,9 @@ fn landed_names_the_output_arc_of_each_token_a_distribution_included() {
                 small.named("small").passing_on("item").at_least(0),
                 to_large,
             ),
-            move |n: Lent<u32>| Distribution::new().along(&along, n.pass_on()),
+            (|n: Lent<u32>| n.pass_on()).placement_function("large", move |n: PassOn<u32>| {
+                Placement::new().along(&along, n)
+            }),
         )
         .id();
     let mut net = b.build().expect("builds");

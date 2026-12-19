@@ -17,7 +17,7 @@ use std::time::Duration;
 use petritype::control::Control;
 use petritype::{
     Command, Guard, Launch, Lent, Net, NetBuilder, NetError, Offered, Outcome, Params, PassOn,
-    Priority, Reach, Selector, Stepping, TakeArc, Templates,
+    Placement, PlacementFunction, Priority, Reach, Selector, Stepping, TakeArc, Templates,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Host, Input, LoadError, NetEntry, Outgoing, Owner};
@@ -624,7 +624,9 @@ fn weigh() -> Result<Net, LoadError> {
         "Weigh",
         (TakeArc::new(inbox).named("inbox"),),
         (uploads.named("uploads").passing_on("inbox").at_least(0),),
-        move |n: Lent<u32>| petritype::Distribution::new().along(&elsewhere, n.pass_on()),
+        (|n: Lent<u32>| n.pass_on()).placement_function("astray", move |n: PassOn<u32>| {
+            Placement::new().along(&elsewhere, n)
+        }),
     );
     Ok(b.build()?)
 }
@@ -888,7 +890,7 @@ fn a_library_error_a_body_returns_names_each_place_and_transition_alone() {
         ),
         (
             "weigh",
-            "transition \"Weigh\" distributed a token along arc \"elsewhere\" into place \
+            "transition \"Weigh\" placed a token along arc \"elsewhere\" into place \
              \"Elsewhere\", which is not one of its output arcs",
         ),
     ] {

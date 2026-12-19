@@ -137,6 +137,10 @@ impl Net {
                 counts: slot.counts,
                 group: slot.group,
                 guard: slot.guard.clone(),
+                placement_function: slot
+                    .placement_function
+                    .as_ref()
+                    .map(|(name, _)| name.clone()),
                 priority: slot.priority.clone(),
                 runs: slot.runs(),
                 waits_for_launch: slot.waits_for_launch,
@@ -301,6 +305,8 @@ struct SnapshotTransition {
     group: Option<u32>,
     /// The transition's guard, as on the net.
     guard: Option<crate::guard::GuardInfo>,
+    /// The name of its placement function, as on the net.
+    placement_function: Option<String>,
     /// Its priority, as on the net.
     priority: crate::priority::PriorityInfo,
     /// How its function runs, as on the net.
@@ -462,6 +468,7 @@ impl Snapshot {
                 counts: slot.counts,
                 group: group_name(&self.groups, slot.group),
                 guard: slot.guard.as_ref(),
+                placement_function: slot.placement_function.as_deref(),
                 priority: &slot.priority,
                 runs: slot.runs,
                 waits_for_launch: slot.waits_for_launch,
@@ -757,6 +764,7 @@ impl Clone for Snapshot {
                     counts: slot.counts,
                     group: slot.group,
                     guard: slot.guard.clone(),
+                    placement_function: slot.placement_function.clone(),
                     priority: slot.priority.clone(),
                     runs: slot.runs,
                     waits_for_launch: slot.waits_for_launch,

@@ -10,9 +10,9 @@
 //! says the nested id of the net that chose, and words itself the same way.
 
 use petritype::{
-    Distribution, EncapsulatedRefusal, Event, Guard, Lent, Net, NetBuilder, NetError, NetId,
-    NetMention, Offered, PassOn, Priority, SelectionFailed, SelectionFault, Selector, Stepping,
-    TakeArc, TransitionId,
+    EncapsulatedRefusal, Event, Guard, Lent, Net, NetBuilder, NetError, NetId, NetMention, Offered,
+    PassOn, Placement, PlacementFunction, Priority, SelectionFailed, SelectionFault, Selector,
+    Stepping, TakeArc, TransitionId,
 };
 
 mod support;
@@ -374,7 +374,9 @@ fn a_library_error_a_body_returns_names_each_place_and_transition_alone() {
         "Weigh",
         (TakeArc::new(inbox).named("inbox"),),
         (uploads.named("uploads"),),
-        move |n: Lent<u32>| Distribution::new().along(&elsewhere, n.pass_on()),
+        (|n: Lent<u32>| n.pass_on()).placement_function("astray", move |n: PassOn<u32>| {
+            Placement::new().along(&elsewhere, n)
+        }),
     );
     let mut net = b.build().expect("a net");
     net.record_events(true);
@@ -382,7 +384,7 @@ fn a_library_error_a_body_returns_names_each_place_and_transition_alone() {
     assert_eq!(
         failures(&mut net),
         [
-            "transition \"Weigh\" distributed a token along arc \"elsewhere\" into place \
+            "transition \"Weigh\" placed a token along arc \"elsewhere\" into place \
              \"Elsewhere\", which is not one of its output arcs"
         ]
     );

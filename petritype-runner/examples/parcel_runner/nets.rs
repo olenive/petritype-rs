@@ -517,8 +517,8 @@ pub fn groups_registry() -> Vec<NetEntry> {
 /// §12.7): pots glazed on a bench and unloaded from a kiln through its
 /// port, where a cracked pot fails the firing that holds it, so that a
 /// transcript shows a failed firing that puts its token back, also for a
-/// firing that took its token from a port place; a pot moulded into what
-/// the transition has no output for, a failure of kind `result`; and a pot
+/// firing that took its token from a port place; a pot moulded whose result
+/// its output arc refuses, a failure of kind `result`; and a pot
 /// that dries far longer than its transition's real-time limit, a failure
 /// of kind `timed_out` whose function is abandoned and holds the net until
 /// it returns; and a pot packed while the workshop runs, whose reserved
@@ -550,8 +550,7 @@ pub mod workshop {
     use std::time::{Duration, SystemTime};
 
     use petritype::{
-        Clock, Distribution, Lent, Loan, ManualTime, Net, NetBuilder, Params, PassOn, PlaceRef,
-        TakeArc, Templates,
+        Clock, Lent, Loan, ManualTime, Net, NetBuilder, Out, Params, PassOn, TakeArc, Templates,
     };
     use petritype_runner::LoadError;
 
@@ -651,11 +650,12 @@ pub mod workshop {
         }
     }
 
-    /// `Mould`'s body: the pot, sent along an arc into `clay`, which is no
-    /// output arc of `Mould`, so its result cannot be placed.
-    fn mould(clay: PlaceRef<String>) -> impl Fn(Lent<'_, String>) -> Distribution {
-        let back = clay.named("clay").arc_ref();
-        move |pot: Lent<'_, String>| Distribution::new().along(&back, (*pot).clone())
+    /// `Mould`'s body: the pot it took, passed on along `pot`, an arc of
+    /// new tokens, so its result cannot be placed. (The Python twin gives it
+    /// along an arc `Mould` does not have, which a result by position cannot
+    /// name; the wire sees the same failure, of kind `result`.)
+    fn mould(pot: Lent<'_, String>) -> (Out<String>,) {
+        (Out::from(pot.pass_on()),)
     }
 
     /// The template `Kiln`: one place, `Hatch`, its port, of strings and
@@ -740,7 +740,7 @@ pub mod workshop {
             "Mould",
             (TakeArc::new(clay).named("pot"),),
             (shelf.named("pot"),),
-            mould(clay),
+            mould,
         );
         for (name, from) in [("Glaze", bench), ("Unload", hatch)] {
             b.transition(

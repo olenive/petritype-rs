@@ -14,7 +14,6 @@
 
 use std::error::Error;
 
-use crate::distribution::DistributionError;
 use crate::drivers::DriverError;
 use crate::encapsulated::RefusedNets;
 use crate::error::{
@@ -22,6 +21,7 @@ use crate::error::{
     beyond_reach_pieces, encapsulated_pieces, inside_net, selection_pieces,
 };
 use crate::ids::NetId;
+use crate::placement::PlacementError;
 
 /// One mention of a net in the text of a failed firing, for a caller of
 /// [`Net::drain_events_naming`](crate::Net::drain_events_naming) to write
@@ -151,21 +151,21 @@ impl Said {
         if let Some(error) = error.downcast_ref::<LandError>() {
             return Some(net_error(error.error(), nets));
         }
-        if let Some(error) = error.downcast_ref::<DistributionError>() {
+        if let Some(error) = error.downcast_ref::<PlacementError>() {
             return Some(match error {
-                DistributionError::ForeignArc {
+                PlacementError::ForeignArc {
                     transition,
                     transition_name,
                     ..
                 } => plain(error, &[pair(transition_name, transition)]),
-                DistributionError::NotAnOutputArc {
+                PlacementError::NotAnOutputArc {
                     transition,
                     transition_name,
                     place,
                     name,
                     ..
                 }
-                | DistributionError::WrongType {
+                | PlacementError::WrongType {
                     transition,
                     transition_name,
                     place,

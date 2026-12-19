@@ -10,9 +10,9 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
-    BuildError, Clock, Distribution, Event, FailureKind, Launch, Lent, ManualTime, Named, Net,
-    NetBuilder, NetError, Outcome, PlaceRef, Reach, TakeArc, Timing, TimingRefusal,
-    TransitionBuilder, TransitionId, Waited,
+    BuildError, Clock, Event, FailureKind, Launch, Lent, ManualTime, Named, Net, NetBuilder,
+    NetError, Outcome, PlaceRef, Placement, PlacementFunction, Reach, TakeArc, Timing,
+    TimingRefusal, TransitionBuilder, TransitionId, Waited,
 };
 
 mod support;
@@ -876,7 +876,9 @@ fn a_result_that_cannot_be_placed_is_not_tried_again() {
             "Charge",
             (TakeArc::new(orders).named("order"),),
             (paid.named("paid"),),
-            move |order: Lent<u32>| Distribution::new().along(&back, *order),
+            (|order: Lent<u32>| *order).placement_function("back", move |order: u32| {
+                Placement::new().along(&back, order)
+            }),
         )
         .tries(3)
         .id();

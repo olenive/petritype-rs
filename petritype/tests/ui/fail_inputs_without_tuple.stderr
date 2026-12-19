@@ -41,7 +41,7 @@ error[E0277]: transition body parameters do not match its input arcs
    |
    = help: the trait `TransitionBody<PricingArcs<TakeArc<Order>, SurveyArc<Promo>>, (OutputArc<Order>,), _>` is not implemented for fn item `for<'a> fn(Pricing<'a>) -> (Order,) {price}`
    = note: one parameter per input, in order: `TakeArc` gives `Lent<T>`, `ResetArc` gives `Vec<Lent<T>>`, `ReadArc` gives `&T` and `SurveyArc` gives `Vec<&T>`, whatever their filter, least or reach; `Param::<T>::named(..)` gives `T`; a struct of arcs from `#[derive(Inputs)]` gives the struct it was derived from
-   = note: with `.output_distribution(f)`, the output distribution function `f` takes exactly what the body returns (the value inside the `Ok` if that is a `Result`) and returns the outputs in any form, usually a `Distribution`
+   = note: with `.placement_function("name", f)`, the placement function `f` takes exactly what the body returns (the value inside the `Ok` if that is a `Result`) and answers a `Placement`, and nothing else
    = note: a body must be `Fn` and `Send + Sync + 'static`: it keeps no state between firings, so what it must remember is a token, and it captures an `Arc`, a `Mutex` or an atomic rather than an `Rc` or a `RefCell`
 note: required by a bound in `NetBuilder::transition`
   --> src/builder/mod.rs

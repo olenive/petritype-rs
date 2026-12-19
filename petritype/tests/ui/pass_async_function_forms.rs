@@ -1,11 +1,11 @@
 //! An async function takes every input a function on a thread takes, each
 //! owned: `Loan<T>` for a take, `ReadLoan<T>` for a read, a list of either
 //! where a function on a thread is handed a list, a parameter's clone and
-//! its firing; it returns any output form, or a `Result` of one, with an
-//! output distribution function after it or not; and any arity.
+//! its firing; it returns any output form, or a `Result` of one, or, with a
+//! placement function after it, any value; and any arity.
 
 use petritype::{
-    AskFiring, Distribution, FiringInfo, Loan, NetBuilder, OutputDistribution, Param, PassOnAll,
+    AskFiring, FiringInfo, Loan, NetBuilder, Param, PassOnAll, Placement, PlacementFunction,
     ReadArc, ReadLoan, ResetArc, SurveyArc, TakeArc,
 };
 
@@ -78,22 +78,22 @@ fn main() {
     let (low, high) = (out.named("low").at_most(1), one.named("high").at_most(1));
     let (to_low, to_high) = (low.arc_ref(), high.arc_ref());
     b.transition_async(
-        "Distributes",
+        "Places",
         (TakeArc::new(passed).named("n"),),
         (low, high),
-        (|n: Loan<u32>| async move { *n }).output_distribution(move |n: u32| {
-            Distribution::new().along(if n < 10 { &to_low } else { &to_high }, n)
+        (|n: Loan<u32>| async move { *n }).placement_function("by_size", move |n: u32| {
+            Placement::new().along(if n < 10 { &to_low } else { &to_high }, n)
         }),
     );
 
     let low = out.named("low").at_most(1);
     let to_low = low.arc_ref();
     b.transition_async(
-        "Distributes or fails",
+        "Places or fails",
         (TakeArc::new(config).named("n"),),
         (low,),
         (|n: Loan<u32>| async move { if *n == 0 { Err(Broken) } else { Ok(*n) } })
-            .output_distribution(move |n: u32| Distribution::new().along(&to_low, n)),
+            .placement_function("to_low", move |n: u32| Placement::new().along(&to_low, n)),
     );
 
     b.build().expect("every form builds");

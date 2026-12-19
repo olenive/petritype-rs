@@ -5,19 +5,20 @@
 //! Output arcs of one transition may share a place where each carries
 //! something else: at most one of new tokens, and at most one passing on
 //! each input arc; two that carry the same are refused when the net is
-//! built. Their tokens arrive in the order the arcs are declared, a token
-//! passed back to its own place in its old position. A firing needs room
-//! there for the sum of their mosts, less what it takes from that place, a
-//! reset arc feeding the place takes what fits beside the other arcs, and a
-//! refusal names the place and the first declared of the arcs. A result
-//! given by type that fits two output arcs is refused, naming them, as is
-//! an output arc none reaches; a `Distribution` names each arc by its
-//! handle.
+//! built. Their tokens arrive arc by arc in the order the arcs are declared,
+//! or, where a placement function is declared, in the order of its list; a
+//! token passed back to its own place keeps its old position either way. A
+//! firing needs room there for the sum of their mosts, less what it takes
+//! from that place, a reset arc feeding the place takes what fits beside
+//! the other arcs, and a refusal names the place and the first declared of
+//! the arcs. A result given by type that fits two output arcs is refused,
+//! naming them, as is an output arc none reaches; a `Placement` names each
+//! arc by its handle.
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    BuildError, Distribution, Lent, Net, NetBuilder, NotEnabledReason, OutputDistribution, Outputs,
-    PassOn, PlaceRef, ResetArc, Routed, TakeArc, TokenId,
+    BuildError, Event, Lent, Net, NetBuilder, NotEnabledReason, OutputArc, Outputs, PassOn,
+    PlaceRef, Placement, PlacementFunction, ResetArc, Routed, TakeArc, TokenId,
 };
 
 mod support;
@@ -180,74 +181,169 @@ fn tokens_into_one_place_arrive_in_the_order_the_arcs_are_declared() {
 }
 
 /// `T` takes x from `Q` and has two output arcs into `P`, `passes`, passing
-/// x on, and `new`, of a new token y, declared in that order; a
-/// `Distribution` given by its body or by an output distribution function
-/// sends each token along the arc it names. Whichever pair the list gives
-/// first, they arrive in the order the arcs are declared, x then y, x
-/// keeping its id.
+/// x on, and `new`, of a new token y, declared in that order; a placement
+/// function sends each token along the arc it names. The tokens arrive in
+/// the order of its list: x then y, or y then x, x keeping its id.
 #[test]
-fn a_distribution_sends_each_token_along_the_arc_it_names_into_one_place() {
-    for function in [false, true] {
-        for passes_first in [true, false] {
-            let mut b = NetBuilder::new();
-            let q = b.place::<u32>("Q");
-            let p = b.place::<u32>("P");
-            b.seed(q, [1]);
-            b.seed(p, [0]);
-            let (passes, new) = (p.named("passes").passing_on("x"), p.named("new"));
-            let (to_passes, to_new) = (passes.arc_ref(), new.arc_ref());
-            let distribute = move |x: PassOn<u32>| {
-                if passes_first {
-                    Distribution::new().along(&to_passes, x).along(&to_new, 7)
-                } else {
-                    Distribution::new().along(&to_new, 7).along(&to_passes, x)
-                }
-            };
-            let inputs = (TakeArc::new(q).named("x"),);
-            let t = if function {
-                b.transition(
-                    "T",
-                    inputs,
-                    (passes, new),
-                    (|x: Lent<u32>| x.pass_on()).output_distribution(distribute),
-                )
-            } else {
-                b.transition("T", inputs, (passes, new), move |x: Lent<u32>| {
-                    distribute(x.pass_on())
-                })
-            }
+fn a_placement_s_tokens_arrive_in_one_place_in_the_order_of_its_list() {
+    for passes_first in [true, false] {
+        let mut b = NetBuilder::new();
+        let q = b.place::<u32>("Q");
+        let p = b.place::<u32>("P");
+        b.seed(q, [1]);
+        b.seed(p, [0]);
+        let (passes, new) = (p.named("passes").passing_on("x"), p.named("new"));
+        let (to_passes, to_new) = (passes.arc_ref(), new.arc_ref());
+        let t = b
+            .transition(
+                "T",
+                (TakeArc::new(q).named("x"),),
+                (passes, new),
+                (|x: Lent<u32>| x.pass_on()).placement_function("route", move |x: PassOn<u32>| {
+                    if passes_first {
+                        Placement::new().along(&to_passes, x).along(&to_new, 7)
+                    } else {
+                        Placement::new().along(&to_new, 7).along(&to_passes, x)
+                    }
+                }),
+            )
             .id();
-            let mut net = b.build().unwrap();
-            let x = ids(&net, q)[0];
-            net.record_events(true);
-            net.fire_and_wait(t).unwrap();
-            let case = format!("function: {function}, passes first: {passes_first}");
-            assert_eq!(values(&net, p), [0, 1, 7], "{case}");
-            let in_p = ids(&net, p);
-            assert_eq!(in_p[1], x, "x keeps its id: {case}");
-            let produced = net
-                .drain_events()
-                .find_map(|event| match event {
-                    petritype::Event::Landed { produced, .. } => Some(produced),
-                    _ => None,
-                })
-                .expect("landed");
-            let landed: Vec<(usize, TokenId)> =
-                produced.iter().map(|token| (token.arc, token.id)).collect();
-            assert_eq!(
-                landed,
-                [(0, x), (1, in_p[2])],
-                "each along the arc named: {case}"
-            );
-        }
+        let mut net = b.build().unwrap();
+        let x = ids(&net, q)[0];
+        net.record_events(true);
+        net.fire_and_wait(t).unwrap();
+        let case = format!("passes first: {passes_first}");
+        let in_p = ids(&net, p);
+        let (values_in_p, landed_in_order) = if passes_first {
+            ([0, 1, 7], [(0, x), (1, in_p[2])])
+        } else {
+            ([0, 7, 1], [(1, in_p[1]), (0, x)])
+        };
+        assert_eq!(values(&net, p), values_in_p, "{case}");
+        assert!(in_p.contains(&x), "x keeps its id: {case}");
+        assert_eq!(landed(&mut net), landed_in_order, "{case}");
     }
 }
 
-/// `Hire` takes w1 from `Pool` of [w1, w2] and, by a `Distribution`, passes
-/// it back along `back` and puts a new trainee along `trainee`, both into
-/// `Pool`: [w1, w2, trainee], w1 back where it stood with its id.
+/// The arcs and the ids of the tokens of the `Landed` of the firing just
+/// made, in the order the event lists them.
+fn landed(net: &mut Net) -> Vec<(usize, TokenId)> {
+    net.drain_events()
+        .find_map(|event| match event {
+            Event::Landed { produced, .. } => Some(produced),
+            _ => None,
+        })
+        .expect("landed")
+        .iter()
+        .map(|token| (token.arc, token.id))
+        .collect()
+}
+
+/// How `Pair` gives its result.
+#[derive(Debug, Clone, Copy)]
+enum Given {
+    /// By position, a tuple.
+    ByPosition,
+    /// By name, a struct of outputs.
+    ByName,
+    /// By a placement function, a1, b1, a2, b2.
+    Interleaved,
+}
+
+/// `Pair` takes two tokens from `Right`, [1, 2], through `y`, and has two
+/// output arcs into `Out`, declared in that order: `a`, of two new tokens,
+/// 10 and 20, and `b`, passing on what `y` took.
+#[derive(Outputs)]
+struct Paired {
+    a: Vec<u32>,
+    b: Vec<PassOn<u32>>,
+}
+
+/// By position and by name `Out` gains a's tokens and then b's, arc by arc
+/// as declared; a placement function interleaving them, a1, b1, a2, b2,
+/// puts them in that order, and the `Landed` lists them so: the new tokens
+/// minted as they land and the passed-on ones under their ids.
 #[test]
-fn a_distribution_passes_a_token_back_beside_a_new_one() {
+fn a_placement_interleaves_two_arcs_into_one_place_and_results_by_position_or_name_do_not() {
+    for given in [Given::ByPosition, Given::ByName, Given::Interleaved] {
+        let mut b = NetBuilder::new();
+        let right = b.place::<u32>("Right");
+        let out = b.place::<u32>("Out");
+        b.seed(right, [1, 2]);
+        let y = TakeArc::new(right).list_of(2).named("y");
+        let (to_a, to_b) = (
+            out.named("a").count(2),
+            out.named("b").passing_on("y").count(2),
+        );
+        let take_two =
+            |y: Vec<Lent<u32>>| -> Vec<PassOn<u32>> { y.into_iter().map(Lent::pass_on).collect() };
+        let pair = match given {
+            Given::ByPosition => {
+                b.transition("Pair", (y,), (to_a, to_b), move |y: Vec<Lent<u32>>| {
+                    (vec![10, 20], take_two(y))
+                })
+            }
+            Given::ByName => b.transition(
+                "Pair",
+                (y,),
+                PairedArcs {
+                    a: OutputArc::new(out).count(2),
+                    b: OutputArc::new(out).passing_on("y").count(2),
+                },
+                move |y: Vec<Lent<u32>>| Paired {
+                    a: vec![10, 20],
+                    b: take_two(y),
+                },
+            ),
+            Given::Interleaved => {
+                let (a, b_arc) = (to_a.arc_ref(), to_b.arc_ref());
+                b.transition(
+                    "Pair",
+                    (y,),
+                    (to_a, to_b),
+                    take_two.placement_function("interleave", move |ys: Vec<PassOn<u32>>| {
+                        let mut placement = Placement::new();
+                        for (new, y) in [10, 20].into_iter().zip(ys) {
+                            placement.push(&a, new);
+                            placement.push(&b_arc, y);
+                        }
+                        placement
+                    }),
+                )
+            }
+        }
+        .id();
+        let mut net = b.build().unwrap();
+        let taken = ids(&net, right);
+        net.record_events(true);
+        net.fire_and_wait(pair).unwrap();
+
+        let in_out = ids(&net, out);
+        let (expected, arcs, passed): (_, _, [TokenId; 2]) = match given {
+            Given::ByPosition | Given::ByName => {
+                ([10, 20, 1, 2], [0, 0, 1, 1], [in_out[2], in_out[3]])
+            }
+            Given::Interleaved => ([10, 1, 20, 2], [0, 1, 0, 1], [in_out[1], in_out[3]]),
+        };
+        assert_eq!(values(&net, out), expected, "{given:?}");
+        assert_eq!(passed, taken[..], "passed on under their ids: {given:?}");
+        let new: Vec<TokenId> = in_out
+            .iter()
+            .filter(|id| !taken.contains(id))
+            .copied()
+            .collect();
+        assert!(new.is_sorted(), "minted as they land: {given:?}");
+        let listed: Vec<(usize, TokenId)> = arcs.into_iter().zip(in_out).collect();
+        assert_eq!(landed(&mut net), listed, "{given:?}");
+    }
+}
+
+/// `Hire` takes w1 from `Pool` of [w1, w2] and, by a placement function
+/// whose list names `trainee` first, puts a new trainee along `trainee` and
+/// passes w1 back along `back`, both into `Pool`: [w1, w2, trainee], w1
+/// back where it stood with its id whatever the list says.
+#[test]
+fn a_token_passed_back_keeps_its_position_whatever_the_placement_says() {
     let mut b = NetBuilder::new();
     let pool = b.place::<String>("Pool");
     b.seed(pool, ["w1", "w2"].map(String::from));
@@ -261,11 +357,14 @@ fn a_distribution_passes_a_token_back_beside_a_new_one() {
             "Hire",
             (TakeArc::new(pool).named("worker"),),
             (back, trainee),
-            move |worker: Lent<String>| {
-                Distribution::new()
-                    .along(&to_trainee, String::from("trainee"))
-                    .along(&to_back, worker.pass_on())
-            },
+            (|worker: Lent<String>| worker.pass_on()).placement_function(
+                "trainee_first",
+                move |worker: PassOn<String>| {
+                    Placement::new()
+                        .along(&to_trainee, String::from("trainee"))
+                        .along(&to_back, worker)
+                },
+            ),
         )
         .id();
     let mut net = b.build().unwrap();
@@ -341,17 +440,18 @@ fn two_output_arcs_of_new_tokens_into_one_place_are_refused_at_build() {
         duplicate_output(by_name),
         ("T".into(), "Out".into(), ["left".into(), "right".into()])
     );
-    let distributed = net(|b, inbox, out| {
+    let placed = net(|b, inbox, out| {
         let arcs = (out.named("out"), out.named("out_2"));
         let to_out = arcs.0.arc_ref();
         b.transition(
             "T",
             (TakeArc::new(inbox).named("inbox"),),
             arcs,
-            move |n: Lent<u32>| Distribution::new().along(&to_out, *n),
+            (|n: Lent<u32>| *n)
+                .placement_function("route", move |n: u32| Placement::new().along(&to_out, n)),
         );
     });
-    assert_eq!(duplicate_output(distributed), out_2());
+    assert_eq!(duplicate_output(placed), out_2());
 
     // A routed body: the second arc is refused before the type it routes
     // is found ambiguous.

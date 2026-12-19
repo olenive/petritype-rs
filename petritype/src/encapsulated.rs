@@ -546,8 +546,8 @@ impl Net {
     /// given `&Net` and a key function `&T`, so the compiler refuses them
     /// every change through this library. It cannot see a change through
     /// interior mutability in a token (a `Mutex` reached through `&T`) or
-    /// through state the closure captured. An output distribution function
-    /// owns the body's result, so a net that result carries is under the
+    /// through state the closure captured. A placement function owns the
+    /// body's result, so a net that result carries is under the
     /// body's rule there.
     ///
     /// Three more rules, each a [`EncapsulatedRefusal`]:

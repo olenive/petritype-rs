@@ -310,7 +310,7 @@ pub(crate) fn outputs(input: &DeriveInput) -> Result<TokenStream2> {
         // the field: `arcs.heavy_arc_ref()`, with no name to misspell.
         let method = format_ident!("{}_arc_ref", field, span = span);
         let doc = format!(
-            "The handle of the output arc `{name}`, for a `Distribution` to send tokens along."
+            "The handle of the output arc `{name}`, for a `Placement` to put tokens along."
         );
         handles.push(quote!(
             #[doc = #doc]

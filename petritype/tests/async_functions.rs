@@ -16,9 +16,9 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
 use petritype::{
-    AskFiring, BuildError, Clock, DeadlinePassed, Distribution, Event, FailureKind, Firing,
-    FiringFailed, FiringInfo, Launch, Lent, Loan, ManualTime, Net, NetBuilder, NetError, NoSpawner,
-    Outcome, OutputDistribution, PassOnAll, PlaceRef, Reach, ReadArc, ReadLoan, SpawnRefused,
+    AskFiring, BuildError, Clock, DeadlinePassed, Event, FailureKind, Firing, FiringFailed,
+    FiringInfo, Launch, Lent, Loan, ManualTime, Net, NetBuilder, NetError, NoSpawner, Outcome,
+    PassOnAll, PlaceRef, Placement, PlacementFunction, Reach, ReadArc, ReadLoan, SpawnRefused,
     Spawner, SurveyArc, TakeArc, TimedOut, Timing, TransitionId, WaitWouldBlock, Waited,
     control::Value,
 };
@@ -808,10 +808,10 @@ fn a_try_stopped_in_its_step_and_gone_between_tries_keeps_its_tokens_in_use() {
     assert_eq!(net.enabling_degree(slow), 1, "free once the task let go");
 }
 
-/// The output distribution function runs in the function's task, right
-/// after its value is ready, and not at all when the function fails.
+/// The placement function runs in the function's task, right after its
+/// value is ready, and not at all when the function fails.
 #[test]
-fn the_output_distribution_function_runs_in_the_task() {
+fn the_placement_function_runs_in_the_task() {
     let ran_on: Arc<Mutex<Vec<ThreadId>>> = Arc::default();
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
@@ -832,14 +832,14 @@ fn the_output_distribution_function_runs_in_the_task() {
                 }
                 Ok(*n)
             })
-            .output_distribution(move |n: u32| {
+            .placement_function("by_parity", move |n: u32| {
                 ran.lock().unwrap().push(thread::current().id());
                 let arc = if n.is_multiple_of(2) {
                     &to_even
                 } else {
                     &to_odd
                 };
-                Distribution::new().along(arc, n)
+                Placement::new().along(arc, n)
             }),
         )
         .id();

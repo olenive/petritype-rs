@@ -8,9 +8,9 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use petritype::{
-    Distribution, Does, Event, FailureKind, Filter, FiringId, Guard, InputToken, Launch, Lent, Net,
-    NetBuilder, NetError, Out, OutputArc, OutputFault, OutputRefused, Outputs, PassOn, PassOnAll,
-    PlaceRef, PlacedToken, Query, ResetArc, TakeArc, TokenId,
+    Does, Event, FailureKind, Filter, FiringId, Guard, InputToken, Launch, Lent, Net, NetBuilder,
+    NetError, Out, OutputArc, OutputFault, OutputRefused, Outputs, PassOn, PassOnAll, PlaceRef,
+    PlacedToken, Placement, PlacementFunction, Query, ResetArc, TakeArc, TokenId,
 };
 
 mod support;
@@ -100,7 +100,7 @@ enum Form {
     Optional,
     BesideNew,
     Wiring,
-    Distributed,
+    Placed,
     AllOfAList,
     PartOfAList,
 }
@@ -148,11 +148,16 @@ fn yard(form: Form, to_yard: bool) -> (Net, PlaceRef<u32>, PlaceRef<u32>) {
             },
             |n: Lent<u32>| Back { yard: n.pass_on() },
         ),
-        Form::Distributed => {
+        Form::Placed => {
             let along = output.0.arc_ref();
-            b.transition("Back", (two().named("n"),), output, move |n: Lent<u32>| {
-                Distribution::new().along(&along, n.pass_on())
-            })
+            b.transition(
+                "Back",
+                (two().named("n"),),
+                output,
+                (|n: Lent<u32>| n.pass_on()).placement_function("back", move |n: PassOn<u32>| {
+                    Placement::new().along(&along, n)
+                }),
+            )
         }
         Form::AllOfAList => b.transition(
             "Back",
@@ -186,7 +191,7 @@ fn a_token_passed_on_to_its_own_place_keeps_its_position_in_every_form() {
         Form::Alone,
         Form::Optional,
         Form::Wiring,
-        Form::Distributed,
+        Form::Placed,
         Form::AllOfAList,
         Form::PartOfAList,
     ] {

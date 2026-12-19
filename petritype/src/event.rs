@@ -497,7 +497,7 @@ pub enum FailureKind {
     /// body returns. `"body"` with serde.
     Body,
     /// The body returned, and what it returned could not be placed: a
-    /// [`DistributionError`](crate::DistributionError) (an arc that is no
+    /// [`PlacementError`](crate::PlacementError) (an arc that is no
     /// output arc of the transition, a token of the wrong type), a
     /// [`PassOnRefused`](crate::PassOnRefused), a
     /// [`KeyRefused`](crate::KeyRefused), a write into a net it reaches

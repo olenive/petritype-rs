@@ -1,5 +1,4 @@
-//! An output distribution function whose parameter is not what the body
-//! returns.
+//! A placement function whose parameter is not what the body returns.
 //!
 //! The two halves are composed before `transition()` sees them, so the
 //! mismatch is between `make_a_ball`'s return type and the closure's
@@ -10,7 +9,7 @@
 //! path, which it does differently once the `serde` feature brings more
 //! paths into scope.
 
-use petritype::{Distribution, Lent, NetBuilder, OutputDistribution, TakeArc};
+use petritype::{Lent, NetBuilder, Placement, PlacementFunction, TakeArc};
 
 #[derive(Debug, Clone)]
 struct Paint(u8);
@@ -28,16 +27,16 @@ fn main() {
     let red = b.place::<Ball>("Red");
     let blue = b.place::<Ball>("Blue");
 
-    // `make_a_ball` returns a `Ball`, so the distribution function is handed
-    // a `Ball`, not a `Paint`.
+    // `make_a_ball` returns a `Ball`, so the placement function is handed a
+    // `Ball`, not a `Paint`.
     let balls = (red.named("red"), blue.named("blue"));
     let to_red = balls.0.arc_ref();
     b.transition(
         "Make a Ball",
         (TakeArc::new(paint).named("paint"),),
         balls,
-        make_a_ball.output_distribution(move |paint: Paint| {
-            Distribution::new().along(&to_red, Ball(paint.0))
+        make_a_ball.placement_function("to_red", move |paint: Paint| {
+            Placement::new().along(&to_red, Ball(paint.0))
         }),
     );
 }

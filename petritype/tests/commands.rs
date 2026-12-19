@@ -21,6 +21,7 @@ use petritype::{
     AskFiring, Command, CommandError, Event, FailureKind, FiringInfo, Launch, Lent, Net,
     NetBuilder, NetError, PlaceId, PlaceRef, TakeArc, TokenId, TransitionId,
 };
+use support::gate::patiently;
 use support::timeless;
 
 /// Reads a place back as plain values, oldest first.
@@ -729,15 +730,18 @@ fn a_driver_applies_commands_from_its_each_round_hook() {
         }
     });
 
-    let summary = drivers::run_indefinitely(&mut net, Mode::Sequential, None, &bell, |net| {
-        // DESIGN §9: channels are the caller's concern, and this hook is
-        // where a driver drains one.
-        for command in receiver.try_iter() {
-            net.apply(command).expect("a u32 command for a u32 place");
-        }
-        if net.count(out.id()) == 3 {
-            bell.stop();
-        }
+    // Should a wake be lost, the run would wait for good.
+    let summary = patiently("the run", &mut net, move |net| {
+        drivers::run_indefinitely(net, Mode::Sequential, None, &bell, |net| {
+            // DESIGN §9: channels are the caller's concern, and this hook is
+            // where a driver drains one.
+            for command in receiver.try_iter() {
+                net.apply(command).expect("a u32 command for a u32 place");
+            }
+            if net.count(out.id()) == 3 {
+                bell.stop();
+            }
+        })
     })
     .expect("nothing fails");
 

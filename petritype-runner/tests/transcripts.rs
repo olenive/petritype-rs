@@ -73,9 +73,9 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, Outgoing, Owner};
@@ -583,9 +583,25 @@ impl Pipes {
         lines
     }
 
-    /// Closes stdin, which ends the process, and waits for it to exit.
+    /// Closes stdin, which ends the process, and waits for it to exit:
+    /// for its output to close, as long as a line is waited for, and then
+    /// for its status. A process that kept its output open fails the test
+    /// rather than hang it.
     fn finish(mut self) {
         drop(self.stdin.take());
+        let wait = Duration::from_secs(30);
+        let deadline = Instant::now() + wait;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(_) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    let _ = self.child.kill();
+                    panic!("the process kept its output open {wait:?} after its input closed");
+                }
+            }
+        }
         let status = self.child.wait().unwrap();
         assert!(status.success(), "exit {status:?}");
     }

@@ -16,7 +16,7 @@ use petritype::{
 };
 
 mod support;
-use support::gate::{Gate, Returns};
+use support::gate::{Gate, PATIENCE, Returns, meet, patiently, within_patience};
 
 /// 2027-01-15T08:00:00Z.
 fn nine() -> SystemTime {
@@ -406,7 +406,7 @@ fn a_try_past_its_real_time_limit_has_the_whole_limit_once_its_function_returned
         let _ = returned.send(());
     });
     let firing = net.fire(charge).unwrap().unwrap();
-    started.wait();
+    meet("the first try's start", &started);
     hand.move_on(millis(60));
     net.catch_up();
     assert!(firing.is_between_tries());
@@ -428,14 +428,14 @@ fn a_try_past_its_real_time_limit_has_the_whole_limit_once_its_function_returned
     );
     assert!(told(&mut net).is_empty());
 
-    gate.wait();
-    heard.recv().unwrap();
+    meet("the first try's release", &gate);
+    heard
+        .recv_timeout(PATIENCE)
+        .expect("the abandoned function returns");
     // The function's return is noticed at a call, which launches the try;
     // its limit counts from its own launch, and the source has not moved.
-    assert!(matches!(
-        wait(&mut net, &firing),
-        Waited::Ended(Outcome::Landed { .. })
-    ));
+    let waited = patiently("the wait", &mut net, move |net| wait(net, &firing));
+    assert!(matches!(waited, Waited::Ended(Outcome::Landed { .. })));
     assert_eq!(
         told(&mut net),
         ["function_returned", "try_launched 2 at 1000", "landed"]
@@ -476,19 +476,21 @@ fn a_try_past_its_real_time_limit_is_tried_again_after_its_function_returns() {
         let helper = std::thread::spawn(move || {
             started.wait();
             mover.move_on(millis(60));
-            heard.recv().unwrap();
+            heard.recv_timeout(PATIENCE).expect("the first try fails");
         });
         let limits = Limits {
             until: Some(nine() + secs(5)),
             ..Limits::default()
         };
-        let error = drivers::run(&mut net, mode, limits).unwrap_err();
-        helper.join().unwrap();
+        let run = move |net: &mut Net| drivers::run(net, mode, limits);
+        let error = patiently("the run", &mut net, run).unwrap_err();
+        within_patience("the helper", move || helper.join()).unwrap();
         assert_eq!(still_running(&error).name, "Charge", "{mode:?}");
         assert_eq!(net.firings_between_tries().len(), 1, "{mode:?}");
-        gate.wait();
-        home.recv().unwrap();
-        let summary = drivers::run(&mut net, mode, limits).unwrap();
+        meet("the first try's release", &gate);
+        home.recv_timeout(PATIENCE)
+            .expect("the abandoned function returns");
+        let summary = patiently("the run", &mut net, run).unwrap();
         assert_eq!(summary.counts.landed, 1, "{mode:?}");
         assert_eq!(calls.load(Ordering::SeqCst), 2, "{mode:?}");
         let words = told(&mut net);
@@ -517,15 +519,18 @@ fn a_run_waits_for_a_function_whose_transition_is_switched_off_when_failed() {
         let helper = std::thread::spawn(move || {
             started.wait();
             hand.move_on(millis(60));
-            heard.recv().unwrap();
+            heard.recv_timeout(PATIENCE).expect("the first try fails");
             gate.wait();
         });
         let limits = Limits {
             until: Some(nine() + secs(5)),
             ..Limits::default()
         };
-        let summary = drivers::run(&mut net, mode, limits).unwrap();
-        helper.join().unwrap();
+        let summary = patiently("the run", &mut net, move |net| {
+            drivers::run(net, mode, limits)
+        })
+        .unwrap();
+        within_patience("the helper", move || helper.join()).unwrap();
         assert_eq!(summary.counts.landed, 1, "{mode:?}");
         assert_eq!(summary.counts.failed, 0, "{mode:?}");
         assert_eq!(calls.load(Ordering::SeqCst), 2, "{mode:?}");
@@ -557,7 +562,7 @@ fn a_wait_for_a_due_try_follows_the_declaration() {
         let hand = ManualTime::new(nine());
         let (mut net, charge, started, gate, _) = held_till(&hand, declared);
         let firing = net.fire(charge).unwrap().unwrap();
-        started.wait();
+        meet("the first try's start", &started);
         hand.move_on(millis(60));
         net.catch_up();
         net.advance().unwrap();
@@ -565,14 +570,15 @@ fn a_wait_for_a_due_try_follows_the_declaration() {
         assert!(firing.is_between_tries(), "{declared}: the try is left due");
         if declared {
             let opener = std::thread::spawn(move || gate.wait());
-            assert!(wait(&mut net, &firing).landed(), "waited for the return");
-            opener.join().unwrap();
+            let waited = patiently("the wait", &mut net, move |net| wait(net, &firing));
+            assert!(waited.landed(), "waited for the return");
+            within_patience("the opener", move || opener.join()).unwrap();
         } else {
             assert!(matches!(
                 net.wait(std::slice::from_ref(&firing)),
                 Err(NetError::FunctionStillRunning(_))
             ));
-            gate.wait();
+            meet("the first try's release", &gate);
         }
     }
 }
@@ -646,11 +652,12 @@ fn a_run_waits_for_a_failed_firings_function_then_fires_what_is_enabled() {
         let helper = std::thread::spawn(move || {
             started.wait();
             hand.move_on(millis(60));
-            heard.recv().unwrap();
+            heard.recv_timeout(PATIENCE).expect("Charge fails");
             gate.wait();
         });
-        let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
-        helper.join().unwrap();
+        let run = move |net: &mut Net| drivers::run(net, mode, Limits::default());
+        let summary = patiently("the run", &mut net, run).unwrap();
+        within_patience("the helper", move || helper.join()).unwrap();
         assert!(summary.quiesced, "{mode:?}");
         let words = told(&mut net);
         let failed = words
@@ -726,11 +733,12 @@ fn a_launch_waits_for_the_thread_of_a_function_that_returned() {
         let helper = std::thread::spawn(move || {
             started.wait();
             hand.move_on(millis(60));
-            heard.recv().unwrap();
+            heard.recv_timeout(PATIENCE).expect("Charge fails");
             gate.wait();
         });
-        let summary = drivers::run(&mut net, Mode::Concurrent, Limits::default()).unwrap();
-        helper.join().unwrap();
+        let run = |net: &mut Net| drivers::run(net, Mode::Concurrent, Limits::default());
+        let summary = patiently("the run", &mut net, run).unwrap();
+        within_patience("the helper", move || helper.join()).unwrap();
         assert!(summary.quiesced, "round {round}");
         let words = told(&mut net);
         let failed = words
@@ -753,11 +761,11 @@ fn a_run_ends_beside_a_cancelled_firings_function_as_before() {
         let hand = ManualTime::new(nine());
         let (mut net, started, gate) = charge_and_refund(&hand, false);
         let firing = net.fire(None).unwrap().unwrap();
-        started.wait();
+        meet("Charge's start", &started);
         assert_eq!(net.cancel_in_flight(), [firing], "{mode:?}");
         let error = drivers::run(&mut net, mode, Limits::default()).unwrap_err();
         assert_eq!(still_running(&error).name, "Charge", "{mode:?}");
-        gate.wait();
+        meet("Charge's release", &gate);
     }
 }
 
@@ -805,7 +813,7 @@ fn a_run_names_only_the_functions_it_does_not_wait_for() {
         };
         let firings = net.step_with(three).unwrap();
         assert_eq!(firings.len(), 3, "{mode:?}");
-        started.wait();
+        meet("the three starts", &started);
         hand.move_on(millis(60));
         net.catch_up();
         assert_eq!(net.abandoned().len(), 3, "{mode:?}");
@@ -821,7 +829,7 @@ fn a_run_names_only_the_functions_it_does_not_wait_for() {
             words.contains("the functions of firing 2 of transition \"Audit\", firing 3 of transition \"Weigh\" still run"),
             "{mode:?}: {words}"
         );
-        gate.wait();
+        meet("the three releases", &gate);
     }
 }
 
@@ -1128,12 +1136,13 @@ fn a_wait_on_a_clock_that_moves_sleeps_to_the_next_try() {
         matches!(event, Event::TryFailed { .. })
     });
     let mover = std::thread::spawn(move || {
-        heard.recv().unwrap();
+        heard.recv_timeout(PATIENCE).expect("the first try fails");
         hand.move_on(secs(1));
     });
     let firing = till.net.fire(till.charge).unwrap().unwrap();
-    assert!(wait(&mut till.net, &firing).landed());
-    mover.join().unwrap();
+    let waited = patiently("the wait", &mut till.net, move |net| wait(net, &firing));
+    assert!(waited.landed());
+    within_patience("the mover", move || mover.join()).unwrap();
     assert_eq!(
         told(&mut till.net),
         [

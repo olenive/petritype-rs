@@ -15,7 +15,7 @@ use petritype::{
 };
 
 mod support;
-use support::gate::Gate;
+use support::gate::{Gate, PATIENCE};
 
 const ROOM: Launch = Launch {
     threads: std::num::NonZeroUsize::new(8),
@@ -73,7 +73,9 @@ fn a_firing_s_instants_are_the_clock_s_readings() {
     let first = net.launch_with(first.id(), Value::None, ROOM).unwrap();
     let second = net.launch_with(second.id(), Value::None, ROOM).unwrap();
     let ten = start() + Duration::from_secs(10);
-    let told: Vec<SystemTime> = (0..2).map(|_| heard.recv().unwrap()).collect();
+    let told: Vec<SystemTime> = (0..2)
+        .map(|_| heard.recv_timeout(PATIENCE).expect("each body starts"))
+        .collect();
     assert_eq!(told, [ten, ten], "the body is told its launch on the clock");
     assert_eq!(
         (first.launched_at(), second.launched_at()),

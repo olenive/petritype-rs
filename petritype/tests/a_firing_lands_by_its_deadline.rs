@@ -1096,7 +1096,7 @@ fn a_run_does_not_advance_to_the_deadline_of_a_firing_in_flight() {
         });
         gate.arrivals(1);
         gate.open();
-        let (summary, now) = running.join().unwrap();
+        let (summary, now) = within_patience("the run", move || running.join()).unwrap();
         let summary = summary.unwrap();
         assert_eq!(
             (summary.counts.landed, summary.counts.failed),

@@ -4,18 +4,19 @@
 //! hears each body of a net return through `Net::wake_on_return`; a
 //! [`Deadline`] for a run that would otherwise wait for good; and
 //! [`within_patience`], for a call that waits to be told by another
-//! thread. None of them sleeps or polls; each gives up after [`PATIENCE`],
-//! so that a test that fails does so rather than hang.
+//! thread, with [`patiently`] for one on a net and [`meet`] at a barrier.
+//! None of them sleeps or polls; each gives up after [`PATIENCE`], so that
+//! a test that fails does so rather than hang.
 
 use std::panic::resume_unwind;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Barrier, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use petritype::Net;
 use petritype::drivers::RunSignal;
+use petritype::{Net, NetBuilder};
 
 /// How long a body waits at a gate, or a test for a body, before it gives
 /// up: far longer than any of them takes.
@@ -220,4 +221,31 @@ pub fn within_patience<T: Send + 'static>(
             Ok(()) => unreachable!("a thread that returns sends what it returned"),
         },
     }
+}
+
+/// What `act` gives back, done to `net` [`within_patience`]: for a wait, a
+/// fire or step that waits, or a run, that only something another thread
+/// does or tells ends, a move of a source of real time moved by hand among
+/// them. The net goes there and back, an empty net in its place meanwhile.
+pub fn patiently<T: Send + 'static>(
+    what: &str,
+    net: &mut Net,
+    act: impl FnOnce(&mut Net) -> T + Send + 'static,
+) -> T {
+    let mut away = std::mem::replace(net, NetBuilder::new().build().unwrap());
+    let (done, back) = within_patience(what, move || {
+        let done = act(&mut away);
+        (done, away)
+    });
+    *net = back;
+    done
+}
+
+/// Waits at `barrier` [`within_patience`], as the test's side of it: should
+/// the other side never come, the test fails, saying that `what` stalled.
+pub fn meet(what: &str, barrier: &Arc<Barrier>) {
+    let barrier = Arc::clone(barrier);
+    within_patience(what, move || {
+        barrier.wait();
+    });
 }

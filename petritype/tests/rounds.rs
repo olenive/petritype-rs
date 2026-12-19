@@ -14,7 +14,7 @@ use petritype::drivers::{self, Mode, RunSignal};
 use petritype::{Command, Lent, Net, NetBuilder, PlaceRef, TakeArc};
 
 mod support;
-use support::gate::{Deadline, PATIENCE};
+use support::gate::{Deadline, PATIENCE, within_patience};
 
 const MODES: [Mode; 2] = [Mode::Sequential, Mode::Concurrent];
 
@@ -179,24 +179,28 @@ fn a_wake_wakes_a_run_that_waits() {
             wakes.wake();
         });
 
-        let mut rounds = 0;
-        let mut applied_in = None;
-        let mut fired_by = None;
-        drivers::run_indefinitely(&mut net, mode, None, &signal, |net| {
-            rounds += 1;
-            if rounds == 2 {
-                round_over.send(()).expect("the sender listens");
-            }
-            for command in commands.try_iter() {
-                net.apply(command).expect("a place of u32");
-                applied_in = Some(rounds);
-            }
-            if net.count(out.id()) == 1 {
-                fired_by = Some(rounds);
-                signal.stop();
-            }
-        })
-        .expect("nothing fails");
+        // Should the wake be lost, the run would wait for good.
+        let (applied_in, fired_by) = within_patience("the run", move || {
+            let mut rounds = 0;
+            let mut applied_in = None;
+            let mut fired_by = None;
+            drivers::run_indefinitely(&mut net, mode, None, &signal, |net| {
+                rounds += 1;
+                if rounds == 2 {
+                    round_over.send(()).expect("the sender listens");
+                }
+                for command in commands.try_iter() {
+                    net.apply(command).expect("a place of u32");
+                    applied_in = Some(rounds);
+                }
+                if net.count(out.id()) == 1 {
+                    fired_by = Some(rounds);
+                    signal.stop();
+                }
+            })
+            .expect("nothing fails");
+            (applied_in, fired_by)
+        });
         sender.join().expect("sent");
 
         let applied_in = applied_in.expect("the command was taken");
@@ -285,20 +289,23 @@ fn a_stop_ends_the_wait_for_a_pace() {
             thread::sleep(Duration::from_millis(30));
             stops.stop();
         });
-        let mut calls = 0;
         let started = Instant::now();
-        let summary = drivers::run_indefinitely(
-            &mut net,
-            mode,
-            Some(Duration::from_secs(3600)),
-            &signal,
-            |_| {
-                calls += 1;
-                if calls == 2 {
-                    tell.send(()).expect("the stopper listens");
-                }
-            },
-        )
+        // Should the stop be lost, the run would wait out its pace.
+        let summary = within_patience("the run", move || {
+            let mut calls = 0;
+            drivers::run_indefinitely(
+                &mut net,
+                mode,
+                Some(Duration::from_secs(3600)),
+                &signal,
+                |_| {
+                    calls += 1;
+                    if calls == 2 {
+                        tell.send(()).expect("the stopper listens");
+                    }
+                },
+            )
+        })
         .expect("nothing fails");
         stopper.join().expect("stopped");
         assert!(started.elapsed() < PATIENCE, "{mode:?}");

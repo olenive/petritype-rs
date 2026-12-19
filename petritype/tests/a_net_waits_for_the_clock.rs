@@ -475,7 +475,7 @@ fn on_a_moving_clock_a_run_that_ends_sleeps_until_until() {
             // Released, to fail rather than hang.
             hand.move_on(secs(3_600));
         }
-        let (summary, ended_at) = running.join().unwrap();
+        let (summary, ended_at) = within_patience("the run", move || running.join()).unwrap();
         let summary = summary.unwrap();
         assert_eq!(ended_at, nine() + secs(30), "{mode:?}: it slept until then");
         assert_eq!(summary.counts.launched, 1, "{mode:?}: Kick");
@@ -526,7 +526,7 @@ fn on_a_moving_clock_a_run_with_until_sleeps_at_rest_until_then() {
             // Released, to fail rather than hang.
             hand.move_on(secs(3_600));
         }
-        let (summary, ended_at) = running.join().unwrap();
+        let (summary, ended_at) = within_patience("the run", move || running.join()).unwrap();
         let summary = summary.unwrap();
         assert_eq!(ended_at, nine() + secs(30), "{mode:?}: it slept until then");
         assert_eq!(summary.counts.launched, 1, "{mode:?}: Kick");
@@ -557,7 +557,7 @@ fn a_run_that_ends_does_not_sleep_for_a_net_no_step_enters() {
             // Released, to fail rather than hang.
             hand.move_on(secs(3_600));
         }
-        let (summary, net) = running.join().unwrap();
+        let (summary, net) = within_patience("the run", move || running.join()).unwrap();
         assert_eq!(net.now(), nine(), "{mode:?}: it did not sleep");
         assert!(summary.unwrap().quiesced, "{mode:?}");
     }
@@ -620,7 +620,7 @@ fn a_run_asleep_for_a_timed_transition_wakes_for_a_sooner_recheck() {
         // Then to Ring, after which the run ends; far on, should Look not
         // have launched, to fail rather than hang.
         hand.move_on(if at.is_ok() { secs(50) } else { secs(3_600) });
-        let (summary, ended_at) = running.join().unwrap();
+        let (summary, ended_at) = within_patience("the run", move || running.join()).unwrap();
         assert_eq!(at, Ok(nine() + secs(10)), "{mode:?}: Look, at its recheck");
         assert_eq!(summary.unwrap().counts.launched, 2, "{mode:?}");
         assert_eq!(ended_at, nine() + secs(60), "{mode:?}: after Ring");
@@ -726,7 +726,10 @@ fn a_run_about_to_end_that_finds_something_can_launch_goes_on() {
             look(&mut b, move || is_open.load(Ordering::SeqCst), launched);
             probe(&mut b, open);
             let mut net = b.build().unwrap();
-            let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
+            // On the source moved by hand, a run that slept would sleep for
+            // good.
+            let run = move || drivers::run(&mut net, mode, Limits::default());
+            let summary = within_patience("the run", run).unwrap();
             assert_eq!(
                 launches.try_recv(),
                 Ok(nine()),

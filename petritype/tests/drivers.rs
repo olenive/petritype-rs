@@ -853,17 +853,20 @@ fn run_indefinitely_waits_for_stop_on_an_idle_net() {
         let bell = RunSignal::new();
         let (tell, heard) = mpsc::channel();
         let handle = stopper(bell.clone(), heard, Duration::from_millis(50), || ());
-        let mut rounds = 0;
 
-        let summary = drivers::run_indefinitely(&mut net, mode, None, &bell, |_net| {
-            rounds += 1;
-            if rounds == 2 {
-                tell.send(()).expect("the stopper listens");
-            }
-        })
-        .expect("an idle net is not an error");
-        // Read as the run returns: set only if the stop came first.
-        let stopped = bell.is_stopped();
+        // Should the stop be lost, the run would wait for good.
+        let (summary, rounds, stopped) = within_patience("the run", move || {
+            let mut rounds = 0;
+            let summary = drivers::run_indefinitely(&mut net, mode, None, &bell, |_net| {
+                rounds += 1;
+                if rounds == 2 {
+                    tell.send(()).expect("the stopper listens");
+                }
+            })
+            .expect("an idle net is not an error");
+            // Read as the run returns: set only if the stop came first.
+            (summary, rounds, bell.is_stopped())
+        });
         handle.join().expect("the stopper finished");
 
         assert!(

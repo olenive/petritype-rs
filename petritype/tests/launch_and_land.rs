@@ -21,7 +21,7 @@ use petritype::{
 };
 
 mod support;
-use support::gate::{Gate, Returns};
+use support::gate::{Gate, PATIENCE, Returns};
 use support::{UNTIMED, Waiting, timeless};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -226,7 +226,8 @@ fn a_launched_transition_is_in_flight_until_it_lands() {
         "switched on, and in flight"
     );
 
-    ran.recv().expect("the body runs on its own thread");
+    ran.recv_timeout(PATIENCE)
+        .expect("the body runs on its own thread");
     assert!(
         net.is_in_flight(double),
         "running the body changes nothing in the net"
@@ -399,7 +400,7 @@ fn landed_moves_at_landing_and_not_before_and_launched_at_launch() {
     let firing = net.fire(double).unwrap().expect("named");
     assert_eq!(net.counts().landed, 0, "launched");
     assert_eq!(net.counts().launched, 1, "launched");
-    ran.recv().unwrap();
+    ran.recv_timeout(PATIENCE).expect("the body runs");
     assert_eq!(net.counts().landed, 0, "run, but nothing has landed");
     assert_eq!(net.counts().unended(), 1, "run, and still in flight");
 
@@ -732,7 +733,9 @@ fn three_firings_run_at_the_same_time_on_three_threads() {
     assert!(net.enabled().is_empty());
 
     for _ in 0..3 {
-        returning.recv().unwrap();
+        returning
+            .recv_timeout(PATIENCE)
+            .expect("each body passes the barrier");
     }
     assert_eq!(peak.load(Ordering::SeqCst), 3, "three bodies at once");
     assert_eq!(

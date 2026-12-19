@@ -25,7 +25,7 @@ use petritype::{
 
 mod support;
 use support::executors::{ByHand, Dropped, Pool, Signal};
-use support::gate::{Gate, Returns, within_patience};
+use support::gate::{Gate, Returns, patiently, within_patience};
 
 fn start() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
@@ -33,26 +33,6 @@ fn start() -> SystemTime {
 
 fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
-}
-
-/// What `act` gives back, done to `net` on a thread of its own: for a wait,
-/// a fire or step that waits, or a run, on a pool, which only the end of an
-/// async function, told from another thread, ends. Should that never be
-/// told, the test fails, saying that `what` stalled, rather than hang
-/// ([`within_patience`]). The net goes there and back, an empty net in its
-/// place meanwhile.
-fn patiently<T: Send + 'static>(
-    what: &str,
-    net: &mut Net,
-    act: impl FnOnce(&mut Net) -> T + Send + 'static,
-) -> T {
-    let mut away = std::mem::replace(net, NetBuilder::new().build().unwrap());
-    let (done, back) = within_patience(what, move || {
-        let done = act(&mut away);
-        (done, away)
-    });
-    *net = back;
-    done
 }
 
 /// A net with `Inbox` holding `tokens` and `Fetch`, async, which waits for
@@ -1232,7 +1212,9 @@ fn a_loan_moved_out_of_the_future_keeps_its_token_in_use() {
     .unwrap()
     .unwrap();
     assert!(firing.outcome().unwrap().landed());
-    let kept = loans.recv().unwrap();
+    let kept = loans
+        .recv_timeout(support::gate::PATIENCE)
+        .expect("the future sent its loan");
     assert_eq!(kept, 10);
     assert!(
         matches!(net.fire(take_config), Err(NetError::TokensBeingRead { .. })),

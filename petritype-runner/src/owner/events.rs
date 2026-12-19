@@ -795,7 +795,9 @@ impl Telling<'_> {
 /// How a failure's kind is told on the wire.
 fn wire_kind(kind: FailureKind) -> protocol::FailureKind {
     match kind {
-        FailureKind::Body => protocol::FailureKind::Body,
+        FailureKind::TransitionFunction => protocol::FailureKind::TransitionFunction,
+        FailureKind::PlacementFunction => protocol::FailureKind::PlacementFunction,
+        FailureKind::NetFunction => protocol::FailureKind::NetFunction,
         FailureKind::Unplaced => protocol::FailureKind::Unplaced,
         FailureKind::Cancelled => protocol::FailureKind::Cancelled,
         FailureKind::TimedOut => protocol::FailureKind::TimedOut,

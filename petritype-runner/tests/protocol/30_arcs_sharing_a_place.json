@@ -3024,7 +3024,7 @@
      "params": {
       "firing": 9,
       "transition": "Sort Fridge",
-      "kind": "body",
+      "kind": "transition_function",
       "error": "<label>",
       "put_back": [
        {
@@ -3079,7 +3079,7 @@
         "firing": 9,
         "transition": "Sort Fridge",
         "status": "failed",
-        "kind": "body",
+        "kind": "transition_function",
         "error": "<label>"
        }
       ],

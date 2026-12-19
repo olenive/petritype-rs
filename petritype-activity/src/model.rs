@@ -1317,7 +1317,7 @@ mod tests {
         Event::Failed {
             firing: FiringId::new(firing),
             transition,
-            kind: FailureKind::Body,
+            kind: FailureKind::TransitionFunction,
             error: "no".to_owned(),
             put_back,
             abandoned: false,

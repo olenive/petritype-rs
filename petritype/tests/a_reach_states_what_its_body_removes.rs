@@ -218,7 +218,7 @@ fn a_put_before_the_removal_is_refused_over_capacity() {
     let mut rank = rank(vec![ann], swap(), &[Act::PutDriver, Act::Remove("Driver")]);
     let firing = rank.fire();
     let failed = failure(&firing);
-    assert_eq!(failed.kind, FailureKind::Body);
+    assert_eq!(failed.kind, FailureKind::TransitionFunction);
     assert!(
         matches!(
             net_error(failed),
@@ -302,7 +302,7 @@ fn a_removal_where_no_entry_states_one_is_refused_as_made() {
     );
     let firing = not_named.fire();
     let failed = failure(&firing);
-    assert_eq!(failed.kind, FailureKind::Body);
+    assert_eq!(failed.kind, FailureKind::TransitionFunction);
     assert!(
         matches!(
             net_error(failed),
@@ -328,7 +328,7 @@ fn a_removal_where_no_entry_states_one_is_refused_as_made() {
     );
     let firing = no_removal.fire();
     let failed = failure(&firing);
-    assert_eq!(failed.kind, FailureKind::Body);
+    assert_eq!(failed.kind, FailureKind::TransitionFunction);
     assert!(
         matches!(
             net_error(failed),
@@ -366,7 +366,7 @@ fn a_removal_beyond_the_most_is_refused_as_made() {
     );
     let firing = rank.fire();
     let failed = failure(&firing);
-    assert_eq!(failed.kind, FailureKind::Body);
+    assert_eq!(failed.kind, FailureKind::TransitionFunction);
     assert!(
         matches!(
             net_error(failed),
@@ -456,7 +456,7 @@ fn a_removal_alone_puts_nothing() {
     );
     let firing = puts.fire();
     let failed = failure(&firing);
-    assert_eq!(failed.kind, FailureKind::Body);
+    assert_eq!(failed.kind, FailureKind::TransitionFunction);
     assert!(
         matches!(
             net_error(failed),
@@ -632,7 +632,7 @@ fn a_token_out_with_an_inner_firing_is_not_there_to_remove() {
     reserve(&mut taken);
     let firing = taken.fire();
     let failed = failure(&firing);
-    assert_eq!(failed.kind, FailureKind::Body);
+    assert_eq!(failed.kind, FailureKind::TransitionFunction);
     assert!(
         matches!(net_error(failed), NetError::NoSuchToken { token, .. } if *token == ann_id),
         "{}",

@@ -427,7 +427,7 @@ fn a_failing_serve_restores_the_order_and_nothing_else() {
             Event::Failed {
                 firing,
                 transition: till.serve,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: "no shelf holds caviar".into(),
                 put_back: vec![PlacedToken {
                     arc: 0,

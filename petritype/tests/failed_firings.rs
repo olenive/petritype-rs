@@ -202,7 +202,7 @@ fn a_panicking_body_fails_its_firing_and_comes_home() {
             Event::Failed {
                 firing,
                 transition: boom,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: String::from("panicked: boom"),
                 put_back: placed(0, &consumed),
                 abandoned: false,
@@ -288,7 +288,7 @@ fn a_reading_body_that_panics_fails_its_firing() {
             Event::Failed {
                 firing,
                 transition: bump,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: String::from("panicked: boom"),
                 put_back: placed(0, &consumed),
                 abandoned: false,
@@ -356,7 +356,7 @@ fn a_panic_on_a_worker_thread_kills_neither_the_thread_nor_the_transition() {
         [Event::Failed {
             firing: FiringId::new(1),
             transition: boom,
-            kind: FailureKind::Body,
+            kind: FailureKind::TransitionFunction,
             error: String::from("panicked: boom 1"),
             put_back: placed(0, &consumed),
             abandoned: false,
@@ -481,7 +481,7 @@ fn a_failed_firing_has_every_token_back_where_it_was_with_its_id() {
             Event::Failed {
                 firing,
                 transition: work,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: String::from("refused"),
                 put_back: [placed(0, &before_jobs[..1]), placed(1, &before_batch)].concat(),
                 abandoned: false,
@@ -574,7 +574,7 @@ fn a_firing_whose_body_panicked_has_its_tokens_back() {
             Event::Failed {
                 firing,
                 transition: boom,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: String::from("panicked: boom"),
                 put_back: placed(0, &before[..1]),
                 abandoned: false,
@@ -711,7 +711,7 @@ fn a_read_place_is_untouched_by_a_failure() {
             Event::Failed {
                 firing,
                 transition: work,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: String::from("refused"),
                 put_back: placed(0, &before_jobs),
                 abandoned: false,
@@ -904,7 +904,7 @@ fn a_failure_has_its_tokens_back_when_launched_and_landed_in_separate_calls_too(
     let late = net.put(jobs, 30);
 
     let failure = failed(&mut net, firing, "the body refuses");
-    assert_eq!(failure.kind, FailureKind::Body);
+    assert_eq!(failure.kind, FailureKind::TransitionFunction);
 
     assert_eq!(
         pairs(&net, jobs.id()),
@@ -938,7 +938,7 @@ fn a_failure_has_its_tokens_back_when_launched_and_landed_in_separate_calls_too(
             Event::Failed {
                 firing: FiringId::new(1),
                 transition: work,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: String::from("refused"),
                 put_back: placed(0, &consumed),
                 abandoned: false,

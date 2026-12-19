@@ -1051,7 +1051,7 @@ mod tests {
         let Some(Outcome::Failed(failed)) = firing.outcome() else {
             panic!("failed, not {:?}", firing.outcome());
         };
-        assert_eq!(failed.kind, FailureKind::Body);
+        assert_eq!(failed.kind, FailureKind::TransitionFunction);
         assert!(matches!(
             failed.error.downcast_ref::<NetError>(),
             Some(NetError::ReachWithoutMost {

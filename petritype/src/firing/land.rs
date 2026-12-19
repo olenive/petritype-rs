@@ -312,7 +312,7 @@ impl Net {
                         return Ok(());
                     }
                     Err(failed) => {
-                        kind = FailureKind::Body;
+                        kind = FailureKind::NetFunction;
                         error = Box::new(failed);
                     }
                 }
@@ -358,34 +358,51 @@ impl Net {
         let writes = hold.as_deref().map(Hold::take_writes).unwrap_or_default();
         let refused_nets = hold.as_deref().and_then(Hold::refused_nets);
         let limited = hold.as_deref().is_some_and(Hold::wrote_limited);
-        // The body's own failure, decided before anything is let go of: it
-        // returned `Err`, panicked or wrote where it may not, or its writes
-        // take a place over its capacity as they land together, each as it
-        // was asked as it was made. A firing with tries left tries again.
-        let (produced, mut failure) = match outcome {
+        // The firing's own failure, decided before anything is let go of,
+        // with its kind: the body returned `Err`, panicked or wrote where it
+        // may not, or its writes take a place over its capacity as they land
+        // together, each as it was asked as it was made; its placement
+        // function panicked; or its deadline failed at the launch, which is
+        // no failure of either. A firing with tries left tries again, but
+        // for a failure of a function the net is given.
+        let (produced, mut failure): (_, Option<(BoxedError, FailureKind)>) = match outcome {
             ErasedOutcome::Ok(produced) => {
                 let refused = if limited {
                     self.check_written_room(&flight.consumed, &writes).err()
                 } else {
                     None
                 };
-                (Some(produced), refused)
+                (
+                    Some(produced),
+                    refused.map(|error| (error, FailureKind::TransitionFunction)),
+                )
             }
-            ErasedOutcome::Err(error) => (None, Some(error)),
+            ErasedOutcome::Err(error) => {
+                let kind = if error.is::<crate::error::DeadlineFailed>() {
+                    FailureKind::NetFunction
+                } else {
+                    FailureKind::TransitionFunction
+                };
+                (None, Some((error, kind)))
+            }
+            ErasedOutcome::PlacementPanicked(panicked) => (
+                None,
+                Some((
+                    Box::new(panicked) as BoxedError,
+                    FailureKind::PlacementFunction,
+                )),
+            ),
         };
-        // A deadline that failed at the launch is no failure of the
-        // function, and is not tried again.
-        let deadline_failed = failure
-            .as_ref()
-            .is_some_and(|error| error.is::<crate::error::DeadlineFailed>());
         if tries_left
-            && !deadline_failed
-            && let Some(error) = failure.take()
+            && failure
+                .as_ref()
+                .is_some_and(|(_, kind)| *kind != FailureKind::NetFunction)
+            && let Some((error, kind)) = failure.take()
         {
             match self.next_try_due(transition, id, flight.try_number) {
                 Ok(next_try) => {
                     let tried = super::tries::Tried {
-                        kind: FailureKind::Body,
+                        kind,
                         error,
                         abandoned: false,
                         watch,
@@ -404,7 +421,7 @@ impl Net {
                     }
                     return Ok(());
                 }
-                Err(failed) => failure = Some(Box::new(failed)),
+                Err(failed) => failure = Some((Box::new(failed), FailureKind::NetFunction)),
             }
         }
         drop(kept_hold);
@@ -432,7 +449,7 @@ impl Net {
             (Some(produced), None) => {
                 self.land_outcome(firing, produced, (writes, limited), refused_nets, note)
             }
-            (_, Some(error)) => Err(self.fail(firing, error, FailureKind::Body, refused_nets)),
+            (_, Some((error, kind))) => Err(self.fail(firing, error, kind, refused_nets)),
             (None, None) => unreachable!("a body that failed has its failure"),
         }
     }

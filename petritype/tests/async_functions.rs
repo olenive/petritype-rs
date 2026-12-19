@@ -1123,6 +1123,73 @@ fn the_placement_function_runs_in_the_task() {
     assert!(ran.iter().all(|id| pool.polled_on().contains(id)));
 }
 
+/// A panic of the placement function in the task fails the firing of its
+/// own kind, its token back, and a panic of the function before it of the
+/// function's, for a future that gives its value plainly and one that gives
+/// it in an `Ok`.
+#[test]
+fn a_panic_of_the_placement_function_in_the_task_fails_the_firing_of_its_own_kind() {
+    let cases = [
+        (3, FailureKind::PlacementFunction, "no arc for 3"),
+        (4, FailureKind::TransitionFunction, "no 4 today"),
+    ];
+    for fallible in [false, true] {
+        for (n, kind, message) in cases {
+            let mut b = NetBuilder::new();
+            let inbox = b.place::<u32>("Inbox");
+            let out = b.place::<u32>("Out");
+            b.seed(inbox, [n]);
+            let to_out = out.named("out");
+            let along = to_out.arc_ref();
+            let place = move |n: u32| {
+                assert_ne!(n, 3, "no arc for 3");
+                Placement::new().along(&along, n)
+            };
+            let get = |n: u32| {
+                assert_ne!(n, 4, "no 4 today");
+                n
+            };
+            let inputs = (TakeArc::new(inbox).named("n"),);
+            let sort = if fallible {
+                b.transition_async(
+                    "Sort",
+                    inputs,
+                    (to_out,),
+                    (move |n: Loan<u32>| async move { Ok::<_, std::fmt::Error>(get(*n)) })
+                        .placement_function("by_number", place),
+                )
+                .id()
+            } else {
+                b.transition_async(
+                    "Sort",
+                    inputs,
+                    (to_out,),
+                    (move |n: Loan<u32>| async move { get(*n) })
+                        .placement_function("by_number", place),
+                )
+                .id()
+            };
+            let mut net = b.build().unwrap();
+            let pool = Pool::new(1);
+            net.set_spawner(pool.spawner()).unwrap();
+            let firing = patiently("the fire", &mut net, move |net| {
+                net.fire_with(sort, Launch::WAIT)
+            })
+            .unwrap()
+            .unwrap();
+            let failed = failure(&firing);
+            let case = format!("fallible {fallible}, {n}");
+            assert_eq!(failed.kind, kind, "{case}");
+            let panicked = failed
+                .error
+                .downcast_ref::<petritype::BodyPanicked>()
+                .expect("a panic");
+            assert!(panicked.message.contains(message), "{case}: {panicked}");
+            assert_eq!(values(&net, inbox), [n], "{case}");
+        }
+    }
+}
+
 /// A function that blocks its executor's thread past its limit, which no
 /// call can notice meanwhile, fails as timed out when it returns, its
 /// result refused.
@@ -1249,7 +1316,7 @@ fn a_panic_inside_a_step_fails_the_firing() {
     .unwrap()
     .unwrap();
     let failed = failure(&firing);
-    assert_eq!(failed.kind, FailureKind::Body);
+    assert_eq!(failed.kind, FailureKind::TransitionFunction);
     let panicked = failed
         .error
         .downcast_ref::<petritype::BodyPanicked>()

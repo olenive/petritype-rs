@@ -160,8 +160,8 @@ pub enum Notification {
         firing: u64,
         /// The transition whose firing failed.
         transition: String,
-        /// `body` for a body that returned an error or panicked, `result`
-        /// for a result that could not be placed.
+        /// How it failed: by which function, or `result` for a result that
+        /// could not be placed ([`FailureKind`]).
         kind: FailureKind,
         /// The error's text.
         error: String,
@@ -194,7 +194,8 @@ pub enum Notification {
         transition: String,
         /// The number of the try that failed: 1 for the first.
         try_number: u32,
-        /// `body` or `timed_out`, the kinds tried again.
+        /// `transition_function`, `placement_function` or `timed_out`, the
+        /// kinds tried again.
         kind: FailureKind,
         /// The error's text.
         error: String,
@@ -709,9 +710,14 @@ pub struct PutBack {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureKind {
-    /// The body failed or did what it may not: it returned an error,
-    /// panicked, or wrote where a net it was lent refused it.
-    Body,
+    /// The transition's function failed or did what it may not: it returned
+    /// an error, panicked, or wrote where a net it was lent refused it.
+    TransitionFunction,
+    /// The transition's placement function failed.
+    PlacementFunction,
+    /// A function the net is given failed: the transition's net-time
+    /// deadline at the launch, or its wait between tries.
+    NetFunction,
     /// What the body returned could not be placed: `"result"` on the wire.
     #[serde(rename = "result")]
     Unplaced,
@@ -722,7 +728,8 @@ pub enum FailureKind {
     /// The firing had not landed when its net's clock read its net-time
     /// deadline.
     DeadlinePassed,
-    /// A word this version does not know, written back unchanged.
+    /// A word this version does not know, written back unchanged: an older
+    /// runner's `"body"` among them.
     #[serde(untagged)]
     Other(String),
 }
@@ -1337,7 +1344,7 @@ mod tests {
         let failed = Notification::Failed {
             firing: 8,
             transition: "Glaze".into(),
-            kind: FailureKind::Body,
+            kind: FailureKind::TransitionFunction,
             error: "cracked".into(),
             put_back: vec![PutBack {
                 arc: "cup".into(),
@@ -1354,7 +1361,7 @@ mod tests {
         assert_eq!(
             to_value(&failed),
             json!({"method": "failed", "params": {"firing": 8, "transition": "Glaze",
-                "kind": "body", "error": "cracked",
+                "kind": "transition_function", "error": "cracked",
                 "put_back": [{"arc": "cup", "place": "Bench", "id": "2"}],
                 "marking_version": 14, "running": false}})
         );
@@ -1370,8 +1377,16 @@ mod tests {
             FailureKind::Other("struck_by_lightning".into()),
             "a later kind reads"
         );
+        let kind: FailureKind = serde_json::from_value(json!("body")).unwrap();
+        assert_eq!(
+            kind,
+            FailureKind::Other("body".into()),
+            "an older runner's word is no kind of this version's"
+        );
         for (kind, word) in [
-            (FailureKind::Body, "body"),
+            (FailureKind::TransitionFunction, "transition_function"),
+            (FailureKind::PlacementFunction, "placement_function"),
+            (FailureKind::NetFunction, "net_function"),
             (FailureKind::Unplaced, "result"),
             (FailureKind::Cancelled, "cancelled"),
             (FailureKind::TimedOut, "timed_out"),
@@ -1666,8 +1681,9 @@ mod tests {
             assert_eq!(back, line);
         }
         let quiet: Notification = serde_json::from_value(json!({"method": "try_failed",
-            "params": {"firing": 3, "transition": "Charge", "try_number": 1, "kind": "body",
-            "error": "declined", "next_try_at": "2027-01-15T08:00:01.000Z",
+            "params": {"firing": 3, "transition": "Charge", "try_number": 1,
+            "kind": "placement_function", "error": "declined",
+            "next_try_at": "2027-01-15T08:00:01.000Z",
             "marking_version": 5, "running": false}}))
         .unwrap();
         assert!(matches!(

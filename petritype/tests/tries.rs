@@ -164,11 +164,11 @@ fn a_firing_with_one_try_fails_as_before() {
     let waited = wait(&mut till.net, &firing);
     assert_eq!(
         waited.failure().map(|failed| failed.kind),
-        Some(FailureKind::Body)
+        Some(FailureKind::TransitionFunction)
     );
     assert_eq!(
         told(&mut till.net),
-        ["launched", "failed Body (declined on call 1)"]
+        ["launched", "failed TransitionFunction (declined on call 1)"]
     );
     assert_eq!(till.net.count(till.orders.id()), 1, "the order is back");
     let (_, info) = till.net.transitions().next().unwrap();
@@ -178,7 +178,7 @@ fn a_firing_with_one_try_fails_as_before() {
     let mut till = still(&[false], nothing, |_| {});
     let error = drivers::run(&mut till.net, Mode::Sequential, Limits::default()).unwrap_err();
     assert!(
-        matches!(&error, DriverError::FiringFailed { error, .. } if error.kind == FailureKind::Body),
+        matches!(&error, DriverError::FiringFailed { error, .. } if error.kind == FailureKind::TransitionFunction),
         "{error}"
     );
 }
@@ -198,7 +198,7 @@ fn a_retry_is_the_same_firing_and_lands() {
         told(&mut till.net),
         [
             "launched",
-            "try_failed 1 Body (declined on call 1) next at 1000"
+            "try_failed 1 TransitionFunction (declined on call 1) next at 1000"
         ]
     );
     let between = till.net.firings_between_tries();
@@ -228,7 +228,7 @@ fn a_retry_is_the_same_firing_and_lands() {
         told(&mut till.net),
         [
             "try_launched 2 at 1000",
-            "try_failed 2 Body (declined on call 2) next at 3000"
+            "try_failed 2 TransitionFunction (declined on call 2) next at 3000"
         ]
     );
     assert_eq!(
@@ -270,17 +270,20 @@ fn the_last_try_fails_the_firing_and_ends_a_run() {
         failed
             .failure()
             .map(|failed| (failed.kind, failed.error.to_string())),
-        Some((FailureKind::Body, "declined on call 3".to_owned()))
+        Some((
+            FailureKind::TransitionFunction,
+            "declined on call 3".to_owned()
+        ))
     );
     assert_eq!(
         told(&mut till.net),
         [
             "launched",
-            "try_failed 1 Body (declined on call 1) next at 1000",
+            "try_failed 1 TransitionFunction (declined on call 1) next at 1000",
             "try_launched 2 at 1000",
-            "try_failed 2 Body (declined on call 2) next at 3000",
+            "try_failed 2 TransitionFunction (declined on call 2) next at 3000",
             "try_launched 3 at 3000",
-            "failed Body (declined on call 3)"
+            "failed TransitionFunction (declined on call 3)"
         ]
     );
     assert_eq!(till.net.count(till.orders.id()), 1, "the order is back");
@@ -322,7 +325,7 @@ fn a_wait_of_nothing_tries_again_in_the_same_call() {
         told(&mut till.net),
         [
             "launched",
-            "try_failed 1 Body (declined on call 1) next at 0",
+            "try_failed 1 TransitionFunction (declined on call 1) next at 0",
             "try_launched 2 at 0",
             "landed"
         ]
@@ -355,6 +358,13 @@ type Held = (
 );
 
 fn held_till(hand: &ManualTime, declared: bool) -> Held {
+    held_till_with(hand, |charge| {
+        charge.switched_off_when_failed(declared);
+    })
+}
+
+/// [`held_till`], `declare` declaring on `Charge` in place of its switch.
+fn held_till_with(hand: &ManualTime, declare: impl FnOnce(&mut TransitionBuilder<'_>)) -> Held {
     let (started, gate) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
     let (starts, held) = (Arc::clone(&started), Arc::clone(&gate));
     let calls = Arc::new(AtomicU32::new(0));
@@ -364,23 +374,21 @@ fn held_till(hand: &ManualTime, declared: bool) -> Held {
     let orders = b.place::<u32>("Orders");
     let paid = b.place::<u32>("Paid");
     b.seed(orders, [1]);
-    let charge = b
-        .transition(
-            "Charge",
-            (TakeArc::new(orders).named("order"),),
-            (paid.named("paid"),),
-            move |order: Lent<u32>| {
-                if counted.fetch_add(1, Ordering::SeqCst) == 0 {
-                    starts.wait();
-                    held.wait();
-                }
-                (*order,)
-            },
-        )
-        .tries(2)
-        .real_time_limit(millis(50))
-        .switched_off_when_failed(declared)
-        .id();
+    let mut charge = b.transition(
+        "Charge",
+        (TakeArc::new(orders).named("order"),),
+        (paid.named("paid"),),
+        move |order: Lent<u32>| {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                starts.wait();
+                held.wait();
+            }
+            (*order,)
+        },
+    );
+    charge.tries(2).real_time_limit(millis(50));
+    declare(&mut charge);
+    let charge = charge.id();
     let mut net = b.build().unwrap();
     net.record_events(true);
     (net, charge, started, gate, calls)
@@ -904,6 +912,51 @@ fn a_result_that_cannot_be_placed_is_not_tried_again() {
     assert_eq!(net.count(orders.id()), 1);
 }
 
+/// A placement function that panics fails its try of its own kind, which
+/// is tried again: the `try_failed` says so, and the next try lands.
+#[test]
+fn a_placement_function_that_panics_is_tried_again_as_itself() {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [1]);
+    let calls = Arc::new(AtomicU32::new(0));
+    let counted = Arc::clone(&calls);
+    let to_paid = paid.named("paid");
+    let along = to_paid.arc_ref();
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (to_paid,),
+            (|order: Lent<u32>| *order).placement_function("pay", move |order: u32| {
+                if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("the till jammed");
+                }
+                Placement::new().along(&along, order)
+            }),
+        )
+        .tries(2)
+        .id();
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    let firing = net.fire(charge).unwrap().unwrap();
+    assert!(matches!(wait(&mut net, &firing), Waited::BetweenTries(_)));
+    assert_eq!(
+        told(&mut net),
+        [
+            "launched",
+            "try_failed 1 PlacementFunction (panicked: the till jammed) next at 1000"
+        ]
+    );
+    net.advance().unwrap();
+    assert!(wait(&mut net, &firing).landed());
+    assert_eq!(told(&mut net), ["try_launched 2 at 1000", "landed"]);
+    assert_eq!(net.count(paid.id()), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
 #[test]
 fn a_firing_between_tries_is_cancelled_by_its_id() {
     let mut till = still(&[false, true], nothing, |charge| {
@@ -952,7 +1005,10 @@ fn the_last_failure_switches_the_transition_off_and_the_run_goes_on() {
         let words = told(&mut till.net);
         assert_eq!(
             words[words.len() - 2..],
-            ["failed Body (declined on call 2)", "switched off"],
+            [
+                "failed TransitionFunction (declined on call 2)",
+                "switched off"
+            ],
             "{mode:?}"
         );
         assert!(!till.net.is_switched_on(till.charge), "{mode:?}");
@@ -975,7 +1031,7 @@ fn switched_off_when_failed_alone_switches_off_at_the_first_failure() {
         told(&mut till.net),
         [
             "launched",
-            "failed Body (declined on call 1)",
+            "failed TransitionFunction (declined on call 1)",
             "switched off"
         ]
     );
@@ -1147,7 +1203,7 @@ fn a_wait_on_a_clock_that_moves_sleeps_to_the_next_try() {
         told(&mut till.net),
         [
             "launched",
-            "try_failed 1 Body (declined on call 1) next at 1000",
+            "try_failed 1 TransitionFunction (declined on call 1) next at 1000",
             "try_launched 2 at 1000",
             "landed"
         ]
@@ -1193,7 +1249,7 @@ fn an_inline_try_runs_inside_the_call_that_finds_it_due() {
         told(&mut till.net),
         [
             "launched",
-            "try_failed 1 Body (declined on call 1) next at 1000",
+            "try_failed 1 TransitionFunction (declined on call 1) next at 1000",
             "try_launched 2 at 1000",
             "landed"
         ]
@@ -1470,21 +1526,17 @@ fn a_changed_parameter_works_the_next_try_out_again() {
 }
 
 /// A wait that answers no instant fails the firing at once, as a deadline
-/// that fails at a launch does: of kind `body`, its order back, and no
-/// `try_failed` told.
+/// that fails at a launch does: of kind `net_function`, its order back, and
+/// no `try_failed` told.
 #[test]
 fn a_wait_that_fails_fails_the_firing_at_once() {
     let mut till = still(&[false, true], nothing, |charge| {
-        charge.tries(3).wait_between_tries(Timing::wait_function(
-            "never",
-            (),
-            |_: SystemTime, _: u32| None,
-        ));
+        charge.tries(3).wait_between_tries(never());
     });
     let firing = till.net.fire(till.charge).unwrap().unwrap();
     let failed = wait(&mut till.net, &firing);
     let failed = failed.failure().expect("failed");
-    assert_eq!(failed.kind, FailureKind::Body);
+    assert_eq!(failed.kind, FailureKind::NetFunction);
     assert!(
         failed
             .error
@@ -1494,10 +1546,72 @@ fn a_wait_that_fails_fails_the_firing_at_once() {
     let words = told(&mut till.net);
     assert_eq!(words.len(), 2, "{words:?}");
     assert!(
-        words[1].starts_with("failed Body (the wait_between_tries of firing 1"),
+        words[1].starts_with("failed NetFunction (the wait_between_tries of firing 1"),
         "{words:?}"
     );
     assert_eq!(till.net.count(till.orders.id()), 1);
+}
+
+/// A wait that answers no instant.
+fn never() -> Timing {
+    Timing::wait_function("never", (), |_: SystemTime, _: u32| None)
+}
+
+/// A try that ran out of its real-time limit, its wait failing as it is
+/// found so, fails the firing of kind `net_function`, whether the try's
+/// function returned late, inline, or the net found it out of time while it
+/// ran on a thread.
+#[test]
+fn a_wait_that_fails_after_a_try_out_of_time_fails_the_firing_of_a_net_function() {
+    // Inline, returning late: found failed as it lands.
+    let hand = ManualTime::new(nine());
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()).source(hand.clone()));
+    let orders = b.place::<u32>("Orders");
+    b.seed(orders, [1]);
+    let late = hand.clone();
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (),
+            move |_: Lent<u32>| {
+                late.move_on(millis(60));
+            },
+        )
+        .inline()
+        .tries(2)
+        .real_time_limit(millis(50))
+        .wait_between_tries(never())
+        .id();
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    let firing = net.fire(charge).unwrap().unwrap();
+    let failed = firing
+        .outcome()
+        .and_then(Outcome::failure)
+        .expect("failed as it landed");
+    assert_eq!(failed.kind, FailureKind::NetFunction);
+    assert!(failed.error.is::<petritype::WaitFailed>(), "{failed}");
+    let words = told(&mut net);
+    assert_eq!(words.len(), 2, "{words:?}");
+    assert!(words[1].starts_with("failed NetFunction"), "{words:?}");
+    assert_eq!(net.count(orders.id()), 1, "the order is back");
+
+    // On a thread, found out of time while it runs: abandoned.
+    let hand = ManualTime::new(nine());
+    let (mut net, charge, started, gate, _) = held_till_with(&hand, |charge| {
+        charge.wait_between_tries(never());
+    });
+    let firing = net.fire(charge).unwrap().unwrap();
+    meet("the first try's start", &started);
+    hand.move_on(millis(60));
+    assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
+    let failed = firing.outcome().and_then(Outcome::failure).expect("failed");
+    assert_eq!(failed.kind, FailureKind::NetFunction);
+    assert!(failed.error.is::<petritype::WaitFailed>(), "{failed}");
+    assert_eq!(net.abandoned().len(), 1, "its function runs on");
+    meet("the first try's release", &gate);
 }
 
 /// A firing between tries is counted apart from those reserved and those
@@ -1589,6 +1703,7 @@ fn a_deadline_that_fails_at_the_launch_is_not_tried_again() {
     let firing = till.net.fire(till.charge).unwrap().unwrap();
     let failed = wait(&mut till.net, &firing);
     let failed = failed.failure().expect("failed");
+    assert_eq!(failed.kind, FailureKind::NetFunction);
     assert!(
         failed
             .error
@@ -1640,12 +1755,15 @@ fn a_try_held_by_its_switch_is_what_a_run_waits_for() {
     assert_eq!(till.net.next_due(), Some(nine()), "due at once");
     assert!(firing.is_between_tries(), "a setting fails nothing");
     till.net.catch_up();
-    assert_eq!(
-        firing
-            .outcome()
-            .and_then(Outcome::failure)
-            .map(|failed| failed.kind),
-        Some(FailureKind::Body)
+    let failed = firing.outcome().and_then(Outcome::failure).expect("failed");
+    assert_eq!(failed.kind, FailureKind::NetFunction);
+    assert!(failed.error.is::<petritype::WaitFailed>(), "{failed}");
+    let words = told(&mut till.net);
+    assert!(
+        words
+            .last()
+            .is_some_and(|word| word.starts_with("failed NetFunction (the wait_between_tries")),
+        "{words:?}"
     );
 }
 
@@ -1862,7 +1980,7 @@ fn catch_up_hands_back_firings_swept_while_landing_another() {
     assert!(f1.outcome().is_none());
     assert_eq!(
         f2.outcome().and_then(Outcome::failure).map(|f| f.kind),
-        Some(FailureKind::Body)
+        Some(FailureKind::NetFunction)
     );
 
     // 3. Two returned firings where the second returned past its deadline.

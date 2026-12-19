@@ -1762,7 +1762,7 @@ fn a_failed_firing_puts_back_into_the_port_and_names_the_pair() {
         json!({"Level": before + 1})
     );
     assert_eq!(failed[0]["firing"], 1);
-    assert_eq!(failed[0]["kind"], "body", "the body refused");
+    assert_eq!(failed[0]["kind"], "transition_function", "the body refused");
     assert_eq!(
         failed[0]["put_back"],
         json!([{"arc": "lobby", "place": "Level", "port": "Lobby", "id": ada}])

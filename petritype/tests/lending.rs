@@ -437,7 +437,7 @@ fn a_taken_token_that_carries_a_net_comes_back_untouched_after_a_failure() {
             [
                 Event::Launched { .. },
                 Event::Failed {
-                    kind: FailureKind::Body,
+                    kind: FailureKind::TransitionFunction,
                     ..
                 }
             ]

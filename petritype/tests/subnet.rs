@@ -908,7 +908,7 @@ fn a_failed_outer_firing_puts_back_what_it_took_from_two_ports() {
             Event::Failed {
                 firing: FiringId::new(1),
                 transition: ambush,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: "broken".to_owned(),
                 put_back: vec![
                     placed(0, w.lobby.id(), lobby[0]),
@@ -2163,7 +2163,7 @@ fn a_failure_three_subnets_down_names_every_level() {
             &peeled[..],
             [
                 (launched_in, Event::Launched { .. }),
-                (failed_in, Event::Failed { kind: FailureKind::Body, .. }),
+                (failed_in, Event::Failed { kind: FailureKind::TransitionFunction, .. }),
             ] if *launched_in == ["subnet"; 3] && *failed_in == ["subnet"; 3]
         ),
         "{events:?}"

@@ -135,11 +135,7 @@ libraries, 2026-12-12).
 - Found, and open: on a clock that stands still a parameter set from
   outside can move a due time to before the reading, so its firing is
   told late. Built so; whether it stays is being asked.
-- Left for later:
-  - a body's refused write that would bring a net under another clock is
-    told as kind `result` in Rust and `body` in Python; `body` is right,
-    as for every refused write (step 6);
-  - a save keeps no clock and no start (stage 8).
+- Left for later: a save keeps no clock and no start (stage 8).
 
 **Step 5, the viewer** (built 2026-12-12).
 

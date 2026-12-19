@@ -586,7 +586,7 @@ fn a_failed_firing_over_real_pipes() {
     let fired = &fire["result"]["firings"][0];
     assert_eq!(fired["transition"], "Glaze");
     assert_eq!(fired["status"], "failed");
-    assert_eq!(fired["kind"], "body");
+    assert_eq!(fired["kind"], "transition_function");
     assert_eq!(fired["error"], "Cracked bowl broke");
     let failed = s.seen[mark..]
         .iter()

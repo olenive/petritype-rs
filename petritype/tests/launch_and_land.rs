@@ -474,7 +474,7 @@ fn a_failing_body_is_reported_when_it_lands() {
         Outcome::Failed(failure) => {
             assert_eq!(failure.transition, fussy);
             assert_eq!(failure.firing, firing.id());
-            assert_eq!(failure.kind, FailureKind::Body);
+            assert_eq!(failure.kind, FailureKind::TransitionFunction);
             assert_eq!(failure.error.to_string(), "refused");
         }
         other => panic!("expected a failure, got {other:?}"),
@@ -488,7 +488,7 @@ fn a_failing_body_is_reported_when_it_lands() {
         [Event::Failed {
             firing: FiringId::new(1),
             transition: fussy,
-            kind: FailureKind::Body,
+            kind: FailureKind::TransitionFunction,
             error: "refused".to_owned(),
             put_back: vec![placed(0, inbox.id(), refused)],
             abandoned: false,

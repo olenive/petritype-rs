@@ -887,7 +887,7 @@ fn an_unnamed_fire_reports_an_inner_failure_with_its_path() {
                 Event::Nested { event: launched, .. },
                 Event::Nested { event: failed, .. },
             ] if matches!(**launched, Event::Launched { .. })
-                && matches!(**failed, Event::Failed { kind: FailureKind::Body, .. })),
+                && matches!(**failed, Event::Failed { kind: FailureKind::TransitionFunction, .. })),
         "{events:?}"
     );
 }
@@ -962,7 +962,7 @@ fn a_failing_body_restores_its_tokens_and_its_inner_write_never_lands() {
             Event::Failed {
                 firing: FiringId::new(1),
                 transition: board,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: String::from("refused"),
                 put_back: vec![
                     placed(0, platform.id(), waiting),
@@ -1313,7 +1313,7 @@ fn an_inner_failure_says_where_it_happened() {
     assert!(
         matches!(
             unwrap(&events[1]),
-            (Some((_, token, "cabin")), Event::Failed { kind: FailureKind::Body, .. }) if token == bus
+            (Some((_, token, "cabin")), Event::Failed { kind: FailureKind::TransitionFunction, .. }) if token == bus
         ),
         "{events:?}"
     );

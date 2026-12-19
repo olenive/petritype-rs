@@ -35,6 +35,7 @@ use crate::erased::{
     ErasedAsyncBody, ErasedBody, ErasedFuture, ErasedInputs, ErasedOutcome, ErasedOutput,
     OutputTarget, OwnedInputs, Produced, RouteTable, RoutingProblem,
 };
+use crate::error::BodyPanicked;
 use crate::ids::PlaceRef;
 use crate::lent::{CarryOn, Out, PassOn};
 use crate::placement::{Placement, WithPlacementFunction};
@@ -733,6 +734,22 @@ fn gives_placement<R: 'static>() -> Option<RoutingProblem> {
     (TypeId::of::<R>() == TypeId::of::<Placement>()).then_some(RoutingProblem::BodyGivesPlacement)
 }
 
+/// What the placement function `place` answers for `value`, what the body
+/// returned, as the firing's outcome. Its panic is caught here, within the
+/// catch around the body, so that the firing fails of the placement
+/// function's kind wherever the two run: inline, on a thread, in a run's
+/// worker or in an async function's task. [`AssertUnwindSafe`] for the
+/// body's reason: the function is `Fn` and keeps no state between firings,
+/// and `value` is owned here and dropped with the unwind.
+///
+/// [`AssertUnwindSafe`]: std::panic::AssertUnwindSafe
+fn placed<R, G: Fn(R) -> Placement>(place: &G, value: R) -> ErasedOutcome {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| place(value))) {
+        Ok(placement) => ErasedOutcome::Ok(placement.into_produced()),
+        Err(payload) => ErasedOutcome::PlacementPanicked(BodyPanicked::from_payload(payload)),
+    }
+}
+
 /// The heart of declaring a transition: three impls per input arity.
 /// They cover a bare closure, and a closure with a
 /// [placement function](crate::PlacementFunction) composed after it, whose
@@ -823,7 +840,7 @@ macro_rules! impl_body {
                     cursor.finish();
                     // Both halves run in flight, so the placement runs
                     // wherever the body ran (off-thread in concurrent mode).
-                    ErasedOutcome::Ok((self.place)(returned).into_produced())
+                    placed(&self.place, returned)
                 });
                 (body, gives_placement::<R>())
             }
@@ -868,7 +885,7 @@ macro_rules! impl_body {
                     let returned = (self.body)($(<$t as ArcSealed>::extract(&mut cursor),)*);
                     cursor.finish();
                     match returned {
-                        Ok(value) => ErasedOutcome::Ok((self.place)(value).into_produced()),
+                        Ok(value) => placed(&self.place, value),
                         // A failure is a failure whatever would have placed
                         // it: the placement function is not called at all,
                         // because there is no result to place.
@@ -1022,9 +1039,8 @@ macro_rules! impl_async_body {
                     let place = Arc::clone(&place);
                     // The placement function runs in the same task, right
                     // after the function's value is ready.
-                    let erased: ErasedFuture = Box::pin(async move {
-                        ErasedOutcome::Ok((place)(future.await).into_produced())
-                    });
+                    let erased: ErasedFuture =
+                        Box::pin(async move { placed(&*place, future.await) });
                     erased
                 });
                 (erased, gives_placement::<R>())
@@ -1082,7 +1098,7 @@ macro_rules! impl_async_body {
                     let place = Arc::clone(&place);
                     let erased: ErasedFuture = Box::pin(async move {
                         match future.await {
-                            Ok(value) => ErasedOutcome::Ok((place)(value).into_produced()),
+                            Ok(value) => placed(&*place, value),
                             // No result to place: the function is not called.
                             Err(error) => ErasedOutcome::Err(Box::new(error)),
                         }
@@ -1299,7 +1315,7 @@ mod tests {
                 assert_eq!(tokens[1].0, OutputTarget::Index(1));
                 assert_eq!(new(&tokens[1].1).downcast_ref::<String>().unwrap(), "hi!");
             }
-            ErasedOutcome::Err(error) => panic!("unexpected failure: {error}"),
+            failed => panic!("unexpected failure: {failed:?}"),
         }
     }
 
@@ -1329,7 +1345,7 @@ mod tests {
                     "the empty Option produced no token"
                 );
             }
-            ErasedOutcome::Err(error) => panic!("unexpected failure: {error}"),
+            failed => panic!("unexpected failure: {failed:?}"),
         }
     }
 
@@ -1353,6 +1369,9 @@ mod tests {
         match body(ErasedInputs::new(Vec::new())) {
             ErasedOutcome::Ok(tokens) => panic!("expected a failure, got {tokens:?} tokens"),
             ErasedOutcome::Err(error) => assert_eq!(error.to_string(), "sad"),
+            ErasedOutcome::PlacementPanicked(panicked) => {
+                panic!("expected the body's failure, got {panicked}")
+            }
         }
     }
 
@@ -1399,7 +1418,7 @@ mod tests {
 
         let landed = |outcome: ErasedOutcome| match outcome {
             ErasedOutcome::Ok(tokens) => tokens,
-            ErasedOutcome::Err(error) => panic!("unexpected failure: {error}"),
+            failed => panic!("unexpected failure: {failed:?}"),
         };
 
         let mut zero: ErasedToken = Arc::new(0_u32);
@@ -1427,7 +1446,7 @@ mod tests {
         });
         match body(ErasedInputs::new(Vec::new())) {
             ErasedOutcome::Ok(tokens) => assert!(tokens.is_empty()),
-            ErasedOutcome::Err(error) => panic!("unexpected failure: {error}"),
+            failed => panic!("unexpected failure: {failed:?}"),
         }
     }
 
@@ -1463,7 +1482,7 @@ mod tests {
                     assert_eq!(*new(&token).downcast_ref::<u32>().unwrap(), expected);
                     count = Arc::clone(new(&token));
                 }
-                ErasedOutcome::Err(error) => panic!("unexpected failure: {error}"),
+                failed => panic!("unexpected failure: {failed:?}"),
             }
         }
     }
@@ -1602,7 +1621,7 @@ mod several_arcs_per_position {
                 assert_eq!(*new(&tokens[0].1).downcast_ref::<u32>().unwrap(), 13);
                 assert_eq!(new(&tokens[1].1).downcast_ref::<String>().unwrap(), "hi!");
             }
-            ErasedOutcome::Err(error) => panic!("unexpected failure: {error}"),
+            failed => panic!("unexpected failure: {failed:?}"),
         }
     }
 

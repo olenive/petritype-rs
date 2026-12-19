@@ -1045,7 +1045,7 @@
      "params": {
       "firing": 2,
       "transition": "Forge",
-      "kind": "body",
+      "kind": "transition_function",
       "error": "<label>",
       "put_back": [
        {
@@ -1113,7 +1113,7 @@
         "firing": 2,
         "transition": "Forge",
         "status": "failed",
-        "kind": "body",
+        "kind": "transition_function",
         "error": "<label>"
        }
       ],

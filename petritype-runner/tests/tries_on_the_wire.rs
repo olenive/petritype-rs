@@ -287,7 +287,7 @@ fn the_topology_tells_tries_and_each_try_is_told() {
             &json!(1),
             &json!("Charge"),
             &json!(1),
-            &json!("body"),
+            &json!("transition_function"),
             &json!("2027-01-15T08:00:01.000Z")
         )
     );

@@ -668,14 +668,14 @@ fn a_fire_whose_body_fails_has_the_failure_as_its_outcome() {
     assert_eq!(firing.transition(), fail);
     let outcomes = net.wait(&[firing]).unwrap();
     let failed = outcomes[0].failure().expect("the body failed");
-    assert_eq!(failed.kind, FailureKind::Body);
+    assert_eq!(failed.kind, FailureKind::TransitionFunction);
     assert_eq!(failed.error.to_string(), "no");
     assert_eq!(net.count(inbox.id()), 1, "its token back where it was");
     assert!(
         net.drain_events().any(|event| matches!(
             event,
             Event::Failed {
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 ..
             }
         )),

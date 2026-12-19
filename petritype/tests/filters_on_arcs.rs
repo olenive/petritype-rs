@@ -511,7 +511,7 @@ fn a_token_a_failed_firing_took_goes_back_where_it_was_with_its_id() {
             Event::Failed {
                 firing,
                 transition: drop,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: String::from("dropped it"),
                 put_back: vec![placed(0, barn.id(), hen)],
                 abandoned: false,
@@ -538,7 +538,7 @@ fn a_token_a_failed_firing_took_goes_back_where_it_was_with_its_id() {
     assert!(
         matches!(&events[..], [
             Event::Launched { tokens: Some(tokens), .. },
-            Event::Failed { kind: FailureKind::Body, put_back, .. },
+            Event::Failed { kind: FailureKind::TransitionFunction, put_back, .. },
         ] if tokens == &[take(0, barn.id(), hen)] && put_back == &[placed(0, barn.id(), hen)]),
         "{events:?}"
     );

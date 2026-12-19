@@ -312,7 +312,7 @@ impl Net {
             Ending::LetGo => (FailureKind::Cancelled, Box::new(LetGo)),
             Ending::Cancelled => (FailureKind::Cancelled, CANCELLED.into()),
             Ending::RanOut => watch.ran_out_failure(transition, name.clone(), running),
-            Ending::WaitFailed(failed) => (FailureKind::Body, Box::new(failed)),
+            Ending::WaitFailed(failed) => (FailureKind::NetFunction, Box::new(failed)),
         };
         let mut failed = FiringFailed {
             firing: id,

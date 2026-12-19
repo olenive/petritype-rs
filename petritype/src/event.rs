@@ -224,8 +224,9 @@ pub enum Event {
         transition: TransitionId,
         /// The number of the try that failed: 1 for the first.
         try_number: u32,
-        /// How it failed: [`FailureKind::Body`] or
-        /// [`FailureKind::TimedOut`], the two that are tried again.
+        /// How it failed: [`FailureKind::TransitionFunction`],
+        /// [`FailureKind::PlacementFunction`] or [`FailureKind::TimedOut`],
+        /// the three that are tried again.
         kind: FailureKind,
         /// The failure, rendered with `Display`, as a
         /// [`Failed`](Event::Failed)'s.
@@ -491,11 +492,24 @@ pub struct PlacedToken {
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[non_exhaustive]
 pub enum FailureKind {
-    /// The body failed or did what it may not: it returned `Err`, panicked,
-    /// or wrote into a net it was lent where that net refused it (the rule
-    /// on encapsulated nets, say), which the firing fails with when the
-    /// body returns. `"body"` with serde.
-    Body,
+    /// The transition's function failed or did what it may not: it
+    /// returned `Err`, panicked, or wrote into a net it was lent where that
+    /// net refused it (the rule on encapsulated nets, say), which the
+    /// firing fails with when the function returns, even where the function
+    /// dropped the refusal. `"transition_function"` with serde.
+    TransitionFunction,
+    /// The transition's [placement function](crate::PlacementFunction)
+    /// panicked; the error is a [`BodyPanicked`](crate::BodyPanicked). What
+    /// it answers that cannot be placed is [`Unplaced`](FailureKind::Unplaced).
+    /// `"placement_function"` with serde.
+    PlacementFunction,
+    /// A function the net is given failed during the firing: its
+    /// [net-time deadline](crate::TransitionBuilder::net_time_deadline) at
+    /// its launch ([`DeadlineFailed`](crate::DeadlineFailed)), or its
+    /// [wait between tries](crate::TransitionBuilder::wait_between_tries)
+    /// ([`WaitFailed`](crate::WaitFailed)). Never tried again.
+    /// `"net_function"` with serde.
+    NetFunction,
     /// The body returned, and what it returned could not be placed: a
     /// [`PlacementError`](crate::PlacementError) (an arc that is no
     /// output arc of the transition, a token of the wrong type), a

@@ -526,7 +526,7 @@ fn a_body_changes_only_the_places_its_arc_reaches_in_an_exposed_net_too() {
         );
         let firing = fire(&mut refused);
         let failed = failure(&firing);
-        assert_eq!(failed.kind, FailureKind::Body);
+        assert_eq!(failed.kind, FailureKind::TransitionFunction);
         match net_error(failed) {
             NetError::EncapsulatedNet {
                 place: Some(named),
@@ -618,7 +618,11 @@ fn a_put_beyond_the_most_a_reach_declares_is_refused_as_it_is_made() {
     let mut net = b.build().unwrap();
     let firing = net.fire_with(board, Launch::WAIT).unwrap().unwrap();
     let failed = failure(&firing);
-    assert_eq!(failed.kind, FailureKind::Body, "the body's own refusal");
+    assert_eq!(
+        failed.kind,
+        FailureKind::TransitionFunction,
+        "the body's own refusal"
+    );
     assert!(matches!(
         net_error(failed),
         NetError::BeyondReach { put: 2, .. }
@@ -1091,7 +1095,7 @@ fn a_reach_that_states_a_removal_alone_puts_none_and_reserves_no_room() {
             let mut refused = stop(none(), vec![bus(capacity, 1, false)], &["Ada"], body);
             let firing = fire(&mut refused);
             let failed = failure(&firing);
-            assert_eq!(failed.kind, FailureKind::Body);
+            assert_eq!(failed.kind, FailureKind::TransitionFunction);
             assert!(
                 matches!(
                     net_error(failed),
@@ -1589,7 +1593,7 @@ fn a_net_a_body_puts_or_moves_into_a_carried_net_is_asked_the_same() {
     let failed = failure(&firing);
     assert_eq!(
         failed.kind,
-        FailureKind::Body,
+        FailureKind::TransitionFunction,
         "refused as the body puts it"
     );
     assert!(is_refused(net_error(failed)), "{}", failed.error);

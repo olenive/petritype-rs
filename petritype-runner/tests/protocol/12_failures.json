@@ -190,7 +190,7 @@
      "params": {
       "firing": 1,
       "transition": "Glaze",
-      "kind": "body",
+      "kind": "transition_function",
       "error": "<label>",
       "put_back": [
        {
@@ -230,7 +230,7 @@
         "firing": 1,
         "transition": "Glaze",
         "status": "failed",
-        "kind": "body",
+        "kind": "transition_function",
         "error": "<label>"
        }
       ],
@@ -890,7 +890,7 @@
      "params": {
       "firing": 2,
       "transition": "Unload",
-      "kind": "body",
+      "kind": "transition_function",
       "error": "<label>",
       "put_back": [
        {
@@ -934,7 +934,7 @@
         "firing": 2,
         "transition": "Unload",
         "status": "failed",
-        "kind": "body",
+        "kind": "transition_function",
         "error": "<label>"
        }
       ],
@@ -2922,7 +2922,7 @@
      "params": {
       "firing": 8,
       "transition": "Pack",
-      "kind": "body",
+      "kind": "transition_function",
       "error": "<label>",
       "put_back": [
        {
@@ -2958,7 +2958,7 @@
         "firing": 8,
         "transition": "Pack",
         "status": "failed",
-        "kind": "body",
+        "kind": "transition_function",
         "error": "<label>"
        }
       ],
@@ -3095,7 +3095,7 @@
       "firing": 1,
       "transition": "Polish",
       "try_number": 1,
-      "kind": "body",
+      "kind": "transition_function",
       "error": "<label>",
       "next_try_at": "2026-12-14T08:00:01.000Z",
       "marking_version": "<version>",
@@ -3819,7 +3819,7 @@
       "firing": 3,
       "transition": "Polish",
       "try_number": 1,
-      "kind": "body",
+      "kind": "transition_function",
       "error": "<label>",
       "next_try_at": "2026-12-14T08:00:02.000Z",
       "marking_version": "<version>",
@@ -3889,7 +3889,7 @@
      "params": {
       "firing": 3,
       "transition": "Polish",
-      "kind": "body",
+      "kind": "transition_function",
       "error": "<label>",
       "put_back": [
        {

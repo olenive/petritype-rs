@@ -298,7 +298,9 @@ mod core_form {
     #[derive(Deserialize)]
     #[serde(rename_all = "snake_case")]
     enum FailureKindData {
-        Body,
+        TransitionFunction,
+        PlacementFunction,
+        NetFunction,
         #[serde(rename = "result")]
         Unplaced,
         Cancelled,
@@ -348,7 +350,9 @@ mod core_form {
 
     pub(super) fn failure_kind<'de, D: Deserializer<'de>>(d: D) -> Result<FailureKind, D::Error> {
         Ok(match FailureKindData::deserialize(d)? {
-            FailureKindData::Body => FailureKind::Body,
+            FailureKindData::TransitionFunction => FailureKind::TransitionFunction,
+            FailureKindData::PlacementFunction => FailureKind::PlacementFunction,
+            FailureKindData::NetFunction => FailureKind::NetFunction,
             FailureKindData::Unplaced => FailureKind::Unplaced,
             FailureKindData::Cancelled => FailureKind::Cancelled,
             FailureKindData::TimedOut => FailureKind::TimedOut,
@@ -2008,7 +2012,7 @@ mod tests {
         let failed = |firing, error: &str| Entry::Failed {
             firing: FiringId::new(firing),
             transition,
-            kind: FailureKind::Body,
+            kind: FailureKind::TransitionFunction,
             error: error.to_owned(),
             put_back: vec![PlacedToken {
                 arc: 0,
@@ -2898,6 +2902,20 @@ mod tests {
             Entry::Failed {
                 firing,
                 transition,
+                kind: FailureKind::PlacementFunction,
+                error: "panicked: no arc fits".to_owned(),
+                put_back: Vec::new(),
+            },
+            Entry::Failed {
+                firing,
+                transition,
+                kind: FailureKind::NetFunction,
+                error: "its wait failed".to_owned(),
+                put_back: Vec::new(),
+            },
+            Entry::Failed {
+                firing,
+                transition,
                 kind: FailureKind::Unplaced,
                 error: "refused".to_owned(),
                 put_back: Vec::new(),
@@ -2931,6 +2949,19 @@ mod tests {
             let value = serde_json::to_value(&entry).unwrap();
             assert_eq!(serde_json::from_value::<Entry>(value).unwrap(), entry);
         }
+        // A log saved while a failure's kind could be `"body"` does not load.
+        let failed = Entry::Failed {
+            firing,
+            transition,
+            kind: FailureKind::TransitionFunction,
+            error: "refused".to_owned(),
+            put_back: Vec::new(),
+        };
+        let text = serde_json::to_string(&failed).unwrap();
+        assert!(text.contains(r#""kind":"transition_function""#), "{text}");
+        assert_eq!(serde_json::from_str::<Entry>(&text).unwrap(), failed);
+        let old = text.replace("transition_function", "body");
+        assert!(serde_json::from_str::<Entry>(&old).is_err(), "{old}");
         let start = std::time::UNIX_EPOCH + Duration::from_millis(1_792_499_696_789);
         let red = petritype::style::Rgb(200, 30, 40);
         let mut tokens = Roster::default();

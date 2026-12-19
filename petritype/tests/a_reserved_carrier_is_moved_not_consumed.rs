@@ -678,7 +678,7 @@ fn a_body_s_removal_of_a_carrier_with_a_reservation_fails_its_firing() {
             let Some(Outcome::Failed(failed)) = unseated.outcome() else {
                 panic!("depth {depth}, heeds {heeds}: {:?}", unseated.outcome());
             };
-            assert_eq!(failed.kind, FailureKind::Body);
+            assert_eq!(failed.kind, FailureKind::TransitionFunction);
             let error = failed
                 .error
                 .downcast_ref::<NetError>()

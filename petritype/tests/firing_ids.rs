@@ -277,7 +277,7 @@ fn a_failed_body_logs_its_launch_then_failed_of_kind_body_with_the_tokens_put_ba
         Event::Failed {
             firing: id(1),
             transition: check,
-            kind: FailureKind::Body,
+            kind: FailureKind::TransitionFunction,
             error: "refused".into(),
             put_back: vec![placed(0, inbox.id(), items[0])],
             abandoned: false,
@@ -285,7 +285,7 @@ fn a_failed_body_logs_its_launch_then_failed_of_kind_body_with_the_tokens_put_ba
         "the token read never left its place, so is not put back"
     );
     assert!(
-        matches!(&events[4], Event::Failed { firing, kind: FailureKind::Body, error, .. }
+        matches!(&events[4], Event::Failed { firing, kind: FailureKind::TransitionFunction, error, .. }
             if *firing == id(2) && error.starts_with("panicked")),
         "a panic is the body's failure too, and the id goes on: {:?}",
         events[4]

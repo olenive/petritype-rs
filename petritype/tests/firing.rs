@@ -887,7 +887,7 @@ fn a_body_that_returns_err_has_its_inputs_back_and_leaves_the_net_usable() {
             Event::Failed {
                 firing,
                 transition: fussy,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: "refused".to_owned(),
                 put_back: vec![placed(0, inbox.id(), refused)],
                 abandoned: false,

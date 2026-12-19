@@ -482,7 +482,7 @@ fn an_err_from_a_routed_body_is_a_failure_and_loses_its_inputs() {
             Event::Failed {
                 firing,
                 transition: fussy,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: String::from("refused"),
                 put_back,
                 abandoned: false,

@@ -864,8 +864,10 @@ const PACKED: &str = "a firing packs one argument per token it took or reads, in
 /// A firing in flight, wherever it runs: call the body, and turn a panic
 /// into a failure instead of letting it out.
 ///
-/// The one place a body is ever called, so the one place the catch belongs.
-/// A panic becomes [`BodyPanicked`](crate::BodyPanicked) and travels on as an
+/// The one place a body is ever called, so the one place the catch belongs;
+/// a placement function composed after it has a catch of its own inside
+/// this one, so that its panic fails the firing of its own kind. A panic
+/// becomes [`BodyPanicked`](crate::BodyPanicked) and travels on as an
 /// ordinary failure: the firing lands, the net stays consistent, and a
 /// worker thread running this survives to report it (DESIGN §7).
 ///

@@ -251,7 +251,11 @@ fn a_firing_that_fails_tells_no_note() {
 
     assert_eq!(
         failed,
-        [FailureKind::Body, FailureKind::Body, FailureKind::Unplaced]
+        [
+            FailureKind::TransitionFunction,
+            FailureKind::TransitionFunction,
+            FailureKind::Unplaced
+        ]
     );
     let events: Vec<Event> = net.drain_events().collect();
     let failures = events

@@ -3380,11 +3380,11 @@ pub struct DeadlinePassed {
 /// [net-time deadline](crate::TransitionBuilder::net_time_deadline) fails:
 /// its function answered no instant, answered one after
 /// 9999-12-31T23:59:59.999Z, the last a clock keeps, or panicked. The
-/// firing fails as a failing body's does, of kind
-/// [`FailureKind::Body`](crate::FailureKind::Body), its tokens put back,
-/// and its body is never called: `the net_time_deadline of firing 3 of
-/// transition 'Glaze' answered no instant a clock keeps`, or `...
-/// panicked: <message>`.
+/// firing fails of kind
+/// [`FailureKind::NetFunction`](crate::FailureKind::NetFunction), its
+/// tokens put back, is not tried again, and its body is never called: `the
+/// net_time_deadline of firing 3 of transition 'Glaze' answered no instant
+/// a clock keeps`, or `... panicked: <message>`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(
@@ -3412,10 +3412,10 @@ pub struct DeadlineFailed {
 /// ([`None`](Option::None)), panicked, or answered an instant after the
 /// last a clock keeps. Handled as a deadline that fails at a launch is
 /// ([`DeadlineFailed`]): the firing fails at once, of kind
-/// [`FailureKind::Body`](crate::FailureKind::Body), its tokens put back,
-/// and tries no more: `the wait_between_tries of firing 3 of transition
-/// 'Charge' answered no instant a clock keeps`, or `... panicked:
-/// <message>`.
+/// [`FailureKind::NetFunction`](crate::FailureKind::NetFunction), its
+/// tokens put back, and tries no more: `the wait_between_tries of firing 3
+/// of transition 'Charge' answered no instant a clock keeps`, or `...
+/// panicked: <message>`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(
@@ -5289,10 +5289,13 @@ fn inside(path: &[PathStep]) -> String {
 /// A body that panicked, as the failure its firing reports.
 ///
 /// Panics are caught: the one place a body is called wraps the call in
-/// [`catch_unwind`](std::panic::catch_unwind). The panic becomes
+/// [`catch_unwind`](std::panic::catch_unwind), and a placement function
+/// composed after it is called within a catch of its own. The panic becomes
 /// this error, and the firing fails and lands like one whose body returned
 /// `Err`, so one panicking token does not strand a transition in flight for
-/// good.
+/// good: of kind [`FailureKind::TransitionFunction`](crate::FailureKind::TransitionFunction)
+/// for the body's panic, [`FailureKind::PlacementFunction`](crate::FailureKind::PlacementFunction)
+/// for the placement function's.
 ///
 /// A body is `Fn` and keeps no state between firings, so a panic leaves
 /// none of the net's half changed inside it; what it holds that is not the

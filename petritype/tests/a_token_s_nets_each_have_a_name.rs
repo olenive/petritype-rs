@@ -154,7 +154,7 @@ fn a_body_s_put_of_a_token_whose_nets_share_a_name_is_refused() {
     let Some(Outcome::Failed(failed)) = firing.outcome() else {
         panic!("failed, not {:?}", firing.outcome());
     };
-    assert_eq!(failed.kind, FailureKind::Body);
+    assert_eq!(failed.kind, FailureKind::TransitionFunction);
     assert!(
         failed
             .error

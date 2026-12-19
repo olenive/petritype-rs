@@ -987,7 +987,7 @@
      "params": {
       "firing": 4,
       "transition": "Dispatch",
-      "kind": "body",
+      "kind": "transition_function",
       "error": "<label>",
       "put_back": [
        {
@@ -1032,7 +1032,7 @@
         "firing": 4,
         "transition": "Dispatch",
         "status": "failed",
-        "kind": "body",
+        "kind": "transition_function",
         "error": "<label>"
        }
       ],

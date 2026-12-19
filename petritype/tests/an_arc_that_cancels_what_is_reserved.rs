@@ -791,7 +791,7 @@ fn a_firing_that_fails_cancels_nothing() {
         assert_eq!(
             failed.kind,
             if by_body {
-                FailureKind::Body
+                FailureKind::TransitionFunction
             } else {
                 FailureKind::Unplaced
             }

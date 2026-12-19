@@ -324,8 +324,9 @@ fn a_deadline_is_worked_out_at_the_launch_and_told_with_it() {
 /// A deadline function that fails, answering no instant, one after the last
 /// a clock keeps, or panicking, fails the firing at its launch, before its
 /// body starts: its tokens are put back, and the failure is told as a
-/// failing body's is, of kind `body`, carrying a [`DeadlineFailed`], within
-/// the call that launched it, inline and on a thread.
+/// failing body's is, but of kind `net_function`, carrying a
+/// [`DeadlineFailed`], within the call that launched it, inline and on a
+/// thread.
 #[test]
 fn a_deadline_that_fails_fails_the_firing_at_its_launch() {
     let past = SystemTime::UNIX_EPOCH + Duration::from_millis(253_402_300_800_000);
@@ -373,7 +374,7 @@ fn a_deadline_that_fails_fails_the_firing_at_its_launch() {
         net.record_events(true);
         let firing = net.fire_with(glaze, ROOM).unwrap().unwrap();
         let failed = failure(firing.outcome());
-        assert_eq!(failed.kind, FailureKind::Body, "{words}");
+        assert_eq!(failed.kind, FailureKind::NetFunction, "{words}");
         let error = failed
             .error
             .downcast_ref::<DeadlineFailed>()
@@ -390,13 +391,44 @@ fn a_deadline_that_fails_fails_the_firing_at_its_launch() {
                     Some("launched")
                 }
                 Event::Failed { kind, .. } => {
-                    assert_eq!(kind, FailureKind::Body);
+                    assert_eq!(kind, FailureKind::NetFunction);
                     Some("failed")
                 }
                 _ => None,
             })
             .collect();
         assert_eq!(kinds, ["launched", "failed"], "{words}");
+    }
+}
+
+/// A run, in either mode, that launches a firing whose deadline fails ends
+/// with that failure, of kind `net_function`, its body never called.
+#[test]
+fn a_deadline_that_fails_in_a_run_ends_it_as_a_failure_of_a_net_function() {
+    for mode in MODES {
+        let called = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&called);
+        let mut b = still();
+        let job = b.place::<u32>("Job");
+        b.seed(job, [7]);
+        b.transition(
+            "Glaze",
+            (TakeArc::new(job).named("job"),),
+            (),
+            move |_: Lent<u32>| {
+                calls.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+        .net_time_deadline(Timing::function("none", (), |_: SystemTime| None));
+        let mut net = b.build().unwrap();
+        let ran = drivers::run(&mut net, mode, Limits::default());
+        let Err(DriverError::FiringFailed { error, .. }) = ran else {
+            panic!("{mode:?}: the deadline's failure ends the run, not {ran:?}");
+        };
+        assert_eq!(error.kind, FailureKind::NetFunction, "{mode:?}");
+        assert!(error.error.is::<DeadlineFailed>(), "{mode:?}: {error}");
+        assert_eq!(called.load(Ordering::SeqCst), 0, "{mode:?}: never called");
+        assert_eq!(count(&net, "Job"), 1, "{mode:?}: its token is back");
     }
 }
 
@@ -1244,7 +1276,7 @@ fn a_net_with_a_firing_in_flight_does_not_come_under_another_clock() {
     let moored = moorer.fire(moor).unwrap().expect("named");
     assert_eq!(*told.lock().unwrap(), Some(true), "the body is told");
     let failed = failure(moored.outcome());
-    assert_eq!(failed.kind, FailureKind::Body, "{failed:?}");
+    assert_eq!(failed.kind, FailureKind::TransitionFunction, "{failed:?}");
     assert!(
         matches!(
             failed.error.downcast_ref::<NetError>(),

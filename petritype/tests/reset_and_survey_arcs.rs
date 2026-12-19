@@ -946,7 +946,7 @@ fn a_failing_go_restores_the_cars_oldest_first_with_their_ids() {
         Some(&Event::Failed {
             firing: FiringId::new(2),
             transition: junction.go,
-            kind: FailureKind::Body,
+            kind: FailureKind::TransitionFunction,
             error: "the signal jammed".into(),
             put_back: vec![
                 placed(0, junction.waiting.id(), cars[0]),
@@ -982,7 +982,7 @@ fn a_failing_go_restores_the_cars_oldest_first_with_their_ids() {
         net.drain_events().collect::<Vec<_>>()[..],
         [
             Event::Launched { tokens: Some(ref tokens), .. },
-            Event::Failed { kind: FailureKind::Body, ref put_back, .. },
+            Event::Failed { kind: FailureKind::TransitionFunction, ref put_back, .. },
         ] if tokens == &[read(1, junction.light.id(), lamp[0])] && put_back.is_empty()
     ));
     assert_eq!(ids(&net, junction.light), lamp);

@@ -598,7 +598,7 @@
      "params": {
       "firing": 4,
       "transition": "Dance",
-      "kind": "body",
+      "kind": "transition_function",
       "error": "<label>",
       "put_back": [
        {

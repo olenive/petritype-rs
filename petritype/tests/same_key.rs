@@ -611,7 +611,7 @@ fn a_failed_firing_puts_both_back_where_they_stood_with_their_ids() {
             Event::Failed {
                 firing,
                 transition: dispatch,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: "Dot has nothing to carry".into(),
                 put_back: vec![
                     placed(0, orders.id(), call),

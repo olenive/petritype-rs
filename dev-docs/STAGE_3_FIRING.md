@@ -697,7 +697,7 @@ tree of nets only what a change can reach is looked at again.
   "produced": [{"arc": "sorted", "place": "Sorting", "id": "r1", "label": "..."}],
   "duration_ms": 12.5}}
 {"method": "failed", "params": {"firing": 8, "transition": "Glaze",
-  "kind": "body", "error": "...",
+  "kind": "transition_function", "error": "...",
   "put_back": [{"arc": "cup", "place": "Bench", "id": "c2"}]}}
 ```
 
@@ -716,8 +716,9 @@ A token is an object in all three, where today it is a list by position;
 
 - **`launched`** carries the firing's id, the transition, and each token
   taken or read with its arc; **`landed`** and **`failed`** carry the
-  id. `failed` says what kind of failure it was (`body`; `result`, a
-  result that could not be placed; `timed_out`; `cancelled`) and which
+  id. `failed` says what kind of failure it was (the function that failed,
+  `transition_function`, `placement_function` or `net_function`; `result`,
+  a result that could not be placed; `timed_out`; `cancelled`) and which
   tokens went back, as `put_back` in place of `consumed`.
 - **A write a body makes into a net its token carries** is told with the
   firing's id.
@@ -1017,9 +1018,6 @@ is built.
   and tokens entering or leaving a filter's view at a launch, still have
   `enabled` told once, after the call; no transcript covers them. Step
   7 looks at them.
-- The failures transcript holds failures of kind `body` only. One of
-  kind `result` is added when it is extended for cancelled and
-  timed-out firings, in step 4.
 - The Rust transcript harness stops at the first capture left unbound
   by a mismatch, hiding later ones, though it promises not to. Mended
   in step 9.
@@ -1342,8 +1340,8 @@ is built.
     net inside writes a loaded-net `enabled` for it.
   - To record a `step` of several firings exactly, roll-call's `Check
     the Front` became inline.
-  - At a `reset` or `load`, a firing whose body had already failed and
-    not yet landed is told as `body`, not `cancelled`.
+  - At a `reset` or `load`, a firing whose function had already failed
+    and not yet landed is told of that failure's kind, not `cancelled`.
   - A read of a token a read arc handed to a body no longer waits; only
     a read addressed into a net a firing holds does (step 8).
   - A run stopped by a refused or failing choice says

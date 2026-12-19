@@ -783,7 +783,7 @@ fn the_post_office_delivers_at_a_port_refuses_an_inject_into_its_ledger_and_a_fo
     assert_eq!(failed["firing"], 2);
     assert_eq!(failed["transition"], "Forge");
     assert_eq!(
-        failed["kind"], "body",
+        failed["kind"], "transition_function",
         "a body that broke the rule on encapsulated nets failed itself, found when it returned"
     );
     assert_eq!(
@@ -811,7 +811,7 @@ fn the_post_office_delivers_at_a_port_refuses_an_inject_into_its_ledger_and_a_fo
             &answer[0]["status"],
             &answer[0]["kind"]
         ),
-        (&json!(2), &json!("failed"), &json!("body")),
+        (&json!(2), &json!("failed"), &json!("transition_function")),
         "{answer:#}"
     );
 

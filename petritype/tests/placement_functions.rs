@@ -10,11 +10,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
-    BuildError, Does, Event, FailureKind, FiringId, Guard, InputToken, Lent, Loan, Named, Net,
-    NetBuilder, NetError, OutputArc, OutputArcRef, OutputFault, OutputRefused, Outputs, PassOn,
-    PlaceId, PlaceRef, PlacedToken, Placement, PlacementError, PlacementFunction, ResetArc,
-    TakeArc, TokenId,
+    BodyPanicked, BuildError, Does, Event, FailureKind, FiringId, Guard, InputToken, Launch, Lent,
+    Loan, Named, Net, NetBuilder, NetError, Outcome, OutputArc, OutputArcRef, OutputFault,
+    OutputRefused, Outputs, PassOn, PlaceId, PlaceRef, PlacedToken, Placement, PlacementError,
+    PlacementFunction, ResetArc, TakeArc, TokenId, TransitionId,
 };
 
 mod support;
@@ -234,7 +235,7 @@ fn a_fallible_body_lands_its_ok_and_fails_on_its_err() {
             Event::Failed {
                 firing: second,
                 transition: make,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: String::from("refused"),
                 put_back: vec![placed(0, paint.id(), consumed[0])],
                 abandoned: false,
@@ -247,6 +248,133 @@ fn a_fallible_body_lands_its_ok_and_fails_on_its_err() {
     assert!(net.in_flight().is_empty());
     assert_eq!(ids(&net, paint.id()), consumed);
     assert!(net.is_enabled(make));
+}
+
+/// Where a firing's function and its placement function run.
+#[derive(Debug, Clone, Copy)]
+enum RunsBy {
+    /// Inline, in a `fire`.
+    Inline,
+    /// On a thread of its own, in a `fire` that waits.
+    Thread,
+    /// In a run of either mode, the concurrent one on its worker.
+    Run(Mode),
+}
+
+/// The domain function, which panics for the colour `void`.
+fn paint_a_ball(color: Lent<'_, String>) -> Ball {
+    if *color == "void" {
+        panic!("no paint called void");
+    }
+    make_a_ball(color)
+}
+
+/// `Paint` holding `color`, and `Make a Ball`, whose body is
+/// [`paint_a_ball`], returning its ball plainly or in an `Ok` where
+/// `fallible`, and whose placement function panics for a chartreuse ball.
+fn painting(color: &str, fallible: bool, inline: bool) -> (Net, PlaceRef<String>, TransitionId) {
+    let mut b = NetBuilder::new();
+    let paint = b.place::<String>("Paint");
+    let red = b.place::<Ball>("Red");
+    let blue = b.place::<Ball>("Blue");
+    let other = b.place::<Ball>("Other");
+    b.seed(paint, [String::from(color)]);
+    let (arcs, handles) = ball_arcs([red, blue, other]);
+    let place = move |ball: Ball| {
+        if ball.color == "chartreuse" {
+            panic!("no arc for chartreuse");
+        }
+        let arc = by_color(&handles, &ball.color);
+        Placement::new().along(arc, ball)
+    };
+    let inputs = (TakeArc::new(paint).named("paint"),);
+    let mut make = if fallible {
+        b.transition(
+            "Make a Ball",
+            inputs,
+            arcs,
+            (|color: Lent<String>| -> Result<Ball, Refused> { Ok(paint_a_ball(color)) })
+                .placement_function("by_colour", place),
+        )
+    } else {
+        b.transition(
+            "Make a Ball",
+            inputs,
+            arcs,
+            (|color: Lent<String>| paint_a_ball(color)).placement_function("by_colour", place),
+        )
+    };
+    if inline {
+        make.inline();
+    }
+    let make = make.id();
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    (net, paint, make)
+}
+
+/// A panic of the placement function fails the firing of its own kind, its
+/// paint back, and one of the body before it of the body's, wherever the
+/// two run, for a body that returns its ball plainly and one that returns
+/// it in an `Ok`.
+#[test]
+fn a_panic_of_the_placement_function_fails_the_firing_of_its_own_kind() {
+    let ways = [
+        RunsBy::Inline,
+        RunsBy::Thread,
+        RunsBy::Run(Mode::Sequential),
+        RunsBy::Run(Mode::Concurrent),
+    ];
+    let cases = [
+        (
+            "chartreuse",
+            FailureKind::PlacementFunction,
+            "no arc for chartreuse",
+        ),
+        (
+            "void",
+            FailureKind::TransitionFunction,
+            "no paint called void",
+        ),
+    ];
+    for runs in ways {
+        for fallible in [false, true] {
+            for (color, kind, message) in cases {
+                let case = format!("{runs:?}, fallible {fallible}, {color}");
+                let inline = matches!(runs, RunsBy::Inline);
+                let (mut net, paint, make) = painting(color, fallible, inline);
+                let failed = match runs {
+                    RunsBy::Inline | RunsBy::Thread => {
+                        let firing = net.fire_with(make, Launch::WAIT).unwrap().unwrap();
+                        firing
+                            .outcome()
+                            .and_then(Outcome::failure)
+                            .cloned()
+                            .expect(&case)
+                    }
+                    RunsBy::Run(mode) => match drivers::run(&mut net, mode, Limits::default()) {
+                        Err(DriverError::FiringFailed { error, .. }) => *error,
+                        other => panic!("{case}: the failure ends the run, not {other:?}"),
+                    },
+                };
+                assert_eq!(failed.kind, kind, "{case}");
+                let panicked = failed
+                    .error
+                    .downcast_ref::<BodyPanicked>()
+                    .expect("a panic");
+                assert_eq!(panicked.message, message, "{case}");
+                assert_eq!(values::<String>(&net, paint.id()), [color], "{case}");
+                let told: Vec<FailureKind> = net
+                    .drain_events()
+                    .filter_map(|event| match event {
+                        Event::Failed { kind, .. } => Some(kind),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(told, [kind], "{case}");
+            }
+        }
+    }
 }
 
 #[test]

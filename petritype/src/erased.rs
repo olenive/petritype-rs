@@ -254,6 +254,11 @@ pub enum ErasedOutcome {
     /// downstream tells the two apart. The net is not written to, and the
     /// tokens the firing took go back to their places.
     Err(Box<dyn std::error::Error + Send + Sync>),
+    /// The placement function composed after the body panicked, caught
+    /// apart from the body's own panic so that the firing fails of its
+    /// kind, [`FailureKind::PlacementFunction`](crate::FailureKind::PlacementFunction).
+    /// Otherwise as `Err`.
+    PlacementPanicked(crate::error::BodyPanicked),
 }
 
 impl fmt::Debug for ErasedOutcome {
@@ -261,6 +266,9 @@ impl fmt::Debug for ErasedOutcome {
         match self {
             ErasedOutcome::Ok(tokens) => write!(f, "Ok(x{})", tokens.len()),
             ErasedOutcome::Err(error) => write!(f, "Err({error})"),
+            ErasedOutcome::PlacementPanicked(panicked) => {
+                write!(f, "PlacementPanicked({panicked})")
+            }
         }
     }
 }

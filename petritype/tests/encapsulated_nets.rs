@@ -1027,7 +1027,7 @@ fn a_failed_firing_restores_what_any_failure_restores_and_logs_the_refusal() {
     assert!(failure.contains("\"Notes\""), "{failure}");
     assert_eq!(
         kind,
-        FailureKind::Body,
+        FailureKind::TransitionFunction,
         "the body broke the rule, which is found when it returns: a failure of the body, not of its result"
     );
 }
@@ -2038,7 +2038,11 @@ fn an_exposed_net_takes_the_body_s_write_at_any_place_its_arc_names_and_nowhere_
             let mut net = office(post_of(true, true, &[]), reach, not_named, false);
             let unit_name = name(token_net(&net, "Posts"));
             let failed = failed_with(net.step_one().expect_err("not named"));
-            assert_eq!(failed.kind, FailureKind::Body, "{place}, {reach:?}");
+            assert_eq!(
+                failed.kind,
+                FailureKind::TransitionFunction,
+                "{place}, {reach:?}"
+            );
             assert_eq!(
                 why(refusal(&failed)),
                 (

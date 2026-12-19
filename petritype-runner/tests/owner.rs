@@ -1157,7 +1157,7 @@ fn a_transitions_consuming_arcs_name_their_tokens_in_the_order_the_topology_list
         if fails {
             let failed = find(&lines, "failed");
             assert_eq!(failed["put_back"], json!(taken), "{case}: {failed}");
-            assert_eq!(failed["kind"], "body", "{case}: {failed}");
+            assert_eq!(failed["kind"], "transition_function", "{case}: {failed}");
         }
 
         let read = |h: &mut H| h.result("get_state", json!({}))["topology"]["arcs"].clone();
@@ -1968,7 +1968,7 @@ fn a_failing_body_stops_a_run() {
     );
     assert_eq!(
         lines[3]["params"],
-        json!({"firing": 1, "transition": "Fail", "kind": "body", "error": "refused",
+        json!({"firing": 1, "transition": "Fail", "kind": "transition_function", "error": "refused",
                "put_back": [{"arc": "bad", "place": "Bad", "id": "4"}],
                "marking_version": 5, "running": true})
     );
@@ -2130,7 +2130,10 @@ fn a_failing_firing_is_answered_with_its_failure() {
     let failed = &lines[2]["params"];
     assert_eq!(failed["firing"], 1);
     assert_eq!(failed["transition"], "Fail");
-    assert_eq!(failed["kind"], "body", "the body returned an error");
+    assert_eq!(
+        failed["kind"], "transition_function",
+        "the body returned an error"
+    );
     assert_eq!(
         failed["put_back"],
         json!([{"arc": "bad", "place": "Bad", "id": "4"}])
@@ -2138,7 +2141,7 @@ fn a_failing_firing_is_answered_with_its_failure() {
     assert!(failed.get("consumed").is_none());
     assert_eq!(
         lines[4]["result"]["firings"],
-        json!([{"firing": 1, "transition": "Fail", "status": "failed", "kind": "body",
+        json!([{"firing": 1, "transition": "Fail", "status": "failed", "kind": "transition_function",
                 "error": "refused"}]),
         "the answer names the firing with its failure"
     );
@@ -3957,7 +3960,7 @@ fn an_inner_failure_is_a_failed_firing_and_stops_a_run() {
     let failed = &lines[2]["params"];
     assert_eq!(failed["event"]["method"], "failed");
     assert_eq!(failed["event"]["params"]["firing"], 3);
-    assert_eq!(failed["event"]["params"]["kind"], "body");
+    assert_eq!(failed["event"]["params"]["kind"], "transition_function");
     assert_eq!(failed["event"]["params"]["error"], "refused");
     assert_eq!(
         failed["event"]["params"]["put_back"],
@@ -3968,7 +3971,7 @@ fn an_inner_failure_is_a_failed_firing_and_stops_a_run() {
         lines.last().unwrap()["result"],
         json!({"firings": [{"firing": 3, "transition": "Move", "path": truck["path"],
                             "nested_id": truck["nested_id"], "status": "failed",
-                            "kind": "body", "error": "refused"}],
+                            "kind": "transition_function", "error": "refused"}],
                "marking_version": lines.last().unwrap()["result"]["marking_version"],
                "running": false})
     );
@@ -4819,7 +4822,7 @@ fn a_failed_firing_tells_what_was_shown_and_shows_it_again() {
     );
     let failed = find(&lines, "failed");
     assert_eq!(failed["put_back"], json!([robin]));
-    assert_eq!(failed["kind"], "body");
+    assert_eq!(failed["kind"], "transition_function");
     assert!(
         failed.get("restored").is_none(),
         "a failed firing's tokens are always back, so nothing tells it"
@@ -4838,7 +4841,7 @@ fn a_failed_firing_tells_what_was_shown_and_shows_it_again() {
     let lines = h.send("fire", json!({"wait": true}));
     assert_eq!(find(&lines, "launched")["tokens"], json!([]));
     assert_eq!(find(&lines, "failed")["put_back"], json!([]));
-    assert_eq!(find(&lines, "failed")["kind"], "body");
+    assert_eq!(find(&lines, "failed")["kind"], "transition_function");
 }
 
 /// `set_filter`, like `query` and `distinct`, is answered while a body
@@ -5997,7 +6000,7 @@ fn an_outer_body_with_a_read_arc_is_launched_and_landed() {
     assert_eq!(
         (&lines[2]["params"]["kind"], &lines[2]["params"]["put_back"]),
         (
-            &json!("body"),
+            &json!("transition_function"),
             &json!([{"arc": "ticks", "place": "Ticks", "id": "1"}])
         ),
         "the chart, only read, is not put back"

@@ -1521,7 +1521,7 @@ fn a_body_s_put_keeps_to_its_reach_as_made_and_its_removal_to_the_minimum_as_it_
     ));
     let (firing, tokens, _) = run(Work::PutTwo);
     let failed = failed(&firing);
-    assert_eq!(failed.kind, petritype::FailureKind::Body);
+    assert_eq!(failed.kind, petritype::FailureKind::TransitionFunction);
     assert!(
         failed
             .error

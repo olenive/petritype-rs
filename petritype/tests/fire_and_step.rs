@@ -239,7 +239,7 @@ fn fire_and_step_wait_when_asked() {
         .iter()
         .find_map(|firing| firing.outcome().unwrap().failure())
         .expect("Fail failed, which is its outcome and not the step's error");
-    assert_eq!(failed.kind, FailureKind::Body);
+    assert_eq!(failed.kind, FailureKind::TransitionFunction);
     assert!(net.in_flight().is_empty());
 }
 
@@ -792,7 +792,7 @@ fn a_press_is_a_fire() {
     let outcome = net.wait(&[jammed]).unwrap().remove(0);
     assert_eq!(
         outcome.failure().unwrap().kind,
-        FailureKind::Body,
+        FailureKind::TransitionFunction,
         "not the press's error"
     );
 }

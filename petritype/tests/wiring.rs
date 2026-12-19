@@ -930,7 +930,7 @@ fn a_builder_generic_over_the_body_takes_a_plain_body_and_a_failing_one() {
             Event::Failed {
                 firing: FiringId::new(1),
                 transition: jammed.sell,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: std::fmt::Error.to_string(),
                 put_back: vec![
                     placed(0, jammed.ones.id(), one[0]),
@@ -1324,7 +1324,7 @@ fn a_failing_till_has_back_the_order_and_nothing_else() {
             Event::Failed {
                 firing: FiringId::new(1),
                 transition: till.serve,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: std::fmt::Error.to_string(),
                 put_back: vec![placed(0, till.orders.id(), order)],
                 abandoned: false,

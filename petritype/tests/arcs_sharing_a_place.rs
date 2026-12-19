@@ -1459,7 +1459,7 @@ fn a_failed_firing_puts_the_tokens_back_in_arc_order_with_their_ids() {
     assert_eq!(values(&net, p), [1, 2, 3]);
     assert!(matches!(
         net.drain_events().next_back(),
-        Some(Event::Failed { kind: FailureKind::Body, put_back, .. })
+        Some(Event::Failed { kind: FailureKind::TransitionFunction, put_back, .. })
             if put_back == [placed(0, p.id(), before[0]), placed(1, p.id(), before[1])]
     ));
 }
@@ -1817,7 +1817,7 @@ fn the_concurrent_driver_names_a_firing_s_tokens_in_the_order_of_its_consuming_a
                     tokens.iter().map(|token| (token.place, token.id)).collect(),
                 )),
                 Event::Failed {
-                    kind: FailureKind::Body,
+                    kind: FailureKind::TransitionFunction,
                     put_back,
                     ..
                 } => Some((

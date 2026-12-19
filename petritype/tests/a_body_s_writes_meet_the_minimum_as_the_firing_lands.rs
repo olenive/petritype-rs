@@ -292,7 +292,7 @@ fn a_put_over_the_capacity_is_refused_as_it_is_made() {
     );
     let firing = shift(&mut put_first);
     let failed = failure(&firing);
-    assert_eq!(failed.kind, FailureKind::Body);
+    assert_eq!(failed.kind, FailureKind::TransitionFunction);
     assert!(
         failed
             .error

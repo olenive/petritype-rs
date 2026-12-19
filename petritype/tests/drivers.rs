@@ -2396,7 +2396,7 @@ fn a_firing_each_round_ends_itself_that_fails_ends_the_run() {
             let rung = rung.expect("each_round rang the bell");
             assert_eq!(
                 (error.transition, error.firing, error.kind),
-                (ring, rung.id(), FailureKind::Body),
+                (ring, rung.id(), FailureKind::TransitionFunction),
                 "{mode:?}, {by:?}"
             );
             assert_eq!(

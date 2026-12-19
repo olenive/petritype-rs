@@ -9,8 +9,8 @@
    transitions, parameters or controls, nor two keys of one place, nor
    two input arcs or two output arcs of one transition. No place, key,
    transition, arc, group, template, control or parameter has the empty
-   name, nor does a designer's filter, guard, priority, selector, timing
-   or deadline.
+   name, nor does a designer's filter, guard, priority, selector, timing,
+   deadline or placement function.
 3. A net may carry named parameters. Its guards, priorities, selector,
    timings, deadlines and bodies are handed the ones they name, and a
    standard filter may compare a key with one. A designer's filter and a
@@ -60,9 +60,10 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
     state, and may say how often to ask again. Its net then asks it again
     at every choice.
 15. Within one net, one name stands for one function among its filters,
-    guards, priorities, selector, timings and deadlines. No designer's
-    function takes the name of a standard filter or guard, and no
-    designer's timing or deadline that of a standard timing.
+    guards, priorities, selector, timings, deadlines and placement
+    functions. No designer's function takes the name of a standard
+    filter or guard, and no designer's timing or deadline that of a
+    standard timing.
 
 Drawn: a row in the transition's box, `reads external state`, followed by
 `: the clock` where it says what it reads, and by `, rechecked every 1s`

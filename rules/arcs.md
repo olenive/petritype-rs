@@ -160,4 +160,5 @@ number, `3`, `as many as parcels`, `0..1`, `2..12`, `1..any` or
 on a line above, and leaves the number out where it is the default: as
 many as that arc took, or 1 where that arc takes a fixed 1. An arc that
 shares its place with another output arc of its transition has its name
-written at it.
+written at it. A placement function is a row in its transition's box,
+`placement` and its name, after any guard.

@@ -349,7 +349,7 @@ use crate::ids::{FiringId, NetId, TransitionId};
 use crate::nested::Member;
 use crate::net::Net;
 use crate::observe::FailureListener;
-use crate::transition::Counts;
+use crate::transition::{Counts, FlightMark};
 
 /// How a driver fires: one at a time through the selector, or every enabled
 /// transition launched at once, each launch chosen by the selector.
@@ -2240,6 +2240,14 @@ impl Airborne {
     fn tried(&self) -> bool {
         self.firing.is_between_tries() || self.firing.end.try_number() != self.watch.try_number
     }
+
+    /// Whether the executor of its async function let go of its task, and
+    /// the task has let go of the firing, so that its net can end it: the
+    /// task is marked let go of before it drops what it held, the firing's
+    /// mark among it, and the net ends the firing once the mark has lapsed.
+    fn let_go(&self) -> bool {
+        self.watch.let_go() && self.mark.strong_count() == 0
+    }
 }
 
 /// A firing in flight the run lands: one it launched, or one it took over,
@@ -2251,6 +2259,9 @@ struct Airborne {
     firing: Firing,
     /// Its body's watch, which says when its time is up.
     watch: Arc<BodyWatch>,
+    /// The mark of the try it watches, which lapses once nothing holds the
+    /// firing ([`Flight::mark`](crate::transition::Flight::mark)).
+    mark: Weak<FlightMark>,
     /// Where it stands in the order of the run's launches.
     launched: u64,
     /// Its transition's name: what its failure says should its net be gone
@@ -2500,6 +2511,7 @@ impl Crew {
             Airborne {
                 way,
                 watch: Arc::clone(&flight.watch),
+                mark: Weak::clone(&flight.mark),
                 launched: self.launches,
                 name: slot.name.clone(),
                 share,
@@ -2547,13 +2559,18 @@ impl Crew {
 
     /// The first firing airborne, its function still out, that a wait of
     /// the run would block: its function is async, and its executor runs
-    /// tasks only on the calling thread.
+    /// tasks only on the calling thread. Not one whose task the executor
+    /// let go of, which nothing need run: the run waits for the task to let
+    /// go of the firing, which tells it.
     fn would_block(&self) -> Option<WaitWouldBlock> {
         let mut blocking: Vec<&Airborne> = self
             .airborne
             .values()
             .filter(|each| {
-                !each.home && !each.firing.end.has_returned() && each.watch.would_block()
+                !each.home
+                    && !each.firing.end.has_returned()
+                    && !each.watch.let_go()
+                    && each.watch.would_block()
             })
             .collect();
         blocking.sort_unstable_by_key(|each| each.launched);
@@ -2588,13 +2605,14 @@ impl Crew {
         for (&key, each) in &mut self.airborne {
             // A try a call of the net landed meanwhile, its firing between
             // tries or on its next, is done with here too.
-            // A task its executor let go of comes home with nothing: its
-            // landing finds the firing ended.
+            // A task its executor let go of comes home with nothing, once
+            // it has let go of the firing: its landing ends the firing, and
+            // what tells the run comes after that.
             if each.home
                 || !(each.firing.end.has_returned()
                     || each.firing.outcome().is_some()
                     || each.tried()
-                    || each.watch.let_go())
+                    || each.let_go())
             {
                 continue;
             }
@@ -2619,11 +2637,14 @@ impl Crew {
     /// Asks every body still out to tell the run when it returns, in place
     /// of whoever it told, as a `wait` of the program's `each_round` asks
     /// the bodies of its net: true when one has come home already, or its
-    /// firing ended, so that there is nothing to wait for.
+    /// firing ended, or its task, let go of, has let go of it, so that
+    /// there is nothing to wait for. Asked after arming: what tells of a
+    /// task let go of went to whoever was told before.
     fn arm(&self) -> bool {
         let mut ready = false;
         for each in self.airborne.values().filter(|each| !each.home) {
             ready |= each.firing.end.arm(&self.ears.to)
+                || each.let_go()
                 || each.firing.outcome().is_some()
                 || each.tried();
         }
@@ -3347,6 +3368,122 @@ mod tests {
         crew.land_phase(&mut net, &mut tally, &mut ending);
         assert!(net.in_flight().is_empty());
         assert!(crew.capacity.in_use().is_empty(), "freed once, not twice");
+    }
+
+    /// What an async function's future holds in the next test: its drop
+    /// says it has begun, then waits until the test says go.
+    struct HeldAtDrop {
+        dropping: mpsc::Sender<()>,
+        go: Arc<Mutex<Receiver<()>>>,
+    }
+
+    impl Drop for HeldAtDrop {
+        fn drop(&mut self) {
+            let _ = self.dropping.send(());
+            let _ = self
+                .go
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(20));
+        }
+    }
+
+    /// The executor lets go of a task on another thread while the run
+    /// looks: from when the task is marked let go of until it has dropped
+    /// what it held, the firing is not home, so the run keeps it, and no
+    /// wait of the run would block, whichever kind the executor is; once
+    /// the task has let go, the run has nothing to wait for, though what
+    /// tells of it went elsewhere, and the firing comes home and lands
+    /// failed as cancelled, its token back, which ends the run.
+    #[test]
+    fn a_task_let_go_of_comes_home_once_it_has_let_go_of_its_firing() {
+        use std::pin::Pin;
+        use std::task::{Context, Waker};
+
+        use crate::{BodyTask, FailureKind, Loan, Spawner};
+
+        for calling_thread in [false, true] {
+            let (dropping, began) = mpsc::channel();
+            let (go, gone_on) = mpsc::channel();
+            let gone_on = Arc::new(Mutex::new(gone_on));
+            let mut b = NetBuilder::new();
+            let inbox = b.place::<u32>("Inbox");
+            b.seed(inbox, [7]);
+            let fetch = b
+                .transition_async(
+                    "Fetch",
+                    (TakeArc::new(inbox).named("n"),),
+                    (),
+                    move |n: Loan<u32>| {
+                        let held = HeldAtDrop {
+                            dropping: dropping.clone(),
+                            go: Arc::clone(&gone_on),
+                        };
+                        async move {
+                            let _held = (held, n);
+                            std::future::pending::<()>().await;
+                        }
+                    },
+                )
+                .id();
+            let mut net = b.build().unwrap();
+            let tasks: Arc<Mutex<Vec<BodyTask>>> = Arc::default();
+            let keeps = Arc::clone(&tasks);
+            let keep = move |task| {
+                keeps.lock().unwrap().push(task);
+                Ok(())
+            };
+            net.set_spawner(if calling_thread {
+                Spawner::on_calling_thread(keep)
+            } else {
+                Spawner::on_own_threads(keep)
+            })
+            .unwrap();
+
+            let mut crew = Crew::new(&mut net, None, Box::new(hire), None);
+            let seat = crew.seat(&net, fetch).unwrap().expect("a task");
+            let launched = net.launch_on(fetch, seat, 0.0).unwrap();
+            let firing = net.start(launched);
+            crew.launched(&net, Way::new(), firing.clone());
+            let mut task = tasks.lock().unwrap().pop().expect("spawned");
+            let polled = Pin::new(&mut task).poll(&mut Context::from_waker(Waker::noop()));
+            assert!(polled.is_pending(), "the function waits");
+            let letting_go = thread::spawn(move || drop(task));
+            began
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the task drops the future");
+
+            let mut tally = Tally::default();
+            let mut ending = Ending::default();
+            crew.collect();
+            assert!(crew.home.is_empty(), "{calling_thread}: not home yet");
+            assert!(crew.would_block().is_none(), "{calling_thread}");
+            assert_eq!(crew.land_phase(&mut net, &mut tally, &mut ending), 0);
+            assert_eq!(crew.airborne(), 1, "{calling_thread}: the run keeps it");
+            assert!(firing.outcome().is_none());
+
+            // A wait of the program's each_round asks to be told in the
+            // run's place, and is told as the task lets go.
+            let (elsewhere, told) = mpsc::channel();
+            assert!(!firing.end.arm(&elsewhere));
+            go.send(()).unwrap();
+            letting_go.join().unwrap();
+            assert_eq!(told.try_recv(), Ok(Ping::Home));
+            assert!(crew.arm(), "{calling_thread}: nothing to wait for");
+            crew.collect();
+            assert_eq!(crew.home.len(), 1, "{calling_thread}: home");
+            assert_eq!(crew.land_phase(&mut net, &mut tally, &mut ending), 1);
+            assert_eq!(crew.airborne(), 0);
+            let Some(Outcome::Failed(failed)) = firing.outcome() else {
+                panic!("{calling_thread}: failed, not {:?}", firing.outcome());
+            };
+            assert_eq!(failed.kind, FailureKind::Cancelled);
+            assert!(matches!(
+                &ending.first_failure,
+                Some(StepError::FiringFailed(failed)) if failed.kind == FailureKind::Cancelled
+            ));
+            assert_eq!(net.count(inbox.id()), 1, "{calling_thread}: its token back");
+        }
     }
 
     /// A run about to end or sleep goes on at once where what it last

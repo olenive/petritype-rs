@@ -1624,6 +1624,81 @@ fn a_run_until_stopped_lands_a_try_its_fire_launched_as_a_run_to_its_end_does() 
     assert_eq!(stopped, ended);
 }
 
+/// `Charge`, of [`tried`], its second call held at `gate`, fired before the
+/// run, its first try failed and the clock that stands still advanced to
+/// its next; and `Pack`, inline, which packs the one box. With `Paid` and
+/// `Packed`.
+fn charge_due_and_pack(gate: &Gate) -> (Net, PlaceRef<u32>, PlaceRef<u32>) {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(eight()));
+    let (charge, paid) = tried(&mut b, ["Charge", "Orders", "Paid"], gate, None);
+    let boxes = b.place::<u32>("Boxes");
+    let packed = b.place::<u32>("Packed");
+    b.seed(boxes, [3]);
+    b.transition(
+        "Pack",
+        (TakeArc::new(boxes).named("box"),),
+        (packed.named("packed").passing_on("box"),),
+        |packing: Lent<u32>| (packing.pass_on(),),
+    )
+    .inline();
+    let mut net = b.build().unwrap();
+    let returns = Returns::of(&mut net);
+    net.fire(charge).unwrap().unwrap();
+    returns.next();
+    net.catch_up();
+    net.clear_wake_on_return();
+    assert_eq!(net.firings_between_tries().len(), 1, "its first try failed");
+    assert_eq!(net.advance().unwrap(), eight() + Duration::from_secs(1));
+    net.record_events(true);
+    (net, paid, packed)
+}
+
+/// A sequential run lands a try it launched before it chooses anything
+/// new, each firing complete before the next begins, as the Python
+/// library's does: `Charge`'s try is due as the run starts, and `Pack`
+/// launches only once it has landed. The try's function is let through in
+/// the run to its end once it has begun, and in the run until stopped by
+/// `each_round` once the round after the one that launched the try is
+/// over. Both runs used to fire `Pack` in that round, the try in flight.
+#[test]
+fn a_sequential_run_lands_a_try_it_launched_before_it_chooses_anew() {
+    let (gate, again_gate) = (Gate::new(), Gate::new());
+    let (net, ..) = charge_due_and_pack(&gate);
+    let (again, paid, packed) = charge_due_and_pack(&again_gate);
+    let opener = thread::spawn(move || {
+        gate.arrivals(1);
+        gate.open();
+    });
+    // Called as the run starts and after each round.
+    let mut calls = 0;
+    let [ended, stopped] = to_its_end_and_until_stopped(net, again, move |net| {
+        calls += 1;
+        if calls == 3 {
+            again_gate.open();
+        }
+        net.count(paid.id()) == 1 && net.count(packed.id()) == 1
+    });
+    opener
+        .join()
+        .expect("the gate opens once the try has begun");
+    let lives = [
+        format!(
+            "TransitionId(0) try 2 of 1 launched at {:?}",
+            eight() + Duration::from_secs(1)
+        ),
+        "TransitionId(0) landed 1".to_owned(),
+        "TransitionId(1) launched 2".to_owned(),
+        "TransitionId(1) landed 2".to_owned(),
+    ];
+    assert_eq!(
+        [&ended.lives[..], &stopped.lives[..]],
+        [&lives[..], &lives[..]],
+        "the run to its end, then the run until stopped"
+    );
+    assert_eq!(stopped, ended);
+}
+
 /// A firing left reserved by a sequential run's fire: `Approve` waits for
 /// its launch, and the run reserves it and goes on to fire `Pack`. The run
 /// that goes on until stopped leaves it reserved as the run to its end

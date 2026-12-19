@@ -21,6 +21,7 @@ Async functions, as in the Python library, and protocol version 4, which a reade
 - **An endless sequential run launches the tries due in its tree and lands them, as a run to its end does.** A try due in a net inside was never launched, and one in the net run, which the run's fire launched, or its wait for another firing, was never landed: nothing told the run of its return, and the run waited for good.
 - **A change that can alter how a program behaves: a waiting transition also holds still the nets of every token a filter over all of its reset arcs would be handed**, busy or free, as the shared rules now say (`nets-inside-nets.md` 21). Before, a carrier the filter would refuse was outside the binding, nothing was held for it, and new firings in those nets could keep the transition waiting.
 - **A change that can break a program: `NetHeld` loses `names`**, and its message says the transition holding the net `is firable and waits`, true however the net is held, where it named a token the net need not be carried by. `path` still leads to the net held.
+- **A change that can alter how a program behaves: a sequential run lands a try of its net before it chooses anything new**, in either run, as the Python library's does; it fired on while the try was in flight. A try in a net inside is still not waited for.
 
 ## 0.5.0, 2026-12-15
 

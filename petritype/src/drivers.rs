@@ -41,7 +41,9 @@
 //! the [firable](Net::is_firable) ones, each firing complete before the next
 //! begins, and, if its tokens carry nets of their own
 //! ([`Nested`](crate::Nested)), the inner nets' firings in the order their
-//! places' [`Stepping`](crate::Stepping) rules give. It is
+//! places' [`Stepping`](crate::Stepping) rules give. The tries due launch
+//! before anything new is chosen, and one of the net run lands first; one in
+//! a net inside is not waited for, as in the Python library. It is
 //! **deterministic given the selectors**, which is what makes a sequential
 //! run the thing to write a test or a replay against.
 //!
@@ -781,8 +783,8 @@ pub fn run(net: &mut Net, mode: Mode, limits: Limits) -> Result<RunSummary, Driv
 ///
 /// A round ([the module docs](self#rounds)) launches, lands what has come
 /// home and then calls `each_round`; in [`Mode::Sequential`] it launches the
-/// tries due, or else makes one unnamed [`fire`](Net::fire), waited for, as
-/// a round of [`run`] does. A round
+/// tries due, or else, with no try of the net in flight, makes one unnamed
+/// [`fire`](Net::fire), waited for, as a round of [`run`] does. A round
 /// that launched or landed anything, or took input, is followed by the next
 /// at once, unless `pace` asks for a least time from the start of one round
 /// to the start of the next. With no pace, a net that can
@@ -1157,7 +1159,7 @@ fn run_sequential(
                 Fired::WaitsFor(watches) if crew.airborne() == 0 => {
                     crew.wait_for_returns(net, &watches, None);
                 }
-                Fired::WaitsFor(_) => crew.wait_for_change(None),
+                Fired::WaitsFor(_) | Fired::Trying => crew.wait_for_change(None),
                 Fired::Moved => {}
                 // Nothing could fire: what it took over may still free
                 // something when it lands.
@@ -1196,6 +1198,9 @@ enum Fired {
     WaitsFor(Vec<Arc<BodyWatch>>),
     /// The round launched the tries due, or its fire fired.
     Moved,
+    /// A try of a firing of the net run is in flight: nothing new is chosen
+    /// until it lands, so the run waits for a change.
+    Trying,
     /// The fire fired nothing, the clock reading `since` as it looked: what
     /// came due after that, the round did not see.
     Nothing { since: SystemTime },
@@ -1205,9 +1210,10 @@ enum Fired {
 /// stopped, up to and with its fire: what has come home landed; then,
 /// unless a failure, the fuse or a function the engine abandoned stops it,
 /// the tries due in every net of the tree launched, kept by the run, or,
-/// with none, one unnamed [`fire`](Net::fire), waited for, what it launched
-/// and did not wait for kept by the run as well. Returns how many firings
-/// it landed or failed, and how it went.
+/// with none, and none of the net run in flight ([`Crew::trying`]), one
+/// unnamed [`fire`](Net::fire), waited for, what it launched and did not
+/// wait for kept by the run as well. Returns how many firings it landed or
+/// failed, and how it went.
 ///
 /// # Errors
 ///
@@ -1264,6 +1270,13 @@ fn sequential_round(
     // A try no executor took ends the run.
     if !ending.is_clear() {
         return Ok((landed, Fired::Stop));
+    }
+    // Each firing complete before the next begins: a try of the net run in
+    // flight lands before anything new is chosen, as in Python's
+    // `_sequential_rounds`, which chooses nothing while a firing of its net
+    // is in flight.
+    if crew.trying(net.id()) {
+        return Ok((landed, Fired::Trying));
     }
     let since = net.now();
     let fired = one_firing(net, tally, ending, &crew.airborne);
@@ -1704,7 +1717,8 @@ fn may_launch(net: &mut Net, crew: &Crew, ending: &mut Ending) -> bool {
 /// [`Mode::Sequential`] for [`run_indefinitely`]: a round is
 /// [`run_sequential`]'s ([`sequential_round`]), then `each_round`. One that
 /// landed, launched or fired nothing, and took no input, is followed by a
-/// sleep ([`Crew::sleep`]) rather than an end: the net is waiting. So while
+/// wait for a change where a try of the net is in flight, else by a sleep
+/// ([`Crew::sleep`]) rather than an end: the net is waiting. So while
 /// a function the engine abandoned keeps the net from launching, the run
 /// waits for the return of each such function where each one's transition
 /// is switched off when its firing fails, and else ends naming each whose
@@ -1725,9 +1739,10 @@ where
             let started = crew.ears.source.elapsed();
             // An endless run has no limits.
             let (landed, fired) = sequential_round(net, crew, Limits::default(), tally, ending)?;
+            let trying = matches!(fired, Fired::Trying);
             let since = match fired {
                 Fired::Stop => return Ok(()),
-                Fired::Moved => None,
+                Fired::Moved | Fired::Trying => None,
                 Fired::WaitsFor(_) => Some(net.now()),
                 Fired::Nothing { since } => Some(since),
             };
@@ -1748,7 +1763,10 @@ where
             if !ending.is_clear() {
                 return Ok(());
             }
-            if let Some(since) = since
+            if trying && !took && landed == 0 {
+                // The try in flight lands before anything new is chosen.
+                crew.wait_for_change(Some(program.signal));
+            } else if let Some(since) = since
                 && !took
                 && landed == 0
             {
@@ -2576,6 +2594,16 @@ impl Crew {
     /// Firings in flight the run lands.
     fn airborne(&self) -> usize {
         self.airborne.len()
+    }
+
+    /// Whether a try after the first of a firing of the net `id`, the net
+    /// run, is in flight, kept by the run: what a sequential round waits
+    /// for before it chooses anything new. A try in a net inside is not
+    /// waited for, as the Python library does not wait for it.
+    fn trying(&self, id: NetId) -> bool {
+        self.airborne
+            .iter()
+            .any(|(&(net, _), each)| net == id && each.watch.try_number > 1)
     }
 
     /// Waits, blocked, until one of the functions the engine abandoned

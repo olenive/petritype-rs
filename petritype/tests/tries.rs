@@ -1880,6 +1880,223 @@ fn a_run_launches_a_try_in_a_net_no_step_enters() {
     }
 }
 
+/// What lands and launches the tries due in a tree from the top: a run, in
+/// either mode, or `catch_up_deep`.
+const FROM_THE_TOP: [Option<Mode>; 3] = [Some(Mode::Sequential), Some(Mode::Concurrent), None];
+
+/// A run of `net` on a clock that stands still, or its `catch_up_deep`.
+fn from_the_top(net: &mut Net, how: Option<Mode>) {
+    match how {
+        Some(mode) => {
+            drivers::run(net, mode, Limits::default()).unwrap();
+        }
+        None => {
+            net.catch_up_deep();
+        }
+    }
+}
+
+/// A try due in a subnet held still by a firing reserved on one of its
+/// ports, or in a net inside it, waits until that firing ends, as
+/// everything new there does: a run of the net around and its
+/// `catch_up_deep` launch it only then (`rules/nets-inside-nets.md` 5,
+/// `firing.md` 27). The subnet at `Desk` is the till, or, `deeper`, a net
+/// whose place `Tills` holds it.
+#[test]
+fn a_try_due_in_a_subnet_held_at_a_port_waits_until_the_hold_ends() {
+    for deeper in [false, true] {
+        for how in FROM_THE_TOP {
+            let case = format!("deeper {deeper}, {how:?}");
+            let till = still(
+                &[false, true],
+                |b| {
+                    if !deeper {
+                        let inbox = b.place::<u32>("Inbox");
+                        b.port(inbox);
+                    }
+                },
+                |charge| {
+                    charge.tries(2).inline();
+                },
+            );
+            let (charge, calls) = (till.charge, Arc::clone(&till.calls));
+            let subnet = if deeper {
+                let mut b = NetBuilder::new();
+                let inbox = b.place::<u32>("Inbox");
+                b.port(inbox);
+                let tills = b.place_nested::<Net>("Tills");
+                b.seed(tills, [till.net]);
+                b.build().unwrap()
+            } else {
+                till.net
+            };
+            let mut b = NetBuilder::new();
+            b.clock(Clock::simulated(nine()));
+            let letters = b.place::<u32>("Letters");
+            b.seed(letters, [7]);
+            let desk = b.subnet_place("Desk", subnet);
+            let inbox = b.port_of::<u32>(desk, "Inbox");
+            let post = b
+                .transition(
+                    "Post",
+                    (TakeArc::new(letters).named("letter"),),
+                    (inbox.named("letter").passing_on("letter"),),
+                    |letter: Lent<u32>| (letter.pass_on(),),
+                )
+                .waits_for_launch()
+                .inline()
+                .id();
+            let mut net = b.build().unwrap();
+            let firing = net
+                .subnet_scope(desk.id(), |subnet| {
+                    if !deeper {
+                        return subnet.fire(charge).unwrap();
+                    }
+                    let tills = subnet.place_named("Tills").unwrap();
+                    let token = subnet.tokens(tills).next().unwrap().0;
+                    subnet
+                        .nested_scope(tills, token, |nets| nets[0].1.fire(charge).unwrap())
+                        .unwrap()
+                })
+                .unwrap()
+                .expect("named");
+            assert!(firing.is_between_tries(), "{case}");
+            assert!(net.fire(post).unwrap().expect("named").is_reserved());
+            assert_eq!(net.subnet_held_by(desk.id()), Some(post), "{case}");
+            net.advance_to(nine() + secs(1)).unwrap();
+
+            from_the_top(&mut net, how);
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "{case}: the try waits");
+            assert!(firing.is_between_tries(), "{case}");
+
+            net.launch_with(post, petritype::control::Value::None, Launch::WAIT)
+                .unwrap();
+            assert_eq!(net.subnet_held_by(desk.id()), None, "{case}");
+            from_the_top(&mut net, how);
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "{case}: let go, tried");
+            assert!(firing.outcome().is_some_and(Outcome::landed), "{case}");
+        }
+    }
+}
+
+/// A try due in a net held still for a firable transition of the net around
+/// that waits for its token waits until a choice of the net around ends the
+/// hold, as everything new there does. `Move` takes the till from `Yard` to
+/// `Moved`, both passive, and waits while `Work` is in flight there; an
+/// unnamed fire that finds it waiting holds the till. A run of the net
+/// around fires `Move` once `Work` has landed and launches the try only
+/// then, and its `catch_up_deep` leaves it until a choice has fired `Move`
+/// (`rules/nets-inside-nets.md` 21, `firing.md` 27). With `window`, `Yard`
+/// is a window onto the port `Bay` of the subnet at `Desk`, so that the net
+/// held is two levels down.
+#[test]
+fn a_try_due_in_a_net_held_for_a_waiting_transition_waits_until_the_hold_ends() {
+    for (window, how) in [false, true]
+        .into_iter()
+        .flat_map(|window| FROM_THE_TOP.map(|how| (window, how)))
+    {
+        let case = format!("window {window}, {how:?}");
+        let gate = Gate::new();
+        let held = gate.clone();
+        let mut work = None;
+        let till = still(
+            &[false, true],
+            |b| {
+                let jobs = b.place::<u32>("Jobs");
+                let done = b.place::<u32>("Done");
+                b.seed(jobs, [1]);
+                let declared = b.transition(
+                    "Work",
+                    (TakeArc::new(jobs).named("job"),),
+                    (done.named("job").passing_on("job"),),
+                    move |job: Lent<u32>| {
+                        held.pass();
+                        (job.pass_on(),)
+                    },
+                );
+                work = Some(declared.id());
+            },
+            |charge| {
+                charge.tries(2).inline();
+            },
+        );
+        let (charge, work, calls) = (till.charge, work.unwrap(), Arc::clone(&till.calls));
+        // How many calls `Charge` had had when `Move` fired.
+        let seen = Arc::new(AtomicU32::new(0));
+        let (looked, counted) = (Arc::clone(&seen), Arc::clone(&calls));
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(nine()));
+        let yard = if window {
+            let mut desk = NetBuilder::new();
+            let bay = desk.place_nested::<Net>("Bay");
+            desk.port(bay);
+            desk.stepping(bay, petritype::Stepping::Passive);
+            desk.seed(bay, [till.net]);
+            let desk = b.subnet_place("Desk", desk.build().unwrap());
+            b.port_of::<Net>(desk, "Bay")
+        } else {
+            let yard = b.place_nested::<Net>("Yard");
+            b.stepping(yard, petritype::Stepping::Passive);
+            b.seed(yard, [till.net]);
+            yard
+        };
+        let moved = b.place_nested::<Net>("Moved");
+        b.stepping(moved, petritype::Stepping::Passive);
+        b.transition(
+            "Move",
+            (TakeArc::new(yard).named("till"),),
+            (moved.named("till").passing_on("till"),),
+            move |till: Lent<Net>| {
+                looked.store(counted.load(Ordering::SeqCst), Ordering::SeqCst);
+                (till.pass_on(),)
+            },
+        )
+        .inline();
+        let mut net = b.build().unwrap();
+        let token = net.tokens(yard.id()).next().unwrap().0;
+        let (working, firing) = net
+            .nested_scope(yard.id(), token, |nets| {
+                let till = &mut *nets[0].1;
+                let working = till.fire(work).unwrap().expect("named");
+                (working, till.fire(charge).unwrap().expect("named"))
+            })
+            .unwrap();
+        assert!(firing.is_between_tries(), "{case}");
+        assert_eq!(net.fire(None).unwrap(), None, "{case}: Move waits");
+        net.nested_scope(yard.id(), token, |nets| {
+            let refused = nets[0].1.fire(None);
+            assert!(
+                matches!(refused, Err(NetError::NetHeld(_))),
+                "{case}: {refused:?}"
+            );
+        })
+        .unwrap();
+        net.advance_to(nine() + secs(1)).unwrap();
+
+        if how.is_none() {
+            net.catch_up_deep();
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "{case}: the try waits");
+            assert!(firing.is_between_tries(), "{case}");
+            gate.open();
+            net.nested_scope(yard.id(), token, |nets| {
+                assert!(nets[0].1.wait(&[working]).unwrap()[0].landed());
+            })
+            .unwrap();
+            assert!(net.fire(None).unwrap().is_some(), "{case}: Move");
+        } else {
+            gate.open();
+        }
+        from_the_top(&mut net, how);
+        assert_eq!(
+            seen.load(Ordering::SeqCst),
+            1,
+            "{case}: Move fired before the try"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "{case}: let go, tried");
+        assert!(firing.outcome().is_some_and(Outcome::landed), "{case}");
+    }
+}
+
 /// `catch_up` and `catch_up_deep` hand back every firing they end, even when
 /// another firing is swept while landing a returned body or an inline retry.
 #[test]

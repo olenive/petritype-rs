@@ -1210,11 +1210,11 @@ enum Fired {
 /// A round of a sequential run, whether it runs to its end or until
 /// stopped, up to and with its fire: what has come home landed; then,
 /// unless a failure, the fuse or a function the engine abandoned stops it,
-/// the tries due in every net of the tree launched, kept by the run, or,
-/// with none, and none of the net run in flight ([`Crew::in_flight_in`]), one
-/// unnamed [`fire`](Net::fire), waited for, what it launched and did not
-/// wait for kept by the run as well. Returns how many firings it landed or
-/// failed, and how it went.
+/// the tries due in every net of the tree not held still launched, kept by
+/// the run, or, with none, and none of the net run in flight
+/// ([`Crew::in_flight_in`]), one unnamed [`fire`](Net::fire), waited for,
+/// what it launched and did not wait for kept by the run as well. Returns
+/// how many firings it landed or failed, and how it went.
 ///
 /// # Errors
 ///
@@ -1257,13 +1257,14 @@ fn sequential_round(
         Some(Err(refused)) => return Err(StepError::FunctionStillRunning(refused)),
         None => {}
     }
-    // The tries due in every net of the tree launch before anything new is
-    // chosen, kept by the run.
+    // The tries due in every net of the tree that is not held still launch
+    // before anything new is chosen, kept by the run.
     let mut tries = Tries {
         crew: &mut *crew,
         limits,
         tally: &mut *tally,
         ending: &mut *ending,
+        above: net.held_from_around(),
     };
     if tries.launch(net, &mut Way::new()) > 0 {
         return Ok((landed, Fired::Moved));
@@ -1371,19 +1372,22 @@ fn go_on_at_rest(
     true
 }
 
-/// What a sequential run launches the due tries of its tree with: its
-/// crew, which keeps each, and what a launch is judged against.
+/// What a run launches the due tries of its tree with: its crew, which
+/// keeps each, what a launch is judged against, and the nets held still
+/// from above the net it is down at, by id.
 struct Tries<'t> {
     crew: &'t mut Crew,
     limits: Limits,
     tally: &'t mut Tally,
     ending: &'t mut Ending,
+    above: Vec<NetId>,
 }
 
 impl Tries<'_> {
     /// Launches the tries due in `net`, `way` the way down to it, and in
     /// every net inside it with a firing between tries, at any depth, each
-    /// kept by the crew with the way to its net. Returns how many.
+    /// kept by the crew with the way to its net; but in a net held still
+    /// ([`Net::holds_still`]) and the nets inside it. Returns how many.
     fn launch(&mut self, net: &mut Net, way: &mut Way) -> usize {
         let mut timed = Vec::new();
         let mut seats = CrewSeats {
@@ -1398,13 +1402,16 @@ impl Tries<'_> {
         let mut launched = net.launch_due_tries(&mut seats);
         let mut inside = Vec::new();
         net.each_net_within(&mut |step, inner| {
-            if inner.summary().between_tries > 0 {
+            if inner.summary().between_tries > 0 && !net.holds_still(&step, inner.id(), &self.above)
+            {
                 inside.push(Level {
                     step,
                     id: inner.id(),
                 });
             }
         });
+        let above = self.above.len();
+        self.above.extend(net.holds.iter().map(|&(_, held)| held));
         for level in inside {
             way.push(level.clone());
             // A net no longer where it was listed, or one a firing reads, is
@@ -1416,6 +1423,7 @@ impl Tries<'_> {
             }
             way.pop();
         }
+        self.above.truncate(above);
         launched
     }
 }
@@ -1646,13 +1654,15 @@ fn launch_phase(
     if !ending.is_clear() || !may_launch(net, crew, ending) {
         return 0;
     }
-    // The tries due in every net of the tree launch before anything new is
-    // chosen, whatever place holds the net and whether a step enters it.
+    // The tries due in every net of the tree that is not held still launch
+    // before anything new is chosen, whatever place holds the net and
+    // whether a step enters it.
     let mut tries = Tries {
         crew: &mut *crew,
         limits,
         tally: &mut *tally,
         ending: &mut *ending,
+        above: net.held_from_around(),
     };
     let mut launched = tries.launch(net, &mut Way::new()) as u64;
     let mut timed = Vec::new();

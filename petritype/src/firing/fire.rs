@@ -11,8 +11,8 @@ use std::time::Duration;
 use crate::capacity::Capacity;
 use crate::control::Value;
 use crate::error::{
-    NetError, NetHeld, NoSpawner, NotEnabledReason, NotReserved, ThreadUnavailable, WaitWouldBlock,
-    WaitingForThread,
+    NetError, NetHeld, NoSpawner, NotEnabledReason, NotReserved, PathStep, ThreadUnavailable,
+    WaitWouldBlock, WaitingForThread,
 };
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::net::Net;
@@ -1252,6 +1252,20 @@ impl Net {
     /// inside it at any depth.
     pub(crate) fn holds_member(&self, member: NetId) -> bool {
         self.holds.iter().any(|&(_, held)| held == member)
+    }
+
+    /// Whether the net `member`, one level inside this one by `step`, is
+    /// held still, it and the nets inside it launching nothing new, a try
+    /// due included: a subnet a firing of this net holds at one of its
+    /// ports ([`subnet_held_by`](Net::subnet_held_by)), or a net held for a
+    /// firable transition that waits for its token, of this net or of a net
+    /// around it, whose holds are `above`.
+    pub(crate) fn holds_still(&self, step: &PathStep, member: NetId, above: &[NetId]) -> bool {
+        let at_port = match step {
+            PathStep::Subnet { place } => self.subnet_held_by(*place).is_some(),
+            _ => false,
+        };
+        at_port || self.holds_member(member) || above.contains(&member)
     }
 
     /// The nets inside this one that a net around it holds still, lent by

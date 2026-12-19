@@ -31,8 +31,9 @@ of an arc and of a body. These rules say which types say what;
    by name; or a type deriving `Routed`, or an `Either`, `Option` or
    `Vec` of such types, by type. A `Result` of any of them, its error a
    `std::error::Error`, fails the firing on `Err`, and never routes. With
-   a placement function, the body may return any type; the function is
-   handed it and answers a `Placement` of output arcs and tokens, each
+   a placement function, the body may return any type but a `Placement`,
+   which is refused when the net is built; the function is handed it and
+   answers a `Placement` of output arcs and tokens, each
    arc named by a handle taken from it as declared, which carries its
    place's type, in the order its tokens land. A bare value is no form
    and does not compile.

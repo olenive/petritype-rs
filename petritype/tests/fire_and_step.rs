@@ -1024,17 +1024,27 @@ fn a_hold_goes_on_while_its_transition_waits_for_a_token_a_launched_firing_reads
             matches!(&refused, Err(NetError::NetHeld(held)) if held.transition == eat),
             "{case}: held while Work is in flight"
         );
-        let carried = net.nested(dock.id(), token).unwrap()[0].1.id();
+        let refused = refused.unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                NetError::NetHeld(held) if matches!(
+                    held.path[..],
+                    [petritype::PathStep::Token { place, token: held_token, .. }]
+                        if place == dock.id() && held_token == token
+                )
+            ),
+            "{case}: the way to the net held, by its token: {refused:?}"
+        );
         assert_eq!(
-            refused.unwrap_err().to_string(),
+            refused.to_string(),
             format!(
-                "the net is held still: transition \"Eat\" of net \"{:?}\" waits for token {token} at \
-                 place \"Dock\", which carries net \"{carried:?}\"; it launches nothing until that \
-                 transition has its turn in its net, is no longer firable or waits only for firings \
-                 reserved",
+                "the net is held still, since transition \"Eat\" of net \"{:?}\" is firable and \
+                 waits; it launches nothing until that transition has its turn in its net, is no \
+                 longer firable or waits only for firings reserved",
                 net.id()
             ),
-            "{case}: the nets and the place by name"
+            "{case}: the transition and its net by name"
         );
 
         gate.open();

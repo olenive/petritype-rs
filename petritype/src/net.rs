@@ -110,7 +110,7 @@ pub struct Net {
     /// memory only.
     pub(crate) threads: std::num::NonZeroUsize,
     /// The nets this net's transitions hold still, each with the transition
-    /// that waits for the token that carries it: set at each choice of this
+    /// that holds it, firable and waiting: set at each choice of this
     /// net, an unnamed `fire`, a `step` or a step of a run, and kept until
     /// the next. In memory only.
     pub(crate) holds: Vec<(TransitionId, NetId)>,

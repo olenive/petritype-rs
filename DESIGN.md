@@ -1047,9 +1047,9 @@ its `reason`), `Outranked`, `TokensBeingRead` or `CarrierBusy`, and
 error of these calls.
 
 Every launch, `fire` and `step` included, is judged against the capacity
-in threads (§6.4). A net is held still while a firable transition of a net
-around waits for the token that carries it: a `fire` or `step` of it is
-refused `NetHeld`, a run `DriverError::NetHeld`. A call waits for its
+in threads (§6.4). A net a waiting transition of a net around holds still
+(`rules/nets-inside-nets.md` 21) refuses a `fire` or `step` (`NetHeld`)
+and a run (`DriverError::NetHeld`). A call waits for its
 bodies only when asked: `Launch::WAIT`, `wait`, and the sequential driver.
 A body runs on another thread unless its transition is inline (§6.5).
 

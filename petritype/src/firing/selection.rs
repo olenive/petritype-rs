@@ -13,7 +13,7 @@ use crate::kept::{Answer, Part};
 use crate::limits::{Unfit, held_back};
 use crate::net::{Net, slot_of};
 use crate::param::param_slot;
-use crate::place::is_read;
+use crate::place::{PlaceSlot, is_read};
 use crate::priority::Offered;
 use crate::sealed::GuardInput;
 use crate::search::{Found, search_without_limits};
@@ -851,12 +851,14 @@ impl Net {
     /// a reset, a read or a survey alike, whose nets have a firing in
     /// flight, at any depth, the nets of every token its oldest binding
     /// counting tokens in use would take or read (for a survey, every token
-    /// it would read). The concurrent driver launches nothing new in them,
-    /// at any depth; an outranked transition holds nothing. A transition for
-    /// which `held` is true, one that held before and was not offered to the
-    /// selector at this choice, holds on while it still waits: for a thread,
-    /// its tokens free (`can_start` false), or, on an arc that takes, for a
-    /// token that a launched firing reads or an abandoned function keeps
+    /// it would read), and of every token a reset arc's filter over all
+    /// would be handed, busy or free ([`looked_at`]). The concurrent driver
+    /// launches nothing new in them, at any depth; an outranked transition
+    /// holds nothing. A transition for which `held` is true, one that held
+    /// before and was not offered to the selector at this choice, holds on
+    /// while it still waits: for a thread, its tokens free (`can_start`
+    /// false), or, on an arc that takes, for one of those tokens that a
+    /// launched firing reads or an abandoned function keeps
     /// ([`kept_past_reservations`](Net::kept_past_reservations)). So a hold
     /// ends once the transition has been offered, is no longer firable, or
     /// waits only for firings reserved. Nothing is held where the choice
@@ -888,24 +890,24 @@ impl Net {
             let Some(binding) = self.kept_enabling(index) else {
                 continue;
             };
-            let chosen = || {
+            let looked = || {
                 slot.inputs
                     .iter()
-                    .zip(&binding)
-                    .filter(|((_, kind), _)| !kind.inhibits())
-                    .filter_map(|(&(place, kind), chosen)| {
+                    .enumerate()
+                    .filter(|(_, (_, kind))| !kind.inhibits())
+                    .filter_map(|(arc, &(place, kind))| {
                         let holder = slot_of(&self.places, place)?;
-                        Some((place, kind, holder, chosen.positions()))
+                        Some((place, kind, holder, looked_at(slot, &binding, arc, holder)))
                     })
             };
             let waits =
-                free || chosen().any(|(_, _, holder, positions)| {
+                free || looked().any(|(_, _, holder, positions)| {
                     holder.meta.nested.is_some()
                         && positions
                             .into_iter()
                             .any(|at| Busy::nets().holds(holder, at))
                 }) || before
-                    && chosen().any(|(place, kind, holder, positions)| {
+                    && looked().any(|(place, kind, holder, positions)| {
                         kind.consumes()
                             && positions.into_iter().any(|at| {
                                 holder.tokens.get(at).is_some_and(|(token, value)| {
@@ -916,7 +918,7 @@ impl Net {
             if !waits {
                 continue;
             }
-            for (_, _, holder, positions) in chosen() {
+            for (_, _, holder, positions) in looked() {
                 let Some(nested) = holder.meta.nested else {
                     continue;
                 };
@@ -962,33 +964,12 @@ impl Net {
                         || slot.cancels_reserved.get(arc).copied().unwrap_or(false);
                     let over_reserved = kind.consumes() && !through;
                     let taken = chosen.positions();
-                    // Its filter is handed no token in use, so it cannot say
-                    // it would not take one.
-                    let over_all = kind.takes_every()
-                        && slot.filters[arc]
-                            .as_ref()
-                            .is_some_and(|filter| filter.over_all().is_some());
-                    // Handed what the arcs of a number leave: a survey arc
-                    // reads only what this arc leaves.
-                    let handed: Vec<usize> = if over_all {
-                        let others: Vec<usize> = slot
-                            .inputs
-                            .iter()
-                            .zip(found)
-                            .enumerate()
-                            .filter(|&(other, ((at, kind), _))| {
-                                other != arc
-                                    && *at == place
-                                    && !matches!(kind.count, crate::arc::Count::All { .. })
-                            })
-                            .flat_map(|(_, (_, chosen))| chosen.positions())
-                            .collect();
-                        (0..holder.tokens.len())
-                            .filter(|at| !taken.contains(at) && !others.contains(at))
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
+                    // Its filter over all is handed no token in use, so it
+                    // cannot say it would not take one.
+                    let handed: Vec<usize> = looked_at(slot, found, arc, holder)
+                        .into_iter()
+                        .filter(|at| !taken.contains(at))
+                        .collect();
                     // Each token with whether the arc chose it, or else its
                     // filter would be handed it.
                     taken
@@ -1371,6 +1352,36 @@ impl Net {
             })),
         }
     }
+}
+
+/// The tokens of `holder`, the place of the input arc at `arc` of `slot`,
+/// by position, oldest first, whose use bears on that arc in the binding
+/// `found`: those it chose; or, for a reset arc whose filter is handed the
+/// tokens ([`FilterOverAll`](crate::filter::FilterOverAll)), which cannot be
+/// asked of a token it is not handed, every token the arcs of a number on
+/// its place leave, a survey arc there reading only what it leaves.
+fn looked_at(slot: &TransitionSlot, found: &Found, arc: usize, holder: &PlaceSlot) -> Vec<usize> {
+    let (place, kind) = slot.inputs[arc];
+    let over_all = kind.takes_every()
+        && slot.filters[arc]
+            .as_ref()
+            .is_some_and(|filter| filter.over_all().is_some());
+    if !over_all {
+        return found[arc].positions();
+    }
+    let others: Vec<usize> = slot
+        .inputs
+        .iter()
+        .zip(found)
+        .enumerate()
+        .filter(|&(other, ((at, kind), _))| {
+            other != arc && *at == place && !matches!(kind.count, crate::arc::Count::All { .. })
+        })
+        .flat_map(|(_, (_, chosen))| chosen.positions())
+        .collect();
+    (0..holder.tokens.len())
+        .filter(|at| !others.contains(at))
+        .collect()
 }
 
 /// What holds a token of a binding: a firing that reads it, with whether

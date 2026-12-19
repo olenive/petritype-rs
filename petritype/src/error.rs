@@ -3123,22 +3123,27 @@ fn reach_without_most(transition: &str, arc: &str, reached: &str) -> String {
 }
 
 /// A net held still, which launches nothing: a firable transition of a net
-/// around it waits for a token that carries this net, or a net around this
-/// one, while that token's nets have a firing in flight, so that what is
-/// in flight lands and the token comes free. The hold is the nets' own,
-/// whoever drives them: a [`fire`](crate::Net::fire) or a
-/// [`step`](crate::Net::step) asked of a held net is refused, and so is a
-/// run when it starts. It lasts until a choice of the net around (an
-/// unnamed `fire`, a `step` or a step of a run) finds that transition
-/// offered to the selector, no longer firable, or waiting only for firings
-/// reserved: it goes on while the transition waits for a thread, or, on an
-/// arc that takes, for a token a launched firing reads or an abandoned
-/// function keeps. Nothing changed.
+/// around it waits for a token whose nets have a firing in flight, and a
+/// token of its binding, or one a filter over all of its reset arcs would be
+/// handed, carries this net or a net around this one, so that what is in
+/// flight lands and the token it waits for comes free. The hold is the
+/// nets' own, whoever drives them: a [`fire`](crate::Net::fire), a
+/// [`step`](crate::Net::step) or a [`launch`](crate::Net::launch) asked of
+/// a held net is refused, and so is a run when it starts. It lasts until a
+/// choice of the net around (an unnamed `fire`, a `step` or a step of a run)
+/// finds that transition offered to the selector, no longer firable, or
+/// waiting only for firings reserved: it goes on while the transition waits
+/// for a thread, or, on an arc that takes, for one of those tokens that a
+/// launched firing reads or an abandoned function keeps. Nothing changed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error("{}", net_held_words(self))]
+#[error(
+    "the net is held still, since transition {name:?} of net {around:?} is firable and waits; it \
+     launches nothing until that transition has its turn in its net, is no longer firable or \
+     waits only for firings reserved"
+)]
 pub struct NetHeld {
-    /// The transition that waits for the token.
+    /// The transition that is firable and waits.
     pub transition: TransitionId,
     /// Its name, for the message.
     pub name: String,
@@ -3150,49 +3155,6 @@ pub struct NetHeld {
     /// The net it is in, by the template that built it or its id, for the
     /// message.
     pub around: String,
-    /// The way's places and nets by name, for the message.
-    pub names: Option<Box<CarrierNames>>,
-}
-
-/// [`NetHeld`]'s message: the transition that waits, its net, the token it
-/// waits for and the net held, and when the hold ends.
-fn net_held_words(held: &NetHeld) -> String {
-    let NetHeld {
-        name,
-        path,
-        around,
-        names,
-        ..
-    } = held;
-    let waits = match (path.first(), names.as_deref()) {
-        (
-            Some(first),
-            Some(CarrierNames {
-                place,
-                net,
-                carrier,
-            }),
-        ) => {
-            let carries = match carrier {
-                Some(carrier) => format!("net {carrier:?}, around net {net:?}"),
-                None => format!("net {net:?}"),
-            };
-            match first {
-                PathStep::Token { token, .. } => {
-                    format!("token {token} at place {place:?}, which carries {carries}")
-                }
-                PathStep::Subnet { .. } => {
-                    format!("a token in the subnet of place {place:?}, which carries {carries}")
-                }
-            }
-        }
-        _ => format!("the token that carries the net{}", inside(path)),
-    };
-    format!(
-        "the net is held still: transition {name:?} of net {around:?} waits for {waits}; it \
-         launches nothing until that transition has its turn in its net, is no longer firable or \
-         waits only for firings reserved"
-    )
 }
 
 /// A [`launch`](crate::Net::launch) or a [`cancel`](crate::Net::cancel)

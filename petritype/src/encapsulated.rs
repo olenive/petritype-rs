@@ -657,7 +657,6 @@ impl Net {
                 name: self.transition_name(transition),
                 net: self.id,
                 around: self.display_name(),
-                names: self.way_names(&path),
                 path,
             };
             (held, by)

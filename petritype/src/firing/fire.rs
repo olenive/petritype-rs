@@ -388,9 +388,10 @@ impl Net {
     /// A transition that waits for its launch is reserved, needing no
     /// thread, and handed back among the rest, reserved.
     ///
-    /// The step sets what this net holds still: the nets of the tokens a
-    /// firable transition waits for, while they have a firing in flight
-    /// ([`NetHeld`](crate::NetHeld)).
+    /// The step sets what this net holds still: while a firable transition
+    /// waits for a token whose nets have a firing in flight, the nets of the
+    /// tokens of its binding and of those a filter over all of its reset
+    /// arcs would be handed ([`NetHeld`](crate::NetHeld)).
     ///
     /// ```
     /// # use petritype::{Lent, NetBuilder, TakeArc};
@@ -1477,10 +1478,11 @@ impl Net {
 
     /// Sets what this net holds still, at a choice of its own: the nets of
     /// the tokens a firable transition waits for while their nets have a
-    /// firing in flight ([`holding_nets`](Net::holding_nets)), and those a
+    /// firing in flight, and of every token a filter over all of its reset
+    /// arcs would be handed ([`holding_nets`](Net::holding_nets)), and those a
     /// transition held before and holds on while it still waits, for a
-    /// thread, its tokens free, or for a token a launched firing reads or an
-    /// abandoned function keeps. One `offered` at this choice, chosen or
+    /// thread, its tokens free, or for one of those tokens that a launched
+    /// firing reads or an abandoned function keeps. One `offered` at this choice, chosen or
     /// not, holds nothing, and neither does one no longer firable or one
     /// that waits only for firings reserved.
     pub(crate) fn set_holds(

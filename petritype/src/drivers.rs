@@ -184,14 +184,15 @@
 //! fires once they have all landed. A firable transition that waits so for
 //! a token an arc of it needs free, a take, a reset, a read or a survey
 //! alike, **holds that token's net still**: nothing new launches inside the
-//! nets of the tokens its oldest binding would take or read, at any depth,
-//! so that what is in flight lands and the tokens come free. The hold is the
+//! nets of the tokens its oldest binding would take or read, or a filter
+//! over all of its reset arcs would be handed, at any depth, so that what is
+//! in flight lands and the tokens come free. The hold is the
 //! nets' own, set at each choice of the net around (an unnamed `fire`, a
 //! `step` or a run's), whoever drives them: a `fire` or a `step` asked of a
 //! net held still is refused, and so is a run ([`NetHeld`]). The hold goes
 //! on while the transition, its tokens free, waits for a thread, and while
-//! it waits, on an arc that takes, for a token a launched firing reads or an
-//! abandoned function keeps. Once the transition has been offered to the
+//! it waits, on an arc that takes, for one of those tokens that a launched
+//! firing reads or an abandoned function keeps. Once the transition has been offered to the
 //! selector, chosen or not, is no longer firable, or waits only for firings
 //! reserved, which only a launch or a cancel can end, it holds nothing and
 //! the nets go on, so a selector that never chooses it slows those nets but
@@ -2046,7 +2047,7 @@ impl Pass<'_> {
 
     /// A member's round, inside it, its launches added to `launched`,
     /// unless it is a subnet held still by a firing of `net` in flight, it
-    /// is held still for a firable transition that waits for its token, or
+    /// is held still for a firable transition that waits ([`NetHeld`]), or
     /// its token is no longer where it was. True when it is at rest: it
     /// launched nothing in this pass, and nothing the driver tracks inside
     /// it is in flight.

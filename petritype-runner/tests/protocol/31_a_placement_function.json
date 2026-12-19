@@ -639,6 +639,260 @@
      }
     }
    ]
+  },
+  {
+   "send": {
+    "method": "reset"
+   },
+   "expect": [
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 2,
+      "reason": "reset",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "14",
+     "result": {
+      "status": "reset",
+      "generation": 2,
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Soups",
+     "token": "carrot soup"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Soups",
+      "id": "<id:carrot_soup>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "15",
+     "result": {
+      "status": "injected",
+      "id": "<id:carrot_soup>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Soups",
+     "token": "bean soup"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Soups",
+      "id": "<id:bean_soup>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "16",
+     "result": {
+      "status": "injected",
+      "id": "<id:bean_soup>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Salads",
+     "token": "dropped salad"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Salads",
+      "id": "<id:dropped_salad>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Line Up": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "17",
+     "result": {
+      "status": "injected",
+      "id": "<id:dropped_salad>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Line Up",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 3,
+      "transition": "Line Up",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "soups",
+        "place": "Soups",
+        "id": "<id:carrot_soup>",
+        "does": "take"
+       },
+       {
+        "arc": "soups",
+        "place": "Soups",
+        "id": "<id:bean_soup>",
+        "does": "take"
+       },
+       {
+        "arc": "salad",
+        "place": "Salads",
+        "id": "<id:dropped_salad>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Line Up": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "failed",
+     "params": {
+      "firing": 3,
+      "transition": "Line Up",
+      "kind": "placement_function",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "soups",
+        "place": "Soups",
+        "id": "<id:carrot_soup>"
+       },
+       {
+        "arc": "soups",
+        "place": "Soups",
+        "id": "<id:bean_soup>"
+       },
+       {
+        "arc": "salad",
+        "place": "Salads",
+        "id": "<id:dropped_salad>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Line Up": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "18",
+     "result": {
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Line Up",
+        "status": "failed",
+        "kind": "placement_function",
+        "error": "<label>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
   }
  ]
 }

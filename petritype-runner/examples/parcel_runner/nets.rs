@@ -2012,7 +2012,9 @@ pub mod kitchen {
     /// as its placement function `soup_salad_soup` places them: the first
     /// soup, the salad, then the second soup. A soup gone cold, named
     /// `cold ...`, it leaves out, which the arc that passes on the soups
-    /// does not allow, so that firing fails and its dishes go back.
+    /// does not allow, so that firing fails and its dishes go back. A salad
+    /// dropped, named `dropped ...`, it panics for, so that firing fails as
+    /// its placement function's and its dishes go back too.
     ///
     /// Each place the transcripts write into from outside is a port.
     pub fn kitchen(_: &petritype_runner::Params) -> Result<Net, LoadError> {
@@ -2259,6 +2261,9 @@ pub mod kitchen {
             .placement_function(
                 "soup_salad_soup",
                 move |(soups, salad): (Vec<Dish>, Dish)| {
+                    if salad.0.starts_with("dropped") {
+                        panic!("{} is on the floor", salad.0);
+                    }
                     let mut soups = soups.into_iter();
                     let first = soups.next().map(|soup| (&soups_out, soup));
                     let rest = soups.map(|soup| (&soups_out, soup));

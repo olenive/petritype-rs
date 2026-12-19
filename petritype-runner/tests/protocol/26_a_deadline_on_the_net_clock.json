@@ -499,6 +499,93 @@
      }
     }
    ]
+  },
+  {
+   "send": {
+    "method": "set_param",
+    "params": {
+     "param": "proving",
+     "value": 1000000000000
+    }
+   },
+   "expect": [
+    {
+     "method": "param_changed",
+     "params": {
+      "param": "proving",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "9",
+     "result": {
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Proof"
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 4,
+      "transition": "Proof",
+      "launched_at": "2026-12-12T06:00:00.000Z",
+      "tokens": [
+       {
+        "arc": "token",
+        "place": "Tray",
+        "id": "<id:roll>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "failed",
+     "params": {
+      "firing": 4,
+      "transition": "Proof",
+      "kind": "net_function",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "token",
+        "place": "Tray",
+        "id": "<id:roll>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "10",
+     "result": {
+      "firings": [
+       {
+        "firing": 4,
+        "transition": "Proof",
+        "status": "failed",
+        "kind": "net_function",
+        "error": "<label>"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
   }
  ]
 }

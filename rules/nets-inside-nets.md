@@ -149,7 +149,8 @@ as any arc.
     net and every net inside it but the nets of passive places, the nets
     of tokens a firing took or reads, a subnet while a firing has an arc
     on one of its ports (rule 5), and a net held still (rule 21). Where
-    it does not fire, it still lands (`firing.md` 4).
+    it does not fire, it still lands and launches the tries due, as where
+    it fires (`firing.md` 4, 27).
 23. Each place that holds nets, and each subnet place, has a stepping
     rule: inner first, the default, where its nets fire until at rest
     before the net around fires; take turns, where the net around and

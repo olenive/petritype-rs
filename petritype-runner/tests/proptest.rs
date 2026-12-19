@@ -791,9 +791,10 @@ impl WorkbenchHarness {
 
     /// Holds each `SlowWork` body launched since `before` was counted, and
     /// waits until it has come to its gate on both sides. A firing that ends
-    /// before its body has begun abandons nothing, and whether a body has
-    /// begun is decided on its own thread: without the wait, a reset or a
-    /// passed deadline could find it begun on one side and not the other.
+    /// before its thread has called its function abandons it uncalled, and
+    /// whether it was called is decided on its own thread: without the wait,
+    /// a reset or a passed deadline could leave it called on one side and
+    /// not the other.
     fn record_slow_launches(&mut self, before: usize) {
         let after = self
             .shadow

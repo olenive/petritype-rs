@@ -433,8 +433,8 @@ mod tests {
                 .expect("a nested id")
                 .to_owned();
         ask(&mut owner, "3", "fire", json!({"transition": "Watch"}));
-        // A body that has not started when its firing is cancelled never
-        // runs, and is not abandoned: the firing is cancelled once it has.
+        // Cancelled once its body has started, so that its function runs
+        // on, abandoned.
         starts.recv_timeout(PATIENCE).expect("the body starts");
         let loaded = owner.loaded.as_mut().expect("loaded");
         loaded.net.cancel_in_flight();

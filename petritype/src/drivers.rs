@@ -3725,4 +3725,156 @@ mod tests {
         );
         assert_eq!(waiting(&net, &crew), [false; 4], "the thread is free");
     }
+
+    /// A worker's life, kept unstarted.
+    type Life = Box<dyn FnOnce() + Send>;
+
+    /// What starts a crew's workers held back: each worker's life is kept
+    /// in `kept`, unstarted, until the test runs it, as a thread the system
+    /// has not yet run.
+    fn held_back(kept: &Arc<Mutex<Vec<Life>>>) -> Hire {
+        let kept = Arc::clone(kept);
+        Box::new(move |life| {
+            kept.lock().unwrap().push(life);
+            Ok(())
+        })
+    }
+
+    /// `Work`, on a thread, takes the job and counts in `called` each call
+    /// of its function; it has a real-time limit of 30 s, counted on `hand`,
+    /// and is `switched_off` when its firing fails, as said.
+    fn job_shop(
+        hand: &crate::ManualTime,
+        called: &Arc<std::sync::atomic::AtomicUsize>,
+        switched_off: bool,
+    ) -> (Net, TransitionId) {
+        let counted = Arc::clone(called);
+        let mut b = NetBuilder::new();
+        b.clock(Clock::real().source(hand.clone()));
+        let jobs = b.place::<u32>("Jobs");
+        let done = b.place::<u32>("Done");
+        b.seed(jobs, [1]);
+        let work = b
+            .transition(
+                "Work",
+                (TakeArc::new(jobs).named("job"),),
+                (done.named("done").passing_on("job"),),
+                move |job: Lent<u32>| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    (job.pass_on(),)
+                },
+            )
+            .real_time_limit(Duration::from_secs(30))
+            .switched_off_when_failed(switched_off)
+            .id();
+        let mut net = b.build().unwrap();
+        net.record_events(true);
+        (net, work)
+    }
+
+    fn nine() -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_003_600)
+    }
+
+    /// A firing the crew launched, cancelled before its worker called the
+    /// function, abandons it, as one handed to a thread has begun: the net
+    /// launches nothing until the worker, run at last, lets go of it
+    /// uncalled, and the next call tells the return.
+    #[test]
+    fn a_crew_s_firing_cancelled_before_its_worker_called_the_function_abandons_it() {
+        use crate::{Event, FailureKind};
+
+        let hand = crate::ManualTime::new(nine());
+        let called = Arc::default();
+        let (mut net, work) = job_shop(&hand, &called, false);
+        let kept = Arc::default();
+        let mut crew = Crew::new(&mut net, None, held_back(&kept), None);
+        launch(&mut net, &mut crew, work);
+        assert_eq!(kept.lock().unwrap().len(), 1, "its worker is held back");
+
+        let ended = net.cancel_in_flight();
+        assert_eq!(ended.len(), 1);
+        let failed: Vec<(FailureKind, bool)> = net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::Failed {
+                    kind, abandoned, ..
+                } => Some((kind, abandoned)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(failed, [(FailureKind::Cancelled, true)]);
+        assert_eq!(net.abandoned().len(), 1);
+        assert!(matches!(
+            net.fire(work),
+            Err(NetError::FunctionStillRunning(_))
+        ));
+
+        // The crew gone, its worker, run at last, lets go and goes home.
+        drop(crew);
+        for life in std::mem::take(&mut *kept.lock().unwrap()) {
+            life();
+        }
+        net.catch_up();
+        assert!(
+            net.drain_events()
+                .any(|event| matches!(event, Event::FunctionReturned { .. }))
+        );
+        assert!(net.abandoned().is_empty());
+        assert_eq!(called.load(Ordering::SeqCst), 0, "never called");
+        assert!(net.fire(work).unwrap().is_some(), "launches again");
+    }
+
+    /// A concurrent run's firing runs out of time before its worker calls
+    /// the function, and its transition is switched off when it fails: the
+    /// run waits for the function's return, as for any abandoned function,
+    /// and ends once the worker has let go of it, having told the return.
+    #[test]
+    fn a_run_waits_for_its_worker_to_let_go_of_a_function_switched_off_when_it_failed() {
+        use crate::Event;
+
+        let hand = crate::ManualTime::new(nine());
+        let called = Arc::default();
+        let (mut net, work) = job_shop(&hand, &called, true);
+        let (tell, heard) = mpsc::channel();
+        let _ = net.observe(move |event, _, _| {
+            // A helper that has stopped listening has gone.
+            let _ = match event {
+                Event::Launched { .. } => tell.send("launched"),
+                Event::Failed { .. } => tell.send("failed"),
+                _ => Ok(()),
+            };
+        });
+        let kept: Arc<Mutex<Vec<Life>>> = Arc::default();
+        let crew = Crew::new(&mut net, None, held_back(&kept), None);
+        let (moved, lives) = (hand.clone(), Arc::clone(&kept));
+        let helper = thread::spawn(move || {
+            let patience = Duration::from_secs(20);
+            assert_eq!(heard.recv_timeout(patience), Ok("launched"));
+            moved.move_on(Duration::from_secs(31));
+            assert_eq!(heard.recv_timeout(patience), Ok("failed"));
+            // The worker, run at last, lets go of the function uncalled,
+            // and waits for its next body until the crew is gone.
+            let life = lives.lock().unwrap().pop().expect("a worker held back");
+            life();
+        });
+        let mut tally = Tally::default();
+        let summary = run_concurrent_with(&mut net, Limits::default(), &mut tally, crew)
+            .expect("a failure that switches its transition off ends no run");
+        helper.join().unwrap();
+        assert_eq!(summary.counts.failed, 1);
+        assert_eq!(called.load(Ordering::SeqCst), 0, "never called");
+        let told: Vec<&str> = net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::Failed { .. } => Some("Failed"),
+                Event::Switched { .. } => Some("Switched"),
+                Event::FunctionReturned { .. } => Some("FunctionReturned"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told, ["Failed", "Switched", "FunctionReturned"]);
+        assert!(!net.is_switched_on(work));
+        assert!(net.abandoned().is_empty());
+    }
 }

@@ -15,7 +15,6 @@ crate, `dot/` is `petritype-dot`. "Model" is `API_MODEL.md`.
 
 | Subject | Python | Rust | Model |
 |---|---|---|---|
-| When the tokens of a firing that ended before its body began come free | As the firing ends. | At the first call once the body's thread has let go of them. | firing 17 says the body never runs; arcs 7 and enabling 8 speak only of a function that was handed the tokens. Found 2026-12-13. |
 | An output arc of exactly one, or of 0 to 1, into a place whose tokens are lists | A list is read only as the token: `[[1, 2]]` along `count=1` into a place of `list[int]` is refused. | The type decides: `Vec<u32>` is the token and `Vec<Vec<u32>>` a list of one. | Stated in `rules/in-python.md` 9 and `in-rust.md` 7. Several lists along an arc of any other number agree since 2026-12-13. |
 | A reservation in a net whose token a cancelled firing's function still has | The deep cancel cancels it at once, the function still running. | It stands until the function returns, since no net changes under a running function; a later deep cancel ends it. A `reset` or `load` then tells the holder's `failed` and no nested `failed`. | firing 23 says every other firing is cancelled. Found 2026-12-13; meets the rule that a load is refused while anything is reserved inside. |
 | What refuses a change in a net a firing holds | `HeldByBodyError` naming the holding firing. | The scope's own refusal before the change is reached: `NoSuchToken` for a token taken, `BeingRead` for one read. | nets-inside-nets 20 says it is refused; the wire answers `held_by_firing` in both. |

@@ -3321,11 +3321,13 @@ pub struct TimedOut {
     pub name: String,
     /// The limit.
     pub limit: std::time::Duration,
-    /// Whether its body had begun; false when it had not, and never runs.
+    /// Whether its body had begun, as one on a thread has once its firing
+    /// launches; false when it had not, and never runs.
     pub begun: bool,
-    /// Whether its function still ran, and the engine abandoned it
-    /// ([`Net::abandoned`](crate::Net::abandoned)); false when it had
-    /// returned, late, or had not begun.
+    /// Whether its function had begun and not returned, and the engine
+    /// abandoned it ([`Net::abandoned`](crate::Net::abandoned)); false when
+    /// it had returned, late, had not begun, or was an async function
+    /// stopped.
     pub abandoned: bool,
     /// Whether it was an async function the engine stopped before it
     /// returned, between the steps of its task, so that nothing runs on:
@@ -3360,11 +3362,13 @@ pub struct DeadlinePassed {
     /// The deadline, on the net's clock: the instant the firing tells as
     /// its [`deadline_at`](crate::Firing::deadline_at).
     pub deadline_at: crate::SystemTime,
-    /// Whether its body had begun; false when it had not, and never runs.
+    /// Whether its body had begun, as one on a thread has once its firing
+    /// launches; false when it had not, and never runs.
     pub begun: bool,
-    /// Whether its function still ran, and the engine abandoned it
-    /// ([`Net::abandoned`](crate::Net::abandoned)); false when it had
-    /// returned, late, or had not begun.
+    /// Whether its function had begun and not returned, and the engine
+    /// abandoned it ([`Net::abandoned`](crate::Net::abandoned)); false when
+    /// it had returned, late, had not begun, or was an async function
+    /// stopped.
     pub abandoned: bool,
     /// Whether it was an async function the engine stopped before it
     /// returned, between the steps of its task, so that nothing runs on:

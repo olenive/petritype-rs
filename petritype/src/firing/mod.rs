@@ -93,6 +93,8 @@
 //! thread cannot be stopped: one still running is abandoned and runs on, its
 //! result and writes refused, and until it returns the net and every net inside
 //! it launch nothing ([`Net::abandoned`], [`FunctionStillRunning`](crate::FunctionStillRunning)).
+//! It has begun once its firing launches: one whose thread has not yet called
+//! it is abandoned all the same, and never runs, until its thread lets go of it.
 //! An async function is stopped, its future dropped, and is abandoned only
 //! while the step it was in has not returned.
 
@@ -478,8 +480,9 @@ impl Launched {
     /// running then is abandoned: it runs on, its result going nowhere, and
     /// the [`Completed`] that comes back fails as
     /// [timed out](crate::FailureKind::TimedOut) when it lands. A body
-    /// whose time is up before it starts is not started. An inline body is
-    /// waited for however long it takes, and its result refused if late.
+    /// whose time is up before its thread calls it is never called, and is
+    /// abandoned all the same. An inline body is waited for however long it
+    /// takes, and its result refused if late.
     ///
     /// A panicking body does not panic this call: the body runs inside
     /// [`catch_unwind`](std::panic::catch_unwind), and a panic becomes a
@@ -714,7 +717,7 @@ pub(crate) struct Completed {
     /// [`Launched`](Launched#structfield.reads).
     reads: Vec<ErasedToken>,
     /// What the body produced, or how it failed; `None` for a body that
-    /// had not returned when its time was up, or never started.
+    /// had not returned when its time was up, or was never called.
     outcome: Option<ErasedOutcome>,
     /// Whether the firing was given up at the end of its time, its body's
     /// thread keeping the firing's shares, rather than handed back.

@@ -202,13 +202,13 @@ pub enum Event {
         /// and no [`Added`](Event::Added) says so. A token it read never
         /// left its place and is not listed.
         put_back: Vec<PlacedToken>,
-        /// Whether its function still runs, abandoned
-        /// ([`Net::abandoned`](crate::Net::abandoned)): it holds the tokens
-        /// its firing read and those put back until the net logs its
-        /// [`FunctionReturned`](Event::FunctionReturned). Only a firing
-        /// [timed out](FailureKind::TimedOut) or
-        /// [cancelled](FailureKind::Cancelled) leaves one; with serde it is
-        /// written only when true.
+        /// Whether its function, begun and not returned, is abandoned
+        /// ([`Net::abandoned`](crate::Net::abandoned)), one on a thread
+        /// whether or not its thread had called it: it holds the tokens its
+        /// firing read and those put back until the net logs its
+        /// [`FunctionReturned`](Event::FunctionReturned). Only a firing out
+        /// of time or [cancelled](FailureKind::Cancelled) leaves one; with
+        /// serde it is written only when true.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::ops::Not::not"))]
         abandoned: bool,
     },
@@ -232,9 +232,9 @@ pub enum Event {
         error: String,
         /// When the next try is due, on the net's clock.
         next_try_at: SystemTime,
-        /// Whether the try's function still runs, abandoned
-        /// ([`Net::abandoned`](crate::Net::abandoned)): the next try waits
-        /// for its return. With serde it is written only when true.
+        /// Whether the try's function is abandoned, as a
+        /// [`Failed`](Event::Failed)'s is: the next try waits for its
+        /// return. With serde it is written only when true.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::ops::Not::not"))]
         abandoned: bool,
     },
@@ -251,8 +251,8 @@ pub enum Event {
         /// counts from here.
         launched_at: SystemTime,
     },
-    /// The function of a failed firing, which the engine abandoned while it
-    /// ran, returned: it is no longer listed in
+    /// The function of a failed firing, which the engine abandoned, returned,
+    /// or its thread let go of it uncalled: it is no longer listed in
     /// [`Net::abandoned`](crate::Net::abandoned), and once none is, the net
     /// launches again. Logged at the net's first call that launches, lands,
     /// waits or cancels after the function returned; what it returned went

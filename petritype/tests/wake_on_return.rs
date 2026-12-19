@@ -19,14 +19,9 @@ use petritype::{
 mod support;
 use support::gate::{Gate, Returns};
 
-/// A limit a body held at a gate runs past. Its thread must start the
-/// body before the limit for the function to be abandoned while it runs;
-/// a test that finds it was not started tries again with a fresh net.
+/// A limit a body held at a gate runs past. Its function is abandoned
+/// whether or not its thread has called it by then.
 const LIMIT: Duration = Duration::from_millis(100);
-
-/// How many fresh nets a test tries before it gives up on a body's thread
-/// starting it within [`LIMIT`].
-const TRIES: usize = 10;
 
 /// `Inbox -Work-> Out`, `tokens` in the inbox, `Work`'s body passing
 /// `gate` first, with the real-time limit `limit` when one is given.
@@ -178,31 +173,22 @@ fn a_firing_inside_that_runs_out_of_time_wakes_the_outer_net_as_its_function_ret
     let abandoned = |net: &Net, desk: PlaceRef<Net>, token| {
         net.nested(desk.id(), token).unwrap()[0].1.abandoned().len()
     };
-    // The test thread is inside the unnamed `fire` while the inner body's
-    // thread starts it, so it cannot wait for the start: a body its thread
-    // started only after the limit never runs and is not abandoned, and the
-    // test then tries again on a fresh net.
-    let (gate, mut net, desk, token, returns) = (0..TRIES)
-        .find_map(|_| {
-            let gate = Gate::new();
-            let (inner, _, _) = work(&gate, 1, Some(LIMIT));
-            let mut b = NetBuilder::new();
-            let desk = b.place_nested::<Net>("Desk");
-            b.seed(desk, [inner]);
-            let mut net = b.build().unwrap();
-            let returns = Returns::of(&mut net);
+    let gate = Gate::new();
+    let (inner, _, _) = work(&gate, 1, Some(LIMIT));
+    let mut b = NetBuilder::new();
+    let desk = b.place_nested::<Net>("Desk");
+    b.seed(desk, [inner]);
+    let mut net = b.build().unwrap();
+    let returns = Returns::of(&mut net);
 
-            let firing = net.fire(None).unwrap().expect("the inner Work");
-            assert_eq!(firing.path().len(), 1, "inside");
-            let failed = firing
-                .outcome()
-                .and_then(Outcome::failure)
-                .expect("ended within the call, out of time");
-            assert_eq!(failed.kind, FailureKind::TimedOut);
-            let (token, _) = net.tokens(desk.id()).next().unwrap();
-            (abandoned(&net, desk, token) == 1).then_some((gate, net, desk, token, returns))
-        })
-        .expect("a body's thread started it within the limit");
+    let firing = net.fire(None).unwrap().expect("the inner Work");
+    assert_eq!(firing.path().len(), 1, "inside");
+    let failed = firing
+        .outcome()
+        .and_then(Outcome::failure)
+        .expect("ended within the call, out of time");
+    assert_eq!(failed.kind, FailureKind::TimedOut);
+    let (token, _) = net.tokens(desk.id()).next().unwrap();
     let abandoned = |net: &Net| abandoned(net, desk, token);
     assert_eq!(abandoned(&net), 1, "abandoned in the inner net");
     assert!(net.abandoned().is_empty(), "not in the outer");

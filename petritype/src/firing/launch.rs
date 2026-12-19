@@ -1515,8 +1515,9 @@ mod tests {
     }
 
     /// The real-time limit counts from the launch: a firing held before it
-    /// runs is using its time, and one whose time is up before it runs is
-    /// not started.
+    /// runs is using its time, and one whose time is up before its thread
+    /// calls the function never calls it, and abandons it, as one handed to
+    /// its thread has begun.
     #[test]
     fn a_firing_held_before_it_runs_is_using_its_time() {
         let limit = Duration::from_millis(20);
@@ -1566,12 +1567,15 @@ mod tests {
         assert_eq!(
             failed.error.to_string(),
             "firing 1 of transition 'Work' ran past its real_time_limit of 0.02 s: \
-             its body had not begun, and never runs"
+             its function still runs, abandoned, and no net launches beside it until it \
+             returns"
         );
-        assert!(
-            net.abandoned().is_empty(),
-            "nothing ran, so nothing runs on"
+        assert_eq!(
+            net.abandoned().len(),
+            1,
+            "handed to its thread, it had begun"
         );
+        assert!(!started.load(Ordering::SeqCst), "never called");
         assert_eq!(net.count(inbox.id()), 1);
     }
 

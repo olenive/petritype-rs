@@ -94,7 +94,8 @@ impl Net {
     /// kind [`FailureKind::Cancelled`], or [`FailureKind::TimedOut`] or
     /// [`FailureKind::DeadlinePassed`] by the limit it ran out of first; a
     /// failed count; and its transition free.
-    /// A function still running is abandoned, runs on, and is listed in
+    /// A function that has begun and not returned, one on a thread whether
+    /// or not its thread has called it, is abandoned and listed in
     /// [`abandoned`](Net::abandoned) until it returns.
     ///
     /// The one place this is noticed, called first by every call of the
@@ -365,9 +366,11 @@ impl Net {
     /// still in flight fails as [cancelled](FailureKind::Cancelled), its
     /// tokens put back where they were with their ids, its [`Event::Failed`]
     /// told to the observers and the record, and its [`Firing`] carrying
-    /// that outcome. A function still running is abandoned: it runs on,
-    /// listed in [`abandoned`](Net::abandoned), and the net launches nothing
-    /// until it returns; a body that had not started never runs. Depth
+    /// that outcome. A function on a thread that has not returned is
+    /// abandoned, listed in [`abandoned`](Net::abandoned), and the net
+    /// launches nothing until it returns: it runs on, or, if its thread had
+    /// not yet called it, never runs, its thread letting go of it; an async
+    /// body that had not begun never runs. Depth
     /// first: in each net, its own firings first, then the nets inside it,
     /// listed once those are cancelled, so that a carrier a cancelled firing
     /// held is looked into where it stands again, in walk order, each with
@@ -2069,13 +2072,15 @@ mod tests {
         }
     }
 
-    /// A firing that fails before the thread it was handed to has started
-    /// its body does not run on, but that thread holds the firing's shares
-    /// of its tokens until it gets to run. The tokens stay in use until the
-    /// net finds the thread done with the firing, at a call on the net: a
-    /// reading never finds them free as the thread lets go, so what the net
-    /// keeps never goes stale, and the next call frees them. Cancelled, and
-    /// out of time, with the net checking what it keeps.
+    /// A firing that fails before the thread it was handed to has called
+    /// its function abandons the function, which never runs: the thread
+    /// holds the firing's shares of its tokens until it gets to run and
+    /// lets go. The tokens stay in use, and the net launches nothing, until
+    /// the net finds the thread done with the firing, at a call on the net:
+    /// a reading never finds them free as the thread lets go, so what the
+    /// net keeps never goes stale, and the next call frees them and tells
+    /// the return. Cancelled, and out of time, with the net checking what
+    /// it keeps.
     #[test]
     fn tokens_a_failed_firing_held_come_free_at_a_call_once_its_thread_is_done() {
         for timed_out in [false, true] {
@@ -2110,6 +2115,7 @@ mod tests {
                 .id();
             let mut net = b.build().unwrap();
             net.check_kept_answers(true);
+            net.record_events(true);
             net.set_thread_starter(park);
             net.fire(work).unwrap().expect("launched");
 
@@ -2130,22 +2136,34 @@ mod tests {
                 assert_eq!(
                     failed.error.to_string(),
                     "firing 1 of transition 'Work' ran past its real_time_limit of 60 s: \
-                     its body had not begun, and never runs"
+                     its function still runs, abandoned, and no net launches beside it until \
+                     it returns"
                 );
             }
             assert_eq!(net.count(job.id()), 1, "its token is back");
-            assert!(
-                net.abandoned().is_empty() && net.function_still_running().is_none(),
-                "its body never started, and does not run on"
+            assert_eq!(
+                net.abandoned().len(),
+                1,
+                "handed to its thread, it had begun"
             );
+            assert!(net.function_still_running().is_some());
             for _ in 0..2 {
                 assert_eq!(net.enabling_degree(work), 0, "timed out: {timed_out}");
                 assert!(net.is_waiting_for_free_token(work));
                 assert_eq!(net.enabling_degree(take_tools), 0, "read still");
-                // The thread gets to run: it declines the body and lets go.
+                // The thread gets to run: it lets go of the function uncalled.
                 run_parked();
             }
+            net.drain_events().for_each(drop);
             net.catch_up();
+            assert!(
+                matches!(
+                    net.drain_events().collect::<Vec<_>>()[..],
+                    [Event::FunctionReturned { firing, .. }] if firing == FiringId(1)
+                ),
+                "its return is told at the call"
+            );
+            assert!(net.abandoned().is_empty());
             assert_eq!(net.enabling_degree(work), 1, "timed out: {timed_out}");
             assert!(!net.is_waiting_for_free_token(work));
             assert_eq!(net.enabling_degree(take_tools), 1);

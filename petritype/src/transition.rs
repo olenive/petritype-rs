@@ -677,11 +677,12 @@ pub enum Runs {
     Async,
 }
 
-/// A function the engine abandoned that still runs, as
+/// A function the engine abandoned that has not returned, as
 /// [`Net::abandoned`](crate::Net::abandoned) lists it: the firing it ran
-/// for, which failed as timed out or cancelled, its transition, the net
+/// for, which failed out of time or cancelled, its transition, the net
 /// whose firing it was, why it was abandoned and since when. Until it
-/// returns, the net and every net inside it launch nothing
+/// returns, or its thread lets go of it uncalled, the net and every net
+/// inside it launch nothing
 /// ([`FunctionStillRunning`](crate::FunctionStillRunning)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]

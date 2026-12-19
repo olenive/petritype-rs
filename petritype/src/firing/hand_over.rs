@@ -36,7 +36,12 @@ pub(crate) type BoxedError = Box<dyn std::error::Error + Send + Sync>;
 /// One lock decides each race between them: a body that starts or returns,
 /// and an engine that abandons it, take the lock in turn, so a body never
 /// starts once abandoned, and a function the engine abandons is running,
-/// or has returned, as the lock found it.
+/// or has returned, as the lock found it. A function on a thread has begun
+/// once it is handed to its thread, at its firing's launch: abandoned before
+/// its thread calls it, it is never called, and its thread lets go of it as
+/// it reaches it, which counts as its return
+/// ([`release`](BodyWatch::release)). So whether a firing's end abandons it
+/// never depends on how soon its thread ran.
 pub(crate) struct BodyWatch {
     /// The firing's id in its net.
     pub(crate) firing: FiringId,
@@ -142,15 +147,27 @@ struct Phase {
     abandoned: bool,
     /// The limit the firing ran out of first, once one is found reached.
     ran_out: Option<Limit>,
-    /// The body was handed to a thread, which holds the firing's shares of
-    /// its tokens until it is done with the firing.
+    /// The body was handed to a thread or a task, which holds the firing's
+    /// shares of its tokens until it is done with the firing.
     handed: bool,
+    /// The body was handed to a thread ([`Job::send`]): it has begun, and
+    /// the engine abandons it, until it returns, whether or not the thread
+    /// has called it.
+    on_thread: bool,
     /// The body's thread is done with the firing
     /// ([`release`](BodyWatch::release)).
     released: bool,
     /// The executor of an async function let go of its task unfinished:
     /// the firing fails as cancelled, whatever tries remain.
     let_go: bool,
+}
+
+impl Phase {
+    /// Whether the body has begun: called, or handed to a thread, which
+    /// counts as begun whether or not the thread has called it.
+    fn begun(&self) -> bool {
+        self.started || self.on_thread
+    }
 }
 
 /// What the net makes of a firing whose result it has not been handed.
@@ -160,7 +177,8 @@ pub(crate) enum Overdue {
     /// waits to be landed.
     No,
     /// It ran out of a limit: it fails, of the kind that limit gives.
-    /// `running` says that its function still runs, abandoned.
+    /// `running` says that its function has begun and not returned, and is
+    /// abandoned.
     Yes { running: bool },
 }
 
@@ -414,9 +432,10 @@ impl BodyWatch {
 
     /// The kind of failure of a firing that ran out of a limit, and its
     /// error: a [`TimedOut`] for its real-time limit, a
-    /// [`DeadlinePassed`] for its deadline. `abandoned` says that its
-    /// function still runs, abandoned; otherwise whether its body had
-    /// begun is read here, the engine having given the firing up
+    /// [`DeadlinePassed`] for its deadline. `abandoned` says that the
+    /// engine abandoned its function, begun and not returned; otherwise
+    /// whether its body had begun is read here, the engine having given the
+    /// firing up
     /// ([`given_up`](BodyWatch::given_up)) or its body having returned, so
     /// that the answer is final.
     pub(crate) fn ran_out_failure(
@@ -477,6 +496,8 @@ impl BodyWatch {
     /// Marks the body started, and says whether it may start: not once the
     /// engine has abandoned the firing, nor once it has run out of a
     /// limit, when it could only be late and the engine abandons it here.
+    /// A thread that may not start it lets go of it, as it does of one
+    /// that returned.
     pub(super) fn begin(&self) -> bool {
         let ran_out = self.ran_out().is_some();
         let mut phase = self.phase();
@@ -503,7 +524,7 @@ impl BodyWatch {
     /// For a caller that waited for the body until it ran out of a limit
     /// and got no result: true if the body has returned meanwhile, its
     /// result on its way; otherwise the engine abandons the firing here,
-    /// and its function, if it started, runs on.
+    /// and its function, called or not, is abandoned.
     pub(super) fn give_up(&self) -> bool {
         let mut phase = self.phase();
         if phase.returned.is_some() {
@@ -585,7 +606,7 @@ impl BodyWatch {
             None if phase.abandoned || ran_out => {
                 phase.abandoned = true;
                 Overdue::Yes {
-                    running: phase.started,
+                    running: phase.begun(),
                 }
             }
             None => Overdue::No,
@@ -593,15 +614,17 @@ impl BodyWatch {
     }
 
     /// The net abandons a firing whose result it was handed without one:
-    /// whether its function still runs. An async function is stopped here
-    /// ([`TaskCell::stop`]): its future dropped at once when its task is
-    /// between steps, the task done with the firing, and it runs on,
-    /// abandoned, only while the step it is in has not returned.
+    /// whether its function, begun, has not returned, and is abandoned. A
+    /// function on a thread has begun once handed to it, called or not; an
+    /// async function is stopped here ([`TaskCell::stop`]): its future
+    /// dropped at once when its task is between steps, the task done with
+    /// the firing, and it runs on, abandoned, only while the step it is in
+    /// has not returned.
     pub(crate) fn abandon(&self) -> bool {
         let running = {
             let mut phase = self.phase();
             phase.abandoned = true;
-            phase.started && phase.returned.is_none()
+            phase.begun() && phase.returned.is_none()
         };
         let Some(task) = self.task.get() else {
             return running;
@@ -732,15 +755,21 @@ pub(crate) struct Job {
 
 impl Job {
     /// Hands this job to the thread waiting on `jobs`, which holds the
-    /// firing's shares from here until it is done with the firing.
+    /// firing's shares from here until it is done with the firing. Its
+    /// body has begun from here.
     pub(crate) fn send(self, jobs: &Sender<Job>) {
-        self.work.watch.phase().handed = true;
+        {
+            let mut phase = self.work.watch.phase();
+            phase.handed = true;
+            phase.on_thread = true;
+        }
         jobs.send(self).expect(WAITING);
     }
 
     /// Runs the body, unless the engine has abandoned the firing or its
-    /// time is up, hands on what came back, and then calls what the body's
-    /// return calls ([`BodyWatch::wake`]).
+    /// time is up, when the thread lets go of it uncalled, hands on what
+    /// came back, and then calls what the body's return calls
+    /// ([`BodyWatch::wake`]).
     pub(crate) fn run(self) {
         let Job { work, then } = self;
         // Done with the firing however `then` ends, a panic of a token's
@@ -781,7 +810,7 @@ pub(crate) struct Work {
 }
 
 /// What a body's run gives back: the firing's shares, which go back to it,
-/// and the outcome, `None` for a body that never started.
+/// and the outcome, `None` for a body that was never called.
 pub(crate) struct Returned {
     /// Declared before the tokens, as in [`Launched`](super::Launched).
     pub(crate) hold: Option<Arc<Hold>>,

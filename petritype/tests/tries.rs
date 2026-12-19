@@ -1558,12 +1558,10 @@ fn never() -> Timing {
 }
 
 /// A try that ran out of its real-time limit, its wait failing as it is
-/// found so, fails the firing of kind `net_function`, whether the try's
-/// function returned late, inline, or the net found it out of time while it
-/// ran on a thread.
+/// found so, fails the firing of kind `net_function`: here an inline try
+/// that returned late, found so as it lands.
 #[test]
-fn a_wait_that_fails_after_a_try_out_of_time_fails_the_firing_of_a_net_function() {
-    // Inline, returning late: found failed as it lands.
+fn a_wait_that_fails_after_a_try_that_returned_late_fails_the_firing_of_a_net_function() {
     let hand = ManualTime::new(nine());
     let mut b = NetBuilder::new();
     b.clock(Clock::simulated(nine()).source(hand.clone()));
@@ -1597,8 +1595,13 @@ fn a_wait_that_fails_after_a_try_out_of_time_fails_the_firing_of_a_net_function(
     assert_eq!(words.len(), 2, "{words:?}");
     assert!(words[1].starts_with("failed NetFunction"), "{words:?}");
     assert_eq!(net.count(orders.id()), 1, "the order is back");
+}
 
-    // On a thread, found out of time while it runs: abandoned.
+/// As [`a_wait_that_fails_after_a_try_that_returned_late_fails_the_firing_of_a_net_function`],
+/// for a try on a thread that the net finds out of time while it runs: its
+/// function abandoned.
+#[test]
+fn a_wait_that_fails_after_a_try_found_out_of_time_fails_the_firing_of_a_net_function() {
     let hand = ManualTime::new(nine());
     let (mut net, charge, started, gate, _) = held_till_with(&hand, |charge| {
         charge.wait_between_tries(never());

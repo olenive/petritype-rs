@@ -16,9 +16,9 @@
 use std::any::TypeId;
 
 pub use crate::erased::ErasedCursor as Cursor;
-pub use crate::sealed::{ArcSealed, PlaceTupleSealed};
+pub use crate::sealed::{AcceptsSealed, ArcSealed, PlaceTupleSealed};
 
-use crate::arc::{InputSpec, OutputSpec, Reads};
+use crate::arc::{InputSpec, OutputArcRef, OutputSpec, Reads};
 use crate::body::Accepts;
 pub use crate::body::Shape;
 use crate::erased::Produced;
@@ -66,6 +66,19 @@ pub type PlaceTypes = Vec<(TypeId, &'static str)>;
 /// Appends the output arc a field is wired to, the field naming the arc.
 pub fn output_place<F: Accepts<V>, V>(field: &F, name: &'static str, out: &mut Places) {
     out.push(field.spec(name.to_owned()));
+}
+
+/// The token type of the place an output field of type `V` is wired to by
+/// `F`.
+pub type TokenOf<F, V> = <F as AcceptsSealed<V>>::Token;
+
+/// The handle of the output arc a field is wired to, the field naming the
+/// arc: what the method `#[derive(Outputs)]` writes for each field gives.
+pub fn output_arc_ref<F: Accepts<V>, V>(
+    field: &F,
+    name: &'static str,
+) -> OutputArcRef<TokenOf<F, V>> {
+    field.arc_ref(name)
 }
 
 /// Appends what a field's type tells of the tokens it is worth.

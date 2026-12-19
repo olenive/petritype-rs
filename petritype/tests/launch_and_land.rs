@@ -873,25 +873,27 @@ fn balls_net() -> (Net, TransitionId, [PlaceId; 3]) {
             String::from("green"),
         ],
     );
+    let arcs = (
+        red.named("red").at_most(1),
+        blue.named("blue").at_most(1),
+        other.named("other").at_most(1),
+    );
+    let (to_red, to_blue, to_other) = (arcs.0.arc_ref(), arcs.1.arc_ref(), arcs.2.arc_ref());
     let make = b
         .transition(
             "Make a Ball",
             (TakeArc::new(paint).named("paint"),),
-            (
-                red.named("red").at_most(1),
-                blue.named("blue").at_most(1),
-                other.named("other").at_most(1),
-            ),
+            arcs,
             move |color: Lent<String>| {
                 let ball = Ball {
                     color: (*color).clone(),
                 };
-                let target = match ball.color.as_str() {
-                    "red" => red,
-                    "blue" => blue,
-                    _ => other,
+                let arc = match ball.color.as_str() {
+                    "red" => &to_red,
+                    "blue" => &to_blue,
+                    _ => &to_other,
                 };
-                Distribution::new().to(target, ball)
+                Distribution::new().along(arc, ball)
             },
         )
         .id();

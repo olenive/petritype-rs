@@ -1,17 +1,17 @@
 //! The `Distribution` output form.
 //!
-//! The question it answers is "which of these places, *this* time?".
-//! Neither order nor type can say, because the places that compete are the
-//! same type and the answer is in the data, so the author names the place and
-//! the engine checks the name, before it writes anything.
+//! The question it answers is "which of these arcs, *this* time?". Neither
+//! order nor type can say, because the places the arcs go into are the same
+//! type and the answer is in the data, so the author names the output arc by
+//! its handle and the engine checks it, before it writes anything.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use petritype::{
     Distribution, DistributionError, Does, Event, FailureKind, FiringId, InputToken, Lent, Net,
-    NetBuilder, NetError, OutputDistribution, PlaceId, PlacedToken, ResetArc, Routed, TakeArc,
-    TokenId,
+    NetBuilder, NetError, OutputArc, OutputArcRef, OutputDistribution, Outputs, PassOn, PlaceId,
+    PlaceRef, PlacedToken, ResetArc, Routed, TakeArc, TokenId,
 };
 
 mod support;
@@ -101,8 +101,32 @@ fn colors(net: &Net, place: PlaceId) -> Vec<String> {
         .collect()
 }
 
+/// The output arcs `red`, `blue` and `other` into three places of balls, at
+/// most one ball each, and their handles.
+type Arcs = (OutputArc<Ball>, OutputArc<Ball>, OutputArc<Ball>);
+fn ball_arcs(places: [PlaceRef<Ball>; 3]) -> (Arcs, [OutputArcRef<Ball>; 3]) {
+    let [red, blue, other] = places;
+    let arcs = (
+        red.named("red").at_most(1),
+        blue.named("blue").at_most(1),
+        other.named("other").at_most(1),
+    );
+    let handles = [arcs.0.arc_ref(), arcs.1.arc_ref(), arcs.2.arc_ref()];
+    (arcs, handles)
+}
+
+/// The arc a ball of `color` goes along: red, blue, or the third for any
+/// other colour.
+fn by_color<'a>(handles: &'a [OutputArcRef<Ball>], color: &str) -> &'a OutputArcRef<Ball> {
+    match color {
+        "red" => &handles[0],
+        "blue" => &handles[1],
+        _ => &handles[2],
+    }
+}
+
 #[test]
-fn a_body_may_name_the_place_each_token_goes_to() {
+fn a_body_may_name_the_arc_each_token_goes_along() {
     let mut b = NetBuilder::new();
     let paint = b.place::<String>("Paint");
     let red = b.place::<Ball>("Red");
@@ -116,23 +140,15 @@ fn a_body_may_name_the_place_each_token_goes_to() {
             String::from("red"),
         ],
     );
+    let (arcs, handles) = ball_arcs([red, blue, other]);
     let make = b
         .transition(
             "Make a Ball",
             (TakeArc::new(paint).named("paint"),),
-            (
-                red.named("red").at_most(1),
-                blue.named("blue").at_most(1),
-                other.named("other").at_most(1),
-            ),
+            arcs,
             move |color: Lent<String>| {
                 let ball = make_a_ball(color);
-                let target = match ball.color.as_str() {
-                    "red" => red,
-                    "blue" => blue,
-                    _ => other,
-                };
-                Distribution::new().to(target, ball)
+                Distribution::new().along(by_color(&handles, &ball.color), ball)
             },
         )
         .id();
@@ -157,21 +173,13 @@ fn an_unchanged_domain_function_is_routed_by_the_function_after_it() {
     b.seed(paint, [String::from("blue")]);
     // `make_a_ball` is the same function as in the test above, taken by name:
     // the routing decision lives here, beside the net, where the handles are.
+    let (arcs, handles) = ball_arcs([red, blue, other]);
     b.transition(
         "Make a Ball",
         (TakeArc::new(paint).named("paint"),),
-        (
-            red.named("red").at_most(1),
-            blue.named("blue").at_most(1),
-            other.named("other").at_most(1),
-        ),
+        arcs,
         make_a_ball.output_distribution(move |ball: Ball| {
-            let target = match ball.color.as_str() {
-                "red" => red,
-                "blue" => blue,
-                _ => other,
-            };
-            Distribution::new().to(target, ball)
+            Distribution::new().along(by_color(&handles, &ball.color), ball)
         }),
     );
     let mut net = b.build().expect("a distribution needs no routing table");
@@ -241,11 +249,13 @@ fn a_fallible_body_lands_its_ok_and_fails_on_its_err() {
     let red = b.place::<Ball>("Red");
     let blue = b.place::<Ball>("Blue");
     b.seed(paint, [String::from("red"), String::from("chartreuse")]);
+    let (to_red, to_blue) = (red.named("red").at_most(1), blue.named("blue").at_most(1));
+    let handles = [to_red.arc_ref(), to_blue.arc_ref()];
     let make = b
         .transition(
             "Make a Ball",
             (TakeArc::new(paint).named("paint"),),
-            (red.named("red").at_most(1), blue.named("blue").at_most(1)),
+            (to_red, to_blue),
             (|color: Lent<String>| -> Result<Ball, Refused> {
                 match color.as_str() {
                     "red" | "blue" => Ok(make_a_ball(color)),
@@ -254,8 +264,8 @@ fn a_fallible_body_lands_its_ok_and_fails_on_its_err() {
             })
             .output_distribution(move |ball: Ball| {
                 counted.fetch_add(1, Ordering::Relaxed);
-                let target = if ball.color == "red" { red } else { blue };
-                Distribution::new().to(target, ball)
+                let arc = &handles[usize::from(ball.color != "red")];
+                Distribution::new().along(arc, ball)
             }),
         )
         .id();
@@ -317,7 +327,7 @@ fn a_fallible_body_lands_its_ok_and_fails_on_its_err() {
 }
 
 #[test]
-fn push_fans_one_batch_out_over_several_places() {
+fn push_fans_one_batch_out_over_several_arcs() {
     let mut b = NetBuilder::new();
     let paint = b.place::<String>("Paint");
     let red = b.place::<Ball>("Red");
@@ -327,26 +337,23 @@ fn push_fans_one_batch_out_over_several_places() {
         paint,
         ["red", "blue", "red", "teal"].map(String::from).to_vec(),
     );
+    let arcs = (
+        red.named("red").at_most_as_many_as("paint"),
+        blue.named("blue").at_most_as_many_as("paint"),
+        other.named("other").at_most_as_many_as("paint"),
+    );
+    let handles = [arcs.0.arc_ref(), arcs.1.arc_ref(), arcs.2.arc_ref()];
     b.transition(
         "Make balls",
         (ResetArc::new(paint).at_least(1).named("paint"),),
-        (
-            red.named("red").at_most_as_many_as("paint"),
-            blue.named("blue").at_most_as_many_as("paint"),
-            other.named("other").at_most_as_many_as("paint"),
-        ),
+        arcs,
         move |colors: Vec<Lent<String>>| {
             // How many pairs there are is known only now, which is what
             // `push` is for.
             let mut distribution = Distribution::new();
             for color in colors {
                 let ball = make_a_ball(color);
-                let target = match ball.color.as_str() {
-                    "red" => red,
-                    "blue" => blue,
-                    _ => other,
-                };
-                distribution.push(target, ball);
+                distribution.push(by_color(&handles, &ball.color), ball);
             }
             distribution
         },
@@ -360,19 +367,21 @@ fn push_fans_one_batch_out_over_several_places() {
 }
 
 #[test]
-fn several_tokens_for_one_place_land_in_order_with_fresh_ids() {
+fn several_tokens_along_one_arc_land_in_order_with_fresh_ids() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
     b.seed(inbox, [3]);
+    let spread = out.named("out").at_most_any();
+    let to_out = spread.arc_ref();
     b.transition(
         "Spread",
         (TakeArc::new(inbox).named("inbox"),),
-        (out.named("out").at_most_any(),),
+        (spread,),
         move |n: Lent<u32>| {
             let mut distribution = Distribution::new();
             for step in 0..*n {
-                distribution.push(out, step);
+                distribution.push(&to_out, step);
             }
             distribution
         },
@@ -444,22 +453,24 @@ fn an_empty_distribution_fires_and_produces_nothing() {
 }
 
 #[test]
-fn landed_names_the_place_each_distributed_token_landed_in() {
+fn landed_names_the_arc_and_the_place_of_each_distributed_token() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let red = b.place::<Ball>("Red");
     let blue = b.place::<Ball>("Blue");
     b.seed(inbox, [1]);
+    let (to_red, to_blue) = (red.named("red"), blue.named("blue").count(2));
+    let (red_arc, blue_arc) = (to_red.arc_ref(), to_blue.arc_ref());
     let make = b
         .transition(
             "Make",
             (TakeArc::new(inbox).named("inbox"),),
-            (red.named("red"), blue.named("blue").count(2)),
+            (to_red, to_blue),
             move |_: Lent<u32>| {
                 Distribution::new()
-                    .to(blue, Ball::new("blue"))
-                    .to(red, Ball::new("red"))
-                    .to(blue, Ball::new("navy"))
+                    .along(&blue_arc, Ball::new("blue"))
+                    .along(&red_arc, Ball::new("red"))
+                    .along(&blue_arc, Ball::new("navy"))
             },
         )
         .id();
@@ -506,150 +517,238 @@ fn landed_names_the_place_each_distributed_token_landed_in() {
     );
 }
 
-#[test]
-fn a_place_that_is_not_an_output_fails_the_whole_firing() {
+/// How a transition's result is given: by its body, or by an output
+/// distribution function after it.
+#[derive(Debug, Clone, Copy)]
+enum By {
+    Body,
+    Function,
+}
+
+/// Which output arc of `Paint` the transition `Make` sends a ball along.
+#[derive(Debug, Clone, Copy)]
+enum Stray {
+    /// `elsewhere`, into `Elsewhere`, a place `Make` has no arc into.
+    IntoAnotherPlace,
+    /// `painted`, into `Red`, where `Make` has an arc of another name.
+    IntoItsPlace,
+}
+
+/// `Make` takes one of `Inbox`'s two tokens and sends a red ball along its
+/// own output arc `red` into `Red`, then a stray one along an output arc of
+/// `Paint`, given `by` its body or by an output distribution function. Gives
+/// the net, `Make`, and the places `Inbox`, `Red` and `Elsewhere`.
+fn making(by: By, stray: Stray) -> (Net, petritype::TransitionId, [PlaceId; 3]) {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
+    let paints = b.place::<u32>("Paints");
     let red = b.place::<Ball>("Red");
-    // Declared in the net, but not an output of the transition below.
+    // Declared in the net, but not an output of `Make`.
     let elsewhere = b.place::<Ball>("Elsewhere");
     b.seed(inbox, [1, 2]);
-    let make = b
-        .transition(
-            "Make",
-            (TakeArc::new(inbox).named("inbox"),),
-            (red.named("red"),),
-            move |_: Lent<u32>| {
-                // The good pair comes first on purpose: if resolution did not
-                // happen before the writes, this ball would already be in Red.
-                Distribution::new()
-                    .to(red, Ball::new("red"))
-                    .to(elsewhere, Ball::new("stray"))
-            },
-        )
-        .id();
-    let mut net = b.build().expect("a distribution needs no routing table");
-    net.record_events(true);
-
-    let consumed = ids(&net, inbox.id())[0];
-    let Err(NetError::FiringFailed(failure)) = net.step_one() else {
-        panic!("one pair names a place it may not")
+    let (to_elsewhere, painted) = (elsewhere.named("elsewhere"), red.named("painted"));
+    let to_stray = match stray {
+        Stray::IntoAnotherPlace => to_elsewhere.arc_ref(),
+        Stray::IntoItsPlace => painted.arc_ref(),
     };
-    assert_eq!(failure.transition, make);
-    assert!(matches!(
-        failure.error.downcast_ref::<DistributionError>(),
-        Some(DistributionError::NotAnOutput { transition, place, .. })
-            if *transition == make && *place == elsewhere.id()
-    ));
-
-    assert_eq!(net.count(red.id()), 0, "the valid pair was not written");
-    assert_eq!(net.count(elsewhere.id()), 0);
-    assert_eq!(net.counts().landed, 0, "a failed firing is not a firing");
-    let firing = FiringId::new(1);
-    assert_eq!(
-        timeless(net.drain_events()),
-        [
-            Event::Launched {
-                firing,
-                transition: make,
-                launched_at: UNTIMED,
-                tokens: Some(vec![take(0, inbox.id(), consumed)]),
-                launch_value: petritype::control::Value::None,
-                due_at: None,
-                deadline_at: None,
-                room_reserved: Vec::new(),
-                left_behind: Vec::new(),
-                times: None,
-            },
-            Event::Failed {
-                firing,
-                transition: make,
-                kind: FailureKind::Unplaced,
-                error: format!(
-                    "transition \"Make\" ({make:?}) distributed a token to place \"Elsewhere\" \
-                     ({:?}), which is not one of its outputs",
-                    elsewhere.id()
-                ),
-                put_back: vec![placed(0, inbox.id(), consumed)],
-                abandoned: false,
-            },
-        ]
+    b.transition(
+        "Paint",
+        (TakeArc::new(paints).named("paints"),),
+        (to_elsewhere, painted),
+        |_: Lent<u32>| (Ball::new("green"), Ball::new("red")),
     );
+    let to_red = red.named("red");
+    let own = to_red.arc_ref();
+    // The good pair comes first on purpose: if resolution did not happen
+    // before the writes, this ball would already be in Red.
+    let distribute = move |_: u32| {
+        Distribution::new()
+            .along(&own, Ball::new("red"))
+            .along(&to_stray, Ball::new("stray"))
+    };
+    let inputs = (TakeArc::new(inbox).named("inbox"),);
+    let make = match by {
+        By::Body => b.transition("Make", inputs, (to_red,), move |n: Lent<u32>| {
+            distribute(*n)
+        }),
+        By::Function => b.transition(
+            "Make",
+            inputs,
+            (to_red,),
+            (|n: Lent<u32>| *n).output_distribution(distribute),
+        ),
+    }
+    .id();
+    let net = b.build().expect("a distribution needs no routing table");
+    (net, make, [inbox.id(), red.id(), elsewhere.id()])
+}
 
-    // The net is consistent afterwards: the token is back with the other,
-    // and the transition fires again (and fails again, which is the body's
-    // doing, not the engine's).
-    assert_eq!(net.count(inbox.id()), 2);
-    assert!(net.is_enabled(make));
-    assert!(net.step_one().is_err());
-    assert_eq!(net.count(inbox.id()), 2);
+#[test]
+fn an_arc_of_another_transition_fails_the_whole_firing() {
+    for by in [By::Body, By::Function] {
+        for stray in [Stray::IntoAnotherPlace, Stray::IntoItsPlace] {
+            let (mut net, make, [inbox, red, elsewhere]) = making(by, stray);
+            let (arc, place, name) = match stray {
+                Stray::IntoAnotherPlace => ("elsewhere", elsewhere, "Elsewhere"),
+                Stray::IntoItsPlace => ("painted", red, "Red"),
+            };
+            let case = format!("{by:?}, {stray:?}");
+            net.record_events(true);
+
+            let consumed = ids(&net, inbox)[0];
+            let Err(NetError::FiringFailed(failure)) = net.fire_and_wait(make) else {
+                panic!("one pair names an arc of another transition: {case}")
+            };
+            assert_eq!(failure.transition, make, "{case}");
+            assert_eq!(
+                failure.error.downcast_ref::<DistributionError>(),
+                Some(&DistributionError::NotAnOutputArc {
+                    transition: make,
+                    transition_name: String::from("Make"),
+                    arc: String::from(arc),
+                    place,
+                    name: String::from(name),
+                }),
+                "{case}"
+            );
+
+            assert_eq!(net.count(red), 0, "the valid pair was not written: {case}");
+            assert_eq!(net.count(elsewhere), 0, "{case}");
+            assert_eq!(net.counts().landed, 0, "a failed firing is not a firing");
+            let firing = FiringId::new(1);
+            assert_eq!(
+                timeless(net.drain_events()),
+                [
+                    Event::Launched {
+                        firing,
+                        transition: make,
+                        launched_at: UNTIMED,
+                        tokens: Some(vec![take(0, inbox, consumed)]),
+                        launch_value: petritype::control::Value::None,
+                        due_at: None,
+                        deadline_at: None,
+                        room_reserved: Vec::new(),
+                        left_behind: Vec::new(),
+                        times: None,
+                    },
+                    Event::Failed {
+                        firing,
+                        transition: make,
+                        kind: FailureKind::Unplaced,
+                        error: format!(
+                            "transition \"Make\" ({make:?}) distributed a token along arc \
+                             {arc:?} into place {name:?} ({place:?}), which is not one of its \
+                             output arcs"
+                        ),
+                        put_back: vec![placed(0, inbox, consumed)],
+                        abandoned: false,
+                    },
+                ],
+                "{case}"
+            );
+
+            // The net is consistent afterwards: the token is back with the
+            // other, and the transition fires again (and fails again, which
+            // is the body's doing, not the engine's).
+            assert_eq!(net.count(inbox), 2, "{case}");
+            assert!(net.is_enabled(make), "{case}");
+            assert!(net.fire_and_wait(make).is_err(), "{case}");
+            assert_eq!(net.count(inbox), 2, "{case}");
+        }
+    }
 }
 
 #[test]
 fn a_handle_from_another_net_fails_the_firing_too() {
+    // The other net has the same places in the same order, and an arc of
+    // the same name: only the stamp tells the two handles apart.
     let mut other = NetBuilder::new();
-    let foreign = other.place::<Ball>("Red");
-    let _ = other.build().expect("a net of one place");
+    let _ = other.place::<u32>("Inbox");
+    let foreign = other.place::<Ball>("Red").named("red").arc_ref();
+    let _ = other.build().expect("a net of two places");
 
-    let mut b = NetBuilder::new();
-    let inbox = b.place::<u32>("Inbox");
-    // Place #0 of this net, exactly as `foreign` is place #0 of the other:
-    // only the stamp tells them apart.
-    let red = b.place::<Ball>("Red");
-    b.seed(inbox, [1]);
-    let make = b
-        .transition(
-            "Make",
-            (TakeArc::new(inbox).named("inbox"),),
-            (red.named("red"),),
-            move |_: Lent<u32>| Distribution::new().to(foreign, Ball::new("red")),
-        )
-        .id();
-    let mut net = b.build().expect("a distribution needs no routing table");
-    net.record_events(true);
-
-    match net.fire_and_wait(make) {
-        Err(NetError::FiringFailed(failure)) => {
-            assert!(matches!(
-                failure.error.downcast_ref::<DistributionError>(),
-                Some(DistributionError::NotAnOutput { place, .. }) if *place == foreign.id()
-            ));
+    for by in [By::Body, By::Function] {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let red = b.place::<Ball>("Red");
+        b.seed(inbox, [1]);
+        let along = foreign.clone();
+        let distribute = move |_: u32| Distribution::new().along(&along, Ball::new("red"));
+        let inputs = (TakeArc::new(inbox).named("inbox"),);
+        let make = match by {
+            By::Body => b.transition("Make", inputs, (red.named("red"),), move |n: Lent<u32>| {
+                distribute(*n)
+            }),
+            By::Function => b.transition(
+                "Make",
+                inputs,
+                (red.named("red"),),
+                (|n: Lent<u32>| *n).output_distribution(distribute),
+            ),
         }
-        other => panic!("expected a firing failure, got {other:?}"),
+        .id();
+        let mut net = b.build().expect("a distribution needs no routing table");
+        net.record_events(true);
+
+        match net.fire_and_wait(make) {
+            Err(NetError::FiringFailed(failure)) => {
+                let error = failure.error.downcast_ref::<DistributionError>();
+                assert_eq!(
+                    error,
+                    Some(&DistributionError::ForeignArc {
+                        transition: make,
+                        transition_name: String::from("Make"),
+                        arc: String::from("red"),
+                        from: foreign.place().net(),
+                    }),
+                    "{by:?}"
+                );
+                assert_eq!(
+                    error.unwrap().to_string(),
+                    format!(
+                        "transition \"Make\" ({make:?}) distributed a token along arc \"red\" \
+                         into a place of another net"
+                    )
+                );
+            }
+            other => panic!("expected a firing failure, got {other:?}"),
+        }
+        assert_eq!(net.count(red.id()), 0, "nothing was written to this net");
+        assert_eq!(net.counts().landed, 0);
+        let events: Vec<Event> = net.drain_events().collect();
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    Event::Launched { .. },
+                    Event::Failed {
+                        kind: FailureKind::Unplaced,
+                        ..
+                    }
+                ]
+            ),
+            "{events:?}"
+        );
     }
-    assert_eq!(net.count(red.id()), 0, "nothing was written to this net");
-    assert_eq!(net.counts().landed, 0);
-    let events: Vec<Event> = net.drain_events().collect();
-    assert!(
-        matches!(
-            &events[..],
-            [
-                Event::Launched { .. },
-                Event::Failed {
-                    kind: FailureKind::Unplaced,
-                    ..
-                }
-            ]
-        ),
-        "{events:?}"
-    );
 }
 
 #[test]
-fn a_distribution_may_name_the_same_place_twice_and_repeat_a_type() {
+fn a_distribution_may_name_the_same_arc_twice_and_repeat_a_type() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let red = b.place::<Ball>("Red");
     let blue = b.place::<Ball>("Blue");
     b.seed(inbox, [1]);
+    let to_red = red.named("red").count(2);
+    let red_arc = to_red.arc_ref();
     b.transition(
         "Make",
         (TakeArc::new(inbox).named("inbox"),),
-        (red.named("red").count(2), blue.named("blue").at_most(1)),
+        (to_red, blue.named("blue").at_most(1)),
         move |_: Lent<u32>| {
             Distribution::new()
-                .to(red, Ball::new("crimson"))
-                .to(red, Ball::new("scarlet"))
+                .along(&red_arc, Ball::new("crimson"))
+                .along(&red_arc, Ball::new("scarlet"))
         },
     );
     let mut net = b.build().expect("same-typed output places are the point");
@@ -659,6 +758,84 @@ fn a_distribution_may_name_the_same_place_twice_and_repeat_a_type() {
     assert_eq!(
         net.count(blue.id()),
         0,
-        "an output place a Distribution never names is not a build error"
+        "an output arc a Distribution never names is not a build error"
     );
+}
+
+/// A struct of outputs names each arc by its field, so the handle of each,
+/// a bare place's and an `OutputArc`'s alike, is had from the struct by the
+/// field, with no name written.
+#[test]
+fn a_struct_of_outputs_gives_the_handle_of_each_field_s_arc() {
+    // The struct is never returned here: its struct of outputs is the
+    // transition's outputs, and a `Distribution` gives the results.
+    #[allow(dead_code)]
+    #[derive(Outputs)]
+    struct Weighed {
+        heavy: Option<PassOn<u32>>,
+        light: Option<PassOn<u32>>,
+        log: String,
+    }
+
+    for by in [By::Body, By::Function] {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let heavy = b.place::<u32>("Heavy");
+        let light = b.place::<u32>("Light");
+        let log = b.place::<String>("Log");
+        b.seed(inbox, [30, 4]);
+        let arcs = WeighedArcs {
+            heavy: OutputArc::new(heavy).passing_on("weight").at_least(0),
+            light: OutputArc::new(light).passing_on("weight").at_least(0),
+            log,
+        };
+        let (to_heavy, to_light, to_log) = (
+            arcs.heavy_arc_ref(),
+            arcs.light_arc_ref(),
+            arcs.log_arc_ref(),
+        );
+        assert_eq!(
+            (to_heavy.name(), to_light.name(), to_log.name()),
+            ("heavy", "light", "log")
+        );
+        assert_eq!((to_heavy.place(), to_log.place()), (heavy, log));
+        let distribute = move |weight: PassOn<u32>, kg: u32| {
+            let arc = if kg > 10 { &to_heavy } else { &to_light };
+            Distribution::new()
+                .along(&to_log, format!("weighed {kg}"))
+                .along(arc, weight)
+        };
+        let inputs = (TakeArc::new(inbox).named("weight"),);
+        match by {
+            By::Body => b.transition("Weigh", inputs, arcs, move |w: Lent<u32>| {
+                let kg = *w;
+                distribute(w.pass_on(), kg)
+            }),
+            By::Function => b.transition(
+                "Weigh",
+                inputs,
+                arcs,
+                (|w: Lent<u32>| {
+                    let kg = *w;
+                    (w.pass_on(), kg)
+                })
+                .output_distribution(move |(weight, kg): (PassOn<u32>, u32)| {
+                    distribute(weight, kg)
+                }),
+            ),
+        };
+        let mut net = b.build().expect("a struct of outputs");
+        let before = ids(&net, inbox.id());
+
+        net.step_one().expect("weighs 30");
+        net.step_one().expect("weighs 4");
+        assert_eq!(values::<u32>(&net, heavy.id()), [30], "{by:?}");
+        assert_eq!(values::<u32>(&net, light.id()), [4], "{by:?}");
+        assert_eq!(ids(&net, heavy.id()), before[..1], "passed on, with its id");
+        assert_eq!(
+            values::<String>(&net, log.id()),
+            ["weighed 30", "weighed 4"],
+            "{by:?}"
+        );
+    }
 }

@@ -25,7 +25,7 @@
 use std::any::{Any, TypeId};
 use std::sync::Arc;
 
-use crate::arc::{InputSpec, OutputSpec};
+use crate::arc::{InputSpec, OutputArcRef, OutputSpec};
 use crate::body::Shape;
 use crate::erased::{
     ErasedAsyncBody, ErasedBody, ErasedCursor, ErasedOutcome, OwnedCursor, Produced, RouteTable,
@@ -196,9 +196,15 @@ pub trait TupleOfPlaces {}
 /// The engine half of [`Accepts`](crate::Accepts): where one output field
 /// goes, and how its value becomes tokens there.
 pub trait AcceptsSealed<V> {
+    /// The token type of its place.
+    type Token;
+
     /// The spec of this output as the arc named `name`: its place, the
     /// place's net, and what it declares.
     fn spec(&self, name: String) -> OutputSpec;
+
+    /// The handle of this output as the arc named `name`.
+    fn arc_ref(&self, name: &str) -> OutputArcRef<Self::Token>;
 
     /// `(type id, type name)` of the tokens that place holds.
     fn token_type() -> (TypeId, &'static str);

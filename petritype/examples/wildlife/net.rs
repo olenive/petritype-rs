@@ -371,17 +371,27 @@ pub fn build_wildlife() -> Result<Wildlife, BuildError> {
     let migrate_forest = migrate(&mut b, Habitat::Forest, forest, migrating);
     let migrate_tundra = migrate(&mut b, Habitat::Tundra, tundra, migrating);
 
+    // One output arc into each habitat, a species settling along the one
+    // for its destination.
+    let settling = (
+        forest.named("forest").at_most(1),
+        wetland.named("wetland").at_most(1),
+        savanna.named("savanna").at_most(1),
+        reef.named("reef").at_most(1),
+        tundra.named("tundra").at_most(1),
+    );
+    let settles = [
+        settling.0.arc_ref(),
+        settling.1.arc_ref(),
+        settling.2.arc_ref(),
+        settling.3.arc_ref(),
+        settling.4.arc_ref(),
+    ];
     let settle = b
         .transition(
             "Settle",
             (TakeArc::new(migrating).named("species"),),
-            (
-                forest.named("forest").at_most(1),
-                wetland.named("wetland").at_most(1),
-                savanna.named("savanna").at_most(1),
-                reef.named("reef").at_most(1),
-                tundra.named("tundra").at_most(1),
-            ),
+            settling,
             move |species: Lent<Species>| -> Result<Distribution, WildlifeError> {
                 // Settled, it goes nowhere: a new token, built from a copy.
                 let mut settled = (*species).clone();
@@ -397,7 +407,7 @@ pub fn build_wildlife() -> Result<Wildlife, BuildError> {
                         species: species.name.clone(),
                         habitat: destination,
                     })?;
-                Ok(Distribution::new().to(habitats[habitat as usize], settled))
+                Ok(Distribution::new().along(&settles[habitat as usize], settled))
             },
         )
         .id();

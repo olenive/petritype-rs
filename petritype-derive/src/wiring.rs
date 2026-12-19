@@ -293,6 +293,7 @@ pub(crate) fn outputs(input: &DeriveInput) -> Result<TokenStream2> {
     let mut types = Vec::new();
     let mut emits = Vec::new();
     let mut shapes = Vec::new();
+    let mut handles = Vec::new();
     for ((field, ty), param) in fields.iter().zip(params) {
         // Spanned at the field, as for inputs.
         let span = field.span();
@@ -305,6 +306,18 @@ pub(crate) fn outputs(input: &DeriveInput) -> Result<TokenStream2> {
         types.push(quote!(#krate::wiring::output_type::<#param, #ty>(out);));
         emits.push(quote!(out.field::<#param, #ty>(self.#field);));
         shapes.push(quote!(#krate::wiring::output_shape::<#param, #ty>(out);));
+        // The field names its arc, so the handle is had from the struct, by
+        // the field: `arcs.heavy_arc_ref()`, with no name to misspell.
+        let method = format_ident!("{}_arc_ref", field, span = span);
+        let doc = format!(
+            "The handle of the output arc `{name}`, for a `Distribution` to send tokens along."
+        );
+        handles.push(quote!(
+            #[doc = #doc]
+            #vis fn #method(&self) -> #krate::OutputArcRef<#krate::wiring::TokenOf<#param, #ty>> {
+                #krate::wiring::output_arc_ref::<#param, #ty>(&self.#field, #name)
+            }
+        ));
     }
 
     let doc = format!(
@@ -351,6 +364,13 @@ pub(crate) fn outputs(input: &DeriveInput) -> Result<TokenStream2> {
         where
             #(#accepts,)*
         {
+        }
+
+        impl<#(#params),*> #arcs<#(#params),*>
+        where
+            #(#accepts,)*
+        {
+            #(#handles)*
         }
 
         #[automatically_derived]

@@ -399,38 +399,46 @@ fn every_output_form_reads_back_as_its_arcs() {
             },
         )
         .id();
+    let arcs = (
+        a.named("a").passing_on("inbox").at_least(0),
+        z.named("z").passing_on("inbox").at_least(0),
+    );
+    let (to_a, to_z) = (arcs.0.arc_ref(), arcs.1.arc_ref());
     let named = b
         .transition(
             "Pick",
             (TakeArc::new(inbox).named("inbox"),),
-            (
-                a.named("a").passing_on("inbox").at_least(0),
-                z.named("z").passing_on("inbox").at_least(0),
-            ),
+            arcs,
             move |n: Lent<u32>| {
-                Distribution::new().to(if n.is_multiple_of(2) { a } else { z }, n.pass_on())
+                let arc = if n.is_multiple_of(2) { &to_a } else { &to_z };
+                Distribution::new().along(arc, n.pass_on())
             },
         )
         .id();
+    let arcs = (
+        a.named("a").passing_on("z"),
+        inbox.named("inbox").at_most(1),
+    );
+    let to_a = arcs.0.arc_ref();
     let fallible = b
         .transition(
             "Maybe",
             (TakeArc::new(z).named("z"),),
-            (
-                a.named("a").passing_on("z"),
-                inbox.named("inbox").at_most(1),
-            ),
+            arcs,
             move |n: Lent<u32>| -> Result<Distribution, Never> {
-                Ok(Distribution::new().to(a, n.pass_on()))
+                Ok(Distribution::new().along(&to_a, n.pass_on()))
             },
         )
         .id();
+    let arcs = (z.named("z"), inbox.named("inbox").at_most(1));
+    let to_z = arcs.0.arc_ref();
     let wrapped = b
         .transition(
             "Wrapped",
             (TakeArc::new(a).named("a"),),
-            (z.named("z"), inbox.named("inbox").at_most(1)),
-            (|n: Lent<u32>| *n).output_distribution(move |n: u32| Distribution::new().to(z, n)),
+            arcs,
+            (|n: Lent<u32>| *n)
+                .output_distribution(move |n: u32| Distribution::new().along(&to_z, n)),
         )
         .id();
     let net = b.build().unwrap();
@@ -476,15 +484,17 @@ fn an_in_flight_transition_and_a_snapshot_still_list_its_arcs() {
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
     b.seed(inbox, [1]);
+    let arcs = (
+        out.named("out").passing_on("inbox"),
+        inbox.named("inbox").at_most(1),
+    );
+    let to_out = arcs.0.arc_ref();
     let pick = b
         .transition(
             "Pick",
             (TakeArc::new(inbox).named("inbox"),),
-            (
-                out.named("out").passing_on("inbox"),
-                inbox.named("inbox").at_most(1),
-            ),
-            move |n: Lent<u32>| Distribution::new().to(out, n.pass_on()),
+            arcs,
+            move |n: Lent<u32>| Distribution::new().along(&to_out, n.pass_on()),
         )
         .id();
     let mut net = b.build().unwrap();
@@ -790,14 +800,16 @@ mod json {
             (left.named("left"), right.named("right").passing_on("inbox")),
             |n: Lent<u32>| (*n, n.pass_on()),
         );
+        let arcs = (
+            inbox.named("inbox").at_most(1),
+            right.named("right").passing_on("left"),
+        );
+        let to_right = arcs.1.arc_ref();
         b.transition(
             "Route",
             (TakeArc::new(left).named("left"),),
-            (
-                inbox.named("inbox").at_most(1),
-                right.named("right").passing_on("left"),
-            ),
-            move |n: Lent<u32>| Distribution::new().to(right, n.pass_on()),
+            arcs,
+            move |n: Lent<u32>| Distribution::new().along(&to_right, n.pass_on()),
         );
         let net: Net = b.build().unwrap();
         let topology = serde_json::to_value(net.topology()).unwrap();

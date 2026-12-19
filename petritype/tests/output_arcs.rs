@@ -524,15 +524,20 @@ fn a_firing_that_produces_another_number_than_its_arc_allows_fails() {
         let a = b.place::<u32>("A");
         let other = b.place::<u32>("Other");
         b.seed(inbox, [5]);
+        let arcs = (a.named("a"), other.named("other").at_most(1));
+        let (to_a, to_other) = (arcs.0.arc_ref(), arcs.1.arc_ref());
         b.transition(
             "Split",
             (TakeArc::new(inbox).named("n"),),
-            (a.named("a"), other.named("other").at_most(1)),
+            arcs,
             move |n: Lent<u32>| {
                 if two {
-                    Distribution::new().to(a, *n).to(a, *n + 1).to(other, 0)
+                    Distribution::new()
+                        .along(&to_a, *n)
+                        .along(&to_a, *n + 1)
+                        .along(&to_other, 0)
                 } else {
-                    Distribution::new().to(other, *n)
+                    Distribution::new().along(&to_other, *n)
                 }
             },
         );
@@ -734,11 +739,13 @@ fn a_token_passed_on_along_an_arc_that_does_not_declare_it_fails() {
     let inbox = b.place::<u32>("In");
     let out = b.place::<u32>("Out");
     b.seed(inbox, [4]);
+    let to_out = out.named("out");
+    let along = to_out.arc_ref();
     b.transition(
         "Move",
         (TakeArc::new(inbox).named("n"),),
-        (out.named("out"),),
-        move |n: Lent<u32>| Distribution::new().to(out, n.pass_on()),
+        (to_out,),
+        move |n: Lent<u32>| Distribution::new().along(&along, n.pass_on()),
     );
     let mut net = b
         .build()
@@ -901,13 +908,14 @@ fn a_token_carried_on_in_an_out_or_a_distribution_is_new_as_it_lands() {
         } else {
             loaded.named("van")
         };
+        let along = arc.arc_ref();
         b.transition(
             "Load",
             (TakeArc::new(vans).named("van"),),
             (arc,),
             move |van: Lent<Van>| {
                 let new = next(&van);
-                Distribution::new().to(loaded, van.carry_on(new))
+                Distribution::new().along(&along, van.carry_on(new))
             },
         );
         (b.build().unwrap(), vans.id(), loaded.id())

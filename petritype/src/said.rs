@@ -153,11 +153,17 @@ impl Said {
         }
         if let Some(error) = error.downcast_ref::<DistributionError>() {
             return Some(match error {
-                DistributionError::NotAnOutput {
+                DistributionError::ForeignArc {
+                    transition,
+                    transition_name,
+                    ..
+                } => plain(error, &[pair(transition_name, transition)]),
+                DistributionError::NotAnOutputArc {
                     transition,
                     transition_name,
                     place,
                     name,
+                    ..
                 }
                 | DistributionError::WrongType {
                     transition,

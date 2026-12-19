@@ -149,8 +149,9 @@ fn yard(form: Form, to_yard: bool) -> (Net, PlaceRef<u32>, PlaceRef<u32>) {
             |n: Lent<u32>| Back { yard: n.pass_on() },
         ),
         Form::Distributed => {
+            let along = output.0.arc_ref();
             b.transition("Back", (two().named("n"),), output, move |n: Lent<u32>| {
-                Distribution::new().to(to, n.pass_on())
+                Distribution::new().along(&along, n.pass_on())
             })
         }
         Form::AllOfAList => b.transition(

@@ -54,7 +54,9 @@
 //! **output arc** is a place with its name, [`PlaceRef::named`], an
 //! [`OutputArc`], which carries one new token each firing unless it
 //! declares how many and whose; in a struct of outputs its field names it,
-//! and a bare place there is an arc that declares nothing.
+//! and a bare place there is an arc that declares nothing. A
+//! [`Distribution`](crate::Distribution) names an output arc by its handle,
+//! an [`OutputArcRef`].
 //!
 //! A reset or a survey arc with a [least](ResetArc::at_least) holds its
 //! transition back until its place has that many tokens its filter
@@ -87,9 +89,10 @@
 
 use std::any::TypeId;
 use std::fmt;
+use std::marker::PhantomData;
 
 use crate::arity::for_each_arity;
-use crate::erased::TakenToken;
+use crate::erased::{ArcAddress, TakenToken};
 use crate::erased::{ErasedCursor, ErasedInput, OwnedCursor, OwnedInput};
 use crate::filter::{Filter, FilterOverAll};
 use crate::ids::{NetId, PlaceId, PlaceRef, TransitionId};
@@ -1240,6 +1243,34 @@ impl<T> OutputArc<T> {
         &self.name
     }
 
+    /// A handle to this arc, for a [`Distribution`](crate::Distribution) to
+    /// send tokens along: taken before the arc is handed to its transition,
+    /// and moved into the body or the output distribution function that
+    /// uses it.
+    ///
+    /// ```
+    /// # use petritype::{Distribution, Lent, NetBuilder, TakeArc};
+    /// # let mut b = NetBuilder::new();
+    /// # let inbox = b.place::<u32>("Inbox");
+    /// # let small = b.place::<u32>("Small");
+    /// # let large = b.place::<u32>("Large");
+    /// let small = small.named("small").at_most(1);
+    /// let large = large.named("large").at_most(1);
+    /// let (to_small, to_large) = (small.arc_ref(), large.arc_ref());
+    /// b.transition(
+    ///     "Sort",
+    ///     (TakeArc::new(inbox).named("inbox"),),
+    ///     (small, large),
+    ///     move |n: Lent<u32>| {
+    ///         let arc = if *n < 10 { &to_small } else { &to_large };
+    ///         Distribution::new().along(arc, *n)
+    ///     },
+    /// );
+    /// ```
+    pub fn arc_ref(&self) -> OutputArcRef<T> {
+        OutputArcRef::new(self.place, self.name.as_str())
+    }
+
     /// The spec the builder records for this arc.
     pub(crate) fn spec(&self) -> OutputSpec {
         OutputSpec {
@@ -1322,6 +1353,93 @@ impl<T, Name> OutputArc<T, Name> {
     pub fn passing_on(mut self, arc: impl Into<String>) -> Self {
         self.declared.passes_on = Some(arc.into());
         self
+    }
+}
+
+/// A handle to an output arc, for a [`Distribution`](crate::Distribution) to
+/// send tokens along: [`OutputArc::arc_ref`] for an arc of a tuple of
+/// outputs, and for a field of a struct of outputs that `#[derive(Outputs)]`
+/// generated, which names its arc, the method of that struct named for the
+/// field with `_arc_ref` after it, `arcs.heavy_arc_ref()`.
+///
+/// It names its arc by the arc's name and place, and carries the place's
+/// token type, so that a token of another type does not compile. As a firing
+/// lands, the arc is found among its transition's output arcs; a handle that
+/// names none of them, or a place of another net, fails the firing with a
+/// [`DistributionError`](crate::DistributionError).
+///
+/// A body is called for every firing, so a handle is used by reference:
+/// each token sent along it shares the handle's name and copies no string.
+/// Cloning a handle is as cheap, for one wanted in two bodies.
+pub struct OutputArcRef<T> {
+    arc: ArcAddress,
+    /// As in [`PlaceRef`]: never `PhantomData<T>`, so that the handle is
+    /// `Send`, `Sync` and `Clone` whatever its token is.
+    marker: PhantomData<fn() -> T>,
+}
+
+impl<T> OutputArcRef<T> {
+    /// The handle of the arc named `name` into `place`.
+    pub(crate) fn new(place: PlaceRef<T>, name: &str) -> Self {
+        OutputArcRef {
+            arc: ArcAddress {
+                name: name.into(),
+                place: place.id(),
+                net: place.net(),
+            },
+            marker: PhantomData,
+        }
+    }
+
+    /// The arc's name.
+    pub fn name(&self) -> &str {
+        &self.arc.name
+    }
+
+    /// The place it writes to.
+    pub fn place(&self) -> PlaceRef<T> {
+        PlaceRef::new(self.arc.net, self.arc.place)
+    }
+
+    /// The arc, as a token sent along it is addressed.
+    pub(crate) fn address(&self) -> &ArcAddress {
+        &self.arc
+    }
+}
+
+impl<T> Clone for OutputArcRef<T> {
+    fn clone(&self) -> Self {
+        OutputArcRef {
+            arc: self.arc.clone(),
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<T> fmt::Debug for OutputArcRef<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("OutputArcRef")
+            .field(&self.arc.name)
+            .field(&self.arc.place)
+            .field(&self.arc.net)
+            .field(&std::any::type_name::<T>())
+            .finish()
+    }
+}
+
+/// Two handles are one handle where they name one arc: the same name into
+/// the same place of the same net.
+impl<T> PartialEq for OutputArcRef<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.arc == other.arc
+    }
+}
+
+impl<T> Eq for OutputArcRef<T> {}
+
+impl<T> std::hash::Hash for OutputArcRef<T> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.arc.hash(state);
     }
 }
 
@@ -2539,6 +2657,33 @@ mod tests {
         assert_arc::<SurveyArc<Rc<u32>>>();
         assert_arc::<OutputArc<Rc<u32>>>();
         assert_arc::<OutputArc<Rc<u32>, ()>>();
+        assert_arc::<OutputArcRef<Rc<u32>>>();
+    }
+
+    /// A handle names its arc by name and place, with its net, and two
+    /// handles of one arc are equal however each was taken.
+    #[test]
+    fn an_output_arc_s_handle_names_it_by_name_and_place() {
+        let red = PlaceRef::<u32>::new(NetId(4), PlaceId(2));
+        let blue = PlaceRef::<u32>::new(NetId(4), PlaceId(3));
+        let arc = red.named("red").at_most(1);
+        let handle = arc.arc_ref();
+        assert_eq!(handle.name(), "red");
+        assert_eq!(handle.place(), red);
+        assert_eq!(
+            handle,
+            arc.clone().count(2).arc_ref(),
+            "what it declares is no part of it"
+        );
+        assert_eq!(handle.clone(), handle);
+        assert_ne!(handle, red.named("crimson").arc_ref());
+        assert_ne!(handle, blue.named("red").arc_ref());
+        let elsewhere = PlaceRef::<u32>::new(NetId(5), PlaceId(2));
+        assert_ne!(handle, elsewhere.named("red").arc_ref());
+        assert_eq!(
+            format!("{handle:?}"),
+            "OutputArcRef(\"red\", PlaceId(2), NetId(4), \"u32\")"
+        );
     }
 
     /// Every kind an arc can declare in this version, in the order of the

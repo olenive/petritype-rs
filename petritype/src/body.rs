@@ -12,8 +12,8 @@
 //!    generated for it, field by field, with [`Accepts`] deciding what may
 //!    go where; [`RoutedOutput`](crate::RoutedOutput), payload type by
 //!    payload type; or nothing at all for a
-//!    [`Distribution`](crate::Distribution), which names its places itself
-//!    and is checked when its tokens land.
+//!    [`Distribution`](crate::Distribution), which names its output arcs
+//!    itself and is checked when its tokens land.
 //! 3. Is the return value an outcome at all? Answered by [`IntoOutcome`],
 //!    which also recognises `Result` as failure rather than as data.
 //!
@@ -30,7 +30,7 @@ use std::any::{TypeId, type_name};
 use std::error::Error;
 use std::sync::Arc;
 
-use crate::arc::{InputArc, OutputArc, OutputSpec};
+use crate::arc::{InputArc, OutputArc, OutputArcRef, OutputSpec};
 use crate::arity::for_each_arity;
 use crate::distribution::WithOutputDistribution;
 use crate::erased::{
@@ -77,8 +77,8 @@ pub mod marker {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Named;
 
-    /// The body returned a [`Distribution`](crate::Distribution): the places
-    /// were named outright, so neither order nor type picks them.
+    /// The body returned a [`Distribution`](crate::Distribution): the output
+    /// arcs were named outright, so neither order nor type picks them.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Distributed;
 
@@ -422,6 +422,8 @@ pub trait Accepts<V>: AcceptsSealed<V> {}
 /// The tokens go where every positional token goes: an index, the field's
 /// position among the outputs, which the engine resolves to this place.
 impl<T: Send + Sync + 'static, V: IntoTokens<T>> AcceptsSealed<V> for PlaceRef<T> {
+    type Token = T;
+
     fn spec(&self, name: String) -> OutputSpec {
         OutputSpec {
             place: self.id(),
@@ -429,6 +431,10 @@ impl<T: Send + Sync + 'static, V: IntoTokens<T>> AcceptsSealed<V> for PlaceRef<T
             name,
             declared: Default::default(),
         }
+    }
+
+    fn arc_ref(&self, name: &str) -> OutputArcRef<T> {
+        OutputArcRef::new(*self, name)
     }
 
     fn token_type() -> (TypeId, &'static str) {
@@ -455,8 +461,14 @@ impl<T: Send + Sync + 'static, V: IntoTokens<T>> Accepts<V> for PlaceRef<T> {}
 /// An output arc without a name, [`OutputArc::new`], takes a field as its
 /// place does, with what it declares.
 impl<T: Send + Sync + 'static, V: IntoTokens<T>> AcceptsSealed<V> for OutputArc<T, ()> {
+    type Token = T;
+
     fn spec(&self, name: String) -> OutputSpec {
         self.spec_named(name)
+    }
+
+    fn arc_ref(&self, name: &str) -> OutputArcRef<T> {
+        OutputArcRef::new(self.place(), name)
     }
 
     fn token_type() -> (TypeId, &'static str) {
@@ -511,7 +523,8 @@ pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
 ///   [`#[derive(Routed)]`](crate::Routed) implements, when the outputs are a
 ///   tuple;
 /// - **distribution**: a [`Distribution`](crate::Distribution), whose pairs
-///   name their places outright, for the decisions only the data can make.
+///   name their output arcs outright, for the decisions only the data can
+///   make.
 ///
 /// # How the output forms plug in
 ///
@@ -543,9 +556,9 @@ pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
             struct, each field going to the output of the same name",
     note = "routed: a value that is not a tuple, whose every payload goes to the output place \
             that holds its type. Derive `Routed` on the enum or struct you return",
-    note = "distribution: a `Distribution` of (place, token) pairs, built with \
-            `Distribution::new().to(place, token)`, for choosing between output places of the \
-            same type",
+    note = "distribution: a `Distribution` of (output arc, token) pairs, built with \
+            `Distribution::new().along(&arc, token)` from each arc's `arc_ref()`, for choosing \
+            between output arcs into places of the same type",
     note = "any of these may be wrapped in `Result<_, E>` where \
             `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, \
             never routing"
@@ -1295,7 +1308,8 @@ mod tests {
         );
         match body(ErasedInputs::new(Vec::new())) {
             ErasedOutcome::Ok(tokens) => {
-                let targets: Vec<OutputTarget> = tokens.iter().map(|(target, _)| *target).collect();
+                let targets: Vec<OutputTarget> =
+                    tokens.iter().map(|(target, _)| target.clone()).collect();
                 assert_eq!(
                     targets,
                     [

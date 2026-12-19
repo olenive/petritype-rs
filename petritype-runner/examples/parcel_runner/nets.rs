@@ -651,10 +651,11 @@ pub mod workshop {
         }
     }
 
-    /// `Mould`'s body: the pot, given to `clay`, which is no output of
-    /// `Mould`, so its result cannot be placed.
+    /// `Mould`'s body: the pot, sent along an arc into `clay`, which is no
+    /// output arc of `Mould`, so its result cannot be placed.
     fn mould(clay: PlaceRef<String>) -> impl Fn(Lent<'_, String>) -> Distribution {
-        move |pot: Lent<'_, String>| Distribution::new().to(clay, (*pot).clone())
+        let back = clay.named("clay").arc_ref();
+        move |pot: Lent<'_, String>| Distribution::new().along(&back, (*pot).clone())
     }
 
     /// The template `Kiln`: one place, `Hatch`, its port, of strings and

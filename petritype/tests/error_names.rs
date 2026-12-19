@@ -271,18 +271,19 @@ fn a_spent_fuse_names_the_transition_it_refused() {
 }
 
 #[test]
-fn a_distribution_outside_the_declaration_names_both_ends() {
+fn a_distribution_outside_the_declaration_names_the_transition_the_arc_and_the_place() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let uploads = b.place::<u32>("Uploads");
     let elsewhere = b.place::<u32>("Elsewhere");
+    let to_elsewhere = elsewhere.named("elsewhere").arc_ref();
     b.seed(inbox, [1]);
     let weigh = b
         .transition(
             "Weigh",
             (TakeArc::new(inbox).named("inbox"),),
             (uploads.named("uploads"),),
-            move |n: Lent<u32>| Distribution::new().to(elsewhere, n.pass_on()),
+            move |n: Lent<u32>| Distribution::new().along(&to_elsewhere, n.pass_on()),
         )
         .id();
     let mut net = b.build().expect("a distribution needs no routing table");
@@ -295,16 +296,16 @@ fn a_distribution_outside_the_declaration_names_both_ends() {
     assert!(
         matches!(
             refused,
-            DistributionError::NotAnOutput { transition, place, .. }
-                if *transition == weigh && *place == elsewhere.id()
+            DistributionError::NotAnOutputArc { transition, arc, place, .. }
+                if *transition == weigh && arc == "elsewhere" && *place == elsewhere.id()
         ),
         "{refused:?}",
     );
     assert_eq!(
         refused.to_string(),
         format!(
-            "transition \"Weigh\" ({weigh:?}) distributed a token to place \"Elsewhere\" \
-             ({:?}), which is not one of its outputs",
+            "transition \"Weigh\" ({weigh:?}) distributed a token along arc \"elsewhere\" into \
+             place \"Elsewhere\" ({:?}), which is not one of its output arcs",
             elsewhere.id(),
         ),
     );
@@ -334,7 +335,7 @@ fn the_build_distribution_and_panic_errors_compare_and_copy() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let uploads = b.place::<u32>("Uploads");
-    let elsewhere = b.place::<u32>("Elsewhere");
+    let elsewhere = b.place::<u32>("Elsewhere").named("elsewhere").arc_ref();
     b.seed(inbox, [1, 2]);
     b.port(inbox);
     b.transition(
@@ -343,7 +344,7 @@ fn the_build_distribution_and_panic_errors_compare_and_copy() {
         (uploads.named("uploads"),),
         move |n: Lent<u32>| {
             assert_ne!(*n, 2, "the scales broke");
-            Distribution::new().to(elsewhere, n.pass_on())
+            Distribution::new().along(&elsewhere, n.pass_on())
         },
     );
     let mut net = b.build().expect("a net");

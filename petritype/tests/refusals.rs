@@ -368,22 +368,22 @@ fn a_library_error_a_body_returns_names_each_place_and_transition_alone() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let uploads = b.place::<u32>("Uploads");
-    let elsewhere = b.place::<u32>("Elsewhere");
+    let elsewhere = b.place::<u32>("Elsewhere").named("elsewhere").arc_ref();
     b.seed(inbox, [1]);
     b.transition(
         "Weigh",
         (TakeArc::new(inbox).named("inbox"),),
         (uploads.named("uploads"),),
-        move |n: Lent<u32>| Distribution::new().to(elsewhere, n.pass_on()),
+        move |n: Lent<u32>| Distribution::new().along(&elsewhere, n.pass_on()),
     );
     let mut net = b.build().expect("a net");
     net.record_events(true);
-    net.step_one().expect_err("not an output");
+    net.step_one().expect_err("not an output arc");
     assert_eq!(
         failures(&mut net),
         [
-            "transition \"Weigh\" distributed a token to place \"Elsewhere\", which is not one of \
-          its outputs"
+            "transition \"Weigh\" distributed a token along arc \"elsewhere\" into place \
+             \"Elsewhere\", which is not one of its output arcs"
         ]
     );
 }

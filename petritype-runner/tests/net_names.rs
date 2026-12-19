@@ -612,18 +612,19 @@ fn on_ledger(act: &'static str) -> Result<Net, LoadError> {
 }
 
 /// A net whose `Weigh` takes from `Inbox`, which holds two, and gives
-/// what it took to `Elsewhere`, which is not one of its outputs.
+/// what it took along an arc into `Elsewhere`, which is not one of its
+/// output arcs.
 fn weigh() -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let uploads = b.place::<u32>("Uploads");
-    let elsewhere = b.place::<u32>("Elsewhere");
+    let elsewhere = b.place::<u32>("Elsewhere").named("elsewhere").arc_ref();
     b.seed(inbox, [1, 2]);
     b.transition(
         "Weigh",
         (TakeArc::new(inbox).named("inbox"),),
         (uploads.named("uploads").passing_on("inbox").at_least(0),),
-        move |n: Lent<u32>| petritype::Distribution::new().to(elsewhere, n.pass_on()),
+        move |n: Lent<u32>| petritype::Distribution::new().along(&elsewhere, n.pass_on()),
     );
     Ok(b.build()?)
 }
@@ -887,8 +888,8 @@ fn a_library_error_a_body_returns_names_each_place_and_transition_alone() {
         ),
         (
             "weigh",
-            "transition \"Weigh\" distributed a token to place \"Elsewhere\", which is not one \
-             of its outputs",
+            "transition \"Weigh\" distributed a token along arc \"elsewhere\" into place \
+             \"Elsewhere\", which is not one of its output arcs",
         ),
     ] {
         let mut h = H::loaded(name);
@@ -1009,7 +1010,7 @@ fn no_text_names_a_net_by_the_core_s_id_nor_a_named_place_or_transition_by_its_i
         "holds no token TokenId(99)",
         "holds no subnet",
         "is not enabled",
-        "which is not one of its outputs",
+        "which is not one of its output arcs",
         "inside a net that is not loaded is in flight",
     ] {
         assert!(

@@ -45,9 +45,9 @@
 //!    [`Net::wait`], [`Net::catch_up`], [`Net::fire`] or [`Net::step`] of
 //!    the net, each of which lands what has returned before it does anything
 //!    else, or by a [run](crate::drivers). Resolution happens before any
-//!    write, so a [`Distribution`](crate::Distribution) that names a place
-//!    this transition does not own fails the firing without leaving half of
-//!    it behind.
+//!    write, so a [`Distribution`](crate::Distribution) that names an arc
+//!    that is not one of this transition's fails the firing without leaving
+//!    half of it behind.
 //!
 //! The net is the only writer throughout: launching and landing take
 //! `&mut Net`. Every firing logs both of its moments: an

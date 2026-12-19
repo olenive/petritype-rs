@@ -869,13 +869,14 @@ fn a_result_that_cannot_be_placed_is_not_tried_again() {
     let orders = b.place::<u32>("Orders");
     let paid = b.place::<u32>("Paid");
     b.seed(orders, [1]);
+    // No output arc of Charge goes into Orders.
+    let back = orders.named("back").arc_ref();
     let charge = b
         .transition(
             "Charge",
             (TakeArc::new(orders).named("order"),),
             (paid.named("paid"),),
-            // Orders is no output of Charge.
-            move |order: Lent<u32>| Distribution::new().to(orders, *order),
+            move |order: Lent<u32>| Distribution::new().along(&back, *order),
         )
         .tries(3)
         .id();

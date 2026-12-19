@@ -10,12 +10,13 @@
 //! there for the sum of their mosts, less what it takes from that place, a
 //! reset arc feeding the place takes what fits beside the other arcs, and a
 //! refusal names the place and the first declared of the arcs. A result
-//! given by type that fits two output arcs is refused, naming them.
+//! given by type that fits two output arcs is refused, naming them; a
+//! `Distribution` names each arc by its handle.
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    BuildError, Distribution, Lent, Net, NetBuilder, NotEnabledReason, Outputs, PlaceRef, ResetArc,
-    Routed, TakeArc, TokenId,
+    BuildError, Distribution, Lent, Net, NetBuilder, NotEnabledReason, OutputDistribution, Outputs,
+    PassOn, PlaceRef, ResetArc, Routed, TakeArc, TokenId,
 };
 
 mod support;
@@ -177,6 +178,100 @@ fn tokens_into_one_place_arrive_in_the_order_the_arcs_are_declared() {
     }
 }
 
+/// `T` takes x from `Q` and has two output arcs into `P`, `passes`, passing
+/// x on, and `new`, of a new token y, declared in that order; a
+/// `Distribution` given by its body or by an output distribution function
+/// sends each token along the arc it names. They arrive in the order given,
+/// x keeping its id.
+#[test]
+fn a_distribution_sends_each_token_along_the_arc_it_names_into_one_place() {
+    for function in [false, true] {
+        for passes_first in [true, false] {
+            let mut b = NetBuilder::new();
+            let q = b.place::<u32>("Q");
+            let p = b.place::<u32>("P");
+            b.seed(q, [1]);
+            b.seed(p, [0]);
+            let (passes, new) = (p.named("passes").passing_on("x"), p.named("new"));
+            let (to_passes, to_new) = (passes.arc_ref(), new.arc_ref());
+            let distribute = move |x: PassOn<u32>| {
+                if passes_first {
+                    Distribution::new().along(&to_passes, x).along(&to_new, 7)
+                } else {
+                    Distribution::new().along(&to_new, 7).along(&to_passes, x)
+                }
+            };
+            let inputs = (TakeArc::new(q).named("x"),);
+            let t = if function {
+                b.transition(
+                    "T",
+                    inputs,
+                    (passes, new),
+                    (|x: Lent<u32>| x.pass_on()).output_distribution(distribute),
+                )
+            } else {
+                b.transition("T", inputs, (passes, new), move |x: Lent<u32>| {
+                    distribute(x.pass_on())
+                })
+            }
+            .id();
+            let mut net = b.build().unwrap();
+            let x = ids(&net, q)[0];
+            net.record_events(true);
+            net.fire_and_wait(t).unwrap();
+            let case = format!("function: {function}, passes first: {passes_first}");
+            let landed = if passes_first { [0, 1, 7] } else { [0, 7, 1] };
+            assert_eq!(values(&net, p), landed, "{case}");
+            let at = if passes_first { 1 } else { 2 };
+            assert_eq!(ids(&net, p)[at], x, "x keeps its id: {case}");
+            let produced = net
+                .drain_events()
+                .find_map(|event| match event {
+                    petritype::Event::Landed { produced, .. } => Some(produced),
+                    _ => None,
+                })
+                .expect("landed");
+            let arcs: Vec<usize> = produced.iter().map(|token| token.arc).collect();
+            let along = if passes_first { [0, 1] } else { [1, 0] };
+            assert_eq!(arcs, along, "each along the arc named: {case}");
+        }
+    }
+}
+
+/// `Hire` takes w1 from `Pool` of [w1, w2] and, by a `Distribution`, passes
+/// it back along `back` and puts a new trainee along `trainee`, both into
+/// `Pool`: [w1, w2, trainee], w1 back where it stood with its id.
+#[test]
+fn a_distribution_passes_a_token_back_beside_a_new_one() {
+    let mut b = NetBuilder::new();
+    let pool = b.place::<String>("Pool");
+    b.seed(pool, ["w1", "w2"].map(String::from));
+    let (back, trainee) = (
+        pool.named("back").passing_on("worker"),
+        pool.named("trainee"),
+    );
+    let (to_back, to_trainee) = (back.arc_ref(), trainee.arc_ref());
+    let hire = b
+        .transition(
+            "Hire",
+            (TakeArc::new(pool).named("worker"),),
+            (back, trainee),
+            move |worker: Lent<String>| {
+                Distribution::new()
+                    .along(&to_trainee, String::from("trainee"))
+                    .along(&to_back, worker.pass_on())
+            },
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    let before = ids(&net, pool);
+    net.fire_and_wait(hire).unwrap();
+    assert_eq!(values(&net, pool), ["w1", "w2", "trainee"]);
+    let after = ids(&net, pool);
+    assert_eq!(after[..2], before[..], "w1 and w2 keep their ids");
+    assert!(!before.contains(&after[2]), "the trainee is new");
+}
+
 // ----- what is refused when built ---------------------------------------------------------
 
 fn duplicate_output(result: Result<Net, BuildError>) -> (String, String, [String; 2]) {
@@ -242,11 +337,13 @@ fn two_output_arcs_of_new_tokens_into_one_place_are_refused_at_build() {
         ("T".into(), "Out".into(), ["left".into(), "right".into()])
     );
     let distributed = net(|b, inbox, out| {
+        let arcs = (out.named("out"), out.named("out_2"));
+        let to_out = arcs.0.arc_ref();
         b.transition(
             "T",
             (TakeArc::new(inbox).named("inbox"),),
-            (out.named("out"), out.named("out_2")),
-            move |n: Lent<u32>| Distribution::new().to(out, *n),
+            arcs,
+            move |n: Lent<u32>| Distribution::new().along(&to_out, *n),
         );
     });
     assert_eq!(duplicate_output(distributed), out_2());

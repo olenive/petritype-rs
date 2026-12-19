@@ -868,6 +868,20 @@ pub fn build_city_tied(
         .guard(Guard::function("can_depart", ("vehicle",), can_depart))
         .id()
     });
+    // One output arc into each station, a vehicle arriving along the one
+    // for its destination.
+    let arrivals = (
+        stations.at(Location::Depot).named("depot").at_most(1),
+        stations.at(Location::Central).named("central").at_most(1),
+        stations.at(Location::Harbour).named("harbour").at_most(1),
+        stations.at(Location::Airport).named("airport").at_most(1),
+    );
+    let arriving = [
+        arrivals.0.arc_ref(),
+        arrivals.1.arc_ref(),
+        arrivals.2.arc_ref(),
+        arrivals.3.arc_ref(),
+    ];
     let arrive = b
         .transition(
             "Arrive",
@@ -879,12 +893,7 @@ pub fn build_city_tied(
                     "Announcements".into(),
                 ])
                 .named("vehicle"),),
-            (
-                stations.at(Location::Depot).named("depot").at_most(1),
-                stations.at(Location::Central).named("central").at_most(1),
-                stations.at(Location::Harbour).named("harbour").at_most(1),
-                stations.at(Location::Airport).named("airport").at_most(1),
-            ),
+            arrivals,
             move |vehicle: Lent<Vehicle>| -> Result<Distribution, TransitError> {
                 let destination =
                     vehicle
@@ -920,7 +929,7 @@ pub fn build_city_tied(
                     ..vehicle.with_stand_in()
                 };
                 let arrived = vehicle.carry_on(standing);
-                Ok(Distribution::new().to(stations.at(destination), arrived))
+                Ok(Distribution::new().along(&arriving[destination as usize], arrived))
             },
         )
         .id();

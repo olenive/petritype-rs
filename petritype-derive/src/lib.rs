@@ -300,6 +300,11 @@ pub fn derive_inputs(input: TokenStream) -> TokenStream {
 /// derives `Routed` is routed by type where the outputs are a tuple, and
 /// wired by name where they are its own struct of outputs.
 ///
+/// For each field the struct of outputs has a method named for it with
+/// `_arc_ref` after it, `arcs.note_arc_ref()`, giving the handle of that
+/// arc (`petritype::OutputArcRef`), for a `Distribution` to send tokens
+/// along.
+///
 /// The struct may not have lifetimes (a token is an owned value), type or
 /// const parameters, and needs at least one named field.
 /// `#[wiring(arcs = "Name")]` names the struct of outputs something else,

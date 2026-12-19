@@ -241,13 +241,14 @@
 //!   rather than a tuple has each payload sent to the output place of its
 //!   type, which is what [`#[derive(Routed)]`](Routed) and [`Either`] are
 //!   for. See the [`routing`] module.
-//! - [`Distribution`] is the third: `(place, token)` pairs the body names
-//!   itself, for choosing between output places of the same type or for
-//!   fanning out. [`OutputDistribution::output_distribution`] composes the
-//!   function that builds one *after* a body, so the domain function keeps
-//!   knowing nothing about places, and a pair the transition may not write to
-//!   is a [`DistributionError`] that fails the firing without writing
-//!   anything.
+//! - [`Distribution`] is the third: `(arc, token)` pairs the body names
+//!   itself, each output arc by its handle ([`OutputArcRef`]), for choosing
+//!   between output arcs into places of the same type or for fanning out.
+//!   [`OutputDistribution::output_distribution`] composes the function that
+//!   builds one *after* a body, so the domain function keeps knowing nothing
+//!   about the net, and a pair along an arc that is not one of the
+//!   transition's is a [`DistributionError`] that fails the firing without
+//!   writing anything.
 //! - [`Net::places`], [`Net::transitions`], [`Net::tokens`], [`Net::label`]
 //!   and [`Net::token`] read the net. [`Net::observe`] follows it: an
 //!   observer is called at every change, with the event, the way down to the
@@ -564,7 +565,7 @@ pub mod wiring;
 
 pub use arc::{
     ArcInfo, ArcKind, AtMost, Count, Does, InhibitorArc, InputArc, InputArcs, ListOf, NamedArc,
-    OutputArc, OutputCount, ReadArc, Reads, ResetArc, SurveyArc, TakeArc,
+    OutputArc, OutputArcRef, OutputCount, ReadArc, Reads, ResetArc, SurveyArc, TakeArc,
 };
 pub use body::{
     Accepts, AsyncTransitionBody, IntoOutcome, IntoTokens, OutputPlaces, PositionalOutputs,

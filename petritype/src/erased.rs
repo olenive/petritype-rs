@@ -162,22 +162,36 @@ impl fmt::Debug for ErasedCursor<'_, '_> {
 /// Where one produced token is addressed, in the two ways an output form can
 /// say it.
 ///
-/// Both are resolved to a [`PlaceId`] at landing; the difference is how much
-/// was known before the body ran, and therefore how much landing has to
-/// check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Both are resolved to one of the transition's output arcs at landing; the
+/// difference is how much was known before the body ran, and therefore how
+/// much landing has to check.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutputTarget {
-    /// The *i*th of the transition's declared output places: what the
-    /// positional form knows from the element's position and the routed form
-    /// from the table it resolved when the transition was declared. Both were
-    /// checked before the net ran, so landing only indexes.
+    /// The *i*th of the transition's output arcs: what the positional form
+    /// knows from the element's position and the routed form from the table
+    /// it resolved when the transition was declared. Both were checked
+    /// before the net ran, so landing only indexes.
     Index(usize),
-    /// A place the author named, with the [`NetId`] its handle carried: the
+    /// An output arc the author named by its handle: the
     /// [`Distribution`](crate::Distribution) form, whose targets no static
-    /// check could have seen. Landing resolves it against the
-    /// transition's declared outputs, and fails the firing if it is not one
-    /// of them.
-    Place(PlaceId, NetId),
+    /// check could have seen. Landing resolves it against the transition's
+    /// output arcs, and fails the firing if it is not one of them.
+    Arc(ArcAddress),
+}
+
+/// An output arc as its [`OutputArcRef`](crate::OutputArcRef) names it: by
+/// its name and its place, with the [`NetId`] the place's handle carried.
+///
+/// The name alone picks one of a transition's output arcs, since no two of
+/// them share one; the place is asked too, so that an arc of the same name
+/// into another place, another transition's, is not taken for it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ArcAddress {
+    /// The arc's name, shared by every token sent along it, so that a
+    /// handle used for each token copies no string.
+    pub(crate) name: Arc<str>,
+    pub(crate) place: PlaceId,
+    pub(crate) net: NetId,
 }
 
 /// One token a body produced, with its type erased: a new one, or one it
@@ -227,10 +241,10 @@ pub(crate) type Produced = Vec<(OutputTarget, ErasedOutput)>;
 /// place, because that single shape carries every output form: positional
 /// (element *i* to output *i*), routed (index resolved from the payload type when
 /// the transition was declared) and [`Distribution`](crate::Distribution) (the
-/// place named outright, checked when the tokens land).
+/// output arc named outright, checked when the tokens land).
 pub enum ErasedOutcome {
-    /// Tokens to land, each tagged with the output place it is
-    /// addressed to. Order is the order they will be pushed.
+    /// Tokens to land, each tagged with the output arc it is addressed
+    /// to. Order is the order they will be pushed.
     Ok(Produced),
     /// The body returned `Err`, or panicked: a caught panic is a
     /// [`BodyPanicked`](crate::BodyPanicked) in this box, and nothing

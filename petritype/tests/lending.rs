@@ -535,15 +535,17 @@ fn a_failed_landing_after_carry_on_leaves_the_old_token_and_its_net() {
 
 // ----- landing is all or nothing --------------------------------------------------
 
-/// A `Distribution` that names a place the transition does not write fails
-/// the firing at landing: nothing lands, the token for a place it does
-/// write included, and the input is back.
+/// A `Distribution` that names an arc that is not one of the transition's
+/// fails the firing at landing: nothing lands, the token along an arc it
+/// has included, and the input is back.
 #[test]
-fn a_distribution_to_a_place_not_written_lands_nothing_and_leaves_the_input() {
+fn a_distribution_along_an_arc_not_its_own_lands_nothing_and_leaves_the_input() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
     let elsewhere = b.place::<u32>("Elsewhere");
+    let to_out = out.named("out");
+    let (along, stray) = (to_out.arc_ref(), elsewhere.named("elsewhere").arc_ref());
     b.seed(inbox, [1, 2, 3]);
     let route = b
         .transition(
@@ -551,8 +553,12 @@ fn a_distribution_to_a_place_not_written_lands_nothing_and_leaves_the_input() {
             (TakeArc::new(inbox)
                 .filter(Filter::function("two", |n: &u32| *n == 2))
                 .named("n"),),
-            (out.named("out"),),
-            move |n: Lent<u32>| Distribution::new().to(out, *n).to(elsewhere, n.pass_on()),
+            (to_out,),
+            move |n: Lent<u32>| {
+                Distribution::new()
+                    .along(&along, *n)
+                    .along(&stray, n.pass_on())
+            },
         )
         .id();
     let mut net = b.build().unwrap();
@@ -775,7 +781,7 @@ fn a_token_is_passed_on_through_a_wiring_struct() {
     assert_eq!(values(&net, others), [2, 3]);
 }
 
-/// A `Distribution` names the place of a token passed on, beside a new one
+/// A `Distribution` names the arc of a token passed on, beside a new one
 /// along an arc of its own.
 #[test]
 fn a_token_is_passed_on_through_a_distribution() {
@@ -785,17 +791,21 @@ fn a_token_is_passed_on_through_a_distribution() {
     let large = b.place::<u32>("Large");
     let next = b.place::<u32>("Next");
     b.seed(inbox, [3, 30]);
+    let arcs = (
+        small.named("small").passing_on("n").at_least(0),
+        large.named("large").passing_on("n").at_least(0),
+        next.named("next"),
+    );
+    let (to_small, to_large, to_next) = (arcs.0.arc_ref(), arcs.1.arc_ref(), arcs.2.arc_ref());
     b.transition(
         "Route",
         (TakeArc::new(inbox).named("n"),),
-        (
-            small.named("small").passing_on("n").at_least(0),
-            large.named("large").passing_on("n").at_least(0),
-            next.named("next"),
-        ),
+        arcs,
         move |n: Lent<u32>| {
-            let to = if *n < 10 { small } else { large };
-            Distribution::new().to(next, *n + 1).to(to, n.pass_on())
+            let to = if *n < 10 { &to_small } else { &to_large };
+            Distribution::new()
+                .along(&to_next, *n + 1)
+                .along(to, n.pass_on())
         },
     );
     let mut net = b.build().unwrap();

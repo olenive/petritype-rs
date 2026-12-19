@@ -192,7 +192,8 @@ impl std::error::Error for Refused {}
 fn a_firing_that_fails_tells_no_note() {
     let mut b = NetBuilder::new();
     let out = b.place::<u32>("Out");
-    let elsewhere = b.place::<u32>("Elsewhere");
+    // An arc of no transition's.
+    let elsewhere = b.place::<u32>("Elsewhere").named("elsewhere").arc_ref();
     let inboxes = [
         b.place::<u32>("Refusing"),
         b.place::<u32>("Panicking"),
@@ -230,7 +231,7 @@ fn a_firing_that_fails_tells_no_note() {
             (out.named("out"),),
             move |n: Lent<u32>, firing: FiringInfo| {
                 firing.note("misplaced");
-                Distribution::new().to(elsewhere, n.pass_on())
+                Distribution::new().along(&elsewhere, n.pass_on())
             },
         )
         .id();

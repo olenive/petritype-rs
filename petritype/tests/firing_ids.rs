@@ -296,21 +296,22 @@ fn a_result_that_cannot_be_placed_fails_as_result() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
-    let elsewhere = b.place::<u32>("Elsewhere");
+    let elsewhere = b.place::<u32>("Elsewhere").named("elsewhere").arc_ref();
     b.seed(inbox, [1]);
     let make = b
         .transition(
             "Make",
             (TakeArc::new(inbox).named("inbox"),),
             (out.named("out"),),
-            move |n: Lent<u32>| Distribution::new().to(elsewhere, n.pass_on()),
+            move |n: Lent<u32>| Distribution::new().along(&elsewhere, n.pass_on()),
         )
         .id();
     let mut net = b.build().expect("builds");
     net.record_events(true);
     let item = ids(&net, inbox.id())[0];
 
-    net.step_one().expect_err("Elsewhere is not an output");
+    net.step_one()
+        .expect_err("no output arc of Make goes to Elsewhere");
 
     let events: Vec<Event> = net.drain_events().collect();
     assert!(
@@ -380,15 +381,17 @@ fn landed_names_the_output_arc_of_each_token_a_distribution_included() {
     let small = b.place::<u32>("Small");
     let large = b.place::<u32>("Large");
     b.seed(inbox, [7]);
+    let to_large = large.named("large").passing_on("item");
+    let along = to_large.arc_ref();
     let sort = b
         .transition(
             "Sort",
             (TakeArc::new(inbox).named("item"),),
             (
                 small.named("small").passing_on("item").at_least(0),
-                large.named("large").passing_on("item"),
+                to_large,
             ),
-            move |n: Lent<u32>| Distribution::new().to(large, n.pass_on()),
+            move |n: Lent<u32>| Distribution::new().along(&along, n.pass_on()),
         )
         .id();
     let mut net = b.build().expect("builds");

@@ -819,11 +819,13 @@ fn the_output_distribution_function_runs_in_the_task() {
     let odd = b.place::<u32>("Odd");
     b.seed(inbox, [1, 2, 3]);
     let ran = Arc::clone(&ran_on);
+    let arcs = (even.named("even").at_most(1), odd.named("odd").at_most(1));
+    let (to_even, to_odd) = (arcs.0.arc_ref(), arcs.1.arc_ref());
     let sort = b
         .transition_async(
             "Sort",
             (TakeArc::new(inbox).named("n"),),
-            (even.named("even").at_most(1), odd.named("odd").at_most(1)),
+            arcs,
             (|n: Loan<u32>| async move {
                 if *n == 3 {
                     return Err(std::fmt::Error);
@@ -832,8 +834,12 @@ fn the_output_distribution_function_runs_in_the_task() {
             })
             .output_distribution(move |n: u32| {
                 ran.lock().unwrap().push(thread::current().id());
-                let place = if n.is_multiple_of(2) { even } else { odd };
-                Distribution::new().to(place, n)
+                let arc = if n.is_multiple_of(2) {
+                    &to_even
+                } else {
+                    &to_odd
+                };
+                Distribution::new().along(arc, n)
             }),
         )
         .id();

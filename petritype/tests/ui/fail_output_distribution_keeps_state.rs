@@ -12,14 +12,16 @@ fn main() {
     let even = b.place::<u32>("Even");
     let odd = b.place::<u32>("Odd");
 
+    let numbers = (even.named("even"), odd.named("odd"));
+    let (to_even, to_odd) = (numbers.0.arc_ref(), numbers.1.arc_ref());
     let mut turn = 0_u32;
     b.transition(
         "Take turns",
         (TakeArc::new(inbox).named("inbox"),),
-        (even.named("even"), odd.named("odd")),
+        numbers,
         (|n: Lent<u32>| *n).output_distribution(move |n: u32| {
             turn += 1;
-            Distribution::new().to(if turn % 2 == 0 { even } else { odd }, n)
+            Distribution::new().along(if turn % 2 == 0 { &to_even } else { &to_odd }, n)
         }),
     );
 }

@@ -584,30 +584,32 @@ fn a_firing_whose_body_panicked_has_its_tokens_back() {
 }
 
 #[test]
-fn a_firing_that_named_a_place_it_may_not_write_to_has_its_tokens_back() {
+fn a_firing_that_named_an_arc_it_may_not_send_along_has_its_tokens_back() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
-    // Declared in the net, but not an output of the transition below.
+    // Declared in the net, but no output arc of the transition below goes
+    // there.
     let elsewhere = b.place::<u32>("Elsewhere");
+    let to_elsewhere = elsewhere.named("elsewhere").arc_ref();
     b.seed(inbox, [1, 2]);
     let make = b
         .transition(
             "Make",
             (TakeArc::new(inbox).named("inbox"),),
             (out.named("out"),),
-            move |n: Lent<u32>| Distribution::new().to(elsewhere, n.pass_on()),
+            move |n: Lent<u32>| Distribution::new().along(&to_elsewhere, n.pass_on()),
         )
         .id();
     let mut net = b.build().expect("a distribution needs no routing table");
     net.record_events(true);
     let before = pairs(&net, inbox.id());
 
-    let failure = fails(&mut net, "the pair names a place it may not");
+    let failure = fails(&mut net, "the pair names an arc it may not");
 
     assert!(matches!(
         failure.error.downcast_ref::<DistributionError>(),
-        Some(DistributionError::NotAnOutput { transition, place, .. })
+        Some(DistributionError::NotAnOutputArc { transition, place, .. })
             if *transition == make && *place == elsewhere.id()
     ));
     assert_eq!(

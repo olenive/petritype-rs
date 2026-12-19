@@ -1,8 +1,8 @@
 error[E0277]: the trait bound `Out<u32>: From<&str>` is not satisfied
-  --> tests/ui/fail_distribution_wrong_type.rs:15:43
+  --> tests/ui/fail_distribution_wrong_type.rs:24:45
    |
-15 |     let _ = Distribution::new().to(count, "text");
-   |                                 --        ^^^^^^ the trait `From<&str>` is not implemented for `Out<u32>`
+24 |     let _ = Distribution::new().along(&arc, "text");
+   |                                 -----       ^^^^^^ the trait `From<&str>` is not implemented for `Out<u32>`
    |                                 |
    |                                 required by a bound introduced by this call
    |
@@ -18,12 +18,42 @@ help: `Out<T>` implements trait `From<T>`
    | impl<T> From<CarryOn<T>> for Out<T> {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<CarryOn<T>>`
    = note: required for `&str` to implement `Into<Out<u32>>`
-note: required by a bound in `petritype::Distribution::to`
+note: required by a bound in `petritype::Distribution::along`
   --> src/distribution.rs
    |
    | impl Distribution {
 ...
-   |     pub fn to<T: Send + Sync + 'static>(
+   |     pub fn along<T: Send + Sync + 'static>(
 ...
    |         token: impl Into<Out<T>>,
-   |                     ^^^^^^^^^^^^ required by this bound in `Distribution::to`
+   |                     ^^^^^^^^^^^^ required by this bound in `Distribution::along`
+
+error[E0277]: the trait bound `Out<u32>: From<&str>` is not satisfied
+  --> tests/ui/fail_distribution_wrong_type.rs:26:31
+   |
+26 |     distribution.push(&field, "text");
+   |                  ----         ^^^^^^ the trait `From<&str>` is not implemented for `Out<u32>`
+   |                  |
+   |                  required by a bound introduced by this call
+   |
+help: `Out<T>` implements trait `From<T>`
+  --> src/lent.rs
+   |
+   | impl<T> From<T> for Out<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<T>`
+...
+   | impl<T> From<PassOn<T>> for Out<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<PassOn<T>>`
+...
+   | impl<T> From<CarryOn<T>> for Out<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<CarryOn<T>>`
+   = note: required for `&str` to implement `Into<Out<u32>>`
+note: required by a bound in `petritype::Distribution::push`
+  --> src/distribution.rs
+   |
+   | impl Distribution {
+...
+   |     pub fn push<T: Send + Sync + 'static>(
+...
+   |         token: impl Into<Out<T>>,
+   |                     ^^^^^^^^^^^^ required by this bound in `Distribution::push`

@@ -1367,7 +1367,7 @@ impl NetBuilder {
     ///   returns a value that is not a tuple, which is
     ///   [routed](crate::RoutedOutput) to the output place of its type
     ///   instead, in which case the order of the outputs does not matter, or
-    ///   a [`Distribution`](crate::Distribution), which names its places
+    ///   a [`Distribution`](crate::Distribution), which names its output arcs
     ///   itself and is checked when its tokens land;
     /// - the return value as a whole is the outputs, or a `Result` of them
     ///   ([`IntoOutcome`](crate::IntoOutcome)).

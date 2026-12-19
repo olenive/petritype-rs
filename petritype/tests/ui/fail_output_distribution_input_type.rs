@@ -30,12 +30,14 @@ fn main() {
 
     // `make_a_ball` returns a `Ball`, so the distribution function is handed
     // a `Ball`, not a `Paint`.
+    let balls = (red.named("red"), blue.named("blue"));
+    let to_red = balls.0.arc_ref();
     b.transition(
         "Make a Ball",
         (TakeArc::new(paint).named("paint"),),
-        (red.named("red"), blue.named("blue")),
+        balls,
         make_a_ball.output_distribution(move |paint: Paint| {
-            Distribution::new().to(red, Ball(paint.0))
+            Distribution::new().along(&to_red, Ball(paint.0))
         }),
     );
 }

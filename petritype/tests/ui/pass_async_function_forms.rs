@@ -75,21 +75,25 @@ fn main() {
         },
     );
 
+    let (low, high) = (out.named("low").at_most(1), one.named("high").at_most(1));
+    let (to_low, to_high) = (low.arc_ref(), high.arc_ref());
     b.transition_async(
         "Distributes",
         (TakeArc::new(passed).named("n"),),
-        (out.named("low").at_most(1), one.named("high").at_most(1)),
+        (low, high),
         (|n: Loan<u32>| async move { *n }).output_distribution(move |n: u32| {
-            Distribution::new().to(if n < 10 { out } else { one }, n)
+            Distribution::new().along(if n < 10 { &to_low } else { &to_high }, n)
         }),
     );
 
+    let low = out.named("low").at_most(1);
+    let to_low = low.arc_ref();
     b.transition_async(
         "Distributes or fails",
         (TakeArc::new(config).named("n"),),
-        (out.named("low").at_most(1),),
+        (low,),
         (|n: Loan<u32>| async move { if *n == 0 { Err(Broken) } else { Ok(*n) } })
-            .output_distribution(move |n: u32| Distribution::new().to(out, n)),
+            .output_distribution(move |n: u32| Distribution::new().along(&to_low, n)),
     );
 
     b.build().expect("every form builds");

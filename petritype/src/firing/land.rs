@@ -6,15 +6,15 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use crate::carried::{Act, Write};
-use crate::distribution::{DistributionError, FOREIGN_PLACE};
+use crate::distribution::DistributionError;
 use crate::encapsulated::{Hold, RefusedNets};
-use crate::erased::{ErasedOutcome, ErasedOutput, OutputTarget};
+use crate::erased::{ArcAddress, ErasedOutcome, ErasedOutput, OutputTarget};
 use crate::error::{
     BodyPanicked, FiringFailed, KeyRefused, LandError, NetError, OutputFault, OutputRefused,
     PassOnFault, PassOnRefused, PathStep, ReachRefused,
 };
 use crate::event::{Event, FailureKind, PlacedToken};
-use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
+use crate::ids::{FiringId, PlaceId, TokenId, TransitionId};
 use crate::index::KeyValues;
 use crate::lent::Ticket;
 use crate::nested::{NestedVtable, wrap_token};
@@ -468,7 +468,7 @@ impl Net {
         // routed payload's from the table resolved when the transition was
         // declared, so their target is an index and the bound stays a
         // `debug_assert!`. A [`Distribution`](crate::Distribution) names its
-        // places itself, from data, so its targets are checked here.
+        // arcs itself, from data, so its targets are checked here.
         let mut passed = vec![false; firing.consumed.len()];
         let mut resolved = Vec::with_capacity(produced.len());
         // Beside `resolved`, the output arc each token goes by.
@@ -754,14 +754,11 @@ impl Net {
                 );
                 (index, outputs[index])
             }
-            OutputTarget::Place(place, net) => {
-                let place = self
-                    .distributed_target(transition, place, net, value)
+            OutputTarget::Arc(arc) => {
+                let arc = self
+                    .distributed_arc(transition, &arc, value)
                     .map_err(|error| Box::new(error) as BoxedError)?;
-                let arc = outputs.iter().position(|&output| output == place).expect(
-                    "a distribution's place is one of its transition's outputs, as checked",
-                );
-                (arc, place)
+                (arc, outputs[arc])
             }
         };
         if let Checked::New(value) = &checked
@@ -1508,57 +1505,63 @@ impl Net {
     }
 
     /// Checks one pair of a [`Distribution`](crate::Distribution) against this
-    /// transition, and answers with the place to write to.
+    /// transition, and answers with the output arc to send its token along.
     ///
     /// Three things are asked, in the order they can go wrong:
     ///
-    /// - the handle was stamped with *this* net, so that a
-    ///   [`PlaceRef`](crate::PlaceRef) from another net is caught rather than
-    ///   read as an index into this one;
-    /// - the place is one this transition declared as an output, because the
-    ///   output tuple is what a diagram draws and a firing may not write
-    ///   outside it;
+    /// - the handle was stamped with *this* net, so that an arc into a place
+    ///   of another net is caught rather than read as an index into this
+    ///   one;
+    /// - an output arc of this transition has the handle's name and goes
+    ///   into its place, because the outputs are what a diagram draws and a
+    ///   firing may not write outside them;
     /// - the token really is of that place's type. The typed API has already
-    ///   guaranteed this ([`Distribution::to`](crate::Distribution::to) takes
-    ///   a `PlaceRef<T>` and a `T`), so it is a cheap defence against a
-    ///   foreign handle whose index happens to coincide, and not a check the
-    ///   author is meant to rely on.
-    fn distributed_target(
+    ///   guaranteed this ([`Distribution::along`](crate::Distribution::along)
+    ///   takes an `OutputArcRef<T>` and a `T`), so it is a cheap defence,
+    ///   and not a check the author is meant to rely on.
+    fn distributed_arc(
         &self,
         transition: TransitionId,
-        place: PlaceId,
-        net: NetId,
+        arc: &ArcAddress,
         token: &ErasedToken,
-    ) -> Result<PlaceId, DistributionError> {
+    ) -> Result<usize, DistributionError> {
         let slot = &self.transitions[transition.0 as usize];
-        if net != self.id || !slot.outputs.contains(&place) {
-            return Err(DistributionError::NotAnOutput {
+        if arc.net != self.id {
+            return Err(DistributionError::ForeignArc {
                 transition,
                 transition_name: slot.name.clone(),
-                place,
-                // A handle stamped with another net names nothing here, and
-                // this net's place at that index is a different place
-                // entirely, so it is not named.
-                name: if net == self.id {
-                    self.place_name(place)
-                } else {
-                    String::from(FOREIGN_PLACE)
-                },
+                arc: arc.name.to_string(),
+                from: arc.net,
             });
         }
-        let meta = &self.places[place.0 as usize].meta;
+        let Some(at) = slot
+            .output_names
+            .iter()
+            .zip(&slot.outputs)
+            .position(|(name, &place)| **name == *arc.name && place == arc.place)
+        else {
+            return Err(DistributionError::NotAnOutputArc {
+                transition,
+                transition_name: slot.name.clone(),
+                arc: arc.name.to_string(),
+                place: arc.place,
+                name: self.place_name(arc.place),
+            });
+        };
+        let meta = &self.places[arc.place.0 as usize].meta;
         // `(**token)` and not `token`: an `Arc<dyn Any + ..>` is itself `Any`,
         // so asking the pointer would answer with the pointer's own type.
         if (**token).type_id() != meta.type_id {
             return Err(DistributionError::WrongType {
                 transition,
                 transition_name: slot.name.clone(),
-                place,
+                arc: arc.name.to_string(),
+                place: arc.place,
                 name: meta.name.clone(),
                 expected: meta.type_name,
             });
         }
-        Ok(place)
+        Ok(at)
     }
 }
 
@@ -1633,6 +1636,7 @@ fn visit(
 mod tests {
     use super::*;
     use crate::arc::TakeArc;
+    use crate::ids::NetId;
     use crate::{Event, Lent, NetBuilder};
 
     /// [`NetError::NotInFlight`] is a guard the safe API cannot reach: a
@@ -1770,16 +1774,15 @@ mod tests {
         );
     }
 
-    /// The pair of [`DistributionError`] messages, taken straight from the
-    /// check that produces them.
+    /// The [`DistributionError`] messages, taken straight from the check
+    /// that produces them.
     ///
     /// [`WrongType`](DistributionError::WrongType) cannot be reached through
-    /// the safe API at all ([`Distribution::to`](crate::Distribution::to)
-    /// takes a `PlaceRef<T>` and a `T`), and the foreign half of
-    /// [`NotAnOutput`](DistributionError::NotAnOutput) needs a second net's
-    /// handle, so both are asked of `distributed_target` directly.
+    /// the safe API at all ([`Distribution::along`](crate::Distribution::along)
+    /// takes an `OutputArcRef<T>` and a `T`), so each is asked of
+    /// `distributed_arc` directly.
     #[test]
-    fn a_refused_distribution_names_the_transition_and_the_place() {
+    fn a_refused_distribution_names_the_transition_the_arc_and_the_place() {
         let mut b = NetBuilder::new();
         let inbox = b.place::<u32>("Inbox");
         let uploads = b.place::<u32>("Uploads");
@@ -1794,38 +1797,70 @@ mod tests {
             )
             .id();
         let net = b.build().expect("a one-transition net");
+        let arc =
+            |place: crate::PlaceRef<u32>, name: &str| place.named(name).arc_ref().address().clone();
 
-        // A place of this net that this transition may not write to.
+        // The arc found is the output arc of that name into that place.
+        assert_eq!(
+            net.distributed_arc(weigh, &arc(uploads, "uploads"), &erased(1u32)),
+            Ok(0)
+        );
+
+        // An arc into a place of this net that is no output arc of this
+        // transition, by its place or by its name.
+        for (place, name, place_name) in [
+            (elsewhere, "uploads", "Elsewhere"),
+            (uploads, "downloads", "Uploads"),
+        ] {
+            let error = net
+                .distributed_arc(weigh, &arc(place, name), &erased(1u32))
+                .expect_err("no output arc of Weigh");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "transition \"Weigh\" ({weigh:?}) distributed a token along arc {name:?} \
+                     into place {place_name:?} ({:?}), which is not one of its output arcs",
+                    place.id(),
+                ),
+            );
+        }
+
+        // A handle stamped with another net, whose places this one cannot
+        // name.
+        let foreign = ArcAddress {
+            net: NetId(u64::MAX),
+            ..arc(uploads, "uploads")
+        };
         let error = net
-            .distributed_target(weigh, elsewhere.id(), net.id(), &erased(1u32))
-            .expect_err("Elsewhere is not an output of Weigh");
+            .distributed_arc(weigh, &foreign, &erased(1u32))
+            .expect_err("the stamp is checked before the index is used");
+        assert_eq!(
+            error,
+            DistributionError::ForeignArc {
+                transition: weigh,
+                transition_name: String::from("Weigh"),
+                arc: String::from("uploads"),
+                from: NetId(u64::MAX),
+            }
+        );
         assert_eq!(
             error.to_string(),
             format!(
-                "transition \"Weigh\" ({weigh:?}) distributed a token to place \"Elsewhere\" \
-                 ({:?}), which is not one of its outputs",
-                elsewhere.id(),
+                "transition \"Weigh\" ({weigh:?}) distributed a token along arc \"uploads\" into \
+                 a place of another net"
             ),
         );
 
-        // A handle from another net, whose places this one cannot name.
+        // An output arc of this transition, and a token its place cannot
+        // hold.
         let error = net
-            .distributed_target(weigh, uploads.id(), NetId(u64::MAX), &erased(1u32))
-            .expect_err("the stamp is checked before the index is used");
-        assert!(
-            error.to_string().contains(FOREIGN_PLACE),
-            "this net's place at that index is a different place: {error}",
-        );
-
-        // An output place of this transition, and a token it cannot hold.
-        let error = net
-            .distributed_target(weigh, uploads.id(), net.id(), &erased(String::from("x")))
+            .distributed_arc(weigh, &arc(uploads, "uploads"), &erased(String::from("x")))
             .expect_err("Uploads holds u32");
         assert_eq!(
             error.to_string(),
             format!(
-                "transition \"Weigh\" ({weigh:?}) distributed a token to place \"Uploads\" \
-                 ({:?}), which holds u32",
+                "transition \"Weigh\" ({weigh:?}) distributed a token along output arc \
+                 \"uploads\" into place \"Uploads\" ({:?}), which holds u32",
                 uploads.id(),
             ),
         );

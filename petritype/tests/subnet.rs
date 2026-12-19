@@ -590,19 +590,20 @@ fn every_way_of_choosing_an_output_can_choose_a_port() {
             }
         },
     );
-    let (lobby, hall) = (w.lobby, w.hall);
+    let ports = (
+        w.lobby.named("lobby").passing_on("door").at_least(0),
+        w.hall.named("hall").passing_on("door").at_least(0),
+    );
+    let (lobby, hall) = (ports.0.arc_ref(), ports.1.arc_ref());
     w.b.transition(
         "By Distribution",
         (TakeArc::new(w.door).named("door"),),
-        (
-            w.lobby.named("lobby").passing_on("door").at_least(0),
-            w.hall.named("hall").passing_on("door").at_least(0),
-        ),
+        ports,
         move |h: Lent<Hero>| {
             if h.class == "Rogue" {
-                Distribution::new().to(hall, h.pass_on())
+                Distribution::new().along(&hall, h.pass_on())
             } else {
-                Distribution::new().to(lobby, h.pass_on())
+                Distribution::new().along(&lobby, h.pass_on())
             }
         },
     );

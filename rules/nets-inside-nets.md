@@ -133,9 +133,10 @@ as any arc.
 21. A token whose net has a firing in flight, at any depth, is in use. A
     step, or a fire with no transition named, in the net around that
     finds a firable transition waiting for such a token holds the nets
-    the tokens of its binding carry: each launches nothing new, and the
-    hold refuses a fire, a step, a run and the launch of a reservation
-    there, but no cancel or write.
+    the tokens of its binding carry, and those of every token a filter
+    over all of its reset arcs would be handed: each launches nothing
+    new, refusing a fire, a step, a run and the launch of a reservation,
+    but no cancel or write.
     Only such a step or fire ends the hold, once it finds the transition
     offered to the selector, no longer firable, or waiting only for
     firings reserved; a fire by name in the net around neither begins nor

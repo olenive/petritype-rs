@@ -160,5 +160,5 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     where the call that notices runs on the task's loop, given one turn
     of it. One whose task has not ended after that turn, having caught
     the cancel or awaiting as it cleans up, is abandoned until its task
-    ends. A body that raises `CancelledError` itself is stopped by
-    something other than the library.
+    ends or its loop closes. A body that raises `CancelledError` itself
+    is stopped by something other than the library.

@@ -640,11 +640,11 @@ kind today, *put*, which appends the tokens a value is worth to its place.
 The body's **return type**, and the outputs it meets, select one of four
 forms:
 
-**Positional**: the return type is a tuple. Return position *i* goes to
-output place *i*, and is `T`, `Option<T>` or `Vec<T>` for that place's `T`
-(trait `IntoTokens<T>`). Checked at compile time. A wrong order between
-*different* types fails to compile; between *same* types order is the only
-distinguishing information and the author must care anyway.
+**Positional**: the return type is a tuple. Position *i* goes along output
+arc *i* and is `T`, `Option<T>` or `Vec<T>` for its place's `T` (trait
+`IntoTokens<T>`), checked at compile time: a wrong order between
+*different* types does not compile, and between *same* types the order
+alone tells them apart.
 
 ```rust
 (heavy.named("heavy").at_most_any(), light.named("light").at_most_any(), count.named("count").at_most(1))  ⇐  |ps: Vec<Parcel>| -> (Vec<Parcel>, Vec<Parcel>, Option<u32>)
@@ -2971,7 +2971,7 @@ Always:
   or has at another type (`ParamTypeMismatch`). All before routing.
 - Routed-output resolution (§4.5): `UnroutableOutput`, `AmbiguousOutput`,
   `UnreachableOutput`, each naming the transition and the type or arcs.
-- (Return position count vs output place count is carried by the types; a
+- (Return position count vs output arc count is carried by the types; a
   `debug_assert!` in `land` guards the erased index.)
 - Last, after the opt-in checks below: a seed whose keys its place refuses
   (`SeedKeyRefused`, §8.3).

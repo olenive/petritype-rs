@@ -5,7 +5,7 @@
 //!
 //! 1. Do the body's parameters match the input arcs? Answered by
 //!    [`TransitionBody`], implemented for every arity from 0 to 16.
-//! 2. Does what the body returns match the output places? Answered by
+//! 2. Does what the body returns match the output arcs? Answered by
 //!    [`PositionalOutputs`], return position by return position, with
 //!    [`IntoTokens`] deciding how many tokens one position is worth; a
 //!    struct bound **by name** to the struct of outputs `#[derive(Outputs)]`
@@ -490,15 +490,15 @@ impl<T: Send + Sync + 'static, V: IntoTokens<T>> Accepts<V> for OutputArc<T, ()>
 /// What a body returns when its outputs are positional: a tuple with one
 /// element per output arc.
 ///
-/// Element *i* must be [`IntoTokens`] for output place *i*'s type, which is what
-/// makes a wrong order between differently-typed places a compile error. Two
-/// places of the *same* type are distinguished only by order, and the author
-/// has to care anyway.
+/// Element *i* must be [`IntoTokens`] for output arc *i*'s token type, which is
+/// what makes a wrong order between differently-typed places a compile error.
+/// Two arcs into places of the *same* type, or into one place, are
+/// distinguished only by order, and the author has to care anyway.
 #[diagnostic::on_unimplemented(
-    message = "a transition body must return one slot per output place",
-    label = "`{Self}` does not match the output places",
+    message = "a transition body must return one slot per output arc",
+    label = "`{Self}` does not match the output arcs",
     note = "outputs `{Outputs}` want a tuple of that many slots, where slot i is `T`, \
-            `Option<T>` or `Vec<T>` for the type of output place i",
+            `Option<T>` or `Vec<T>` for the token type of output arc i",
     note = "a value that is not a tuple is routed by type instead: derive `Routed` on the enum \
             or struct you return, so that each payload goes along the output arc its type fits; \
             or wired by name: derive `Outputs` on the struct you return"
@@ -513,7 +513,7 @@ pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
 ///
 /// The four forms are told apart by the return type, and the outputs:
 ///
-/// - **positional**: a tuple, one return position per output place,
+/// - **positional**: a tuple, one return position per output arc,
 ///   matched by order ([`PositionalOutputs`]);
 /// - **named**: a struct that derives `Outputs`, whose fields go to the
 ///   outputs of the same names in the struct of outputs generated for it
@@ -550,7 +550,7 @@ pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
     message = "a transition body must return its outputs, or a `Result` of them",
     label = "`{Self}` is not a transition outcome",
     note = "positional: outputs `{Outputs}` want a tuple of that many slots, where slot i is \
-            `T`, `Option<T>` or `Vec<T>` for the type of output place i, and `()` for no \
+            `T`, `Option<T>` or `Vec<T>` for the token type of output arc i, and `()` for no \
             outputs at all",
     note = "named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` \
             struct, each field going to the output of the same name",

@@ -249,8 +249,8 @@ pub trait OutcomeSealed<Out, M> {
     /// built; empty for a form whose type tells nothing per arc.
     fn shapes() -> Vec<Shape>;
 
-    /// Consumes the body's return value, sending each token to the output
-    /// place the form says it belongs to.
+    /// Consumes the body's return value, sending each token along the output
+    /// arc the form says it belongs to.
     fn into_outcome(self, routes: &RouteTable) -> ErasedOutcome;
 }
 

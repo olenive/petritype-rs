@@ -5,7 +5,7 @@ error[E0277]: a transition body must return its outputs, or a `Result` of them
    |       ---------- required by a bound introduced by this call                               ^^^^^^^^^^^^^^^^^^^^^ `u32` is not a transition outcome
    |
    = help: the trait `IntoOutcome<(OutputArc<u32>,), _>` is not implemented for `u32`
-   = note: positional: outputs `(OutputArc<u32>,)` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the type of output place i, and `()` for no outputs at all
+   = note: positional: outputs `(OutputArc<u32>,)` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the token type of output arc i, and `()` for no outputs at all
    = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` struct, each field going to the output of the same name
    = note: routed: a value that is not a tuple, whose every payload goes along the output arc its type fits. Derive `Routed` on the enum or struct you return
    = note: distribution: a `Distribution` of (output arc, token) pairs, built with `Distribution::new().along(&arc, token)` from each arc's `arc_ref()`, for choosing between output arcs into places of the same type

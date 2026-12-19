@@ -123,9 +123,9 @@ pub(crate) struct TransitionSlot {
     /// written: an index into [`inputs`](TransitionSlot::inputs), or a
     /// parameter type to look up in the net.
     pub(crate) args: Vec<ArgSource>,
-    /// Output places in declaration order. A result tagged with an index,
-    /// as a tuple's position, a wiring struct's field and a value routed by
-    /// type are, goes to the place at that index.
+    /// The place of each output arc, in declaration order. A result tagged
+    /// with an index, as a tuple's position, a wiring struct's field and a
+    /// value routed by type are, goes to the place at that index.
     pub(crate) outputs: Vec<PlaceId>,
     /// One entry per output arc, beside
     /// [`outputs`](TransitionSlot::outputs): the arc's name, unique among

@@ -215,7 +215,8 @@ pub struct TopologyTransition {
     /// it always was.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     pub param_names: Vec<String>,
-    /// Output places, in declaration order: [`TransitionInfo::outputs`].
+    /// The place of each output arc, in declaration order:
+    /// [`TransitionInfo::outputs`].
     pub outputs: Vec<PlaceId>,
     /// The name of each output arc: [`TransitionInfo::output_names`].
     pub output_names: Vec<String>,

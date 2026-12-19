@@ -427,8 +427,8 @@ impl RouteTable {
         }
     }
 
-    /// Resolves the payload types of a routed return value against the types
-    /// of a transition's output places (both in declaration order), or says
+    /// Resolves the payload types of a routed return value against the token
+    /// types of a transition's output arcs (both in declaration order), or says
     /// why they cannot be.
     ///
     /// This is DESIGN §4.5's check and the table in one pass, because they

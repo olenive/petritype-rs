@@ -464,7 +464,7 @@ impl Net {
         let result = FailureKind::Unplaced;
 
         // A positional element's index came from the body's return type, which
-        // was matched against the output places at compile time, and a
+        // was matched against the output arcs at compile time, and a
         // routed payload's from the table resolved when the transition was
         // declared, so their target is an index and the bound stays a
         // `debug_assert!`. A [`Distribution`](crate::Distribution) names its

@@ -132,7 +132,7 @@ fn the_weigh_example_is_wired_as_declared() {
     assert_eq!(
         info.outputs,
         [heavy.id(), light.id(), count.id()],
-        "output places keep declaration order, which is the returned tuple's order"
+        "output arcs keep declaration order, which is the returned tuple's order"
     );
     assert!(info.switched_on);
     assert_eq!(net.transition_named("Weigh"), Some(weigh));

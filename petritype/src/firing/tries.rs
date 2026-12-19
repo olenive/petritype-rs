@@ -11,7 +11,7 @@ use std::sync::{Arc, Weak};
 
 use crate::clock::SystemTime;
 use crate::encapsulated::Hold;
-use crate::error::{BodyPanicked, FiringFailed, WaitFailed};
+use crate::error::{FiringFailed, Panicked, WaitFailed};
 use crate::event::{Event, FailureKind, InputToken};
 use crate::ids::{FiringId, TransitionId};
 use crate::limits::{LeftBehind, RoomReserved};
@@ -116,7 +116,7 @@ impl Net {
         match answer {
             Ok(Some(at)) => Ok(at),
             Ok(None) => Err(failed(None)),
-            Err(payload) => Err(failed(Some(BodyPanicked::from_payload(payload).message))),
+            Err(payload) => Err(failed(Some(Panicked::from_payload(payload).message))),
         }
     }
 

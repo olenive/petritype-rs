@@ -13,9 +13,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use petritype::{
-    BodyPanicked, Does, Event, FailureKind, FiringFailed, FiringId, InputToken, Lent, Net,
-    NetBuilder, NetError, Outcome, PassOn, PlaceId, PlacedToken, Placement, PlacementError,
-    PlacementFunction, ReadArc, ResetArc, TakeArc, TokenId, TransitionId, Waited,
+    Does, Event, FailureKind, FiringFailed, FiringId, InputToken, Lent, Net, NetBuilder, NetError,
+    Outcome, Panicked, PassOn, PlaceId, PlacedToken, Placement, PlacementError, PlacementFunction,
+    ReadArc, ResetArc, TakeArc, TokenId, TransitionId, Waited,
 };
 
 mod support;
@@ -168,7 +168,7 @@ fn a_panicking_body_fails_its_firing_and_comes_home() {
     assert_eq!(
         failure
             .error
-            .downcast_ref::<BodyPanicked>()
+            .downcast_ref::<Panicked>()
             .expect("a caught panic, not some other failure")
             .message,
         "boom",
@@ -308,7 +308,7 @@ fn a_reading_body_that_panics_fails_its_firing() {
     ));
     let failure = failed(&mut net, firing, "the body panicked");
     assert!(
-        failure.error.downcast_ref::<BodyPanicked>().is_some(),
+        failure.error.downcast_ref::<Panicked>().is_some(),
         "the panic is caught in flight"
     );
     net.remove(live.id(), lamp).expect("the share went back");
@@ -347,7 +347,7 @@ fn a_panic_on_a_worker_thread_kills_neither_the_thread_nor_the_transition() {
     let failure = failed(&mut net, firing, "the panic became a failure");
     assert_eq!(failure.transition, boom);
     assert_eq!(failure.error.to_string(), "panicked: boom 1");
-    assert!(failure.error.downcast_ref::<BodyPanicked>().is_some());
+    assert!(failure.error.downcast_ref::<Panicked>().is_some());
 
     assert!(net.in_flight().is_empty(), "the body came home");
     assert_eq!(net.counts().landed, 0);
@@ -388,7 +388,7 @@ fn a_formatted_panic_message_reaches_the_failure() {
     assert_eq!(
         failure
             .error
-            .downcast_ref::<BodyPanicked>()
+            .downcast_ref::<Panicked>()
             .expect("a caught panic")
             .message,
         "boom 7",
@@ -416,7 +416,7 @@ fn a_panic_payload_that_is_not_a_string_still_makes_a_message() {
     assert_eq!(
         failure
             .error
-            .downcast_ref::<BodyPanicked>()
+            .downcast_ref::<Panicked>()
             .expect("a caught panic")
             .message,
         "panic payload of unknown type",
@@ -548,7 +548,7 @@ fn a_firing_whose_body_panicked_has_its_tokens_back() {
 
     let failure = fails(&mut net, "the body panicked");
 
-    assert!(failure.error.downcast_ref::<BodyPanicked>().is_some());
+    assert!(failure.error.downcast_ref::<Panicked>().is_some());
     assert_eq!(
         pairs(&net, inbox.id()),
         before,

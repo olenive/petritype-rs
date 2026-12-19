@@ -189,7 +189,7 @@ fn a_nets_thread_starter_starts_the_thread_each_body_runs_on() {
 
     let (mut net, name, out) = namer(1);
     fire_landed(&mut net, name);
-    assert_eq!(names(&net, out), ["petritype body"], "the library's own");
+    assert_eq!(names(&net, out), ["petritype call"], "the library's own");
 }
 
 /// The names in `out`.

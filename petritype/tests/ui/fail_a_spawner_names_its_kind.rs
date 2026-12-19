@@ -2,9 +2,9 @@
 //! `Spawner::on_calling_thread`, which say what kind of executor it hands
 //! tasks to; a bare closure is not one.
 
-use petritype::{BodyTask, NetBuilder, SpawnRefused};
+use petritype::{FiringTask, NetBuilder, SpawnRefused};
 
 fn main() {
     let mut net = NetBuilder::new().build().unwrap();
-    let _ = net.set_spawner(|_task: BodyTask| -> Result<(), SpawnRefused> { Ok(()) });
+    let _ = net.set_spawner(|_task: FiringTask| -> Result<(), SpawnRefused> { Ok(()) });
 }

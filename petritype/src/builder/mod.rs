@@ -54,7 +54,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::arc::{InputArcs, InputSpec, OutputSpec};
-use crate::body::{AsyncTransitionBody, OutputPlaces, TransitionBody};
+use crate::body::{AsyncTransitionFn, OutputPlaces, TransitionFn};
 use crate::control::Control;
 use crate::erased::Function;
 use crate::erased::RoutingProblem;
@@ -71,7 +71,9 @@ use crate::place::{
     CloneFn, DebugFn, ErasedToken, PlaceMeta, PlaceSlot, Queue, SUBNET_TYPE_NAME, Subnet,
     SubnetMarker, Window, clone_of, debug_of,
 };
-use crate::sealed::{ArcTupleSealed, AsyncBodySealed, BodySealed, PlaceTupleSealed};
+use crate::sealed::{
+    ArcTupleSealed, AsyncTransitionFnSealed, PlaceTupleSealed, TransitionFnSealed,
+};
 use crate::style::{PlaceStyle, Style, TokenStyle, style_fn};
 use crate::transition::{ArgSource, TransitionBuilder, TransitionSlot};
 
@@ -1393,29 +1395,29 @@ impl NetBuilder {
     /// # Panics
     ///
     /// If any arc or output place came from another net.
-    pub fn transition<Arcs, Outputs, Body, Marker>(
+    pub fn transition<Arcs, Outputs, F, Marker>(
         &mut self,
         name: impl Into<String>,
         inputs: Arcs,
         outputs: Outputs,
-        body: Body,
+        function: F,
     ) -> TransitionBuilder<'_>
     where
         Arcs: InputArcs,
         Outputs: OutputPlaces,
-        Body: TransitionBody<Arcs, Outputs, Marker>,
+        F: TransitionFn<Arcs, Outputs, Marker>,
     {
-        let shapes = <Body as BodySealed<Arcs, Outputs, Marker>>::shapes();
-        let placement = BodySealed::placement_function(&body);
+        let shapes = <F as TransitionFnSealed<Arcs, Outputs, Marker>>::shapes();
+        let placement = TransitionFnSealed::placement_function(&function);
         // Wrapping the body also resolves its routing, if it has any; the
         // problem it may find is kept until `build`.
-        let (body, problem) = BodySealed::into_erased(body);
+        let (function, problem) = TransitionFnSealed::into_erased(function);
         self.declare(
             name.into(),
             &inputs,
             &outputs,
             (shapes, placement),
-            (Function::Called(body), problem),
+            (Function::Called(function), problem),
         )
     }
 
@@ -1433,7 +1435,7 @@ impl NetBuilder {
     /// firing), a parameter's clone, and its firing
     /// ([`AskFiring`](crate::AskFiring)). The closure keeps no state, and
     /// its future owns all it uses and is `Send`
-    /// ([`AsyncTransitionBody`](crate::AsyncTransitionBody)). A
+    /// ([`AsyncTransitionFn`](crate::AsyncTransitionFn)). A
     /// [placement function](crate::PlacementFunction) after it is never
     /// async, and runs in the same task once the future's value is ready.
     ///
@@ -1480,21 +1482,21 @@ impl NetBuilder {
     /// If any arc or output place came from another net.
     ///
     /// [`Net::set_spawner`]: crate::Net::set_spawner
-    pub fn transition_async<Arcs, Outputs, Body, Marker>(
+    pub fn transition_async<Arcs, Outputs, F, Marker>(
         &mut self,
         name: impl Into<String>,
         inputs: Arcs,
         outputs: Outputs,
-        function: Body,
+        function: F,
     ) -> TransitionBuilder<'_>
     where
         Arcs: InputArcs,
         Outputs: OutputPlaces,
-        Body: AsyncTransitionBody<Arcs, Outputs, Marker>,
+        F: AsyncTransitionFn<Arcs, Outputs, Marker>,
     {
-        let shapes = <Body as AsyncBodySealed<Arcs, Outputs, Marker>>::shapes();
-        let placement = AsyncBodySealed::placement_function(&function);
-        let (function, problem) = AsyncBodySealed::into_erased_async(function);
+        let shapes = <F as AsyncTransitionFnSealed<Arcs, Outputs, Marker>>::shapes();
+        let placement = AsyncTransitionFnSealed::placement_function(&function);
+        let (function, problem) = AsyncTransitionFnSealed::into_erased_async(function);
         self.declare(
             name.into(),
             &inputs,

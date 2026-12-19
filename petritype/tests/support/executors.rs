@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, JoinHandle, ThreadId};
 
-use petritype::{BodyTask, Spawner};
+use petritype::{FiringTask, Spawner};
 
 use super::gate::PATIENCE;
 
@@ -23,7 +23,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// One task an executor keeps: the task, until it ends or the executor lets
 /// go of it, and whether it is queued to be polled.
 struct Entry {
-    task: Mutex<Option<BodyTask>>,
+    task: Mutex<Option<FiringTask>>,
     queued: AtomicBool,
     queue: Weak<Queue>,
 }
@@ -41,7 +41,7 @@ struct Queue {
 }
 
 impl Queue {
-    fn keep(self: &Arc<Queue>, task: BodyTask) {
+    fn keep(self: &Arc<Queue>, task: FiringTask) {
         let entry = Arc::new(Entry {
             task: Mutex::new(Some(task)),
             queued: AtomicBool::new(false),

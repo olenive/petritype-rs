@@ -9,7 +9,7 @@ use crate::carried::{Act, Write};
 use crate::encapsulated::{Hold, RefusedNets};
 use crate::erased::{ArcAddress, ErasedOutcome, ErasedOutput, OutputTarget};
 use crate::error::{
-    BodyPanicked, FiringFailed, KeyRefused, LandError, NetError, OutputFault, OutputRefused,
+    FiringFailed, KeyRefused, LandError, NetError, OutputFault, OutputRefused, Panicked,
     PassOnFault, PassOnRefused, PathStep, ReachRefused,
 };
 use crate::event::{Event, FailureKind, PlacedToken};
@@ -1124,7 +1124,7 @@ impl Net {
                     None
                 }
             }))
-            .map_err(|payload| Box::new(BodyPanicked::from_payload(payload)) as BoxedError)?;
+            .map_err(|payload| Box::new(Panicked::from_payload(payload)) as BoxedError)?;
             if let Some(why) = fault {
                 return Err(self.refused(firing.transition, why));
             }
@@ -1622,7 +1622,7 @@ fn swap(
             std::mem::swap(old, new);
         }
     }))
-    .map_err(|payload| Box::new(BodyPanicked::from_payload(payload)) as BoxedError)
+    .map_err(|payload| Box::new(Panicked::from_payload(payload)) as BoxedError)
 }
 
 /// Whether `value`, a token for `slot`, holds a stand-in: only a token of

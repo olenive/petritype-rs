@@ -2,7 +2,7 @@
 //!
 //! Each public trait in [`crate::arc`], [`crate::body`] and [`crate::guard`]
 //! (`InputArc`, `InputArcs`, `OutputPlaces`, `PositionalOutputs`,
-//! `IntoOutcome`, `TransitionBody`, `AsyncTransitionBody`, `GuardFn`) has a
+//! `IntoOutcome`, `TransitionFn`, `AsyncTransitionFn`, `GuardFn`) has a
 //! supertrait here, named
 //! after it with a `Sealed` suffix, which is also what a reader of the
 //! public documentation sees in the trait's header. The split does two jobs at once:
@@ -254,9 +254,9 @@ pub trait OutcomeSealed<Out, M> {
     fn into_outcome(self, routes: &RouteTable) -> ErasedOutcome;
 }
 
-/// The engine half of [`TransitionBody`](crate::TransitionBody): wrapping a
+/// The engine half of [`TransitionFn`](crate::TransitionFn): wrapping a
 /// typed body into an erased one.
-pub trait BodySealed<E, O, M> {
+pub trait TransitionFnSealed<E, O, M> {
     /// Wraps this body, once, at declaration time. The wrapper extracts one
     /// argument per input position, each from as many erased inputs as the
     /// position described arcs, calls the body, and converts what it
@@ -296,19 +296,19 @@ pub trait AsyncArcSealed {
     fn extract_owned(inputs: &mut OwnedCursor<'_>) -> Self::Owned;
 }
 
-/// The engine half of [`AsyncTransitionBody`](crate::AsyncTransitionBody):
+/// The engine half of [`AsyncTransitionFn`](crate::AsyncTransitionFn):
 /// wrapping a typed async function into an erased one, as
-/// [`BodySealed`] wraps a function on a thread.
-pub trait AsyncBodySealed<E, O, M> {
+/// [`TransitionFnSealed`] wraps a function on a thread.
+pub trait AsyncTransitionFnSealed<E, O, M> {
     /// Wraps this function, once, at declaration time, its routing
-    /// resolved as [`BodySealed::into_erased`] resolves it.
+    /// resolved as [`TransitionFnSealed::into_erased`] resolves it.
     fn into_erased_async(self) -> (ErasedAsyncBody, Option<RoutingProblem>);
 
     /// What the type of the outcome tells of each output arc's tokens.
     fn shapes() -> Vec<Shape>;
 
     /// The name and the type of the placement function composed after this
-    /// function: [`BodySealed::placement_function`].
+    /// function: [`TransitionFnSealed::placement_function`].
     fn placement_function(&self) -> Option<(String, TypeId)> {
         None
     }

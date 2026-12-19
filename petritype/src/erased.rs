@@ -250,7 +250,7 @@ pub enum ErasedOutcome {
     /// to, in the order the result gave them.
     Ok(Produced),
     /// The body returned `Err`, or panicked: a caught panic is a
-    /// [`BodyPanicked`](crate::BodyPanicked) in this box, and nothing
+    /// [`Panicked`](crate::Panicked) in this box, and nothing
     /// downstream tells the two apart. The net is not written to, and the
     /// tokens the firing took go back to their places.
     Err(Box<dyn std::error::Error + Send + Sync>),
@@ -258,7 +258,7 @@ pub enum ErasedOutcome {
     /// apart from the body's own panic so that the firing fails of its
     /// kind, [`FailureKind::PlacementFunction`](crate::FailureKind::PlacementFunction).
     /// Otherwise as `Err`.
-    PlacementPanicked(crate::error::BodyPanicked),
+    PlacementPanicked(crate::error::Panicked),
 }
 
 impl fmt::Debug for ErasedOutcome {

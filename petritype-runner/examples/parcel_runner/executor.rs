@@ -16,7 +16,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Wake, Waker};
 use std::thread::{self, JoinHandle, ThreadId};
 
-use petritype::{BodyTask, SpawnRefused, Spawner};
+use petritype::{FiringTask, SpawnRefused, Spawner};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -38,7 +38,7 @@ struct Queue {
 
 /// One task the pool keeps, until it ends.
 struct Entry {
-    task: Mutex<Option<BodyTask>>,
+    task: Mutex<Option<FiringTask>>,
     queued: AtomicBool,
     queue: Weak<Queue>,
 }

@@ -313,7 +313,10 @@ fn a_firing_out_of_time_fails_and_its_function_keeps_the_net_until_it_returns() 
         (&json!("Dry"), &json!("failed"), &json!("timed_out"))
     );
     assert_eq!(h.owner.wake_in(), None, "nothing in flight");
-    assert!(h.owner.bodies_running(), "the function abandoned runs on");
+    assert!(
+        h.owner.functions_running(),
+        "the function abandoned runs on"
+    );
 
     let state = h.state();
     let mut abandoned = state["abandoned"].clone();
@@ -374,7 +377,7 @@ fn a_firing_out_of_time_fails_and_its_function_keeps_the_net_until_it_returns() 
         ),
         (&json!(1), &json!("Dry"), &json!(1))
     );
-    assert!(!h.owner.bodies_running());
+    assert!(!h.owner.functions_running());
     assert_eq!(h.state()["abandoned"], json!([]));
     let lines = h.send("press", json!({"control": "pour"}));
     assert_eq!(
@@ -406,7 +409,10 @@ fn an_abandoned_function_s_return_is_told_and_frees_its_tokens() {
         "the teapot is back, and still in the hands of the function abandoned"
     );
     assert_eq!(h.owner.wake_in(), None, "no limit to wait for");
-    assert!(h.owner.bodies_running(), "the function abandoned runs on");
+    assert!(
+        h.owner.functions_running(),
+        "the function abandoned runs on"
+    );
     let state = h.state();
     assert_eq!(state["transitions"]["Dry"]["waiting_for_free_token"], true);
 
@@ -424,7 +430,7 @@ fn an_abandoned_function_s_return_is_told_and_frees_its_tokens() {
         "the teapot is free once the function has returned"
     );
     assert_eq!(h.owner.wake_in(), None);
-    assert!(!h.owner.bodies_running());
+    assert!(!h.owner.functions_running());
 }
 
 /// A tick before a firing's time is up changes nothing, and the firing

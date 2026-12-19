@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use petritype::{
     ArcInfo, ArcKind, BuildError, Count, Does, Event, FailureKind, Filter, FiringId, InputToken,
     Inputs, Lent, Net, NetBuilder, NetError, OutputArc, Outputs, Param, PlaceId, PlaceRef,
-    PlacedToken, ReadArc, ResetArc, Routed, SurveyArc, TakeArc, TokenId, TransitionBody,
+    PlacedToken, ReadArc, ResetArc, Routed, SurveyArc, TakeArc, TokenId, TransitionFn,
     TransitionId,
 };
 
@@ -809,10 +809,10 @@ struct Seller {
 
 /// One net around any body that takes a `Basket` and returns a `Sale`, or a
 /// `Result` of one: a builder generic over the body through the public
-/// `TransitionBody` bound, the marker inferred at each call.
+/// `TransitionFn` bound, the marker inferred at each call.
 fn sell_with<B, M>(body: B) -> Seller
 where
-    B: TransitionBody<(BasketWiring,), SaleOutputs, M>,
+    B: TransitionFn<(BasketWiring,), SaleOutputs, M>,
 {
     let mut b = NetBuilder::new();
     let ones = b.place::<u32>("Ones");

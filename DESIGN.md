@@ -708,7 +708,7 @@ body's return type. It is handed the body's result alone, of any type, runs
 with the body while the firing is in flight, and answers a `Placement`: an
 ordered list of typed `(output arc, token)` pairs, and nothing else. A body
 never returns a `Placement`: without a placement function it does not
-compile, and with one the net is refused when built (`BodyGivesPlacement`;
+compile, and with one the net is refused when built (`TransitionFunctionGivesPlacement`;
 no bound refuses one type alone, so the type is compared). Its tokens land
 in the order of the list, so two arcs into one place may be interleaved; a token
 passed back to its own place keeps its position. It is for data-dependent
@@ -1960,7 +1960,7 @@ declare it exposed.
   on another net's handle, so a program in the right changes nothing; the
   `try_` forms return it.
 - **For a body**, an ordinary failed firing with the named error as its
-  error, not `BodyPanicked`. A net that refuses a body's write keeps the
+  error, not `Panicked`. A net that refuses a body's write keeps the
   first refusal on the hold, and `call_body` fails the firing with it after
   the body returns, whether the body passed it on or dropped the `Err`.
   The firing's tokens are back, as after any failure, and every net it
@@ -2063,7 +2063,7 @@ an encapsulated net.
   `FiringFailed` is `Clone`.
 - **Panics are caught** (`catch_unwind` with `AssertUnwindSafe`) in the
   one place a body is called, in flight, and converted to a
-  failure whose error is `BodyPanicked { message }` (`Display`
+  failure whose error is `Panicked { message }` (`Display`
   `"panicked: {message}"`; message = the `&str`/`String` payload, else
   `"panic payload of unknown type"`). The firing lands as a failure.
   Under `panic = "abort"` the process dies, as the user chose.

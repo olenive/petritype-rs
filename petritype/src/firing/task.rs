@@ -29,7 +29,7 @@ use std::task::{Context, Poll, Waker};
 
 use crate::encapsulated::Hold;
 use crate::erased::{ErasedFuture, ErasedOutcome, Function, OwnedInputs};
-use crate::error::BodyPanicked;
+use crate::error::Panicked;
 use crate::place::ErasedToken;
 
 use super::hand_over::{Done, Job, Returned, Work};
@@ -51,11 +51,11 @@ use super::{BodyWatch, Holding, owned_loans};
 /// ```
 /// use std::sync::{Arc, Mutex};
 ///
-/// use petritype::{BodyTask, Spawner};
+/// use petritype::{FiringTask, Spawner};
 ///
 /// // A program's own executor, here a queue it polls by hand on its own
 /// // thread between its calls on the net.
-/// let queue: Arc<Mutex<Vec<BodyTask>>> = Arc::default();
+/// let queue: Arc<Mutex<Vec<FiringTask>>> = Arc::default();
 /// let tasks = Arc::clone(&queue);
 /// let spawner = Spawner::on_calling_thread(move |task| {
 ///     tasks.lock().unwrap().push(task);
@@ -73,7 +73,7 @@ pub struct Spawner {
 }
 
 /// What a [`Spawner`] is made from.
-type SpawnFunction = dyn Fn(BodyTask) -> Result<(), SpawnRefused> + Send + Sync;
+type SpawnFunction = dyn Fn(FiringTask) -> Result<(), SpawnRefused> + Send + Sync;
 
 impl Spawner {
     /// A spawner whose executor runs its tasks on threads of its own, such
@@ -84,7 +84,7 @@ impl Spawner {
     /// `spawn` hands the task over and returns, or returns why it cannot,
     /// and the launch is then refused, nothing taken.
     pub fn on_own_threads(
-        spawn: impl Fn(BodyTask) -> Result<(), SpawnRefused> + Send + Sync + 'static,
+        spawn: impl Fn(FiringTask) -> Result<(), SpawnRefused> + Send + Sync + 'static,
     ) -> Spawner {
         Spawner {
             calling_thread: false,
@@ -101,7 +101,7 @@ impl Spawner {
     /// [`catch_up`](crate::Net::catch_up), and may be woken by
     /// [`wake_on_return`](crate::Net::wake_on_return).
     pub fn on_calling_thread(
-        spawn: impl Fn(BodyTask) -> Result<(), SpawnRefused> + Send + Sync + 'static,
+        spawn: impl Fn(FiringTask) -> Result<(), SpawnRefused> + Send + Sync + 'static,
     ) -> Spawner {
         Spawner {
             calling_thread: true,
@@ -122,7 +122,7 @@ impl Spawner {
         });
         // A seat the launch never uses ends the task.
         let seat = TaskSeat(Arc::clone(&cell));
-        (self.spawn)(BodyTask { cell })?;
+        (self.spawn)(FiringTask { cell })?;
         Ok(seat)
     }
 
@@ -169,13 +169,13 @@ pub struct SpawnRefused {
 /// firing fails as [cancelled](crate::FailureKind::Cancelled) at the net's
 /// next call, whatever tries remain, which ends a run.
 /// [`Net::set_spawner`](crate::Net::set_spawner) shows tasks polled by hand.
-pub struct BodyTask {
+pub struct FiringTask {
     cell: Arc<TaskCell>,
 }
 
-impl fmt::Debug for BodyTask {
+impl fmt::Debug for FiringTask {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BodyTask").finish_non_exhaustive()
+        f.debug_struct("FiringTask").finish_non_exhaustive()
     }
 }
 
@@ -335,7 +335,7 @@ struct Finished {
     watch: Arc<BodyWatch>,
 }
 
-impl Future for BodyTask {
+impl Future for FiringTask {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
@@ -395,7 +395,7 @@ impl Future for BodyTask {
     }
 }
 
-impl Drop for BodyTask {
+impl Drop for FiringTask {
     /// Dropped unfinished by its executor: the task lets go of the firing,
     /// which fails as cancelled at the net's next call.
     fn drop(&mut self) {
@@ -463,7 +463,7 @@ fn begin(job: Job, cx: &mut Context<'_>) -> Progress {
         ),
         Err(payload) => {
             watch.finish();
-            let outcome = Some(ErasedOutcome::Err(Box::new(BodyPanicked::from_payload(
+            let outcome = Some(ErasedOutcome::Err(Box::new(Panicked::from_payload(
                 payload,
             ))));
             Progress::Done(finished(hold, taken, reads, outcome, then, watch))
@@ -477,7 +477,7 @@ fn step(mut running: Box<Running>, cx: &mut Context<'_>) -> Progress {
     let outcome = match polled {
         Ok(Poll::Pending) => return Progress::Pending(running),
         Ok(Poll::Ready(outcome)) => outcome,
-        Err(payload) => ErasedOutcome::Err(Box::new(BodyPanicked::from_payload(payload))),
+        Err(payload) => ErasedOutcome::Err(Box::new(Panicked::from_payload(payload))),
     };
     running.watch.finish();
     let Running {
@@ -617,7 +617,7 @@ impl crate::net::Net {
     /// use std::sync::{Arc, Mutex};
     /// use std::task::{Context, Waker};
     ///
-    /// use petritype::{BodyTask, Loan, NetBuilder, Spawner, TakeArc};
+    /// use petritype::{FiringTask, Loan, NetBuilder, Spawner, TakeArc};
     ///
     /// let mut b = NetBuilder::new();
     /// let inbox = b.place::<u32>("Inbox");
@@ -632,7 +632,7 @@ impl crate::net::Net {
     /// let mut net = b.build()?;
     ///
     /// // The program's executor: tasks it polls by hand between its calls.
-    /// let queue: Arc<Mutex<Vec<BodyTask>>> = Arc::default();
+    /// let queue: Arc<Mutex<Vec<FiringTask>>> = Arc::default();
     /// let tasks = Arc::clone(&queue);
     /// net.set_spawner(Spawner::on_calling_thread(move |task| {
     ///     tasks.lock().unwrap().push(task);
@@ -682,10 +682,10 @@ impl crate::net::Net {
     /// ```
     /// use std::sync::{Arc, Mutex};
     ///
-    /// use petritype::{BodyTask, Net, NetBuilder, NetError, Spawner};
+    /// use petritype::{FiringTask, Net, NetBuilder, NetError, Spawner};
     ///
     /// // The program gives a net its executor only where it has none.
-    /// fn ready(net: &mut Net, queue: &Arc<Mutex<Vec<BodyTask>>>) -> Result<(), NetError> {
+    /// fn ready(net: &mut Net, queue: &Arc<Mutex<Vec<FiringTask>>>) -> Result<(), NetError> {
     ///     if !net.has_spawner() {
     ///         let tasks = Arc::clone(queue);
     ///         net.set_spawner(Spawner::on_calling_thread(move |task| {

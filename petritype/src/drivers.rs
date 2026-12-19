@@ -330,7 +330,7 @@
 //! lands it, and the panic goes on to the caller after that, with what
 //! each net inside had logged lifted into the net around it. A body's own
 //! panic is a failure, never a panic of the driver
-//! ([`BodyPanicked`](crate::BodyPanicked)).
+//! ([`Panicked`](crate::Panicked)).
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -3491,7 +3491,7 @@ mod tests {
         use std::pin::Pin;
         use std::task::{Context, Waker};
 
-        use crate::{BodyTask, FailureKind, Loan, Spawner};
+        use crate::{FailureKind, FiringTask, Loan, Spawner};
 
         for calling_thread in [false, true] {
             let (dropping, began) = mpsc::channel();
@@ -3518,7 +3518,7 @@ mod tests {
                 )
                 .id();
             let mut net = b.build().unwrap();
-            let tasks: Arc<Mutex<Vec<BodyTask>>> = Arc::default();
+            let tasks: Arc<Mutex<Vec<FiringTask>>> = Arc::default();
             let keeps = Arc::clone(&tasks);
             let keep = move |task| {
                 keeps.lock().unwrap().push(task);

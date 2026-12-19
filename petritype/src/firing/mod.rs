@@ -74,7 +74,7 @@
 //! same way (DESIGN §7). The body is called in one place, in flight, and
 //! the call is wrapped in
 //! [`catch_unwind`](std::panic::catch_unwind), so a panic becomes a
-//! [`BodyPanicked`](crate::BodyPanicked) failure instead of unwinding out
+//! [`Panicked`](crate::Panicked) failure instead of unwinding out
 //! through a worker thread with the firing in its hand. Landing then
 //! reports it: the in-flight mark is cleared first of all, nothing is
 //! landed, and [`Event::Failed`] says which tokens the firing had taken.
@@ -119,7 +119,7 @@ use crate::erased::{
     OwnedTaken, TakenToken as ErasedTaken,
 };
 use crate::error::PathStep;
-use crate::error::{BodyPanicked, NetError};
+use crate::error::{NetError, Panicked};
 use crate::event::Event;
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::lent::Ticket;
@@ -138,7 +138,7 @@ pub use outcome::{Firing, Launch, Outcome, Reservation, Waited};
 pub(crate) use selection::Choice;
 pub use selection::{Standing, TieBreak};
 pub(crate) use task::Unseated;
-pub use task::{BodyTask, SpawnRefused, Spawner};
+pub use task::{FiringTask, SpawnRefused, Spawner};
 pub use tries::FiringBetweenTries;
 
 use hand_over::{Returned, run_on};
@@ -486,7 +486,7 @@ impl Launched {
     ///
     /// A panicking body does not panic this call: the body runs inside
     /// [`catch_unwind`](std::panic::catch_unwind), and a panic becomes a
-    /// [`BodyPanicked`](crate::BodyPanicked) failure carried home like any
+    /// [`Panicked`](crate::Panicked) failure carried home like any
     /// other. The panic message still reaches stderr through the panic hook,
     /// which this crate does not touch.
     ///
@@ -867,14 +867,14 @@ const PACKED: &str = "a firing packs one argument per token it took or reads, in
 /// The one place a body is ever called, so the one place the catch belongs;
 /// a placement function composed after it has a catch of its own inside
 /// this one, so that its panic fails the firing of its own kind. A panic
-/// becomes [`BodyPanicked`](crate::BodyPanicked) and travels on as an
+/// becomes [`Panicked`](crate::Panicked) and travels on as an
 /// ordinary failure: the firing lands, the net stays consistent, and a
 /// worker thread running this survives to report it (DESIGN §7).
 ///
 /// [`AssertUnwindSafe`] is the honest answer rather than a dodge. What the
 /// call touches is the body, which is `Fn` and keeps no state between
 /// firings (what it holds that is not the net's, a cache behind a lock say,
-/// is documented on `BodyPanicked` as the author's to reason about), and
+/// is documented on `Panicked` as the author's to reason about), and
 /// this firing's arguments, which are owned here and dropped with the
 /// unwind. The net is not in scope at all: the body is lent the firing's
 /// own shares, which it cannot change.
@@ -883,11 +883,11 @@ const PACKED: &str = "a firing packs one argument per token it took or reads, in
 /// net that refused the body a write kept the refusal there, and the firing
 /// fails with the first one, whatever the body made of it: passed it on or
 /// dropped the `Err` (DESIGN §6.9). The refusal comes before the body's own
-/// failure, a [`BodyPanicked`](crate::BodyPanicked) included.
+/// failure, a [`Panicked`](crate::Panicked) included.
 fn call_body(body: &ErasedBody, args: Vec<ErasedInput<'_>>, hold: Option<&Hold>) -> ErasedOutcome {
     let outcome = match catch_unwind(AssertUnwindSafe(move || body(ErasedInputs::new(args)))) {
         Ok(outcome) => outcome,
-        Err(payload) => ErasedOutcome::Err(Box::new(BodyPanicked::from_payload(payload))),
+        Err(payload) => ErasedOutcome::Err(Box::new(Panicked::from_payload(payload))),
     };
     match hold.and_then(Hold::take_refusal) {
         Some(refusal) => ErasedOutcome::Err(Box::new(refusal)),

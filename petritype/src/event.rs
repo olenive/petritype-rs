@@ -192,7 +192,7 @@ pub enum Event {
         /// Whether the body failed or its result could not be placed.
         kind: FailureKind,
         /// The failure, rendered with `Display`. A panicking body reads
-        /// `"panicked: ..."` ([`BodyPanicked`](crate::BodyPanicked)); the
+        /// `"panicked: ..."` ([`Panicked`](crate::Panicked)); the
         /// value itself is on the
         /// [`FiringFailed`](crate::FiringFailed) the failing call returns.
         error: String,
@@ -499,7 +499,7 @@ pub enum FailureKind {
     /// dropped the refusal. `"transition_function"` with serde.
     TransitionFunction,
     /// The transition's [placement function](crate::PlacementFunction)
-    /// panicked; the error is a [`BodyPanicked`](crate::BodyPanicked). What
+    /// panicked; the error is a [`Panicked`](crate::Panicked). What
     /// it answers that cannot be placed is [`Unplaced`](FailureKind::Unplaced).
     /// `"placement_function"` with serde.
     PlacementFunction,

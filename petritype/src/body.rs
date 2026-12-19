@@ -4,7 +4,7 @@
 //! Three questions have to be answered at compile time:
 //!
 //! 1. Do the body's parameters match the input arcs? Answered by
-//!    [`TransitionBody`], implemented for every arity from 0 to 16.
+//!    [`TransitionFn`], implemented for every arity from 0 to 16.
 //! 2. Does what the body returns match the output arcs? Answered by
 //!    [`PositionalOutputs`], return position by return position, with
 //!    [`IntoTokens`] deciding how many tokens one position is worth; a
@@ -35,14 +35,14 @@ use crate::erased::{
     ErasedAsyncBody, ErasedBody, ErasedFuture, ErasedInputs, ErasedOutcome, ErasedOutput,
     OutputTarget, OwnedInputs, Produced, RouteTable, RoutingProblem,
 };
-use crate::error::BodyPanicked;
+use crate::error::Panicked;
 use crate::ids::PlaceRef;
 use crate::lent::{CarryOn, Out, PassOn};
 use crate::placement::{Placement, WithPlacementFunction};
 use crate::routing::{RouteSink, RouteSpec, RoutedOutput};
 use crate::sealed::{
-    AcceptsSealed, ArcSealed, BodySealed, OutcomeSealed, PlaceTupleSealed, PositionalSealed,
-    TupleOfPlaces,
+    AcceptsSealed, ArcSealed, OutcomeSealed, PlaceTupleSealed, PositionalSealed,
+    TransitionFnSealed, TupleOfPlaces,
 };
 use crate::wiring::{Emit, NamedOutputs};
 
@@ -53,7 +53,7 @@ pub mod marker {
     //! the compiler picks the right reading by picking an impl. Two impls for
     //! the same return type would overlap, so each form carries a tag in the
     //! `Marker` parameter of [`IntoOutcome`](super::IntoOutcome) and
-    //! [`TransitionBody`](super::TransitionBody), the trick Bevy's
+    //! [`TransitionFn`](super::TransitionFn), the trick Bevy's
     //! `IntoSystem` and axum's `Handler` use for the same reason.
     //!
     //! You never name these types: the compiler infers them. They are public
@@ -707,7 +707,7 @@ where
 /// body's result, of any type, or, when the body returns `Result<R, E>`, the
 /// `R` inside an `Ok`. A body whose result is itself a `Placement` is
 /// refused when the net is built
-/// ([`BuildError::BodyGivesPlacement`](crate::BuildError::BodyGivesPlacement)).
+/// ([`BuildError::TransitionFunctionGivesPlacement`](crate::BuildError::TransitionFunctionGivesPlacement)).
 ///
 /// `Marker` is inferred; see [`marker`].
 #[diagnostic::on_unimplemented(
@@ -724,7 +724,7 @@ where
             firings, so what it must remember is a token, and it captures an `Arc`, a `Mutex` \
             or an atomic rather than an `Rc` or a `RefCell`"
 )]
-pub trait TransitionBody<Arcs, Outputs, Marker>: BodySealed<Arcs, Outputs, Marker> {}
+pub trait TransitionFn<Arcs, Outputs, Marker>: TransitionFnSealed<Arcs, Outputs, Marker> {}
 
 /// [`RoutingProblem::BodyGivesPlacement`] where `R`, what a body with a
 /// placement function returns, is a [`Placement`]: only a placement function
@@ -746,7 +746,7 @@ fn gives_placement<R: 'static>() -> Option<RoutingProblem> {
 fn placed<R, G: Fn(R) -> Placement>(place: &G, value: R) -> ErasedOutcome {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| place(value))) {
         Ok(placement) => ErasedOutcome::Ok(placement.into_produced()),
-        Err(payload) => ErasedOutcome::PlacementPanicked(BodyPanicked::from_payload(payload)),
+        Err(payload) => ErasedOutcome::PlacementPanicked(Panicked::from_payload(payload)),
     }
 }
 
@@ -775,7 +775,7 @@ fn placed<R, G: Fn(R) -> Placement>(place: &G, value: R) -> ErasedOutcome {
 /// leaves nothing to choose by.
 macro_rules! impl_body {
     ($(($t:ident, $r:ident, $i:tt)),*) => {
-        impl<F, R, M, Outputs, $($t,)*> BodySealed<($($t,)*), Outputs, (M, R)> for F
+        impl<F, R, M, Outputs, $($t,)*> TransitionFnSealed<($($t,)*), Outputs, (M, R)> for F
         where
             $($t: InputArc,)*
             F: for<'a> Fn($(<$t as ArcSealed>::Arg<'a>,)*) -> R + Send + Sync + 'static,
@@ -811,7 +811,7 @@ macro_rules! impl_body {
             }
         }
 
-        impl<F, R, M, Outputs, $($t,)*> TransitionBody<($($t,)*), Outputs, (M, R)> for F
+        impl<F, R, M, Outputs, $($t,)*> TransitionFn<($($t,)*), Outputs, (M, R)> for F
         where
             $($t: InputArc,)*
             F: for<'a> Fn($(<$t as ArcSealed>::Arg<'a>,)*) -> R + Send + Sync + 'static,
@@ -822,7 +822,7 @@ macro_rules! impl_body {
         // ----- the same body, with a placement function after it ----------
 
         impl<F, G, R, Outputs, $($t,)*>
-            BodySealed<($($t,)*), Outputs, (marker::Placed, R, marker::Plain)>
+            TransitionFnSealed<($($t,)*), Outputs, (marker::Placed, R, marker::Plain)>
             for WithPlacementFunction<F, G>
         where
             $($t: InputArc,)*
@@ -857,7 +857,7 @@ macro_rules! impl_body {
 
         #[diagnostic::do_not_recommend]
         impl<F, G, R, Outputs, $($t,)*>
-            TransitionBody<($($t,)*), Outputs, (marker::Placed, R, marker::Plain)>
+            TransitionFn<($($t,)*), Outputs, (marker::Placed, R, marker::Plain)>
             for WithPlacementFunction<F, G>
         where
             $($t: InputArc,)*
@@ -868,7 +868,7 @@ macro_rules! impl_body {
         }
 
         impl<F, G, R, E, Outputs, $($t,)*>
-            BodySealed<($($t,)*), Outputs, (marker::Placed, Result<R, E>, marker::Fallible)>
+            TransitionFnSealed<($($t,)*), Outputs, (marker::Placed, Result<R, E>, marker::Fallible)>
             for WithPlacementFunction<F, G>
         where
             $($t: InputArc,)*
@@ -906,7 +906,7 @@ macro_rules! impl_body {
 
         #[diagnostic::do_not_recommend]
         impl<F, G, R, E, Outputs, $($t,)*>
-            TransitionBody<($($t,)*), Outputs, (marker::Placed, Result<R, E>, marker::Fallible)>
+            TransitionFn<($($t,)*), Outputs, (marker::Placed, Result<R, E>, marker::Fallible)>
             for WithPlacementFunction<F, G>
         where
             $($t: InputArc,)*
@@ -953,8 +953,8 @@ for_each_arity!(impl_body);
             `Result`) and answers a `Placement`",
     note = "the closure is `Fn + Send + Sync + 'static`: it keeps no state between firings"
 )]
-pub trait AsyncTransitionBody<Arcs, Outputs, Marker>:
-    crate::sealed::AsyncBodySealed<Arcs, Outputs, Marker>
+pub trait AsyncTransitionFn<Arcs, Outputs, Marker>:
+    crate::sealed::AsyncTransitionFnSealed<Arcs, Outputs, Marker>
 {
 }
 
@@ -965,7 +965,7 @@ pub trait AsyncTransitionBody<Arcs, Outputs, Marker>:
 macro_rules! impl_async_body {
     ($(($t:ident, $r:ident, $i:tt)),*) => {
         impl<F, Fut, R, M, Outputs, $($t,)*>
-            crate::sealed::AsyncBodySealed<($($t,)*), Outputs, (M, R, Fut)> for F
+            crate::sealed::AsyncTransitionFnSealed<($($t,)*), Outputs, (M, R, Fut)> for F
         where
             $($t: InputArc + crate::sealed::AsyncArcSealed,)*
             F: Fn($(<$t as crate::sealed::AsyncArcSealed>::Owned,)*) -> Fut
@@ -1001,7 +1001,7 @@ macro_rules! impl_async_body {
         }
 
         impl<F, Fut, R, M, Outputs, $($t,)*>
-            AsyncTransitionBody<($($t,)*), Outputs, (M, R, Fut)> for F
+            AsyncTransitionFn<($($t,)*), Outputs, (M, R, Fut)> for F
         where
             $($t: InputArc + crate::sealed::AsyncArcSealed,)*
             F: Fn($(<$t as crate::sealed::AsyncArcSealed>::Owned,)*) -> Fut
@@ -1012,7 +1012,7 @@ macro_rules! impl_async_body {
         }
 
         impl<F, G, Fut, R, Outputs, $($t,)*>
-            crate::sealed::AsyncBodySealed<
+            crate::sealed::AsyncTransitionFnSealed<
                 ($($t,)*),
                 Outputs,
                 (marker::Placed, R, Fut, marker::Plain),
@@ -1057,7 +1057,7 @@ macro_rules! impl_async_body {
 
         #[diagnostic::do_not_recommend]
         impl<F, G, Fut, R, Outputs, $($t,)*>
-            AsyncTransitionBody<($($t,)*), Outputs, (marker::Placed, R, Fut, marker::Plain)>
+            AsyncTransitionFn<($($t,)*), Outputs, (marker::Placed, R, Fut, marker::Plain)>
             for WithPlacementFunction<F, G>
         where
             $($t: InputArc + crate::sealed::AsyncArcSealed,)*
@@ -1070,7 +1070,7 @@ macro_rules! impl_async_body {
         }
 
         impl<F, G, Fut, R, E, Outputs, $($t,)*>
-            crate::sealed::AsyncBodySealed<
+            crate::sealed::AsyncTransitionFnSealed<
                 ($($t,)*),
                 Outputs,
                 (marker::Placed, Result<R, E>, Fut, marker::Fallible),
@@ -1119,7 +1119,7 @@ macro_rules! impl_async_body {
 
         #[diagnostic::do_not_recommend]
         impl<F, G, Fut, R, E, Outputs, $($t,)*>
-            AsyncTransitionBody<
+            AsyncTransitionFn<
                 ($($t,)*),
                 Outputs,
                 (marker::Placed, Result<R, E>, Fut, marker::Fallible),
@@ -1253,9 +1253,9 @@ mod tests {
     where
         Arcs: InputArcs,
         Outputs: OutputPlaces,
-        F: TransitionBody<Arcs, Outputs, M>,
+        F: TransitionFn<Arcs, Outputs, M>,
     {
-        let (body, problem) = BodySealed::into_erased(body);
+        let (body, problem) = TransitionFnSealed::into_erased(body);
         assert_eq!(problem, None, "this body's outputs resolve");
         body
     }
@@ -1270,9 +1270,9 @@ mod tests {
     where
         Arcs: InputArcs,
         Outputs: OutputPlaces,
-        F: TransitionBody<Arcs, Outputs, M>,
+        F: TransitionFn<Arcs, Outputs, M>,
     {
-        BodySealed::into_erased(body).1
+        TransitionFnSealed::into_erased(body).1
     }
 
     fn place<T>(index: u32) -> PlaceRef<T> {
@@ -1549,9 +1549,9 @@ mod several_arcs_per_position {
     where
         Arcs: InputArcs,
         Outputs: OutputPlaces,
-        F: TransitionBody<Arcs, Outputs, M>,
+        F: TransitionFn<Arcs, Outputs, M>,
     {
-        BodySealed::into_erased(body).0
+        TransitionFnSealed::into_erased(body).0
     }
 
     fn place<T>(index: u32) -> PlaceRef<T> {

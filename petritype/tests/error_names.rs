@@ -23,8 +23,9 @@ use std::any::Any;
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    BodyPanicked, BuildError, Command, CommandError, FiringFailed, Lent, Net, NetBuilder, NetError,
-    NotEnabledReason, PassOn, Placement, PlacementError, PlacementFunction, TakeArc, TransitionId,
+    BuildError, Command, CommandError, FiringFailed, Lent, Net, NetBuilder, NetError,
+    NotEnabledReason, Panicked, PassOn, Placement, PlacementError, PlacementFunction, TakeArc,
+    TransitionId,
 };
 
 mod support;
@@ -313,7 +314,7 @@ fn a_placement_outside_the_declaration_names_the_transition_the_arc_and_the_plac
     );
 }
 
-/// `BuildError`, `PlacementError` and `BodyPanicked` are `Clone`,
+/// `BuildError`, `PlacementError` and `Panicked` are `Clone`,
 /// `PartialEq` and `Eq`: a copy compares equal to the error
 /// it was taken from, and a test compares one with `assert_eq!`.
 #[test]
@@ -365,7 +366,7 @@ fn the_build_placement_and_panic_errors_compare_and_copy() {
     let failed = failed_firing(net.step_one());
     let panicked = failed
         .error
-        .downcast_ref::<BodyPanicked>()
+        .downcast_ref::<Panicked>()
         .expect("a caught panic");
     clone_eq(panicked);
     assert!(panicked.message.contains("the scales broke"), "{panicked}");

@@ -28,7 +28,7 @@
 
 use ::tokio::runtime::{Handle, RuntimeFlavor, TryCurrentError};
 
-use crate::firing::{BodyTask, Spawner};
+use crate::firing::{FiringTask, Spawner};
 
 /// The spawner of the Tokio runtime the calling code runs in.
 ///
@@ -45,7 +45,7 @@ pub fn current() -> Result<Spawner, TryCurrentError> {
 /// thread, and a multi-thread runtime's on threads of its own.
 pub fn from_handle(handle: Handle) -> Spawner {
     let calling_thread = handle.runtime_flavor() == RuntimeFlavor::CurrentThread;
-    let spawn = move |task: BodyTask| {
+    let spawn = move |task: FiringTask| {
         drop(handle.spawn(task));
         Ok(())
     };

@@ -1763,9 +1763,9 @@ impl TransitionBuilder<'_> {
         self
     }
 
-    /// Counts `bodies` of this transition's bodies for each thread of the
+    /// Counts `calls` of this transition's bodies for each thread of the
     /// capacity in threads, 1 unless this says more: each
-    /// body in flight on a thread uses `1 / bodies` of the capacity every
+    /// body in flight on a thread uses `1 / calls` of the capacity every
     /// launch is judged against ([`Launch`](crate::Launch),
     /// [`Mode`](crate::drivers::Mode)). For bodies that mostly wait on the
     /// world outside: with 10 to a thread and 2 threads, 20 may run at
@@ -1804,8 +1804,8 @@ impl TransitionBuilder<'_> {
     /// transition, whose body uses no thread;
     /// [`BuildError::AsyncRefused`](crate::BuildError::AsyncRefused) for
     /// one on an async function, which uses none either.
-    pub fn per_thread(&mut self, bodies: u32) -> &mut Self {
-        self.builder.transition_slot(self.id).per_thread = bodies;
+    pub fn per_thread(&mut self, calls: u32) -> &mut Self {
+        self.builder.transition_slot(self.id).per_thread = calls;
         self
     }
 }

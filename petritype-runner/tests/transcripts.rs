@@ -141,7 +141,7 @@ impl Replayer {
     /// (PROTOCOL.md §11).
     fn exchange(&mut self, request: Request, expected: usize) -> Vec<Value> {
         let mut lines = self.run(Input::Request(request));
-        while lines.len() < expected && self.owner.bodies_running() {
+        while lines.len() < expected && self.owner.functions_running() {
             match self.returns.recv_timeout(RETURN_WAIT) {
                 Ok(()) => lines.extend(self.run(Input::Returned)),
                 Err(_) => break,

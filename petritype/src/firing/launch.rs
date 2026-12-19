@@ -8,7 +8,7 @@ use crate::arc::{Count, Does};
 use crate::control::Value;
 use crate::encapsulated::{Hold, Mark, Reaching, mark};
 use crate::erased::ErasedInput;
-use crate::error::{BodyPanicked, DeadlineFailed, NetError, PathStep, ThreadUnavailable};
+use crate::error::{DeadlineFailed, NetError, Panicked, PathStep, ThreadUnavailable};
 use crate::event::{Event, InputToken};
 use crate::ids::{FiringId, PlaceId, TokenId, TransitionId};
 use crate::index::{KeyIndex, KeyValues};
@@ -191,7 +191,7 @@ impl Net {
     /// the error that says why no thread could be had, and the launch is
     /// then refused, [`NetError::ThreadUnavailable`], before it takes
     /// anything. A net is built with the library's own, which names its
-    /// threads `petritype body`.
+    /// threads `petritype call`.
     ///
     /// It holds for this net's own launches, in `fire`, `step`, a press,
     /// the deep steps and the sequential driver, and not for a net inside
@@ -273,7 +273,7 @@ impl Net {
         Some(match answer {
             Ok(Some(instant)) => Deadline::At(instant),
             Ok(None) => failed(None),
-            Err(payload) => failed(Some(BodyPanicked::from_payload(payload).message)),
+            Err(payload) => failed(Some(Panicked::from_payload(payload).message)),
         })
     }
 
@@ -1426,7 +1426,7 @@ mod tests {
         use std::sync::Weak;
 
         use crate::transition::FlightMark;
-        use crate::{BodyTask, Loan, Spawner};
+        use crate::{FiringTask, Loan, Spawner};
 
         /// Says, as it is dropped, whether the firing's mark has lapsed.
         struct Looks(Weak<FlightMark>, mpsc::Sender<bool>);
@@ -1449,7 +1449,7 @@ mod tests {
             )
             .id();
         let mut net = b.build().unwrap();
-        let tasks: Arc<Mutex<Vec<BodyTask>>> = Arc::default();
+        let tasks: Arc<Mutex<Vec<FiringTask>>> = Arc::default();
         let keeps = Arc::clone(&tasks);
         net.set_spawner(Spawner::on_own_threads(move |task| {
             keeps.lock().unwrap().push(task);

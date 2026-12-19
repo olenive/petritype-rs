@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
-    BodyPanicked, BuildError, Does, Event, FailureKind, FiringId, Guard, InputToken, Launch, Lent,
-    Loan, Named, Net, NetBuilder, NetError, Outcome, OutputArc, OutputArcRef, OutputFault,
-    OutputRefused, Outputs, PassOn, PlaceId, PlaceRef, PlacedToken, Placement, PlacementError,
+    BuildError, Does, Event, FailureKind, FiringId, Guard, InputToken, Launch, Lent, Loan, Named,
+    Net, NetBuilder, NetError, Outcome, OutputArc, OutputArcRef, OutputFault, OutputRefused,
+    Outputs, Panicked, PassOn, PlaceId, PlaceRef, PlacedToken, Placement, PlacementError,
     PlacementFunction, ResetArc, TakeArc, TokenId, TransitionId,
 };
 
@@ -358,10 +358,7 @@ fn a_panic_of_the_placement_function_fails_the_firing_of_its_own_kind() {
                     },
                 };
                 assert_eq!(failed.kind, kind, "{case}");
-                let panicked = failed
-                    .error
-                    .downcast_ref::<BodyPanicked>()
-                    .expect("a panic");
+                let panicked = failed.error.downcast_ref::<Panicked>().expect("a panic");
                 assert_eq!(panicked.message, message, "{case}");
                 assert_eq!(values::<String>(&net, paint.id()), [color], "{case}");
                 let told: Vec<FailureKind> = net
@@ -1253,7 +1250,7 @@ fn a_body_that_returns_a_placement_to_its_placement_function_is_refused() {
         let refused = split_by(returns).expect_err("only a placement function gives one");
         assert_eq!(
             refused,
-            BuildError::BodyGivesPlacement {
+            BuildError::TransitionFunctionGivesPlacement {
                 transition: String::from("Split")
             },
             "{returns:?}"

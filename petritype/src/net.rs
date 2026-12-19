@@ -2388,9 +2388,7 @@ pub(crate) fn checked_keys(
                     place,
                     name: meta.name.clone(),
                     key: name,
-                    why: crate::KeyFault::Panicked(
-                        crate::BodyPanicked::from_payload(payload).message,
-                    ),
+                    why: crate::KeyFault::Panicked(crate::Panicked::from_payload(payload).message),
                 });
             }
         }

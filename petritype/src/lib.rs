@@ -361,7 +361,7 @@
 //!   one is refused, [`Outranked`].
 //! - A take arc lends its body the token, [`Lent`], which the body may pass
 //!   on to an output ([`PassOn`], beside new tokens in [`Out`]); a failed
-//!   firing has every token it took back where it was. [`BodyPanicked`] is
+//!   firing has every token it took back where it was. [`Panicked`] is
 //!   what a caught panic looks like once it is a failure like any other.
 //! - [`Net::in_flight`] and [`Net::is_in_flight`] name the transitions with
 //!   a firing in flight, and [`Net::firings_in_flight`] the firings. Up to a
@@ -570,8 +570,8 @@ pub use arc::{
     OutputArc, OutputArcRef, OutputCount, ReadArc, Reads, ResetArc, SurveyArc, TakeArc,
 };
 pub use body::{
-    Accepts, AsyncTransitionBody, IntoOutcome, IntoTokens, OutputPlaces, PositionalOutputs,
-    TransitionBody, marker,
+    Accepts, AsyncTransitionFn, IntoOutcome, IntoTokens, OutputPlaces, PositionalOutputs,
+    TransitionFn, marker,
 };
 pub use builder::NetBuilder;
 pub use carried::CarriedNet;
@@ -584,10 +584,10 @@ pub use command::Command;
 #[cfg(feature = "serde")]
 pub use command::JsonCommand;
 pub use error::{
-    BodyPanicked, BuildError, CarrierNames, CommandError, ControlError, DeadlineFailed,
-    DeadlinePassed, DueFirst, EncapsulatedRefusal, FilterRefusal, FiringFailed, FunctionRefusal,
-    FunctionStillRunning, GuardRefusal, KeyFault, KeyRefused, Named, NetError, NetHeld, NoSpawner,
-    NotDue, NotEnabledReason, NotReserved, OutputFault, OutputRefused, Outranked, PassOnFault,
+    BuildError, CarrierNames, CommandError, ControlError, DeadlineFailed, DeadlinePassed, DueFirst,
+    EncapsulatedRefusal, FilterRefusal, FiringFailed, FunctionRefusal, FunctionStillRunning,
+    GuardRefusal, KeyFault, KeyRefused, Named, NetError, NetHeld, NoSpawner, NotDue,
+    NotEnabledReason, NotReserved, OutputFault, OutputRefused, Outranked, Panicked, PassOnFault,
     PassOnRefused, PathStep, PressError, ReachRefused, SelectionFailed, SelectionFault,
     ThreadUnavailable, TimedOut, WaitFailed, WaitWouldBlock, WaitingForThread,
 };
@@ -596,8 +596,8 @@ pub use error::{NoJsonForm, TemplateError};
 pub use event::{Event, FailureKind, InputToken, PlacedToken};
 pub use filter::{Comparison, Filter, FilterFunction, FilterOverAll, Operand, Parameter, Query};
 pub use firing::{
-    BodyTask, Firing, FiringBetweenTries, FiringInFlight, FiringReserved, Holder, Launch, Outcome,
-    Outranker, Reservation, SpawnRefused, Spawner, Standing, TakenToken, TieBreak, Waited,
+    Firing, FiringBetweenTries, FiringInFlight, FiringReserved, FiringTask, Holder, Launch,
+    Outcome, Outranker, Reservation, SpawnRefused, Spawner, Standing, TakenToken, TieBreak, Waited,
 };
 pub use firing_info::{AskFiring, FiringInfo};
 pub use guard::{ArcKey, Guard, GuardFn, GuardFunction, GuardInfo};

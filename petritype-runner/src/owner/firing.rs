@@ -8,9 +8,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
-use petritype::{
-    BodyPanicked, Firing, FiringId, Launch, Net, NetError, NetId, Outcome, Reservation,
-};
+use petritype::{Firing, FiringId, Launch, Net, NetError, NetId, Outcome, Panicked, Reservation};
 
 use crate::errors::{CoreError, code_of};
 use crate::protocol::{ErrorCode, Fired, FiringStatus, Firings, Notification};
@@ -818,7 +816,7 @@ impl Owner {
     /// Stops a run whose own firing failed, saying how, in the words its
     /// `failed` was told with.
     fn stop_on_failure(&mut self, failed: &petritype::FiringFailed, out: &mut Vec<Outgoing>) {
-        let panicked = failed.error.downcast_ref::<BodyPanicked>().is_some();
+        let panicked = failed.error.downcast_ref::<Panicked>().is_some();
         let key = (failed_net(failed, self.loaded_ref()), failed.firing);
         let message = match self.loaded_ref().ends.get(&key).map(|end| &end.how) {
             Some(Err((_, error))) => error.clone(),

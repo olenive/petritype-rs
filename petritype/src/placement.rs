@@ -66,7 +66,7 @@
 //! A body never answers a `Placement` itself: only a placement function
 //! does. A body that returns one does not compile, and one that returns one
 //! to its placement function is refused when the net is built
-//! ([`BuildError::BodyGivesPlacement`](crate::BuildError::BodyGivesPlacement)).
+//! ([`BuildError::TransitionFunctionGivesPlacement`](crate::BuildError::TransitionFunctionGivesPlacement)).
 //!
 //! # What is checked, and when
 //!
@@ -305,7 +305,7 @@ impl<F> PlacementFunction for F {}
 /// The pair is a body of the same arity as the one inside it (the wrapper
 /// changes only what becomes of the *return* value), so
 /// [`NetBuilder::transition`](crate::NetBuilder::transition) takes it wherever
-/// it takes a closure. The [`TransitionBody`](crate::TransitionBody) impls
+/// it takes a closure. The [`TransitionFn`](crate::TransitionFn) impls
 /// live beside the plain ones, so that one arity macro writes both.
 pub struct WithPlacementFunction<F, G> {
     /// The domain function, called with one argument per input arc.

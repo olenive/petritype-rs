@@ -10,7 +10,7 @@ error[E0277]: transition body parameters do not match its input arcs
 25 | |         }),
    | |__________- `WithPlacementFunction<{closure@$DIR/tests/ui/fail_placement_function_keeps_state.rs:22:10: 22:24}, {closure@$DIR/tests/ui/fail_placement_function_keeps_state.rs:22:59: 22:72}>` doesn't satisfy the trait bound
    |
-   = help: the trait `TransitionBody<(NamedArc<TakeArc<u32>>,), (OutputArc<u32>, OutputArc<u32>), (Placed, u32, Plain)>` is not implemented for `WithPlacementFunction<{closure@$DIR/tests/ui/fail_placement_function_keeps_state.rs:22:10: 22:24}, {closure@$DIR/tests/ui/fail_placement_function_keeps_state.rs:22:59: 22:72}>`
+   = help: the trait `TransitionFn<(NamedArc<TakeArc<u32>>,), (OutputArc<u32>, OutputArc<u32>), (Placed, u32, Plain)>` is not implemented for `WithPlacementFunction<{closure@$DIR/tests/ui/fail_placement_function_keeps_state.rs:22:10: 22:24}, {closure@$DIR/tests/ui/fail_placement_function_keeps_state.rs:22:59: 22:72}>`
    = note: one parameter per input, in order: `TakeArc` gives `Lent<T>`, `ResetArc` gives `Vec<Lent<T>>`, `ReadArc` gives `&T` and `SurveyArc` gives `Vec<&T>`, whatever their filter, least or reach; `Param::<T>::named(..)` gives `T`; a struct of arcs from `#[derive(Inputs)]` gives the struct it was derived from
    = note: with `.placement_function("name", f)`, the placement function `f` takes exactly what the body returns (the value inside the `Ok` if that is a `Result`) and answers a `Placement`, and nothing else
    = note: a body must be `Fn` and `Send + Sync + 'static`: it keeps no state between firings, so what it must remember is a token, and it captures an `Arc`, a `Mutex` or an atomic rather than an `Rc` or a `RefCell`
@@ -19,7 +19,7 @@ note: required by a bound in `NetBuilder::transition`
    |
    | impl NetBuilder {
 ...
-   |     pub fn transition<Arcs, Outputs, Body, Marker>(
+   |     pub fn transition<Arcs, Outputs, F, Marker>(
 ...
-   |         Body: TransitionBody<Arcs, Outputs, Marker>,
-   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`
+   |         F: TransitionFn<Arcs, Outputs, Marker>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`

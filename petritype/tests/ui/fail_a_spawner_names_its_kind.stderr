@@ -1,13 +1,13 @@
 error[E0308]: mismatched types
  --> tests/ui/fail_a_spawner_names_its_kind.rs:9:29
   |
-9 |     let _ = net.set_spawner(|_task: BodyTask| -> Result<(), SpawnRefused> { Ok(()) });
-  |                 ----------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `Spawner`, found closure
+9 |     let _ = net.set_spawner(|_task: FiringTask| -> Result<(), SpawnRefused> { Ok(()) });
+  |                 ----------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `Spawner`, found closure
   |                 |
   |                 arguments to this method are incorrect
   |
   = note: expected struct `Spawner`
-            found closure `{closure@$DIR/tests/ui/fail_a_spawner_names_its_kind.rs:9:29: 9:74}`
+            found closure `{closure@$DIR/tests/ui/fail_a_spawner_names_its_kind.rs:9:29: 9:76}`
 note: method defined here
  --> src/firing/task.rs
   |

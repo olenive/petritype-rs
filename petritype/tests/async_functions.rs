@@ -716,7 +716,7 @@ fn a_wait_finds_a_task_let_go_of_between_its_look_and_its_asking() {
     use std::pin::Pin;
     use std::task::{Context, Waker};
 
-    use petritype::BodyTask;
+    use petritype::FiringTask;
 
     let hand = ManualTime::new(start());
     let mut b = NetBuilder::new();
@@ -767,7 +767,7 @@ fn a_wait_finds_a_task_let_go_of_between_its_look_and_its_asking() {
         .real_time_limit(secs(5))
         .id();
     let mut net = b.build().unwrap();
-    let tasks: Arc<Mutex<Vec<BodyTask>>> = Arc::default();
+    let tasks: Arc<Mutex<Vec<FiringTask>>> = Arc::default();
     let keeps = Arc::clone(&tasks);
     net.set_spawner(Spawner::on_own_threads(move |task| {
         keeps.lock().unwrap().push(task);
@@ -822,7 +822,7 @@ fn a_wait_waits_for_a_task_being_let_go_of_on_another_thread() {
     use std::pin::Pin;
     use std::task::{Context, Waker};
 
-    use petritype::BodyTask;
+    use petritype::FiringTask;
 
     let hand = ManualTime::new(start());
     let mut b = NetBuilder::new();
@@ -895,7 +895,7 @@ fn a_wait_waits_for_a_task_being_let_go_of_on_another_thread() {
         .real_time_limit(secs(10))
         .id();
     let mut net = b.build().unwrap();
-    let tasks: Arc<Mutex<Vec<BodyTask>>> = Arc::default();
+    let tasks: Arc<Mutex<Vec<FiringTask>>> = Arc::default();
     let keeps = Arc::clone(&tasks);
     net.set_spawner(Spawner::on_calling_thread(move |task| {
         keeps.lock().unwrap().push(task);
@@ -1182,7 +1182,7 @@ fn a_panic_of_the_placement_function_in_the_task_fails_the_firing_of_its_own_kin
             assert_eq!(failed.kind, kind, "{case}");
             let panicked = failed
                 .error
-                .downcast_ref::<petritype::BodyPanicked>()
+                .downcast_ref::<petritype::Panicked>()
                 .expect("a panic");
             assert!(panicked.message.contains(message), "{case}: {panicked}");
             assert_eq!(values(&net, inbox), [n], "{case}");
@@ -1317,10 +1317,7 @@ fn a_panic_inside_a_step_fails_the_firing() {
     .unwrap();
     let failed = failure(&firing);
     assert_eq!(failed.kind, FailureKind::TransitionFunction);
-    let panicked = failed
-        .error
-        .downcast_ref::<petritype::BodyPanicked>()
-        .unwrap();
+    let panicked = failed.error.downcast_ref::<petritype::Panicked>().unwrap();
     assert!(
         panicked.message.contains("the scales are broken"),
         "{}",
@@ -2028,13 +2025,13 @@ fn a_task_its_launch_never_uses_ends() {
     assert!(!called.load(Ordering::SeqCst));
 }
 
-/// A `BodyTask` is a `Send` future an executor can box, and a net that
+/// A `FiringTask` is a `Send` future an executor can box, and a net that
 /// holds a spawner is still `Send + Sync`.
 #[test]
 fn a_body_task_is_send_and_a_net_stays_send_and_sync() {
     const fn assert_send<T: Send + Unpin + 'static>() {}
     const fn assert_send_sync<T: Send + Sync + 'static>() {}
-    assert_send::<petritype::BodyTask>();
+    assert_send::<petritype::FiringTask>();
     assert_send_sync::<Spawner>();
     assert_send_sync::<Net>();
 }

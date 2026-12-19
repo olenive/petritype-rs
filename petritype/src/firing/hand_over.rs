@@ -23,7 +23,7 @@ use super::{Arg, Holding, call_body, loans};
 
 /// The name of a thread started for one firing's body, which a panic
 /// message and a debugger show.
-const BODY_THREAD: &str = "petritype body";
+const BODY_THREAD: &str = "petritype call";
 
 /// A failure's error, erased.
 pub(crate) type BoxedError = Box<dyn std::error::Error + Send + Sync>;
@@ -723,7 +723,7 @@ pub(crate) enum Seat {
 /// another with `Net::set_thread_starter`.
 pub(crate) type ThreadStarter = fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
 
-/// The library's own [`ThreadStarter`]: a thread named `petritype body`.
+/// The library's own [`ThreadStarter`]: a thread named `petritype call`.
 ///
 /// # Errors
 ///

@@ -747,7 +747,7 @@ impl Owner {
     /// in it or in a net inside it, still runs: what will call the function
     /// given to [`wake_on_return`](Owner::wake_on_return) when it returns.
     /// For a caller that waits for that, a test say.
-    pub fn bodies_running(&self) -> bool {
+    pub fn functions_running(&self) -> bool {
         self.loaded
             .as_ref()
             .filter(|_| !self.hosted)

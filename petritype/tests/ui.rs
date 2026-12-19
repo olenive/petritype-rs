@@ -20,7 +20,7 @@
 //! The impls for a body with a placement function after it carry
 //! `#[diagnostic::do_not_recommend]`, or every mismatch anywhere near
 //! `transition()` would be followed by the many ways
-//! `WithPlacementFunction` implements `TransitionBody`.
+//! `WithPlacementFunction` implements `TransitionFn`.
 
 #[test]
 fn declarations_that_must_not_compile() {

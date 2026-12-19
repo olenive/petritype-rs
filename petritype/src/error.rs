@@ -234,7 +234,7 @@ pub enum BuildError {
          function gives: have the body return what its placement function needs, and the \
          function answer the Placement"
     )]
-    BodyGivesPlacement {
+    TransitionFunctionGivesPlacement {
         /// The transition whose body it is.
         transition: String,
     },
@@ -3403,7 +3403,7 @@ pub struct DeadlineFailed {
     /// That transition's name, for the message.
     pub name: String,
     /// The message of the function's panic, as a
-    /// [`BodyPanicked`] reads it, for one that panicked.
+    /// [`Panicked`] reads it, for one that panicked.
     pub panic: Option<String>,
 }
 
@@ -3434,7 +3434,7 @@ pub struct WaitFailed {
     /// That transition's name, for the message.
     pub name: String,
     /// The message of the function's panic, as a
-    /// [`BodyPanicked`] reads it, for one that panicked.
+    /// [`Panicked`] reads it, for one that panicked.
     pub panic: Option<String>,
 }
 
@@ -3891,7 +3891,7 @@ pub enum TemplateError {
 /// were.
 ///
 /// A panicking body arrives here like any other failure, with
-/// [`BodyPanicked`] as the [`error`](FiringFailed::error). Downcast it to
+/// [`Panicked`] as the [`error`](FiringFailed::error). Downcast it to
 /// tell the two apart.
 ///
 /// The transition's name travels with its id. A failure is the error most
@@ -5310,7 +5310,7 @@ fn inside(path: &[PathStep]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error("panicked: {message}")]
-pub struct BodyPanicked {
+pub struct Panicked {
     /// The panic payload as text: the message a `panic!` carried, or
     /// `"panic payload of unknown type"` for a payload that is neither a
     /// `&str` nor a `String`, which only
@@ -5318,14 +5318,14 @@ pub struct BodyPanicked {
     pub message: String,
 }
 
-impl BodyPanicked {
+impl Panicked {
     /// Reads the message out of a caught payload.
     ///
     /// The two types `panic!` itself produces, in that order: a literal
     /// message is a `&'static str` and a formatted one a `String`. Anything
     /// else came from [`panic_any`](std::panic::panic_any) and has no text to
     /// read, so the type is not named either: `Any` cannot say what it is.
-    pub(crate) fn from_payload(payload: Box<dyn Any + Send>) -> BodyPanicked {
+    pub(crate) fn from_payload(payload: Box<dyn Any + Send>) -> Panicked {
         let message = if let Some(message) = payload.downcast_ref::<&'static str>() {
             (*message).to_owned()
         } else if let Some(message) = payload.downcast_ref::<String>() {
@@ -5333,7 +5333,7 @@ impl BodyPanicked {
         } else {
             String::from("panic payload of unknown type")
         };
-        BodyPanicked { message }
+        Panicked { message }
     }
 }
 

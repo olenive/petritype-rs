@@ -1889,7 +1889,7 @@ fn a_run_of_reading_firings_launches_each_as_the_last_lands() {
         tags(&h.let_one(&gate)),
         ["landed", "enabled", "execution_stopped"]
     );
-    assert!(!h.owner.bodies_running(), "no next firing");
+    assert!(!h.owner.functions_running(), "no next firing");
 }
 
 #[test]
@@ -1908,7 +1908,7 @@ fn stop_is_answered_while_a_body_runs_and_the_body_lands_normally() {
     let lines = h.let_go(&gate, 1);
     assert_eq!(tags(&lines), ["landed", "enabled"]);
     assert_eq!(lines[0]["params"]["running"], false);
-    assert!(!h.owner.bodies_running(), "no next firing");
+    assert!(!h.owner.functions_running(), "no next firing");
     assert!(h.tick().is_empty());
 }
 
@@ -5409,7 +5409,7 @@ fn a_run_follows_the_loaded_net_s_stepping_rules() {
         };
         h.wakes.take(inside(&lines));
         while firings(&lines).len() < expected.len() {
-            assert!(h.owner.bodies_running(), "{stepping}: a Spin is held");
+            assert!(h.owner.functions_running(), "{stepping}: a Spin is held");
             let more = h.let_one(&gate);
             h.wakes.take(inside(&more));
             lines.extend(more);
@@ -5418,7 +5418,10 @@ fn a_run_follows_the_loaded_net_s_stepping_rules() {
         h.send("stop", json!({}));
         let lines = h.let_go(&gate, 1);
         assert_eq!(firings(&lines), ["Spin"], "{stepping}: the last one lands");
-        assert!(!h.owner.bodies_running(), "{stepping}: and nothing follows");
+        assert!(
+            !h.owner.functions_running(),
+            "{stepping}: and nothing follows"
+        );
     }
 }
 

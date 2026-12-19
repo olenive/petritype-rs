@@ -199,7 +199,7 @@ fn a_reset_arc_whose_filter_is_over_all_waits_under_a_limit_while_any_token_is_i
                 (
                     "a token its filter would be handed",
                     ", and its filter is handed every token the other arcs leave, none in use, so \
-                     it waits while one is",
+                     it waits while one is. Fire it again once that firing has landed",
                 )
             };
             assert_eq!(
@@ -292,7 +292,8 @@ fn a_reset_arc_whose_filter_is_over_all_waits_while_a_token_it_is_not_handed_is_
             refused.to_string(),
             "transition \"T\" cannot launch now: a token its filter would be handed is being read \
              by the firing of transition \"Hold\", until its firing lands, and its filter is \
-             handed every token the other arcs leave, none in use, so it waits while one is",
+             handed every token the other arcs leave, none in use, so it waits while one is. \
+             Fire it again once that firing has landed",
             "beside {beside}"
         );
         assert_eq!(values(&net, p), [1, 2, 3, 5], "beside {beside}");

@@ -938,77 +938,51 @@ impl Net {
     }
 
     /// Why a transition that is enabled cannot launch now, naming the first
-    /// firing that holds a token of its binding, arcs in declaration order:
-    /// one that reads a token an arc of it would take
-    /// ([`NetError::TokensBeingRead`]), or one in the net a token it would
-    /// take or read carries ([`NetError::CarrierBusy`]): in flight, or else,
-    /// for an arc that takes and does not pass on every token it takes,
-    /// reserved. A reset arc whose filter is handed the tokens is judged by
-    /// every token the arcs of a number on its place leave, those it would
-    /// take first.
+    /// firing that holds a token of its binding, arcs in declaration order,
+    /// each arc's tokens oldest first: one that reads a token an arc of it
+    /// would take ([`NetError::TokensBeingRead`]), or one in the net a token
+    /// it would take or read carries ([`NetError::CarrierBusy`]): in flight,
+    /// or else, for an arc that takes and does not pass on every token it
+    /// takes, reserved. A reset arc whose filter is handed the tokens is
+    /// judged by every token the arcs of a number on its place leave, those
+    /// it would take first. Where none of those is in use, as where a filter
+    /// over all answers otherwise once a busy carrier is left out, the
+    /// first token at one of its places whose nets have such a firing;
+    /// where none is, a guard answered otherwise when it was asked again,
+    /// and it is not enabled.
     pub(crate) fn cannot_launch(&self, transition: TransitionId) -> NetError {
         let slot = &self.transitions[transition.0 as usize];
         let name = slot.name.clone();
         let found = self.kept_enabling(transition.0 as usize);
-        let held = found.as_ref().and_then(|found| {
+        // Each arc that takes or reads, in declaration order, with its place.
+        let arcs = || {
             slot.inputs
                 .iter()
-                .zip(found)
                 .enumerate()
-                .filter(|(_, ((_, kind), _))| !kind.inhibits())
-                .find_map(|(arc, (&(place, kind), chosen))| {
-                    let holder = slot_of(&self.places, place)?;
-                    // An arc that takes waits for a reservation too, unless
-                    // it is whole or cancels what is reserved.
-                    let through = slot.whole.get(arc).copied().unwrap_or(false)
-                        || slot.cancels_reserved.get(arc).copied().unwrap_or(false);
-                    let over_reserved = kind.consumes() && !through;
-                    let taken = chosen.positions();
+                .filter(|(_, (_, kind))| !kind.inhibits())
+                .filter_map(|(arc, &(place, _))| Some((arc, slot_of(&self.places, place)?)))
+        };
+        let held = found.as_ref().and_then(|found| {
+            arcs()
+                .find_map(|(arc, holder)| {
+                    let taken = found[arc].positions();
                     // Its filter over all is handed no token in use, so it
                     // cannot say it would not take one.
                     let handed: Vec<usize> = looked_at(slot, found, arc, holder)
                         .into_iter()
                         .filter(|at| !taken.contains(at))
                         .collect();
-                    // Each token with whether the arc chose it, or else its
-                    // filter would be handed it.
-                    taken
+                    let tokens = taken
                         .iter()
-                        .map(|&at| (at, true))
-                        .chain(handed.into_iter().map(|at| (at, false)))
-                        .filter_map(|(at, chose)| Some((holder.tokens.get(at)?, chose)))
-                        .find_map(|((token, value), chose)| {
-                            if kind.consumes() && is_read(value) {
-                                return Some(Held::Read(place, *token, chose));
-                            }
-                            let nested = holder.meta.nested?;
-                            let nets = (nested.nets)(&**value);
-                            let in_flight = nets.iter().find_map(|(net, inner)| {
-                                Some((*net, *inner, inner.first_in_flight_deep()?, false))
-                            });
-                            let reserved_inside = || {
-                                nets.iter().find_map(|(net, inner)| {
-                                    Some((*net, *inner, inner.first_reserved_deep()?, true))
-                                })
-                            };
-                            let busy =
-                                in_flight.or_else(|| over_reserved.then(reserved_inside).flatten());
-                            let (net, carrier, mut inside, reserved) = busy?;
-                            let step = PathStep::Token {
-                                place,
-                                token: *token,
-                                net: net.to_owned(),
-                            };
-                            inside.path.insert(0, step);
-                            Some(Held::Inside {
-                                inside,
-                                reserved,
-                                place,
-                                carrier: carrier.display_name(),
-                                takes: kind.consumes() && chose,
-                                handed: !chose,
-                            })
-                        })
+                        .map(|&at| (at, Role::Chosen))
+                        .chain(handed.into_iter().map(|at| (at, Role::Handed)));
+                    self.first_token_in_use(slot, arc, holder, tokens)
+                })
+                .or_else(|| {
+                    arcs().find_map(|(arc, holder)| {
+                        let tokens = (0..holder.tokens.len()).map(|at| (at, Role::AtPlace));
+                        self.first_token_in_use(slot, arc, holder, tokens)
+                    })
                 })
         });
         match held {
@@ -1047,10 +1021,66 @@ impl Net {
                 handed,
                 reserved,
             },
-            // Nothing of its binding is held, so a guard answered otherwise
+            // Nothing at its places is in use, so a guard answered otherwise
             // when it was asked again.
             None => self.not_enabled(transition),
         }
+    }
+
+    /// The first of `tokens`, positions in `holder`, the place of the input
+    /// arc at `arc` of `slot`, each with what it is to the transition, that
+    /// is in use to that arc ([`cannot_launch`](Net::cannot_launch)): being read,
+    /// to an arc that takes a token of its binding or one its filter would
+    /// be handed; carrying a net with a firing in flight, at any depth; or,
+    /// to an arc that takes and neither passes on every token it takes nor
+    /// cancels what is reserved, one with a firing reserved.
+    fn first_token_in_use(
+        &self,
+        slot: &TransitionSlot,
+        arc: usize,
+        holder: &PlaceSlot,
+        tokens: impl IntoIterator<Item = (usize, Role)>,
+    ) -> Option<Held> {
+        let (place, kind) = slot.inputs[arc];
+        // An arc that takes waits for a reservation too, unless it is whole
+        // or cancels what is reserved.
+        let through = slot.whole.get(arc).copied().unwrap_or(false)
+            || slot.cancels_reserved.get(arc).copied().unwrap_or(false);
+        let over_reserved = kind.consumes() && !through;
+        tokens
+            .into_iter()
+            .filter_map(|(at, role)| Some((holder.tokens.get(at)?, role)))
+            .find_map(|((token, value), role)| {
+                if kind.consumes() && role != Role::AtPlace && is_read(value) {
+                    return Some(Held::Read(place, *token, role == Role::Chosen));
+                }
+                let nested = holder.meta.nested?;
+                let nets = (nested.nets)(&**value);
+                let in_flight = nets.iter().find_map(|(net, inner)| {
+                    Some((*net, *inner, inner.first_in_flight_deep()?, false))
+                });
+                let reserved_inside = || {
+                    nets.iter().find_map(|(net, inner)| {
+                        Some((*net, *inner, inner.first_reserved_deep()?, true))
+                    })
+                };
+                let busy = in_flight.or_else(|| over_reserved.then(reserved_inside).flatten());
+                let (net, carrier, mut inside, reserved) = busy?;
+                let step = PathStep::Token {
+                    place,
+                    token: *token,
+                    net: net.to_owned(),
+                };
+                inside.path.insert(0, step);
+                Some(Held::Inside {
+                    inside,
+                    reserved,
+                    place,
+                    carrier: carrier.display_name(),
+                    takes: (role == Role::Chosen).then_some(kind.consumes()),
+                    handed: role == Role::Handed,
+                })
+            })
     }
 
     /// The refusal of `transition`, which is not enabled, with why: the
@@ -1384,11 +1414,21 @@ fn looked_at(slot: &TransitionSlot, found: &Found, arc: usize, holder: &PlaceSlo
         .collect()
 }
 
-/// What holds a token of a binding: a firing that reads it, with whether
-/// the arc would take it rather than hand it its filter, or a firing in
-/// flight, or reserved, in a net it carries, with the place, the name of the
-/// net the token carries, whether the arc would take it, and whether its
-/// filter would be handed it.
+/// What a token a transition cannot launch for is to it: one its binding
+/// chose, one its reset arc's filter over all would be handed, or another
+/// at one of its places.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Chosen,
+    Handed,
+    AtPlace,
+}
+
+/// What holds a token a transition cannot launch for: a firing that reads
+/// it, with whether the arc would take it rather than hand it its filter,
+/// or a firing in flight, or reserved, in a net it carries, with the place,
+/// the name of the net the token carries, whether the arc would take it or
+/// read it, `None` for neither, and whether its filter would be handed it.
 enum Held {
     Read(PlaceId, TokenId, bool),
     Inside {
@@ -1396,7 +1436,7 @@ enum Held {
         reserved: bool,
         place: PlaceId,
         carrier: String,
-        takes: bool,
+        takes: Option<bool>,
         handed: bool,
     },
 }

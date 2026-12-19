@@ -2291,7 +2291,7 @@ pub enum NetError {
         "transition {name:?} cannot launch now: {} is being read by {}, until its firing lands{}",
         if *.takes { "a token it would take" } else { "a token its filter would be handed" },
         reader_words(.reader.as_ref().map(|(_, name)| name.as_str()), .path, .names.as_deref()),
-        if *.takes { "" } else { HANDED_WHY }
+        if *.takes { String::new() } else { format!(", and {HANDED_WHY}. Fire it again once that firing has landed") }
     )]
     TokensBeingRead {
         /// The transition asked to launch or fire.
@@ -2317,7 +2317,11 @@ pub enum NetError {
     /// [cancel what is reserved](crate::TakeArc::cancels_reserved), one whose
     /// carried net has a firing reserved, at any depth; or, for a reset arc, one of the tokens
     /// it would take carries such a net, or, where its filter is handed the
-    /// tokens, any token the other arcs leave. A landing inside never waits for an
+    /// tokens, any token the other arcs leave. Where none of those is in
+    /// use and it cannot launch all the same, as where a survey arc's filter
+    /// over all answers otherwise once a busy carrier is left out, it names
+    /// the first token at one of its places whose nets have such a firing.
+    /// A landing inside never waits for an
     /// arc of the net around it, so every arc but an inhibitor arc passes the
     /// token over until the firing lands; and a reservation lands in the tree
     /// it was made in, so an arc that would take it out of the tree passes it
@@ -2340,10 +2344,12 @@ pub enum NetError {
         /// The way down to that net from the net asked, the token first, as
         /// [`FiringFailed::path`] names it.
         path: Vec<PathStep>,
-        /// Whether the transition would take the token; false for one it
-        /// would read, or one its reset arc's filter over all would be handed
-        /// and not take.
-        takes: bool,
+        /// Whether the transition would take the token, `Some(true)`, or
+        /// read it, `Some(false)`; `None` for one it would do neither with:
+        /// one its reset arc's filter over all would be handed (`handed`),
+        /// or another at one of its places, named where none of those is in
+        /// use.
+        takes: Option<bool>,
         /// Whether the token is one its reset arc's filter over all would be
         /// handed and not take.
         handed: bool,
@@ -5156,7 +5162,8 @@ pub struct CarrierNames {
 
 /// [`NetError::CarrierBusy`]'s message: the firing that holds the token,
 /// with the net it is in and the place of the token that carries that net,
-/// and why the arc passes the token over.
+/// and why the arc passes the token over, or, for a token a filter over all
+/// would be handed, why the transition waits for it.
 fn carrier_busy_words(error: &NetError) -> String {
     let NetError::CarrierBusy {
         name,
@@ -5179,41 +5186,42 @@ fn carrier_busy_words(error: &NetError) -> String {
         .as_ref()
         .map(|carrier| format!(", a net inside net {carrier:?}"))
         .unwrap_or_default();
-    let (stage, until, why) = if *reserved {
+    let (stage, until, passed_over, once) = if *reserved {
         (
             "reserved",
             "until it lands or is cancelled",
             "an arc that takes passes over a token whose net, at any depth, has a firing \
              reserved, unless every token the arc takes is passed on, so that the firing lands in \
-             the tree it began in, or the arc declares that it cancels what is reserved. Fire it \
-             again once that firing has landed or has been cancelled",
+             the tree it began in, or the arc declares that it cancels what is reserved",
+            "that firing has landed or has been cancelled",
         )
     } else {
         (
             "in flight",
             "until it lands",
             "every arc passes over a token whose net, at any depth, has a firing in flight, so \
-             that the firing lands in a net no firing of the net around it has. Fire it again once \
-             that firing has landed",
+             that the firing lands in a net no firing of the net around it has",
+            "that firing has landed",
         )
     };
-    let what = if *handed {
-        "a token its filter would be handed"
-    } else if *takes {
-        "a token it would take"
-    } else {
-        "a token it would read"
+    let why = if *handed { HANDED_WHY } else { passed_over };
+    let what = match (takes, handed) {
+        (_, true) => "a token its filter would be handed",
+        (Some(true), _) => "a token it would take",
+        (Some(false), _) => "a token it would read",
+        (None, false) => "a token",
     };
     format!(
         "transition {name:?} cannot launch now: a firing of transition {busy_name:?} is {stage} in \
-         net {net_name:?}{within}, which {what} at place {place_name:?} carries, {until}, and {why}"
+         net {net_name:?}{within}, which {what} at place {place_name:?} carries, {until}, and \
+         {why}. Fire it again once {once}"
     )
 }
 
-/// Why a [`NetError::TokensBeingRead`] waits for a token its reset arc's
-/// filter over all would be handed and not take.
-const HANDED_WHY: &str = ", and its filter is handed every token the other arcs leave, none in \
-                          use, so it waits while one is";
+/// Why a transition waits for a token its reset arc's filter over all
+/// would be handed and not take.
+const HANDED_WHY: &str =
+    "its filter is handed every token the other arcs leave, none in use, so it waits while one is";
 
 /// The firing a [`NetError::BeingRead`] or a [`NetError::TokensBeingRead`]
 /// names: its transition, and where it is.

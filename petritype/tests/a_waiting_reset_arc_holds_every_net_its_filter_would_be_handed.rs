@@ -481,10 +481,10 @@ fn the_hold_ends_once_a_choice_finds_sweep_no_longer_firable() {
     }
 }
 
-/// Refused while it waits, it begins no hold; refused again while a step's
-/// hold lasts, it does not end it; and once `Work` has landed it fires,
-/// taking the second worker, and the first stays held until the next
-/// choice, which offers `Sweep` again and so ends the hold.
+/// Refused while it waits, saying why, it begins no hold; refused again
+/// while a step's hold lasts, it does not end it; and once `Work` has
+/// landed it fires, taking the second worker, and the first stays held
+/// until the next choice, which offers `Sweep` again and so ends the hold.
 #[test]
 fn a_fire_of_sweep_by_name_neither_begins_nor_ends_the_hold() {
     let gates = [Gate::new(), Gate::new()];
@@ -495,14 +495,24 @@ fn a_fire_of_sweep_by_name_neither_begins_nor_ends_the_hold() {
     let [a, b] = ids(&depot.net, depot.yard)[..] else {
         panic!("two workers")
     };
+    let worker_net = depot.net.nested(yard, a).unwrap()[0].1.id();
     let flying = busy(&mut depot.net, (yard, a), one);
     let refused = depot.net.fire(depot.sweep).unwrap_err();
     assert!(
         matches!(
             &refused,
-            NetError::CarrierBusy { busy, handed: true, .. } if *busy == one.work
+            NetError::CarrierBusy { busy, takes: None, handed: true, .. } if *busy == one.work
         ),
         "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "transition \"Sweep\" cannot launch now: a firing of transition \"Work\" is in flight \
+             in net \"{worker_net:?}\", which a token its filter would be handed at place \"Yard\" \
+             carries, until it lands, and its filter is handed every token the other arcs leave, \
+             none in use, so it waits while one is. Fire it again once that firing has landed"
+        )
     );
     assert!(
         free(&mut depot, (yard, a), one) && free(&mut depot, (yard, b), two),

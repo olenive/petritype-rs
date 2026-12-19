@@ -599,10 +599,10 @@ impl<'s> Search<'s> {
             }
         }
         // A reset arc takes every token its filter accepts, so it waits
-        // while one of them is busy; one a limit bounds, or one beside
-        // other arcs on its place, waits as it chooses them, while one of
-        // those it takes is busy, or, with a filter over all, any token the
-        // other arcs leave.
+        // while one of them is busy; one a limit bounds, one a reach's
+        // number follows, or one beside other arcs on its place, waits as
+        // it chooses them, while one of those it takes is busy, or, with a
+        // filter over all, any token the other arcs leave.
         for (arc, &(place, kind)) in transition.inputs.iter().enumerate() {
             if kind.takes_every()
                 && self.take_all_limit(arc).is_none()
@@ -867,9 +867,11 @@ impl<'s> Search<'s> {
                     return Candidates::list(vec![Chosen::Many(some)]);
                 }
                 // A reset arc alone on its place waited above for the
-                // tokens it would take in use; one beside other arcs waits
-                // here, once they chose. A survey arc passes them over.
-                if kind.consumes() && self.shared(arc) {
+                // tokens it would take in use; one beside other arcs, or
+                // one a reach's number follows whose token's nets hold no
+                // limit, waits here, once they chose. A survey arc passes
+                // them over.
+                if kind.consumes() && (self.shared(arc) || self.follows(arc)) {
                     let waits = match filter {
                         Some(filter) if filter.over_all().is_none() => all_resolved(
                             self.places,

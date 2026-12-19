@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex};
 use petritype::control::Value;
 use petritype::{
     ArcInfo, AtMost, BuildError, Command, CommandError, EncapsulatedRefusal, Event, FailureKind,
-    Firing, FiringFailed, Launch, LeftBehind, Lent, Limit, Nested, Net, NetBuilder, NetError,
-    NotEnabledReason, Outcome, OutputCount, OutputFault, PassOn, PathStep, PlaceId, PlaceRef,
-    Reach, ReachRefused, ReadArc, Removal, ResetArc, TakeArc, TokenId, TransitionId,
+    Filter, Firing, FiringFailed, Launch, LeftBehind, Lent, Limit, Nested, Net, NetBuilder,
+    NetError, NotEnabledReason, Outcome, OutputCount, OutputFault, PassOn, PathStep, PlaceId,
+    PlaceRef, Reach, ReachRefused, ReadArc, Removal, ResetArc, TakeArc, TokenId, TransitionId,
 };
 
 /// A bus: `Seats` and `Notes`, both ports, and `Spare`, which is not;
@@ -1293,6 +1293,77 @@ fn a_take_all_that_a_reach_follows_takes_no_more_than_the_room() {
     let (token, _) = net.tokens(gone.id()).next().unwrap();
     assert_eq!(inner(&net, gone.id(), token).id(), second);
     assert_eq!(net.count(queue.id()), 3);
+}
+
+/// A reserved firing of `Hold` reads rider `B`. `Board`'s reset arc, which
+/// the entry's most follows, waits for it, whether `Seats` has a capacity,
+/// which bounds the arc, or none, and takes every rider once the reader is
+/// cancelled.
+#[test]
+fn a_take_all_that_a_reach_follows_waits_while_a_token_it_would_take_is_read() {
+    for capacity in [None, Some(5)] {
+        let case = format!("capacity: {capacity:?}");
+        let mut b = NetBuilder::new();
+        let queue = b.place::<String>("Queue");
+        let stop = b.place_nested::<Net>("Stop");
+        b.exposed();
+        b.seed(queue, ["A", "B", "C"].map(String::from));
+        b.seed(stop, [bus(capacity, 0, false)]);
+        let hold = b
+            .transition(
+                "Hold",
+                (ReadArc::new(queue)
+                    .filter(Filter::function("b", |rider: &String| rider == "B"))
+                    .named("rider"),),
+                (),
+                |_: &String| {},
+            )
+            .waits_for_launch()
+            .id();
+        let board = b
+            .transition(
+                "Board",
+                (
+                    TakeArc::new(stop)
+                        .reaching([Reach::new("Seats").at_most_as_many_as("riders")])
+                        .named("bus"),
+                    ResetArc::new(queue).named("riders"),
+                ),
+                (stop.named("bus").passing_on("bus"),),
+                |bus: Lent<Net>, riders: Vec<Lent<String>>| -> Result<(PassOn<Net>,), NetError> {
+                    let seats = bus.place_ref::<String>("Seats").expect("seats");
+                    for rider in riders {
+                        bus.net().put(seats, (*rider).clone())?;
+                    }
+                    Ok((bus.pass_on(),))
+                },
+            )
+            .id();
+        let mut net = b.build().unwrap();
+        let _reserved = net.fire(hold).unwrap().expect("reserved");
+        assert!(net.is_enabled(board), "{case}");
+        assert!(net.is_waiting_for_free_token(board), "{case}");
+        assert_eq!(net.enabling_degree(board), 0, "{case}");
+        let refused = net.fire_with(board, Launch::WAIT).unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                NetError::TokensBeingRead { reader: Some((reader, _)), takes: true, .. }
+                    if *reader == hold
+            ),
+            "{case}: {refused:?}"
+        );
+        assert_eq!(net.count(queue.id()), 3, "{case}");
+        net.apply(Command::cancel(hold)).unwrap();
+        landed(&net.fire_with(board, Launch::WAIT).unwrap().expect("named"));
+        let (token, _) = net.tokens(stop.id()).next().unwrap();
+        assert_eq!(
+            strings(inner(&net, stop.id(), token), "Seats"),
+            ["A", "B", "C"],
+            "{case}"
+        );
+        assert_eq!(net.count(queue.id()), 0, "{case}");
+    }
 }
 
 // ----- D4, D5: a net arriving where a reach declares no most -------------------------

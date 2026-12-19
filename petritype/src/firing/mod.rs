@@ -128,7 +128,7 @@ use crate::transition::FlightMark;
 pub(crate) use abandon::{Elsewhere, LetGo};
 pub(crate) use fire::{NoSeat, Seats};
 pub(crate) use hand_over::{
-    BodyWatch, Job, Seat, ThreadStarter, Wake, Work, countable, start_thread,
+    BodyWatch, Done, Job, Seat, ThreadStarter, Wake, Work, countable, start_thread,
 };
 pub use in_flight::{FiringInFlight, FiringReserved, Holder, Outranker, TakenToken};
 pub(crate) use outcome::{End, Ping};

@@ -751,9 +751,10 @@ impl Job {
     }
 }
 
-/// Marks a body's thread, or an async function's task, done with its
-/// firing as it goes, and calls what the body's return calls.
-pub(super) struct Done(pub(super) Arc<BodyWatch>);
+/// Marks a body's thread, a driver's worker among them, or an async
+/// function's task, done with its firing as it goes, and calls what the
+/// body's return calls.
+pub(crate) struct Done(pub(crate) Arc<BodyWatch>);
 
 impl Drop for Done {
     fn drop(&mut self) {

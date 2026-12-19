@@ -1177,6 +1177,95 @@ fn a_stop_ends_a_run_that_waits_for_an_abandoned_function() {
     }
 }
 
+/// A token whose `Drop` panics, but while a panic unwinds.
+#[derive(Clone, Debug)]
+struct Brittle;
+
+impl Drop for Brittle {
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            panic!("a brittle token broke as it was let go of");
+        }
+    }
+}
+
+/// A driver's worker on which a late result breaks as it is let go of, a
+/// token's `Drop` panicking there, still marks its function returned, and
+/// works on. `Charge`, of priority 1, switched off when its firing fails,
+/// runs past its limit and fails, its function abandoned; that function
+/// then returns a `Brittle` receipt, late. The run waits for the return,
+/// then launches `Refund`, which `Charge` held back, on the same worker,
+/// and comes to rest.
+#[test]
+fn a_worker_whose_late_result_panics_as_it_is_let_go_of_works_on() {
+    let (hand, gate) = (hand_moved(), Gate::new());
+    let threads = Arc::new(Mutex::new(Vec::new()));
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    let orders = b.place::<u32>("Orders");
+    let refunds = b.place::<u32>("Refunds");
+    let receipts = b.place::<Brittle>("Receipts");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [1]);
+    b.seed(refunds, [2]);
+    let (held, ran) = (gate.clone(), Arc::clone(&threads));
+    b.transition(
+        "Charge",
+        (TakeArc::new(orders).named("order"),),
+        (receipts.named("receipt"),),
+        move |_: Lent<u32>| {
+            ran.lock().unwrap().push(thread::current().id());
+            held.pass();
+            (Brittle,)
+        },
+    )
+    .real_time_limit(Duration::from_secs(5))
+    .switched_off_when_failed(true)
+    .priority(1.0);
+    let ran = Arc::clone(&threads);
+    b.transition(
+        "Refund",
+        (TakeArc::new(refunds).named("refund"),),
+        (paid.named("paid"),),
+        move |refund: Lent<u32>| {
+            ran.lock().unwrap().push(thread::current().id());
+            (*refund,)
+        },
+    );
+    let mut net = b.build().unwrap();
+    let (tell, heard) = mpsc::channel();
+    net.observe(move |event, _, _| {
+        if matches!(event, Event::Failed { .. }) {
+            let _ = tell.send(());
+        }
+    });
+    let opens = gate.clone();
+    let helper = thread::spawn(move || {
+        opens.arrivals(1);
+        hand.move_on(Duration::from_secs(6));
+        heard.recv_timeout(PATIENCE).expect("Charge fails");
+        opens.open();
+    });
+
+    let (run, net) = within_patience("the run", move || {
+        let run = drivers::run(&mut net, Mode::Concurrent, Limits::default());
+        (run, net)
+    });
+    helper.join().unwrap();
+    let summary = run.expect("a switched-off failure ends no run");
+    assert!(summary.quiesced);
+    assert_eq!(summary.counts.failed, 1);
+    assert_eq!(summary.counts.landed, 1);
+    assert_eq!(net.count(paid.id()), 1, "Refund landed");
+    assert!(net.abandoned().is_empty(), "Charge's function returned");
+    let threads = threads.lock().unwrap();
+    assert_eq!(threads.len(), 2);
+    assert_eq!(
+        threads[0], threads[1],
+        "Refund ran on the worker Charge's late result broke on"
+    );
+}
+
 /// A pace too long for the clock to end has no deadline: the run waits it
 /// out until the stop, where adding a tick that long to the clock once
 /// panicked. Here the body stops the bell.

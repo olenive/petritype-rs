@@ -346,7 +346,7 @@ use crate::error::{
     FiringFailed, FunctionStillRunning, NetError, NetHeld, NoSpawner, SelectionFailed, StepError,
     ThreadUnavailable, WaitWouldBlock,
 };
-use crate::firing::{BodyWatch, Firing, Job, Launch, Outcome, Ping, Seat, Seats, Unseated};
+use crate::firing::{BodyWatch, Done, Firing, Job, Launch, Outcome, Ping, Seat, Seats, Unseated};
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::nested::Member;
 use crate::net::Net;
@@ -2971,11 +2971,18 @@ fn ended_in(net: &mut Net, way: &[Level], firing: FiringId) -> Option<Option<Fir
 /// A worker is idle again before it hands on what came back, so a driver
 /// that hears of a landing finds the worker free for the next body, and a
 /// run of bodies one at a time keeps one worker. A body's panic is caught,
-/// so no worker dies of one.
+/// so no worker dies of one. Nor does it die of a panic as it hands on what
+/// came back, a late result's token whose `Drop` panics as it is let go of
+/// here: the crew may have handed the idle worker its next body already, so
+/// the panic is let go, its message still reaching stderr through the panic
+/// hook.
 fn work(first: Receiver<Job>, idle: &Weak<Idle>) {
     let mut jobs = first;
     while let Ok(Job { work, then }) = jobs.recv() {
-        let watch = Arc::clone(&work.watch);
+        // Done with the firing as this goes, however it goes, as a body's
+        // own thread is: what lets the net find an abandoned function
+        // returned and the tokens it held free.
+        let done = Done(Arc::clone(&work.watch));
         let returned = work.run();
         let next = idle.upgrade().map(|idle| {
             let (worker, next) = mpsc::channel();
@@ -2984,12 +2991,8 @@ fn work(first: Receiver<Job>, idle: &Weak<Idle>) {
                 .push(worker);
             next
         });
-        then(returned);
-        // Done with the firing, as a body's own thread is: what lets the
-        // net find an abandoned function returned and the tokens it held
-        // free.
-        watch.release();
-        watch.wake();
+        let _ = catch_unwind(AssertUnwindSafe(|| then(returned)));
+        drop(done);
         // The crew is gone: no more bodies.
         let Some(next) = next else {
             return;

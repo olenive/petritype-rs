@@ -587,10 +587,7 @@ impl Net {
         } = firing;
         let mut kept: Vec<Option<Taken>> = consumed
             .iter()
-            .map(|&(place, token)| {
-                let (holder, at) = self.holder_mut(place);
-                Some(holder.places[at.0 as usize].release_taken(token))
-            })
+            .map(|&(place, token)| Some(self.release_taken(place, token)))
             .collect();
         if self.transitions[transition.0 as usize].frees_room {
             self.touch_out(&consumed);
@@ -1544,6 +1541,21 @@ impl Net {
         (written, panicked)
     }
 
+    /// The token a firing took from `place`, out of the keeping of the net
+    /// that holds the place's tokens: this net, or for a window its subnet.
+    /// Where the place holds nets, that net forgets its summary, which
+    /// counted the nets the token carries while the firing held it: the
+    /// token goes back, elsewhere, or nowhere.
+    fn release_taken(&mut self, place: PlaceId, token: TokenId) -> Taken {
+        let (holder, at) = self.holder_mut(place);
+        let slot = &mut holder.places[at.0 as usize];
+        let taken = slot.release_taken(token);
+        if slot.meta.nested.is_some() {
+            holder.kept.forget_summary();
+        }
+        taken
+    }
+
     /// A token passed on back to the place it was taken from, where it
     /// stood among the tokens there, by when it arrived, with its id.
     fn settle(&mut self, place: PlaceId, taken: Taken, values: Option<KeyValues>) {
@@ -1637,8 +1649,7 @@ impl Net {
         // so that the net is whole when an observer reads it at the
         // `Failed`.
         for &(place, token) in &consumed {
-            let (holder, at) = self.holder_mut(place);
-            let taken = holder.places[at.0 as usize].release_taken(token);
+            let taken = self.release_taken(place, token);
             let keys = taken.keys.clone();
             self.settle(place, taken, keys);
         }

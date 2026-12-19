@@ -1300,3 +1300,91 @@ fn between_tries_in_held_subnet_keeps_readiness_consistent_across_advance() {
         Some(petritype::WAITS_FOR_LAUNCH)
     );
 }
+
+/// A net taken through a window onto a subnet's port is counted, once its
+/// firing lands, where it landed, and no longer in the subnet, whose summary
+/// counted it while the firing held it. The net `Till`, at the port `Bay`
+/// of the subnet `Desk`, has a firing of `Charge` between tries throughout,
+/// on a clock that stands still; `Move`, reserved and then launched, takes
+/// it through the window to `Moved`.
+#[test]
+fn a_net_taken_through_a_window_leaves_the_subnet_s_summary_as_it_lands() {
+    #[derive(Debug)]
+    struct Declined;
+    impl std::fmt::Display for Declined {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("declined")
+        }
+    }
+    impl std::error::Error for Declined {}
+
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [1]);
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid"),),
+            |_: Lent<u32>| -> Result<(u32,), Declined> { Err(Declined) },
+        )
+        .inline()
+        .tries(2)
+        .wait_between_tries(petritype::Timing::after(Duration::from_secs(60)))
+        .id();
+    let till = b.build().unwrap();
+
+    let mut b = NetBuilder::new();
+    let bay = b.place_nested::<Net>("Bay");
+    b.port(bay);
+    b.seed(bay, [till]);
+    let desk = b.build().unwrap();
+
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(start()));
+    let desk = b.subnet_place("Desk", desk);
+    let yard = b.port_of::<Net>(desk, "Bay");
+    let moved = b.place_nested::<Net>("Moved");
+    let move_till = b
+        .transition(
+            "Move",
+            (TakeArc::new(yard).named("till"),),
+            (moved.named("till").passing_on("till"),),
+            |till: Lent<Net>| (till.pass_on(),),
+        )
+        .waits_for_launch()
+        .inline()
+        .id();
+    let mut net = b.build().unwrap();
+    let (token, _) = net.tokens(yard.id()).next().expect("the till");
+    let charging = net
+        .nested_scope(yard.id(), token, |nets| nets[0].1.fire(charge).unwrap())
+        .unwrap()
+        .expect("named");
+    assert!(charging.is_between_tries());
+    // Reserved, then between tries, around and in the subnet.
+    let counted = |net: &Net| {
+        let around = net.in_flight_summary();
+        let desk = net.subnet(desk.id()).expect("a subnet").in_flight_summary();
+        (around.reserved, around.between_tries, desk.between_tries)
+    };
+    assert_eq!(counted(&net), (0, 1, 1), "at the port");
+
+    let reserved = net.fire(move_till).unwrap().expect("named");
+    assert!(reserved.is_reserved());
+    assert_eq!(counted(&net), (1, 1, 1), "taken from the port");
+
+    let landed = net
+        .launch_with(
+            move_till,
+            petritype::control::Value::None,
+            petritype::Launch::WAIT,
+        )
+        .unwrap();
+    assert!(landed.outcome().is_some_and(|outcome| outcome.landed()));
+    assert_eq!(net.count(moved.id()), 1);
+    assert!(charging.is_between_tries());
+    assert_eq!(counted(&net), (0, 1, 0), "in Moved alone");
+}

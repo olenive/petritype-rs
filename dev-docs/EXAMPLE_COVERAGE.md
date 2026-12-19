@@ -42,7 +42,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 ## How to read the matrix
 
 - **Conformance column:**
-  - `[n]` is a shared transcript (Python `tests/protocol/`) that exercises the mechanic over the wire. Rust replays all 30, from its verbatim copies in `petritype-runner/tests/protocol/` and from a sibling Python checkout.
+  - `[n]` is a shared transcript (Python `tests/protocol/`) that exercises the mechanic over the wire. Rust replays all 31, from its verbatim copies in `petritype-runner/tests/protocol/` and from a sibling Python checkout.
   - "Py" or "Rs" after a net's name marks a net that exists in one library only.
 - **Viewer column:**
   - A plain name is a viewer example.
@@ -87,11 +87,11 @@ nets that each show several mechanics, without losing any mechanic. So:
 | Results by output arc name (Python `Results`, a Rust struct of outputs), or by position (a Rust tuple) | parcel-distribution [04], shop [07], kitchen [30] | shop | shop (by name); parcel-distribution, match-up (tuples) | parcel-v |
 | One value named for two arcs, copied unless frozen | | stats-ema | | |
 | Output back to a place the transition takes from or reads | parcel-distribution [04], traffic-light [08], levels [09], transit [05], post-office (?3) | traffic-light, transit, match-lengths, levels | traffic-light, transit, parcel-distribution, match-up, levels | parcel-v, traffic-light |
-| Placement function, naming arcs by name (Python) or by handle (Rust), listed on the wire and drawn | wildlife [06] (?10), transit [05] | wildlife, transit, match-lengths, rooms | wildlife, transit | |
+| Placement function, naming arcs by name (Python) or by handle (Rust), listed on the wire and drawn | wildlife [06] (?10), transit [05], kitchen [31] (`Line Up`, and a placement an arc's number refuses) | wildlife, transit, match-lengths, rooms | wildlife, transit | |
 | Several tokens along one arc (a list) | parcel-distribution [04], shop [07], trays [18], depot [23], kiln [28] | shop, traffic-light, empty-list, match-lengths | shop, traffic-light, parcel-distribution, match-up | parcel-v |
 | A token passed on, its id kept and the newest in its place (Python from round 5b, at the same transitions) | traffic-light, stepping-rules, levels, groups, cellar, harbour, odd-names | | levels, parcel-distribution, transit, hike | |
 | A token passed on back to its own place, its id and position kept | trays [18], post-office [19], transit [05], kiln [28] (its id; the crate is last either way), kitchen [30] (`Taste`, two at once) | transit | transit | |
-| Output arcs of one transition sharing a place, each carrying something else, their tokens arriving in the order declared | kitchen [30] (`Plate Up`: a token passed on, then a new one; `Taste`: two passed back) | | | |
+| Output arcs of one transition sharing a place, each carrying something else, their tokens arriving in the order declared or interleaved in a placement's | kitchen [30] (`Plate Up`: a token passed on, then a new one; `Taste`: two passed back), [31] (`Line Up`: soup, salad, soup) | | | |
 | A token changed: taken, and a new one put back in its place | cellar [13], couriers [16], wildlife [06] | hike, wildlife | hike, wildlife | |
 | Nothing produced (an empty list or `None`) | shop [07], parcel-distribution [04] | shop, empty-list | shop, parcel-distribution | |
 | Output into a subnet place's port | levels [09], groups [11], harbour [14], odd-names [15] | levels | levels | levels-v, *levels* |
@@ -201,7 +201,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | Batch firing: one firing that does its transition several times, refused below its least, held by its most and by the room where its tokens go; `times` told with the launch and in the log | kiln [29] (`Throw`, weights 2 and 1, a read arc that reads once, batches of 2 to 3); kitchen [30] (`Clear Pass`, a survey of the place it takes from, which limits `times`) | | | |
 | Batch firing with a guard or a filter asked of each time, a minimum, tries, waiting for launch, auto-concurrency above 1, a token in use; `times` in the state of a firing reserved, in flight or between tries (unit tests only) | | | | |
 | A designer's wait, a wait on a simulated clock, tries with a real-time limit or a deadline, tries in a net inside (unit tests only) | | | | |
-| A failed firing's token back where it stood | workshop [12], couriers [16], post-office [19] (a token that carries a net), kitchen [30] (from three arcs on one place) | | | *post-office* |
+| A failed firing's token back where it stood | workshop [12], couriers [16], post-office [19] (a token that carries a net), kitchen [30] (from three arcs on one place), [31] (a placement refused as it lands) | | | *post-office* |
 | An async function: a launch with no change of `capacity`, a landing, and one stopped at its limit, `failed` with no `abandoned` | workshop [12] (`Ship`, `runs` `"async"`) | two-branch | | |
 | An inline body (any other runs on a thread) | roll-call [17] | | | |
 | Waits for its launch: reserved, then launched on request | traffic-light [08] (`Hold`), cellar [13] (`Inspect`), harbour [14] (`Settle`), post-office [19] (`Audit`) | traffic-light | traffic-light | |
@@ -382,7 +382,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 
 **Shown by exactly one net** (counting twins across libraries as one):
 
-- **kitchen:** survey arc with a least; inhibitor arc with a count above 1; inhibitor arc sharing a place; weight on a read; arcs of every kind on one place; output arcs sharing a place; a batch whose survey limits `times`.
+- **kitchen:** survey arc with a least; inhibitor arc with a count above 1; inhibitor arc sharing a place; weight on a read; arcs of every kind on one place; output arcs sharing a place; a batch whose survey limits `times`; a placement interleaving two arcs into one place.
 - **depot:** `not_equal`, `at_most`, `absent`, `present`, a filter over all and `one_of` on an arc; a real-number key; a key that may be absent; an arc of every token that fills a place with a capacity and leaves the rest.
 - **trays:** room reserved and `held_back` at a port of a carried net.
 - **kiln:** a minimum, filled by a firing, holding arcs back and leaving tokens behind; a second firing held back by a reservation's room; a token passed over for want of room in its net; `place_full` while a reservation holds tokens out; a control's remove, refused by a minimum, and replace; a reservation a switched-off transition does not launch, and one cancelled by `cancel` and by a press.
@@ -417,7 +417,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 - An inhibitor arc that counts a token its own firing takes.
 - Takers that pass over a token being read (Rust `readers_and_takers.rs`, `reset_and_survey_arcs.rs`, `deep_concurrent.rs`): a taker that cannot launch, a reset arc waiting for a reader, what a survey holds, the program refused on a token being read, a net a reader holds passed over. Roll-call [17] has two readers of one token in flight at once; no net has a reader in flight beside a taker.
 - A whole list passed on at once (Rust `PassOnAll`), and a loan compared as its token (Rust `passing_on.rs`).
-- A placement interleaving two output arcs into one place, against results by position and by name (Rust `output_arcs_sharing_a_place.rs`, the search property `place_limits_reset_arc_truncation`).
+- A placement's order into one place against results by position and by name (Rust `output_arcs_sharing_a_place.rs`, the search property `place_limits_reset_arc_truncation`).
 - Large data shared and never copied: Python's `Shared[...]` field (`test_shared.py`). The time-series net, whose tokens hold an array, would be the place to show it.
 - `heartbeat` (Python `test_runner_slow_body.py`, viewer `remote_process.rs`).
 - Wiring beyond the shop's (`petritype/tests/wiring.rs`): a field filled by a net parameter (`Param`), a struct of arcs as one input position beside a plain arc and a parameter, one wiring reused by two transitions, an `Option` output field (zero or one token).
@@ -451,7 +451,7 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
 | trays | Py + Rs runner | 3/2; Unit 2/1 | take with reach, passed on to its own place, a guard reading the carried net, a body passing an order into one of the carried net's ports and taking from the other, a sink, a list, capacity 1 on its port and the unit's, room reserved and held back in the carried net, `place_full`; [18] | room at a port of a carried net |
 | post-office | Py + Rs runner; also served by the viewer's test server | 3/3; Post 2/0, Exposed Post 2/0 | exposed and encapsulated carried nets, a body's refused write failing its firing, inject by nested id landing, take with reach, passed on to its own place, a held net read, `held_by_firing`, a reservation cancelled by `reset`; [19] | an exposed carried net; inject by nested id that lands; a held net read; `held_by_firing`; a reservation cancelled by `reset` |
 | ballroom | Py + Rs runner | 3/2 | two takes on one place (filtered, and plain), arcs in declared order, failure, run stopped by failure; [20], [21] | arcs listed in declared order; a failure stopping a run |
-| kitchen | Py + Rs runner | 14/12 | weights on take and read, inhibitors (count 2, filter, sharing a place), leasts 1 and 2, reset arcs with a filter, surveys with a least; a survey, a reset and a take on one place, the search going back for the survey, a failure putting them back; a take and a read on one place paired by `same_key`, auto-concurrency 3; a token passed on and a new one into `Pass`, capacity 3, held back for room; two passed back; a batch of 1 to 3 whose survey limits `times`; true/false keys; [22], [30] | weight on a read; inhibitor count and sharing; survey with a least; arcs of every kind on one place; output arcs sharing a place; a survey limiting a batch |
+| kitchen | Py + Rs runner | 17/13 | weights on take and read, inhibitors (count 2, filter, sharing a place), leasts 1 and 2, reset arcs with a filter, surveys with a least; a survey, a reset and a take on one place, the search going back for the survey, a failure putting them back; a take and a read on one place paired by `same_key`, auto-concurrency 3; a token passed on and a new one into `Pass`, capacity 3, held back for room; two passed back; a batch of 1 to 3 whose survey limits `times`; true/false keys; two soups and a salad passed on into `Counter` by a placement function, interleaved, and one refused for a soup left out; [22], [30], [31] | weight on a read; inhibitor count and sharing; survey with a least; arcs of every kind on one place; output arcs sharing a place; a survey limiting a batch; a placement interleaving two arcs into one place |
 | depot | Py + Rs runner | 8/7 | eight standard filter forms, a parameter in a filter (changed while loaded), a designer's filter, a filter over all, real and optional keys, reset arcs with a filter, an inhibitor with `one_of`, a capacity of 5 on `Crane` that `lift` fills, leaving the rest, then is held back by; [23] | real key, optional key, `not_equal`, `at_most`, `absent`, `present`, over all; a take-all limited by room |
 | crew | Py + Rs runner | 4/2 | a weight and a take on one place with filters, the search going back, an `all_of` guard of `same_key` and a designer's guard, a guard passing over the oldest, true/false and text keys, a port; [24] | a weight sharing a place; `all_of` guard |
 | bakery | Py + Rs runner; also the viewer's example `bakery`, in process, and its stand-in server | 10/6 | the four timings, two length parameters, a priority over timed transitions, a timed transition that waits for its launch, a net-time deadline, a body on a thread held until an inline one lets it go, exposed; [25]–[27] | timed transitions; a net-time deadline; runs by the clock |
@@ -475,6 +475,7 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
 - **shop, traffic-light, wildlife, transit, and the 15 runner conformance twins:** the same net. The differences are idiom only:
   - Rust marks places serializable, and returns a tuple (the shop a struct of outputs) where Python gives `Results`.
   - Rust's `Settle` and `Arrive` return what their placement functions are handed, the habitat or the destination beside the token, where Python's bodies return the token and its placement function reads its destination.
+  - Rust's `Line Up` hands each dish on beside its name, since a `PassOn` holds nothing of its token for the placement function to read.
   - Rust's traffic light declares `resettable`.
 - **hike** and **levels:** one net in both libraries, held to one stated run by a test in each; Rust's levels declares `resettable`.
 - **match-lengths:** Python uses a placement function; Rust returns a tuple.

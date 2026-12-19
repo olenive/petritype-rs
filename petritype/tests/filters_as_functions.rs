@@ -193,16 +193,20 @@ fn a_reset_arc_whose_filter_is_over_all_waits_under_a_limit_while_any_token_is_i
                 ),
                 "{case}: {refused:?}"
             );
-            let what = if read == 1 {
-                "a token it would take"
+            let (what, why) = if read == 1 {
+                ("a token it would take", "")
             } else {
-                "a token its filter would be handed"
+                (
+                    "a token its filter would be handed",
+                    ", and its filter is handed every token the other arcs leave, none in use, so \
+                     it waits while one is",
+                )
             };
             assert_eq!(
                 refused.to_string(),
                 format!(
                     "transition \"T\" cannot launch now: {what} is being read by the firing of \
-                     transition \"Hold\", until its firing lands"
+                     transition \"Hold\", until its firing lands{why}"
                 ),
                 "{case}"
             );
@@ -287,7 +291,8 @@ fn a_reset_arc_whose_filter_is_over_all_waits_while_a_token_it_is_not_handed_is_
         assert_eq!(
             refused.to_string(),
             "transition \"T\" cannot launch now: a token its filter would be handed is being read \
-             by the firing of transition \"Hold\", until its firing lands",
+             by the firing of transition \"Hold\", until its firing lands, and its filter is \
+             handed every token the other arcs leave, none in use, so it waits while one is",
             "beside {beside}"
         );
         assert_eq!(values(&net, p), [1, 2, 3, 5], "beside {beside}");

@@ -2288,9 +2288,10 @@ pub enum NetError {
     /// stays [enabled](crate::Net::enabled), and launches once a reader
     /// lands; nothing holds the readers back for it. The net is untouched.
     #[error(
-        "transition {name:?} cannot launch now: {} is being read by {}, until its firing lands",
+        "transition {name:?} cannot launch now: {} is being read by {}, until its firing lands{}",
         if *.takes { "a token it would take" } else { "a token its filter would be handed" },
-        reader_words(.reader.as_ref().map(|(_, name)| name.as_str()), .path, .names.as_deref())
+        reader_words(.reader.as_ref().map(|(_, name)| name.as_str()), .path, .names.as_deref()),
+        if *.takes { "" } else { HANDED_WHY }
     )]
     TokensBeingRead {
         /// The transition asked to launch or fire.
@@ -5246,6 +5247,11 @@ fn carrier_busy_words(error: &NetError) -> String {
          net {net_name:?}{within}, which {what} at place {place_name:?} carries, {until}, and {why}"
     )
 }
+
+/// Why a [`NetError::TokensBeingRead`] waits for a token its reset arc's
+/// filter over all would be handed and not take.
+const HANDED_WHY: &str = ", and its filter is handed every token the other arcs leave, none in \
+                          use, so it waits while one is";
 
 /// The firing a [`NetError::BeingRead`] or a [`NetError::TokensBeingRead`]
 /// names: its transition, and where it is.

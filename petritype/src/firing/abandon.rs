@@ -2847,6 +2847,189 @@ mod tests {
         }
     }
 
+    /// `Inbox -(Work)-> Out`, one token, on a clock whose real time is
+    /// `hand`, `Work` of a real-time limit of 5 s failing with [`PenBroke`],
+    /// once it has moved `hand` 6 s on where `late`: on a thread, or async,
+    /// its tasks kept in the list handed back.
+    fn late_pen(
+        hand: &crate::ManualTime,
+        late: bool,
+        async_: bool,
+    ) -> (Net, TransitionId, PlaceRef<u32>, TaskList) {
+        let mut b = NetBuilder::new();
+        b.clock(crate::Clock::real().source(hand.clone()));
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.seed(inbox, [7]);
+        let inputs = (TakeArc::new(inbox).named("inbox"),);
+        let moves = hand.clone();
+        let fail = move || {
+            if late {
+                moves.move_on(Duration::from_secs(6));
+            }
+            PenBroke
+        };
+        let work = if async_ {
+            let outputs = (out.named("out"),);
+            b.transition_async("Work", inputs, outputs, move |_: crate::Loan<u32>| {
+                let fail = fail.clone();
+                async move { Err::<(u32,), PenBroke>(fail()) }
+            })
+            .real_time_limit(Duration::from_secs(5))
+            .id()
+        } else {
+            let outputs = (out.named("out").passing_on("inbox"),);
+            b.transition("Work", inputs, outputs, move |_: Lent<u32>| {
+                Err::<(crate::PassOn<u32>,), PenBroke>(fail())
+            })
+            .real_time_limit(Duration::from_secs(5))
+            .id()
+        };
+        let mut net = b.build().expect("one transition");
+        let tasks = TaskList::default();
+        let keeps = std::sync::Arc::clone(&tasks);
+        net.set_spawner(crate::Spawner::on_own_threads(move |task| {
+            keeps.lock().unwrap().push(task);
+            Ok(())
+        }))
+        .unwrap();
+        net.record_events(true);
+        (net, work, inbox, tasks)
+    }
+
+    /// A call that finds a firing's real-time limit passed while its
+    /// function, marked returned, has its result on its way to the net
+    /// abandons nothing: the mark and what the function came to are kept
+    /// in one step. Returned past the limit, the call fails the firing by
+    /// it, `it failed late`, the function's failure after it; returned in
+    /// time, the call ends nothing, and the result lands as the function's
+    /// own failure. Either way no function is listed, none is told
+    /// returned, and the `Failed` says nothing is abandoned. So on a thread
+    /// and for an async function whose task has ended.
+    #[test]
+    fn a_call_past_the_limit_abandons_no_function_whose_result_is_on_its_way() {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::Arc;
+        use std::task::{Context, Waker};
+
+        for async_ in [false, true] {
+            for late in [true, false] {
+                let case = format!("async {async_}, late {late}");
+                let hand = crate::ManualTime::new(std::time::SystemTime::UNIX_EPOCH);
+                let (mut net, work, inbox, tasks) = late_pen(&hand, late, async_);
+                let launched = net.launch_by_hand(work).expect("enabled");
+                let end = launched.end();
+                end.mind();
+                let firing = Firing::own(net.id(), launched.id(), work, Arc::clone(&end));
+                let held = Gate::default();
+                let on_its_way = held.clone();
+                let (tell, way) = mpsc::channel();
+                let (came, landed) = mpsc::channel();
+                launched.start(move |completed| {
+                    tell.send(()).unwrap();
+                    on_its_way.pass();
+                    end.home(completed);
+                    came.send(()).unwrap();
+                });
+                let poller = async_.then(|| {
+                    let mut task = tasks.lock().unwrap().pop().expect("spawned");
+                    std::thread::spawn(move || {
+                        let polled =
+                            Pin::new(&mut task).poll(&mut Context::from_waker(Waker::noop()));
+                        assert!(polled.is_ready(), "the task ends");
+                    })
+                });
+                way.recv_timeout(Duration::from_secs(20))
+                    .expect("the function returns");
+                if !late {
+                    hand.move_on(Duration::from_secs(6));
+                }
+
+                let ended = net.catch_up();
+                assert!(net.abandoned().is_empty(), "{case}: nothing runs on");
+                if late {
+                    assert_eq!(ended, std::slice::from_ref(&firing), "{case}");
+                    let Some(Outcome::Failed(failed)) = firing.outcome() else {
+                        panic!("{case}: failed, not {:?}", firing.outcome());
+                    };
+                    assert_eq!(failed.kind, FailureKind::TimedOut, "{case}");
+                    assert_eq!(
+                        failed.error_text(),
+                        "firing 1 of transition 'Work' ran past its real_time_limit of 5 s: it \
+                         failed late; then its transition function failed: the pen broke",
+                        "{case}"
+                    );
+                } else {
+                    assert!(ended.is_empty(), "{case}: returned in time");
+                    assert!(firing.outcome().is_none(), "{case}");
+                }
+                held.open();
+                landed
+                    .recv_timeout(Duration::from_secs(20))
+                    .expect("the result comes");
+                if let Some(poller) = poller {
+                    poller.join().unwrap();
+                }
+                net.catch_up();
+                if !late {
+                    let Some(Outcome::Failed(failed)) = firing.outcome() else {
+                        panic!("{case}: failed, not {:?}", firing.outcome());
+                    };
+                    assert_eq!(failed.kind, FailureKind::TransitionFunction, "{case}");
+                    assert_eq!(failed.error_text(), "the pen broke", "{case}");
+                }
+                let told: Vec<bool> = net
+                    .drain_events()
+                    .filter_map(|event| match event {
+                        Event::Failed { abandoned, .. } => Some(abandoned),
+                        Event::FunctionReturned { .. } => panic!("{case}: nothing ran on"),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(told, [false], "{case}: told once, not abandoned");
+                assert_eq!(values(&net, inbox.id()), [7], "{case}: its token is back");
+            }
+        }
+    }
+
+    /// An async function whose task ended, its function having failed,
+    /// before a call finds its firing's real-time limit passed is not
+    /// abandoned: it returned in time, and its firing fails with its own
+    /// failure, told once, nothing listed and no return told.
+    #[test]
+    fn an_async_function_whose_task_ended_before_a_call_finds_its_limit_is_not_abandoned() {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Waker};
+
+        let hand = crate::ManualTime::new(std::time::SystemTime::UNIX_EPOCH);
+        let (mut net, work, inbox, tasks) = late_pen(&hand, false, true);
+        let firing = net.fire(work).unwrap().expect("named");
+        let mut task = tasks.lock().unwrap().pop().expect("spawned");
+        let polled = Pin::new(&mut task).poll(&mut Context::from_waker(Waker::noop()));
+        assert!(polled.is_ready(), "the task ends");
+        hand.move_on(Duration::from_secs(6));
+
+        assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
+        let Some(Outcome::Failed(failed)) = firing.outcome() else {
+            panic!("failed, not {:?}", firing.outcome());
+        };
+        assert_eq!(failed.kind, FailureKind::TransitionFunction);
+        assert_eq!(failed.error_text(), "the pen broke");
+        assert!(net.abandoned().is_empty(), "nothing runs on");
+        let told: Vec<bool> = net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::Failed { abandoned, .. } => Some(abandoned),
+                Event::FunctionReturned { .. } => panic!("nothing ran on"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told, [false], "told once, not abandoned");
+        assert_eq!(values(&net, inbox.id()), [7], "its token is back");
+    }
+
     /// A function's result dropped instead of landed, the function having
     /// failed in time: the drop, then what the function failed with, its
     /// own failure the drop's source.

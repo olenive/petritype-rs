@@ -643,7 +643,8 @@ fn cancel_in_flight_stops_every_async_function() {
 /// The executor lets go of a task, as a runtime that shuts down does: the
 /// next call fails the firing as cancelled, its token back, with no further
 /// try whatever tries remain, and a run ends with it, since no cancel was
-/// asked for.
+/// asked for, in the executor's words, which the run's sweep of the firing
+/// tells as a landing does.
 #[test]
 fn a_task_its_executor_lets_go_of_fails_its_firing_as_cancelled() {
     let signal = Signal::new();
@@ -660,10 +661,7 @@ fn a_task_its_executor_lets_go_of_fails_its_firing_as_cancelled() {
     assert_eq!(k.net.catch_up(), std::slice::from_ref(&firing));
     let failed = failure(&firing);
     assert_eq!(failed.kind, FailureKind::Cancelled);
-    assert_eq!(
-        failed.error.to_string(),
-        "the executor of its async function let go of its task before the function returned"
-    );
+    assert_eq!(failed.error.to_string(), LET_GO);
     assert!(k.net.firings_between_tries().is_empty(), "no further try");
     assert_eq!(values(&k.net, k.inbox), [7]);
 
@@ -686,14 +684,21 @@ fn a_task_its_executor_lets_go_of_fails_its_firing_as_cancelled() {
         });
         net = ran;
         shutting.join().unwrap();
+        // Told in the executor's own words, as a call that lands tells it,
+        // not as a firing dropped.
         assert!(
             matches!(&run, Err(DriverError::FiringFailed { error, .. })
-                if error.kind == FailureKind::Cancelled),
+                if error.kind == FailureKind::Cancelled && error.error_text() == LET_GO),
             "{mode:?}: {run:?}"
         );
         assert_eq!(values(&net, inbox), [7]);
     }
 }
+
+/// What a firing whose async function's executor let go of its task fails
+/// with, however it is ended.
+const LET_GO: &str =
+    "the executor of its async function let go of its task before the function returned";
 
 /// What a future holds to run code of the program's as it is dropped.
 struct OnDrop(Option<Box<dyn FnOnce() + Send>>);

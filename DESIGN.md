@@ -1873,8 +1873,8 @@ visualiser, not built yet; the default drawing keeps the one dotted ring.
 
 **Who is outside.** A transition function, guard or key function of a
 transition of the net around it, by any arc; the program and its drivers;
-a runner's requests. **Inside:** its own transitions' transition
-functions, guards and keys; the commands of its own controls while
+a runner's requests. **Inside:** the functions, guards and keys of its own
+transitions; the commands of its own controls while
 `Net::press` applies them; the tokens its definition starts it with
 (seeds, and a template's tokens); and the engine's own moves, a firing's
 outputs, a failed firing's restore and a deep step's inner firings.

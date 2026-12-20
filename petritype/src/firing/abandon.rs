@@ -2993,6 +2993,230 @@ mod tests {
         }
     }
 
+    /// What ends a firing of [`placing_pen`] from outside it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum EndedBy {
+        /// A cancel of the net's own firings.
+        Cancel,
+        /// Its real-time limit, found passed by a call.
+        TimedOut,
+        /// Its net-time deadline, found passed by a call.
+        DeadlinePassed,
+    }
+
+    /// The instant [`placing_pen`]'s clock starts at.
+    fn placing_start() -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
+    }
+
+    /// `Inbox -(Work)-> Out`, one token, `Work`'s transition function
+    /// returning it and its placement function panicking `no room for it`:
+    /// on a thread, or async, its tasks kept in the list handed back. Ended
+    /// by a limit, the function first moves `hand`, real time, past a
+    /// real-time limit of 5 s, or past a net-time deadline of 300 s on a
+    /// clock that moves with the hand.
+    fn placing_pen(
+        hand: &crate::ManualTime,
+        ended_by: EndedBy,
+        async_: bool,
+    ) -> (Net, TransitionId, PlaceRef<u32>, TaskList) {
+        use crate::{Clock, Loan, PassOn, Placement, PlacementFunction, Timing};
+
+        let mut b = NetBuilder::new();
+        b.clock(match ended_by {
+            EndedBy::DeadlinePassed => Clock::simulated(placing_start())
+                .rate(1.0)
+                .source(hand.clone()),
+            _ => Clock::real().source(hand.clone()),
+        });
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.seed(inbox, [7]);
+        let inputs = (TakeArc::new(inbox).named("inbox"),);
+        let moves = hand.clone();
+        let past = move || match ended_by {
+            EndedBy::Cancel => {}
+            EndedBy::TimedOut => moves.move_on(Duration::from_secs(6)),
+            EndedBy::DeadlinePassed => moves.move_on(Duration::from_secs(360)),
+        };
+        let mut work = if async_ {
+            b.transition_async(
+                "Work",
+                inputs,
+                (out.named("out"),),
+                (move |n: Loan<u32>| {
+                    let past = past.clone();
+                    async move {
+                        past();
+                        *n
+                    }
+                })
+                .placement_function("nowhere", |_: u32| -> Placement {
+                    panic!("no room for it")
+                }),
+            )
+        } else {
+            b.transition(
+                "Work",
+                inputs,
+                (out.named("out").passing_on("inbox"),),
+                (move |n: Lent<u32>| {
+                    past();
+                    n.pass_on()
+                })
+                .placement_function("nowhere", |_: PassOn<u32>| -> Placement {
+                    panic!("no room for it")
+                }),
+            )
+        };
+        match ended_by {
+            EndedBy::Cancel => {}
+            EndedBy::TimedOut => {
+                work.real_time_limit(Duration::from_secs(5));
+            }
+            EndedBy::DeadlinePassed => {
+                work.real_time_limit(Duration::from_secs(600))
+                    .net_time_deadline(Timing::after(Duration::from_secs(300)));
+            }
+        }
+        let work = work.id();
+        let mut net = b.build().expect("one transition");
+        let tasks = TaskList::default();
+        let keeps = std::sync::Arc::clone(&tasks);
+        net.set_spawner(crate::Spawner::on_own_threads(move |task| {
+            keeps.lock().unwrap().push(task);
+            Ok(())
+        }))
+        .unwrap();
+        net.record_events(true);
+        (net, work, inbox, tasks)
+    }
+
+    /// A placement function's panic after a cancel, a real-time limit or a
+    /// deadline has ended its firing is told after it as the placement
+    /// function's failure, of its kind: `...; then its placement function
+    /// failed: panicked: no room for it`. So whether its result had reached
+    /// the net or was on its way when the call ended the firing, on a
+    /// thread and for an async function whose task has ended; nothing is
+    /// abandoned, and no return is told.
+    #[test]
+    fn a_placement_function_s_panic_after_a_cancel_or_a_limit_is_told_as_its_own() {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::Arc;
+        use std::task::{Context, Waker};
+
+        const PLACEMENT: &str = "then its placement function failed: panicked: no room for it";
+        for ended_by in [EndedBy::Cancel, EndedBy::TimedOut, EndedBy::DeadlinePassed] {
+            for async_ in [false, true] {
+                for home in [false, true] {
+                    let case = format!("{ended_by:?}, async {async_}, result home {home}");
+                    let hand = crate::ManualTime::new(placing_start());
+                    let (mut net, work, inbox, tasks) = placing_pen(&hand, ended_by, async_);
+                    let launched = net.launch_by_hand(work).expect("enabled");
+                    let end = launched.end();
+                    end.mind();
+                    let firing = Firing::own(net.id(), launched.id(), work, Arc::clone(&end));
+                    let held = Gate::default();
+                    let on_its_way = held.clone();
+                    let (tell, way) = mpsc::channel();
+                    let (came, landed) = mpsc::channel();
+                    launched.start(move |completed| {
+                        tell.send(()).unwrap();
+                        on_its_way.pass();
+                        end.home(completed);
+                        came.send(()).unwrap();
+                    });
+                    let poller = async_.then(|| {
+                        let mut task = tasks.lock().unwrap().pop().expect("spawned");
+                        std::thread::spawn(move || {
+                            let polled =
+                                Pin::new(&mut task).poll(&mut Context::from_waker(Waker::noop()));
+                            assert!(polled.is_ready(), "the task ends");
+                        })
+                    });
+                    way.recv_timeout(Duration::from_secs(20))
+                        .expect("the function returns");
+                    if home {
+                        held.open();
+                        landed
+                            .recv_timeout(Duration::from_secs(20))
+                            .expect("the result comes");
+                    }
+
+                    // A cancel ends the firing whatever its function came
+                    // to, as one that comes between a cancel's landing of
+                    // what had returned and its cancel of the rest does.
+                    let ended = match ended_by {
+                        EndedBy::Cancel => net.cancel_own(),
+                        _ => net.catch_up(),
+                    };
+                    assert_eq!(ended, std::slice::from_ref(&firing), "{case}");
+                    assert!(net.abandoned().is_empty(), "{case}: nothing runs on");
+                    let Some(Outcome::Failed(failed)) = firing.outcome() else {
+                        panic!("{case}: failed, not {:?}", firing.outcome());
+                    };
+                    let (kind, first) = match ended_by {
+                        EndedBy::Cancel => (FailureKind::Cancelled, super::CANCELLED.to_owned()),
+                        EndedBy::TimedOut => (
+                            FailureKind::TimedOut,
+                            "firing 1 of transition \"Work\" ran past its real_time_limit of 5 \
+                             s: it failed late"
+                                .to_owned(),
+                        ),
+                        EndedBy::DeadlinePassed => (
+                            FailureKind::DeadlinePassed,
+                            format!(
+                                "firing 1 of transition \"Work\" ran past its net_time_deadline \
+                                 of {}: it failed late",
+                                crate::clock::written(placing_start() + Duration::from_secs(300))
+                            ),
+                        ),
+                    };
+                    assert_eq!(failed.kind, kind, "{case}: what ended it sets the kind");
+                    assert_eq!(
+                        failed
+                            .later
+                            .as_ref()
+                            .map(|later| (later.kind, later.error.to_string())),
+                        Some((
+                            FailureKind::PlacementFunction,
+                            "panicked: no room for it".to_owned()
+                        )),
+                        "{case}"
+                    );
+                    let words = format!("{first}; {PLACEMENT}");
+                    assert_eq!(failed.error_text(), words, "{case}");
+                    if !home {
+                        held.open();
+                        landed
+                            .recv_timeout(Duration::from_secs(20))
+                            .expect("the result comes");
+                    }
+                    if let Some(poller) = poller {
+                        poller.join().unwrap();
+                    }
+                    net.catch_up();
+                    let told: Vec<(FailureKind, String, bool)> = net
+                        .drain_events()
+                        .filter_map(|event| match event {
+                            Event::Failed {
+                                kind,
+                                error,
+                                abandoned,
+                                ..
+                            } => Some((kind, error, abandoned)),
+                            Event::FunctionReturned { .. } => panic!("{case}: nothing ran on"),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(told, [(kind, words, false)], "{case}: told once");
+                    assert_eq!(values(&net, inbox.id()), [7], "{case}: its token is back");
+                }
+            }
+        }
+    }
+
     /// An async function whose task ended, its function having failed,
     /// before a call finds its firing's real-time limit passed is not
     /// abandoned: it returned in time, and its firing fails with its own

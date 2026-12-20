@@ -10,7 +10,9 @@
 //! its limit, or whose future drops cleanly, is told by the limit or the
 //! cancel alone. A function a cancel reaches as it returns is told
 //! returned, its failure after the cancel, or abandoned, its failure on its
-//! return: never neither.
+//! return: never neither. A write a function makes as a cancel abandons it
+//! is told after the cancel where its refusal was kept first, and is a
+//! write of an abandoned function, told nowhere, where it was not.
 //!
 //! A function on a thread waits at a gate while the test moves real time,
 //! held by hand, past its limit; an inline or async one moves it itself.
@@ -797,5 +799,146 @@ fn a_function_a_cancel_reaches_as_it_returns_is_returned_or_abandoned_and_loses_
         assert_eq!(told, expected, "{case}");
         assert!(f.net.abandoned().is_empty(), "{case}");
         assert_eq!(f.net.count(f.field.id()), 1, "{case}: the unit is back");
+    }
+}
+
+/// A token whose two nets share the name `a`, which no place takes: its
+/// `nets` waits at `gate` the first time it is asked, where a write of it
+/// has passed the check that its firing is not abandoned and is not yet
+/// judged.
+struct Doubled {
+    a: Net,
+    b: Net,
+    gate: Gate,
+    asked: AtomicBool,
+}
+
+impl fmt::Debug for Doubled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Doubled")
+    }
+}
+
+impl petritype::Nested for Doubled {
+    fn nets(&self) -> Vec<(&str, &Net)> {
+        if !self.asked.swap(true, Ordering::SeqCst) {
+            self.gate.pass();
+        }
+        vec![("a", &self.a), ("a", &self.b)]
+    }
+
+    fn nets_mut(&mut self) -> Vec<(&str, &mut Net)> {
+        vec![("a", &mut self.a), ("a", &mut self.b)]
+    }
+}
+
+/// A cancel of what is in flight meets a function on a thread that puts a
+/// [`Doubled`] into a port of the unit it took, a write refused for its own
+/// fault, and then goes on and returns. Its refusal kept before the cancel
+/// abandons the function, the cancel takes it and tells it after itself.
+/// Judged after, the write is one of an abandoned function: the function is
+/// answered its own refusal all the same, and nothing tells it, neither the
+/// `Failed` nor the function's return.
+#[test]
+fn a_write_judged_as_its_function_is_abandoned_is_told_by_the_moment_its_refusal_is_kept() {
+    for kept_first in [true, false] {
+        let case = if kept_first {
+            "kept first"
+        } else {
+            "judged after"
+        };
+        let (judged, hold) = (Gate::new(), Gate::new());
+        if kept_first {
+            judged.open();
+        } else {
+            hold.open();
+        }
+        let (tell, answered) = mpsc::channel();
+        let mut b = NetBuilder::new();
+        let crates = b.place_nested::<Doubled>("Crates");
+        b.port(crates);
+        let unit = b.build().unwrap();
+        let mut b = NetBuilder::new();
+        let field = b.place_nested::<Net>("Field");
+        b.seed(field, [unit]);
+        let (at_the_check, held) = (judged.clone(), hold.clone());
+        let file = b
+            .transition(
+                "File",
+                (TakeArc::new(field).reaching(["Crates"]).named("unit"),),
+                (field.named("back").passing_on("unit"),),
+                move |unit: Lent<Net>| {
+                    let carried = unit.net();
+                    let crates = carried.place_ref::<Doubled>("Crates").expect("Crates");
+                    let doubled = Doubled {
+                        a: NetBuilder::new().build().unwrap(),
+                        b: NetBuilder::new().build().unwrap(),
+                        gate: at_the_check.clone(),
+                        asked: AtomicBool::new(false),
+                    };
+                    let refused = carried.put(crates, doubled).expect_err("two nets named a");
+                    tell.send(refused.to_string()).expect("the test listens");
+                    held.pass();
+                    (unit.pass_on(),)
+                },
+            )
+            .id();
+        let mut net = b.build().unwrap();
+        net.record_events(true);
+        let returns = Returns::of(&mut net);
+        let firing = net.fire(file).unwrap().expect("named");
+        let refusal = if kept_first {
+            let refusal = answered.recv_timeout(PATIENCE).expect("refused");
+            hold.arrivals(1);
+            Some(refusal)
+        } else {
+            judged.arrivals(1);
+            None
+        };
+        assert_eq!(
+            net.cancel_in_flight(),
+            std::slice::from_ref(&firing),
+            "{case}"
+        );
+        let failed = failure(&firing);
+        assert_eq!(failed.kind, FailureKind::Cancelled, "{case}");
+        let words = match &refusal {
+            Some(refusal) => format!(
+                "the firing was cancelled in flight; then its transition function failed: \
+                 {refusal}"
+            ),
+            None => "the firing was cancelled in flight".to_owned(),
+        };
+        assert_eq!(failed.error_text(), words, "{case}");
+        assert_eq!(net.abandoned().len(), 1, "{case}: it runs on, abandoned");
+        judged.open();
+        hold.open();
+        let refusal = refusal.unwrap_or_else(|| answered.recv_timeout(PATIENCE).expect("refused"));
+        assert!(
+            refusal.starts_with("a token for place \"Crates\" carries two nets named \"a\""),
+            "{case}: the function is answered its own refusal: {refusal}"
+        );
+        returns.next();
+        net.catch_up();
+        let told: Vec<(&str, Option<String>, bool)> = net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::Failed {
+                    error, abandoned, ..
+                } => Some(("Failed", Some(error), abandoned)),
+                Event::FunctionReturned { error, .. } => Some(("FunctionReturned", error, false)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("Failed", Some(words), true),
+                ("FunctionReturned", None, false)
+            ],
+            "{case}"
+        );
+        assert!(net.abandoned().is_empty(), "{case}");
+        assert_eq!(net.count(field.id()), 1, "{case}: the unit is back");
     }
 }

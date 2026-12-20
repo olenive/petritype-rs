@@ -44,9 +44,10 @@
 //! even when the function dropped the `Err` that told it, what the
 //! function came to after it told after it; a limit or a cancel that ends
 //! the firing is told before it, the refusal taken off the hold as the
-//! function returns or the engine abandons it. The
-//! ids of the nets it names go beside the firing's `Failed` event
-//! (`said.rs`).
+//! function returns or the engine abandons it. One met once the engine has
+//! abandoned the function, judged under the lock the abandonment takes, is
+//! kept nowhere and told nowhere. The ids of the nets it names go beside
+//! the firing's `Failed` event (`said.rs`).
 //!
 //! **The shield.** A scope opened on an encapsulated net, or on a shielded one,
 //! lends the nets inside it with a [`Weak`] to the name and id of the
@@ -141,12 +142,23 @@ pub(crate) struct RefusedNets {
 
 impl Hold {
     /// Keeps `refusal`, which names `nets`, unless an earlier one is kept
-    /// already.
+    /// already, or the engine has abandoned the transition function that
+    /// met it. Judged under the lock of the function's watch, which the
+    /// engine takes as it abandons the function and takes what the hold
+    /// keeps, to tell after what ended the firing
+    /// ([`FunctionWatch::abandon`](crate::firing::FunctionWatch::abandon)):
+    /// a refusal kept before that is told so; one met after it is a write
+    /// of an abandoned function, which is not told (`firing.md` 19), and
+    /// nothing of it is kept for a later reader. The function is answered
+    /// its refusal either way.
     fn record(&self, refusal: NetError, nets: RefusedNets) {
-        let mut kept = self.refusal.lock().unwrap_or_else(PoisonError::into_inner);
-        if kept.1.is_none() {
-            *kept = (Some(refusal), Some(nets));
-        }
+        let watch = Arc::clone(&self.watch.lock().unwrap_or_else(PoisonError::into_inner));
+        watch.unless_abandoned(|| {
+            let mut kept = self.refusal.lock().unwrap_or_else(PoisonError::into_inner);
+            if kept.1.is_none() {
+                *kept = (Some(refusal), Some(nets));
+            }
+        });
     }
 
     /// The first refusal, if there was one, taken out.

@@ -3030,6 +3030,73 @@ mod tests {
         assert_eq!(values(&net, inbox.id()), [7], "its token is back");
     }
 
+    /// A refusal a transition function meets is judged as it is kept on its
+    /// firing's hold, under the lock the engine takes as it abandons the
+    /// function. Kept before, the abandonment takes it off the hold, to tell
+    /// after what ended the firing. Met after, the function is answered it
+    /// all the same, but nothing of it is kept on the hold for a later
+    /// reader, a write refused for the abandonment itself included.
+    #[test]
+    fn a_refusal_met_once_its_function_is_abandoned_leaves_nothing_on_the_hold() {
+        use std::sync::Arc;
+
+        use crate::encapsulated::{Mark, Reaching};
+        use crate::firing::FunctionWatch;
+        use crate::{FiringId, NetError, PlaceId};
+
+        let net = NetBuilder::new().build().expect("a net");
+        let refused = || NetError::NoSuchPlace {
+            place: PlaceId::new(3),
+        };
+        for before in [true, false] {
+            let watch = Arc::new(FunctionWatch::new(
+                FiringId::new(1),
+                std::time::Duration::from_secs(5),
+                net.clock.shared(),
+            ));
+            let mut hold = None;
+            let reach = || {
+                let reaching = Reaching {
+                    reaches: Arc::from(Vec::new()),
+                    rules: Arc::from(Vec::new()),
+                    transition: "File".to_owned(),
+                    arcs: Vec::new(),
+                    took: Vec::new(),
+                };
+                (reaching, Vec::new())
+            };
+            let _mark = Mark::by_arc(&mut hold, reach, 0, &watch);
+            let hold = hold.expect("made at the first lending");
+            assert!(watch.begin(), "before {before}: the function starts");
+            if before {
+                hold.refuse_write(net.id(), refused);
+            }
+            assert!(watch.abandon(true), "before {before}: abandoned as it runs");
+            if !before {
+                let answered = hold.refuse_write(net.id(), refused);
+                assert_eq!(answered.to_string(), refused().to_string(), "its own");
+                assert!(matches!(
+                    hold.refuse_if_abandoned(net.id()),
+                    Err(NetError::FiringAbandoned { .. })
+                ));
+            }
+            let told = watch
+                .take_came_to()
+                .map(|came_to| came_to.later.error.to_string());
+            assert_eq!(
+                told,
+                before.then(|| refused().to_string()),
+                "before {before}: told after what ended the firing"
+            );
+            assert!(hold.take_refusal().is_none(), "before {before}");
+            assert_eq!(
+                hold.refused_nets().is_some(),
+                before,
+                "before {before}: the nets the told refusal names, and no others"
+            );
+        }
+    }
+
     /// A function's result dropped instead of landed, the function having
     /// failed in time: the drop, then what the function failed with, its
     /// own failure the drop's source.

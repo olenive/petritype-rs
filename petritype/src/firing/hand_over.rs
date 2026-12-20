@@ -831,6 +831,19 @@ impl FunctionWatch {
         Some(hold)
     }
 
+    /// Calls `keep` under the lock of the phase, unless the engine has
+    /// abandoned the function: how a refusal the function met is kept on
+    /// its firing's hold, judged against the abandonment, which takes what
+    /// the hold keeps under the same lock
+    /// ([`abandon_in`](FunctionWatch::abandon_in)). `keep` takes no lock but
+    /// the hold's own.
+    pub(crate) fn unless_abandoned(&self, keep: impl FnOnce()) {
+        let phase = self.phase();
+        if !phase.abandoned {
+            keep();
+        }
+    }
+
     /// Marks a firing whose deadline failed at its launch as returned in
     /// time, its transition function never called: it fails as it lands, of
     /// kind [`NetFunction`](crate::FailureKind::NetFunction).

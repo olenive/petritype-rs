@@ -1049,9 +1049,9 @@ fn a_launch_inside_waits_for_a_thread_of_the_loaded_tree() {
     assert_eq!(
         refused,
         json!({"code": "waiting_for_thread",
-               "message": "launching firing 1 is refused: transition \"Rest\" waits for a \
-                           thread: its body does not fit, with a capacity of 1 threads and \
-                           bodies in flight: 1 on a thread of its own"})
+               "message": "launching firing 1 is refused: transition \"Rest\" waits for a thread: \
+                           its transition function does not fit, with a capacity of 1 threads and \
+                           functions running on threads: 1 on a thread of its own"})
     );
     let after = |error: &Value, transition: &str| -> String {
         let message = error["message"].as_str().expect("words");

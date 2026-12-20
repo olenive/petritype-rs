@@ -1217,8 +1217,9 @@ fn no_thread_in_tree(
     RpcError::new(
         ErrorCode::WaitingForThread,
         format!(
-            "{act} is refused: transition {name:?} waits for a thread: its body does not \
-             fit, with a capacity of {threads} threads and bodies in flight: {}",
+            "{act} is refused: transition {name:?} waits for a thread: its transition function \
+             does not fit, with a capacity of {threads} threads and functions running on threads: \
+             {}",
             used.join(", ")
         ),
     )

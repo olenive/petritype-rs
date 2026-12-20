@@ -621,8 +621,8 @@ impl Reach {
         }
         if let Some(AtMost::Number(0)) = self.at_most {
             return Some(
-                "a most of 0, which the protocol no longer sends: an entry whose body puts none \
-                 there states a removal alone"
+                "a most of 0, which the protocol no longer sends: an entry where the transition \
+                 function puts none states a removal alone"
                     .to_owned(),
             );
         }
@@ -2254,8 +2254,8 @@ mod tests {
             (json!([{"place": "Seats", "count": 0}]), "a count of 0"),
             (
                 json!([{"place": "Seats", "at_least": 0, "at_most": 0}]),
-                "a most of 0, which the protocol no longer sends: an entry whose body puts none \
-                 there states a removal alone",
+                "a most of 0, which the protocol no longer sends: an entry where the transition \
+                 function puts none states a removal alone",
             ),
             (
                 json!([{"place": "Seats", "count": "all"}]),

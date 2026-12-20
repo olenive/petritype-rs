@@ -41,10 +41,11 @@ use super::Completed;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Launch {
-    /// The capacity in threads the launch is judged against: the net and
-    /// every net inside it never have more functions on threads than this
-    /// many threads' worth, each transition function using `1 / per_thread`
-    /// of one
+    /// The thread limit the launch is judged against, in force in the
+    /// net's whole tree from then on ([`Net::threads`](crate::Net::threads)):
+    /// the tree, the outermost net and every net inside it, never has more
+    /// functions on threads than this many threads' worth, each transition
+    /// function using `1 / per_thread` of one
     /// ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)).
     /// `None` is the default: 16 threads, on every machine.
     pub threads: Option<NonZeroUsize>,

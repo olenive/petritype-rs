@@ -424,8 +424,7 @@ pub(crate) fn mark(nested: NestedVtable, value: &mut ErasedToken, mark: &Mark) {
 /// [`subnet_scope`](Net::subnet_scope) lends its nets with, for the
 /// closure's time: the shield, when the net the scope is opened on is
 /// encapsulated or shielded itself; the functions abandoned and the holds
-/// that keep them from launching; and a capacity in threads lent to that
-/// net.
+/// that keep them from launching; and the calls on threads in the tree.
 ///
 /// The scope keeps it until it ends, also when the closure panics: the
 /// shield lives in it, so every net it shielded is shielded no longer once
@@ -440,11 +439,10 @@ pub(crate) struct Lending {
     /// What holds the nets lent still, none when
     /// nothing does.
     held: Option<Arc<HeldStill>>,
-    /// While the net the scope is opened on is lent a capacity in threads
-    /// ([`Net::within_capacity`]), its cap, and what is in use in it, in
-    /// the nets inside it and in the nets around it: each net lent is lent
-    /// the cap and this less its own count.
-    threads: Option<(std::num::NonZeroUsize, crate::capacity::InUse)>,
+    /// The calls on threads in the net the scope is opened on, in the nets
+    /// inside it and in the nets around it: the tree's count, of which each
+    /// net lent is lent what its own count leaves out.
+    threads: crate::capacity::InUse,
 }
 
 /// What holds still the nets a scope lends, and the nets inside them: the
@@ -478,7 +476,7 @@ pub(crate) struct Shield {
 }
 
 /// What a [`Lending`] found on one net, for [`Lending::restore`], and the
-/// capacity in threads it lent that net, kept until then.
+/// calls on threads around it it lent that net, kept until then.
 pub(crate) struct Found {
     shield: Option<Weak<Shield>>,
     around: Option<Weak<Vec<crate::firing::Elsewhere>>>,
@@ -490,12 +488,9 @@ pub(crate) struct Found {
 impl Lending {
     /// Lends `net` with this lending's shield, and gives back what it had.
     pub(crate) fn lend(&self, net: &mut Net) -> Found {
-        let lent = self.threads.as_ref().map(|(cap, in_use)| {
-            Arc::new(ThreadsLent {
-                cap: *cap,
-                around: crate::capacity::less(in_use.clone(), &net.in_use_deep()),
-            })
-        });
+        let lent = Some(Arc::new(ThreadsLent {
+            around: crate::capacity::less(self.threads.clone(), &net.in_use_deep()),
+        }));
         Found {
             shield: std::mem::replace(&mut net.shield, self.shield.as_ref().map(Arc::downgrade)),
             around: std::mem::replace(&mut net.around, self.abandoned.as_ref().map(Arc::downgrade)),
@@ -708,9 +703,7 @@ impl Net {
             shield: self.shield_for(window).map(Arc::new),
             abandoned: (!abandoned.is_empty()).then(|| Arc::new(abandoned)),
             held: self.held_lent(),
-            threads: self
-                .threads_lent()
-                .map(|lent| (lent.cap, self.in_use_counted())),
+            threads: self.in_use_counted(),
         }
     }
 

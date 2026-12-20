@@ -227,12 +227,13 @@ impl Owner {
     /// `enabled`s the launch left, and its end, for it runs and lands
     /// within the request, which is answered once it has ended. The answer
     /// is about that net, as an `inject`'s is: its version, `path` and
-    /// `nested_id`, the firing listed with its end. The capacity in threads
-    /// is the loaded tree's: the launch, the tries due there it launches
-    /// first, and those its wait launches as its firing lands, are judged
-    /// against the calls on threads anywhere in the tree
-    /// ([`Net::within_capacity`]), and a launch that does not fit is
-    /// refused as a named `fire` is, the reservation standing.
+    /// `nested_id`, the firing listed with its end. The thread limit and
+    /// its count are the loaded tree's, as for every call the library
+    /// takes on a net a scope lends: the launch, the tries due there it
+    /// launches first, and those its wait launches as its firing lands,
+    /// are judged against the calls on threads anywhere in the tree, and a
+    /// launch that does not fit is refused as a named `fire` is, the
+    /// reservation standing.
     fn launch_inside(
         &mut self,
         id: &str,
@@ -245,10 +246,8 @@ impl Owner {
         let began = self.loaded_ref().net.real_time().elapsed();
         let net = &mut self.loaded_mut().net;
         let called = catch_unwind(AssertUnwindSafe(|| {
-            net.within_capacity(launch.threads, |net| {
-                descend_mut(net, &found.levels, |inner| {
-                    inner.launch_with(reservation, value, launch)
-                })
+            descend_mut(net, &found.levels, |inner| {
+                inner.launch_with(reservation, value, launch)
             })
         }));
         let no_net = || {
@@ -299,10 +298,8 @@ impl Owner {
         if after.is_some() {
             let net = &mut self.loaded_mut().net;
             let landed = catch_unwind(AssertUnwindSafe(|| {
-                net.within_capacity(launch.threads, |net| {
-                    descend_mut(net, &found.levels, |inner| {
-                        inner.wait(std::slice::from_ref(&firing)).map(drop)
-                    })
+                descend_mut(net, &found.levels, |inner| {
+                    inner.wait(std::slice::from_ref(&firing)).map(drop)
                 })
             }));
             if let Err(panic) = landed {
@@ -336,7 +333,7 @@ impl Owner {
     /// firing's `failed` told inside `nested` lines, and the answer about
     /// that net, as a `launch`'s there is, the firing listed with its end.
     /// The tries due there that it launches first are judged against the
-    /// loaded tree's capacity, as a launch's are.
+    /// loaded tree's thread limit and count, as a launch's are.
     fn cancel_inside(
         &mut self,
         id: &str,
@@ -345,12 +342,9 @@ impl Owner {
         act: &str,
         out: &mut Vec<Outgoing>,
     ) -> Result<(), RpcError> {
-        let threads = self.launch().threads;
         let net = &mut self.loaded_mut().net;
         let called = catch_unwind(AssertUnwindSafe(|| {
-            net.within_capacity(threads, |net| {
-                descend_mut(net, &found.levels, |inner| inner.cancel(reservation))
-            })
+            descend_mut(net, &found.levels, |inner| inner.cancel(reservation))
         }));
         self.tell_now(None, None, out);
         let firing = match called {

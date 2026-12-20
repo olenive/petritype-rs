@@ -3331,18 +3331,17 @@ fn not_reserved_words(refused: &NotReserved) -> String {
 }
 
 /// A transition firable and able to launch as far as its tokens go, whose
-/// transition function would take the net past its capacity in threads:
-/// every launch is judged against the capacity its caller states, the
-/// `threads` of [`Launch`](crate::Launch) or of a run's
-/// [`Mode`](crate::drivers::Mode), and the calls of transition functions on
-/// threads in the net and in every net inside it, each using
-/// `1 / per_thread` of one, and, within
-/// [`Net::within_capacity`](crate::Net::within_capacity), in the nets
-/// around it. Where the system refuses a thread below the cap while such a
-/// call is in use, that is the cap reached too, `refused` true. Nothing
-/// changed: it may launch once a call's share is given back, which happens
-/// only as the net records how a call ended, its firing landed or failed or
-/// its try failed, or tells an abandoned function's return.
+/// transition function would take its tree past the thread limit: every
+/// launch is judged against the limit its caller states, the `threads` of
+/// [`Launch`](crate::Launch) or of a run's [`Mode`](crate::drivers::Mode),
+/// which is then in force in the tree ([`Net::threads`](crate::Net::threads)),
+/// and the calls of transition functions on threads anywhere in the net's
+/// tree, the nets around it included, each using `1 / per_thread` of one.
+/// Where the system refuses a thread below the limit while such a call is
+/// in use, that is the limit reached too, `refused` true. Nothing changed:
+/// it may launch once a call's share is given back, which happens only as
+/// the net records how a call ended, its firing landed or failed or its try
+/// failed, or tells an abandoned function's return.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(

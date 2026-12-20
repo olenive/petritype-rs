@@ -1075,7 +1075,6 @@ impl NetBuilder {
             wake: None,
             last_pick: None,
             ring_cursor: None,
-            threads: crate::capacity::Capacity::DEFAULT_CAP,
             holds: Vec::new(),
             held_still: None,
             threads_lent: None,

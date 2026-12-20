@@ -1,21 +1,22 @@
-//! The capacity in threads, and what of it is in use.
+//! The thread limit, and the calls on threads counted against it.
 //!
-//! Every launching call, a `fire`, a `step`, a press or a run, states a cap,
-//! or takes the default: a whole number of threads, counted across the net
-//! and every net inside it, at any depth. Each call of a transition function
-//! on a thread uses `1 / per_thread` of it, `per_thread` being its
+//! A tree of nets, the outermost net and every net inside it at any depth,
+//! has one thread limit and one count. Every launching call, a `fire`, a
+//! `step`, a press or a run, on any net of the tree, states the limit, a
+//! whole number of threads, or the default, 16, which is then in force in
+//! the whole tree. Each call of a transition function on a thread
+//! anywhere in the tree uses `1 / per_thread` of it, `per_thread` being its
 //! transition's
 //! ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)),
 //! from the launch of its try until the net records how the try ended, and
 //! for a function the engine abandoned until the net tells its return; an
 //! inline or async function uses none. What is in use is a fact about the
-//! net, whoever launched the functions, and changes only at a call on a
+//! tree, whoever launched the functions, and changes only at a call on a
 //! net, never as a function returns. A firing whose function needs a thread
 //! launches only when its share, added to what is in use, is no more than
-//! the cap. The sum is a sum of fractions, compared exactly in whole
-//! numbers, never in floating point. While
-//! [`Net::within_capacity`](crate::Net::within_capacity) lasts, a call on a
-//! net a scope lends counts the calls in the nets around it too.
+//! the limit. The sum is a sum of fractions, compared exactly in whole
+//! numbers, never in floating point. A net a scope lends counts the calls in
+//! the nets around it, which the scope lends it.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -25,15 +26,12 @@ use std::num::{NonZeroU32, NonZeroUsize};
 /// `per_thread`, none at 0.
 pub(crate) type InUse = BTreeMap<NonZeroU32, u64>;
 
-/// The capacity in threads a net is judged by while
-/// [`Net::within_capacity`](crate::Net::within_capacity) lasts, lent to it
-/// by that call or by a scope opened within it: the cap, and the calls on
-/// threads in the nets around it, by their `per_thread`, which its own
-/// count leaves out. What is in use around a net does not change while it
-/// is lent: a call on it changes only it and the nets inside it.
+/// What a scope lends a net of the calls on threads in the nets around
+/// it, by their `per_thread`, which its own count leaves out. What is in
+/// use around a net does not change while it is lent: a call on it changes
+/// only it and the nets inside it.
 #[derive(Debug)]
 pub(crate) struct ThreadsLent {
-    pub(crate) cap: NonZeroUsize,
     pub(crate) around: InUse,
 }
 

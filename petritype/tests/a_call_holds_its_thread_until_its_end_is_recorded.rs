@@ -495,7 +495,8 @@ fn a_call_in_a_net_inside_holds_the_tree_s_thread_until_that_net_lands_it() {
         "Work, returned, not landed"
     );
     assert_eq!(waiting(net.fire_with(other, capped(1))), (other, vec![1]));
-    // The net around now judges by one thread, the cap its call stated.
+    // Between calls the net around judges by the tree's one thread, which
+    // the call inside and its own stated.
     assert!(net.is_waiting_for_thread(other));
     assert_eq!(net.step_with(capped(1)).unwrap(), []);
     assert!(net.is_waiting_for_thread(other));
@@ -1017,16 +1018,15 @@ fn down<R>(net: &mut Net, levels: usize, act: impl FnOnce(&mut Net) -> R) -> R {
         .expect("the desk's net")
 }
 
-/// Within `within_capacity`, a call on a net inside, at any depth, launches
-/// a try due there only where it fits the capacity of the whole tree: the
-/// one stated there, against every call on a thread anywhere in the tree,
-/// whatever cap the net inside last stated. With one thread, `Work` holds
-/// it, and `Charge`'s second try is due in the till, whose last call
-/// stated four: a catch-up and a step there leave the try waiting. Outside
-/// it, a catch-up there counts that net and the cap it last stated alone,
-/// and launches the try past the tree's one thread.
+/// A call on a net inside, lent by a scope at any depth, is judged by the
+/// tree's count and thread limit, and reads them. With one thread, stated
+/// by the call that launched `Work` at the outermost net after the till's
+/// own call stated four, `Work` holds it, and `Charge`'s second try is due
+/// in the till: a catch-up and a step there leave the try waiting, and the
+/// till reads one thread and `Work`'s call in use. Once `Work` lands, a
+/// catch-up there launches the try.
 #[test]
-fn within_capacity_a_call_inside_counts_every_call_on_a_thread_in_the_tree() {
+fn a_scope_s_call_counts_every_call_on_a_thread_in_the_tree() {
     for levels in [1, 2] {
         let Counter {
             mut net,
@@ -1044,39 +1044,42 @@ fn within_capacity_a_call_inside_counts_every_call_on_a_thread_in_the_tree() {
             charging.is_between_tries(),
             "{levels}: its first call declined"
         );
+        assert_eq!(
+            net.threads().get(),
+            4,
+            "{levels}: the number the till's call stated is the tree's"
+        );
         let working = net.fire_with(work, capped(1)).unwrap().expect("named");
         net.advance().unwrap();
-        let one = NonZeroUsize::new(1);
 
-        let caught = net.within_capacity(one, |net| down(net, levels, Net::catch_up));
-        assert_eq!(caught, [], "{levels}");
+        assert_eq!(down(&mut net, levels, Net::catch_up), [], "{levels}");
         assert!(
             charging.is_between_tries(),
             "{levels}: the catch-up leaves the try waiting for the tree's one thread"
         );
-        let stepped = net.within_capacity(one, |net| {
-            down(net, levels, |till| till.step_with(capped(1)))
-        });
+        let stepped = down(&mut net, levels, |till| till.step_with(capped(1)));
         assert_eq!(stepped.unwrap(), [], "{levels}");
         assert!(
             charging.is_between_tries(),
             "{levels}: the step leaves it waiting too"
         );
+        let read = down(&mut net, levels, |till| {
+            (till.threads(), till.threads_in_use())
+        });
+        assert_eq!(
+            read,
+            (NonZeroUsize::MIN, one_at(1)),
+            "{levels}: the till reads the tree's thread limit and count"
+        );
         assert_eq!(net.threads_in_use(), one_at(1), "{levels}: Work's call");
-        assert_eq!(net.threads(), NonZeroUsize::MIN);
 
+        gate.open();
+        net.wait(&[working]).unwrap();
         down(&mut net, levels, Net::catch_up);
         assert!(
             !charging.is_between_tries(),
-            "{levels}: outside it, the try launches on the till's count alone"
+            "{levels}: the try launches on the thread Work gave back"
         );
-        assert_eq!(
-            net.threads_in_use(),
-            BTreeMap::from([(per_thread(1), 2)]),
-            "{levels}"
-        );
-        gate.open();
-        net.wait(&[working]).unwrap();
         down(&mut net, levels, |till| {
             till.wait(std::slice::from_ref(&charging)).unwrap();
         });
@@ -1084,13 +1087,13 @@ fn within_capacity_a_call_inside_counts_every_call_on_a_thread_in_the_tree() {
     }
 }
 
-/// Within `within_capacity`, a launch of a reservation in a net inside that
-/// does not fit the tree's capacity is refused for want of a thread, what
-/// it says is in use counting the whole tree; and one whose transition is
-/// switched off is refused for that first, before any thread is asked for,
-/// as on the net around. With one thread, `Work` holds it.
+/// A launch of a reservation in a net inside that does not fit the tree's
+/// thread limit is refused for want of a thread, what it says is in use
+/// counting the whole tree; and one whose transition is switched off is
+/// refused for that first, before any thread is asked for, as on the net
+/// around. With one thread, `Work` holds it.
 #[test]
-fn within_capacity_a_launch_inside_is_refused_for_its_switch_before_a_thread() {
+fn a_launch_inside_is_refused_for_its_switch_before_a_thread() {
     let gate = Gate::new();
     let mut inner = NetBuilder::new();
     let sofa = inner.place::<u32>("Sofa");
@@ -1118,10 +1121,8 @@ fn within_capacity_a_launch_inside_is_refused_for_its_switch_before_a_thread() {
     });
     let working = net.fire_with(work, capped(1)).unwrap().expect("named");
     let launch = |net: &mut Net| {
-        net.within_capacity(NonZeroUsize::new(1), |net| {
-            inside(net, desk, |inner| {
-                inner.launch_with(reserved.id(), petritype::control::Value::None, capped(1))
-            })
+        inside(net, desk, |inner| {
+            inner.launch_with(reserved.id(), petritype::control::Value::None, capped(1))
         })
     };
 
@@ -1140,4 +1141,141 @@ fn within_capacity_a_launch_inside_is_refused_for_its_switch_before_a_thread() {
     assert!(reserved.is_reserved(), "the reservation stands");
     gate.open();
     net.wait(&[working]).unwrap();
+}
+
+/// `Work`, held at a gate, and `Other`, which runs at once, in the
+/// outermost net, and `Rest`, which runs at once, in the net in its place
+/// `Desk`: each on a thread, with one token of its own.
+struct Home {
+    net: Net,
+    desk: PlaceRef<Net>,
+    work: TransitionId,
+    other: TransitionId,
+    rest: TransitionId,
+    sofa: PlaceRef<u32>,
+    gate: Gate,
+}
+
+fn home() -> Home {
+    let gate = Gate::new();
+    let mut inner = NetBuilder::new();
+    let sofa = inner.place::<u32>("Sofa");
+    let rested = inner.place::<u32>("Rested");
+    inner.seed(sofa, [1]);
+    let rest = quick(&mut inner, "Rest", sofa, rested);
+    let mut b = NetBuilder::new();
+    let desk = b.place_nested::<Net>("Desk");
+    let work_in = b.place::<u32>("WorkIn");
+    let other_in = b.place::<u32>("OtherIn");
+    let out = b.place::<u32>("Out");
+    b.seed(desk, [inner.build().unwrap()]);
+    b.seed(work_in, [1]);
+    b.seed(other_in, [2]);
+    let work = gated(&mut b, "Work", work_in, out, &gate);
+    let other = quick(&mut b, "Other", other_in, out);
+    // So that the program may take the net at `Desk` out and put one in.
+    b.exposed();
+    Home {
+        net: b.build().unwrap(),
+        desk,
+        work,
+        other,
+        rest,
+        sofa,
+        gate,
+    }
+}
+
+/// The thread limit is the tree's, and so is the count. With one thread,
+/// stated at the outermost net, `Work` holds it: the net inside reads one
+/// thread, `Work`'s call in use and `Rest` waiting for a thread; a fire of
+/// `Rest` there that states one thread is refused, and a run there of one
+/// thread comes to rest with `Rest` not launched. A fire there that states
+/// two launches `Rest`, and two is then the limit in force at the
+/// outermost net, where `Other` no longer waits for a thread.
+#[test]
+fn a_thread_limit_stated_inside_is_the_tree_s() {
+    let Home {
+        mut net,
+        desk,
+        work,
+        other,
+        rest,
+        sofa,
+        gate,
+    } = home();
+    let working = net.fire_with(work, capped(1)).unwrap().expect("named");
+    assert!(net.is_waiting_for_thread(other));
+
+    let read = inside(&mut net, desk, |inner| {
+        (
+            inner.threads(),
+            inner.threads_in_use(),
+            inner.is_waiting_for_thread(rest),
+        )
+    });
+    assert_eq!(read, (NonZeroUsize::MIN, one_at(1), true));
+    let refused = inside(&mut net, desk, |inner| inner.fire_with(rest, capped(1)));
+    assert_eq!(waiting(refused), (rest, vec![1]), "Work's call, around");
+    let ran = inside(&mut net, desk, |inner| {
+        let one = Mode::ConcurrentWith {
+            threads: NonZeroUsize::MIN,
+        };
+        drivers::run(inner, one, drivers::Limits::default())
+    });
+    assert!(ran.unwrap().quiesced, "nothing it can launch or land");
+    let left = inside(&mut net, desk, |inner| inner.count(sofa.id()));
+    assert_eq!(left, 1, "the run launched nothing on the thread Work holds");
+
+    let resting = inside(&mut net, desk, |inner| {
+        let resting = inner.fire_with(rest, capped(2)).unwrap().expect("named");
+        inner.wait(std::slice::from_ref(&resting)).unwrap();
+        resting
+    });
+    assert!(landed(&resting));
+    assert_eq!(
+        net.threads().get(),
+        2,
+        "the number stated inside is the tree's"
+    );
+    assert_eq!(net.threads_in_use(), one_at(1));
+    assert!(
+        !net.is_waiting_for_thread(other),
+        "one of the two threads is free"
+    );
+    gate.open();
+    net.wait(&[working]).unwrap();
+}
+
+/// A net carries no thread limit into a tree or out of one. Put into a
+/// tree, a net whose own call stated five reads the tree's limit; taken out
+/// with its token, it is the outermost net of a tree of its own, in which no
+/// call has stated one, and reads 16; a number stated on it then is its own
+/// tree's alone.
+#[test]
+fn a_net_carries_no_thread_limit_into_or_out_of_its_tree() {
+    let Home {
+        mut net,
+        desk,
+        other,
+        rest,
+        ..
+    } = home();
+    let fired = net.fire_with(other, capped(3)).unwrap().expect("named");
+    net.wait(&[fired]).unwrap();
+    let mut taken = net.take(desk, 1).pop().expect("the net at the desk");
+    assert_eq!(
+        taken.threads().get(),
+        16,
+        "no call in its own tree stated one"
+    );
+    let resting = taken.fire_with(rest, capped(5)).unwrap().expect("named");
+    taken.wait(&[resting]).unwrap();
+    assert_eq!(taken.threads().get(), 5);
+    assert_eq!(net.threads().get(), 3, "the tree it left keeps its own");
+
+    net.put(desk, taken);
+    let (token, _) = net.tokens(desk.id()).next().expect("a net at the desk");
+    let inner = net.nested(desk.id(), token).expect("a nested place")[0].1;
+    assert_eq!(inner.threads().get(), 3, "it reads the tree's limit");
 }

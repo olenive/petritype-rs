@@ -78,11 +78,14 @@
 //!   [auto-concurrency](crate::TransitionBuilder::auto_concurrency), 1
 //!   unless it says more: a transition with that many in flight is not
 //!   enabled.
-//! - **A run has a capacity in threads**, one number for the whole call,
+//! - **A run is judged by a thread limit**, one number for the whole call,
 //!   the nets inside the net included ([below](self#nets-inside-the-net)):
 //!   16 for [`Mode::Concurrent`], on every machine, and `threads` for
-//!   [`Mode::ConcurrentWith`]; the functions in flight that the run takes
-//!   over use it too. Each call of a transition function on a thread uses
+//!   [`Mode::ConcurrentWith`], in force in the net's tree from then on
+//!   ([`Net::threads`]). It counts every call on a thread in the tree: the
+//!   functions in flight that the run takes over, and, on a net a scope
+//!   lends, those of the nets around it, which wait while the scope lasts.
+//!   Each call of a transition function on a thread uses
 //!   `1 / per_thread` of it
 //!   ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)),
 //!   summed exactly, from the launch of its try until the run records how
@@ -2453,9 +2456,9 @@ type Idle = Mutex<Vec<Sender<Job>>>;
 /// its function can start now: its share of the run's [`Capacity`] fits,
 /// and a worker is had for it, an idle one or one spawned for it. So no
 /// function ever waits for a worker. The capacity is the cap of
-/// [`Mode::ConcurrentWith`], else 16, for every firing of the net and of
-/// the nets inside it, whoever launched it: each launch phase begins from
-/// what the net has in use ([`recount`](Crew::recount)), and a function's
+/// [`Mode::ConcurrentWith`], else 16, for every firing of the net's tree,
+/// whoever launched it: each launch phase begins from what the tree has in
+/// use ([`recount`](Crew::recount)), and a function's
 /// share is free once its firing lands, or its try's failure is recorded,
 /// and an abandoned function's once its return is told, never as the
 /// function comes home. A worker is reused for a later function
@@ -2533,8 +2536,9 @@ fn hire(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
 impl Crew {
     /// A crew for a run of `net` of `threads` threads, else 16, that hears
     /// `signal` if it has one, and that takes over
-    /// what is in flight in `net` and the nets inside it. The cap is the
-    /// net's from now on, until the next call that launches states another.
+    /// what is in flight in `net` and the nets inside it. The number is the
+    /// thread limit in force in the net's tree from now on, until the next
+    /// call that launches states another.
     fn new(
         net: &mut Net,
         threads: Option<NonZeroUsize>,
@@ -2542,7 +2546,7 @@ impl Crew {
         signal: Option<&RunSignal>,
     ) -> Crew {
         let cap = threads.unwrap_or(Capacity::DEFAULT_CAP);
-        net.threads = cap;
+        net.state_threads(cap);
         let clock = net.clock.shared();
         let mut crew = Crew {
             idle: Arc::default(),
@@ -2692,8 +2696,8 @@ impl Crew {
         );
     }
 
-    /// Takes the run's account afresh from the count the net keeps of
-    /// itself and every net inside it ([`Net::in_use_deep`]), the cap kept:
+    /// Takes the run's account afresh from the tree's count
+    /// ([`Net::in_use_counted`]), the cap kept:
     /// what each launch phase begins with, so that the run judges by the
     /// one count, a function abandoned until its return is told among it. A
     /// thread the system refused stays refused while nothing in use changed.

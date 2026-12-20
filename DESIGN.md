@@ -1088,10 +1088,12 @@ loop:
     stop when nothing enabled and nothing in flight
 ```
 
-- A run has a capacity in threads, the cap, for the whole tree, and so
-  has every `fire`, `step` and `launch`: `threads` of
-  `Mode::ConcurrentWith` or of `Launch`, else 16 on every machine.
-  `Net::step` is one sweep of the loop above, a maximal step of the net's
+- A tree has one thread limit and one count. The number a run, a `fire`,
+  a `step` or a `launch` on any of its nets states, `threads` of
+  `Mode::ConcurrentWith` or of `Launch`, else 16 on every machine, is in
+  force in the whole tree, kept with the clock the tree shares
+  (`Net::threads`), and a net a scope lends counts the calls on threads
+  of the nets around it. `Net::step` is one sweep of the loop above, a maximal step of the net's
   own transitions at the priority level fixed as it begins, each launched
   as often as its auto-concurrency, its tokens and the cap allow,
   returning at launch. A call of a transition function on a thread uses

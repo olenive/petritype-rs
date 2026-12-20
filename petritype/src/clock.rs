@@ -13,6 +13,8 @@
 //! The types the instants are: std's, or in a browser, which has none std
 //! can read, the page's through `web-time`.
 
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -394,12 +396,20 @@ struct Link {
     outermost: bool,
 }
 
-/// The clock of a tree of nets, shared by every net in it, and the
-/// spawner its outermost net was given, which serves every net in the tree
-/// as its clock does ([`Net::set_spawner`](crate::Net::set_spawner)). A net
-/// that leaves the tree, or one built, restored or duplicated, has a clock
-/// of its own, and so no spawner until given one.
-pub(crate) struct SharedClock(Mutex<Reading>, Mutex<Option<crate::firing::Spawner>>);
+/// The clock of a tree of nets, shared by every net in it; the spawner
+/// its outermost net was given, which serves every net in the tree as its
+/// clock does ([`Net::set_spawner`](crate::Net::set_spawner)); and the
+/// thread limit in force in the tree ([`Net::threads`](crate::Net::threads)).
+/// A net that leaves the tree, or one built, restored or duplicated, has a
+/// clock of its own, and so no spawner until given one, and a thread limit
+/// of 16 until a call states another.
+pub(crate) struct SharedClock {
+    reading: Mutex<Reading>,
+    spawner: Mutex<Option<crate::firing::Spawner>>,
+    /// The number of threads the last call in the tree that stated one
+    /// stated, 16 before any.
+    threads: AtomicUsize,
+}
 
 /// A clock's state: its source, its kind, and the last reading it told,
 /// which the next never goes below.
@@ -424,10 +434,7 @@ enum Kind {
 impl NetClock {
     /// The clock of an outermost net, made from `setting`, a valid one.
     pub(crate) fn new(setting: &Clock) -> NetClock {
-        NetClock::of(Arc::new(SharedClock(
-            Mutex::new(setting.made(RealTime::machine())),
-            Mutex::new(None),
-        )))
+        NetClock::of(Arc::new(SharedClock::of(setting.made(RealTime::machine()))))
     }
 
     fn of(shared: Arc<SharedClock>) -> NetClock {
@@ -471,10 +478,7 @@ impl NetClock {
     /// reading, rate and source: the copy, for the nets inside it.
     fn leave(&self) -> Arc<SharedClock> {
         let mut link = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let copy = Arc::new(SharedClock(
-            Mutex::new(link.shared.lock().clone()),
-            Mutex::new(None),
-        ));
+        let copy = Arc::new(SharedClock::of(link.shared.lock().clone()));
         link.shared = Arc::clone(&copy);
         link.outermost = true;
         copy
@@ -517,13 +521,23 @@ impl std::fmt::Debug for NetClock {
 }
 
 impl SharedClock {
+    /// The clock of a tree that reads `reading`, with no spawner and no
+    /// thread limit stated.
+    fn of(reading: Reading) -> SharedClock {
+        SharedClock {
+            reading: Mutex::new(reading),
+            spawner: Mutex::new(None),
+            threads: AtomicUsize::new(crate::capacity::Capacity::DEFAULT_CAP.get()),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Reading> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.reading.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The spawner of the tree, if its outermost net was given one.
     pub(crate) fn spawner(&self) -> Option<crate::firing::Spawner> {
-        self.1
+        self.spawner
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -531,7 +545,18 @@ impl SharedClock {
 
     /// Gives the tree `spawner`, or takes its spawner off.
     pub(crate) fn set_spawner(&self, spawner: Option<crate::firing::Spawner>) {
-        *self.1.lock().unwrap_or_else(PoisonError::into_inner) = spawner;
+        *self.spawner.lock().unwrap_or_else(PoisonError::into_inner) = spawner;
+    }
+
+    /// The thread limit in force in the tree.
+    pub(crate) fn threads(&self) -> NonZeroUsize {
+        NonZeroUsize::new(self.threads.load(Ordering::Relaxed))
+            .expect("only a whole number of 1 or more is kept")
+    }
+
+    /// Makes `threads` the thread limit in force in the tree.
+    pub(crate) fn set_threads(&self, threads: NonZeroUsize) {
+        self.threads.store(threads.get(), Ordering::Relaxed);
     }
 
     /// The reading the clock tells: a whole millisecond, the exact one

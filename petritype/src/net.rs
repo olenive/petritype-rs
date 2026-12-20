@@ -111,11 +111,6 @@ pub struct Net {
     /// net's own id, or the nested id of a net in a take-turns place
     /// ([`Stepping`]). In memory only: never saved or duplicated.
     pub(crate) ring_cursor: Option<NetId>,
-    /// The capacity in threads of the last call that launched here, a
-    /// `fire`, a `step`, a press or a run, or that
-    /// [`within_capacity`](Net::within_capacity) stated: what a transition
-    /// is judged waiting for a thread against between calls. In memory only.
-    pub(crate) threads: std::num::NonZeroUsize,
     /// The nets this net's transitions hold still, each with the transition
     /// that holds it, firable and waiting: set at each choice of this
     /// net, an unnamed `fire`, a `step` or a step of a run, and kept until
@@ -126,11 +121,10 @@ pub struct Net {
     /// keeps, which lapses when it ends, as [`around`](Net::around) does.
     /// Never saved, duplicated or copied.
     pub(crate) held_still: Option<std::sync::Weak<crate::encapsulated::HeldStill>>,
-    /// The capacity in threads this net is judged by while
-    /// [`within_capacity`](Net::within_capacity) lasts, lent by that call or
-    /// by a scope opened within it: a [`Weak`](std::sync::Weak) to what the
-    /// lender keeps, which lapses when it ends, as
-    /// [`around`](Net::around) does. Never saved, duplicated or copied.
+    /// The calls on threads in the nets around this one, while a scope has
+    /// lent it: a [`Weak`](std::sync::Weak) to what the scope keeps, which
+    /// lapses when it ends, as [`around`](Net::around) does. Never saved,
+    /// duplicated or copied.
     pub(crate) threads_lent: Option<std::sync::Weak<crate::capacity::ThreadsLent>>,
     /// Whether the author declared the net safe to rebuild as a reset. See
     /// [`is_resettable`](Net::is_resettable).

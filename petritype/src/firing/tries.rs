@@ -554,9 +554,9 @@ fn held_by_switch(id: FiringId, name: &str) -> String {
 /// ([`Net::catch_up_deep`]): the nets the nets around the one it is in hold,
 /// by id; the watch of every function abandoned in the tree, or in a net
 /// around it that lent it or one it replaced, as found so far; and the
-/// capacity in threads of the whole tree, the cap of the net asked and the
-/// count of every call on a thread in it, kept as each net it enters lands,
-/// fails and launches, which every try it launches is judged against.
+/// tree's thread limit and the count of every call on a thread in it, kept
+/// as each net it enters lands, fails and launches, which every try it
+/// launches is judged against.
 struct Walk {
     above: Vec<NetId>,
     abandoned: Vec<Arc<FunctionWatch>>,
@@ -596,10 +596,9 @@ impl Net {
     /// abandoned runs in the tree, or in a net around it that lent it
     /// ([`function_still_running`](Net::function_still_running)), one a net
     /// found out of time on the way down included. A try anywhere launches
-    /// only where its call fits the capacity in threads of this net,
+    /// only where its call fits the tree's thread limit,
     /// [`threads`](Net::threads), beside what is [in
-    /// use](Net::threads_in_use) here and in every net inside, as the walk
-    /// has left it. What a program that drives a tree from outside does at
+    /// use](Net::threads_in_use) in the tree, as the walk has left it. What a program that drives a tree from outside does at
     /// its wake, a protocol runner among them, so that a try of a net inside
     /// launches without a call on that net. Hands back every firing it
     /// ended, each net's in the order of their ids and a net's before those

@@ -1180,6 +1180,39 @@ impl Net {
         )
     }
 
+    /// Of this net's own [timed](crate::timing) transitions enabled and due
+    /// at `at`, the index of the one its choice comes to first once the
+    /// clock reads `at`: of those of the highest priority, in declaration
+    /// order, the tie-break's ([`TieBreak`]). A selector is not asked.
+    /// `None` where none is due then.
+    pub(crate) fn timed_first_at(&self, at: crate::SystemTime) -> Option<usize> {
+        let now = self.timed_now()?;
+        let due: Vec<(usize, Option<f64>)> = (0..self.transitions.len())
+            .filter(|&index| {
+                // Due already where the clock has moved on since `at` was read.
+                matches!(self.gate(index, now), Gate::Later(due) | Gate::Due(due) if due == at)
+            })
+            .map(|index| {
+                let priority = self
+                    .kept_ranked(index)
+                    .ok()
+                    .and_then(|ranked| ranked.priority);
+                (index, priority)
+            })
+            .collect();
+        let top = due
+            .iter()
+            .filter_map(|&(_, priority)| priority)
+            .reduce(f64::max);
+        let offered: Vec<TransitionId> = due
+            .iter()
+            .filter(|&&(_, priority)| priority == top)
+            .map(|&(index, _)| TransitionId::new(index as u32))
+            .collect();
+        let first = *offered.first()?;
+        Some(tie_broken(self, first, &offered).0 as usize)
+    }
+
     // ----- selection ------------------------------------------------------
 
     /// The net's own choice of one firing, taken to be fired: among the

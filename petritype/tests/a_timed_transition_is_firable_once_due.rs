@@ -169,11 +169,23 @@ fn everything_that_chooses_asks_firable() {
     ));
     let summary = drivers::run(&mut net, Mode::Sequential, Limits::default()).unwrap();
     assert_eq!(summary.counts.launched, 0, "a run");
-    assert_eq!(summary.waiting.as_deref(), Some(WAITS_FOR_CLOCK));
+    assert_eq!(
+        summary.waiting.as_deref(),
+        Some(
+            "waits for the clock: transition \"Inside\" is due to fire at \
+             2027-01-15T09:00:10.000Z (in the net of the subnet place \"Bay\")"
+        ),
+        "of the two due together, the one a step comes to first"
+    );
     assert!(offered.lock().unwrap().is_empty(), "nothing offered");
 
     assert_eq!(net.advance().unwrap(), nine() + secs(10));
     let fired = [net.fire(None).unwrap(), net.fire(None).unwrap()];
+    assert_eq!(
+        fired[0].as_ref().map(|firing| firing.transition()),
+        Some(inside),
+        "the net inside first, its place's nets stepped before the net around"
+    );
     let (own, deep): (Vec<_>, Vec<_>) = fired
         .into_iter()
         .map(|firing| firing.expect("both due"))
@@ -454,8 +466,10 @@ fn the_fuse_does_not_blow_on_a_transition_waiting_out_its_delay() {
         let summary = drivers::run(&mut net, mode, fused).unwrap();
         assert_eq!(summary.counts.launched, 0, "{mode:?}");
         assert_eq!(
-            summary.waiting.as_deref(),
-            Some(WAITS_FOR_CLOCK),
+            summary.waiting,
+            Some(format!(
+                "{WAITS_FOR_CLOCK}: transition \"Send\" is due to fire at 2027-01-15T09:00:10.000Z"
+            )),
             "{mode:?}"
         );
         assert!(!summary.quiesced, "{mode:?}");

@@ -61,6 +61,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
 use crate::capacity::Capacity;
+use crate::clock::{DueKind, SystemTime};
 use crate::deep::Level;
 use crate::encapsulated::{self, REACH_INTO, STEP_THE_NETS_IN};
 use crate::error::{NetError, PathStep, StepError};
@@ -1485,16 +1486,28 @@ impl Net {
     /// in a net a deep step enters, enabled and not yet due, or the next try
     /// or the net-time deadline of a firing between tries here or in any net
     /// at rest inside that no firing holds still, a passive place's
-    /// included: `waits for the clock`
-    /// ([`WAITS_FOR_CLOCK`](crate::WAITS_FOR_CLOCK)). Where the first of
-    /// those instants is the deadline of a firing between tries whose
-    /// transition is switched off, the words go on with that firing's, as
-    /// below, and its deadline: `waits for the clock: firing 1 of
-    /// transition "Charge" waits between tries for its transition to be
-    /// switched on, and reaches its net_time_deadline at
-    /// 2027-01-15T08:00:01.000Z`. On a clock that moves a run sleeps until
-    /// that instant; [`next_due`](Net::next_due) says when, unless something
-    /// no run wakes for is due sooner. A switch: a firing between tries
+    /// included: `waits for the clock: `
+    /// ([`WAITS_FOR_CLOCK`](crate::WAITS_FOR_CLOCK)), then the one thing a
+    /// run wakes for first, and when, in the words of a
+    /// [`DueFirst`](crate::DueFirst), said where: `transition "Ping" is due
+    /// to fire at 2027-01-15T08:00:10.000Z`, `the next try of firing 1 of
+    /// transition "Charge" is due at ...`, `firing 1 of transition "Charge"
+    /// reaches its net_time_deadline at ...`, which for a firing whose
+    /// transition is switched off says that first, `firing 1 of transition
+    /// "Charge" waits between tries for its transition to be switched on,
+    /// and reaches its net_time_deadline at ...`, or, where it comes sooner
+    /// than any of those, the recheck of a transition that reads external
+    /// state, here or in a net a step enters, `transition "Look" is due to
+    /// be asked again at ...`. Of things due at the same instant, the one a
+    /// run comes to first: its round fails the firings past their deadline,
+    /// then launches the tries due, net by net, this net first and then
+    /// each net inside in walk order, each net's firings by id; then its
+    /// choice fires a timed transition, the nets in the order a deep step
+    /// comes to them ([`Stepping`]), and of one net's own, of the highest
+    /// priority, the one its [tie-break](crate::TieBreak) takes (a selector
+    /// is not asked). On a clock that moves a run sleeps until that
+    /// instant; [`next_due`](Net::next_due) says when, unless something no
+    /// run wakes for is due sooner. A switch: a firing between tries
     /// whose transition is switched off, here or in such a net inside, the
     /// first by id in walk order: `firing 1 of transition "Charge" waits
     /// between tries for its transition to be switched on`, said where.
@@ -1551,27 +1564,115 @@ impl Net {
         if self.can_launch_deep() {
             return None;
         }
-        let summary = self.summary();
-        if summary.reserved > 0 {
+        if self.summary().reserved > 0 {
             return Some(crate::WAITS_FOR_LAUNCH.to_owned());
         }
-        // What a run at rest sleeps until on a clock that moves: the net
-        // waits for the clock, and for a firing's switch as well where what
-        // the clock brings first is that firing's deadline.
-        if summary.flights == 0
-            && let Some(due) = self.due_later()
-        {
-            return Some(match self.switched_off_within(Some(due)) {
-                Some(firing) => format!("{}: {firing}", crate::WAITS_FOR_CLOCK),
-                None => crate::WAITS_FOR_CLOCK.to_owned(),
-            });
+        if let Some(clock) = self.clock_words() {
+            return Some(clock);
         }
         // A firing between tries whose transition is switched off waits for
         // its switch, which no clock brings.
-        if let Some(waits) = self.switched_off_within(None) {
+        if let Some(waits) = self.switched_off_within() {
             return Some(waits);
         }
         self.first_in_use().or_else(|| self.first_held())
+    }
+
+    /// What [`waiting`](Net::waiting) says of the clock, nothing here or in
+    /// a net a deep step enters able to launch. Where nothing is in flight and
+    /// something a run at rest wakes for is due later
+    /// ([`due_later`](Net::due_later)), the one it wakes for first: a
+    /// recheck in this net or a net a step enters, held still by nothing,
+    /// where one comes sooner, the first in the order a step comes to the
+    /// nets ([`first_in_turns`](Net::first_in_turns)); else what is due
+    /// first, and of things due together the one the run comes to first.
+    /// Its round fails what is past its deadline and launches the tries due
+    /// before anything is chosen, net by net down the tree
+    /// ([`between_said_at`](Net::between_said_at)); then its choice fires a
+    /// timed transition, in a net in the order a step comes to the nets,
+    /// and of a net's own the one its choice takes
+    /// ([`timed_first_at`](Net::timed_first_at)).
+    fn clock_words(&self) -> Option<String> {
+        if self.summary().flights > 0 {
+            return None;
+        }
+        let due = self.due_later()?;
+        let now = self.now();
+        let mut recheck: Option<SystemTime> = None;
+        self.first_in_turns(&mut |net| {
+            if let Some((until, _)) = net.earliest_recheck().filter(|&(until, _)| until > now) {
+                recheck = Some(recheck.map_or(until, |earliest| earliest.min(until)));
+            }
+            None
+        });
+        let words = match recheck.filter(|&recheck| recheck < due) {
+            Some(at) => self.first_in_turns(&mut |net| {
+                let (_, index) = net.earliest_recheck().filter(|&(until, _)| until == at)?;
+                Some(net.own_due_words(index, at, DueKind::Recheck))
+            }),
+            None => self.between_said_at(due).or_else(|| {
+                self.first_in_turns(&mut |net| {
+                    let index = net.timed_first_at(due)?;
+                    Some(net.own_due_words(index, due, DueKind::Fires))
+                })
+            }),
+        };
+        // What a run wakes for at `due` is found where the kept readiness
+        // found it.
+        #[cfg(feature = "check-kept-answers")]
+        assert!(words.is_some(), "what a run wakes for at {due:?} is found");
+        Some(match words {
+            Some(words) => format!("{}: {words}", crate::WAITS_FOR_CLOCK),
+            None => crate::WAITS_FOR_CLOCK.to_owned(),
+        })
+    }
+
+    /// The first words `find` gives of this net, or of a net at rest in a
+    /// place a deep step enters, held still by no firing here, at any depth,
+    /// in the order a deep step comes to them: the turns ahead of this net's
+    /// own, its own, the turns behind ([`Stepping`]), each net with every
+    /// net inside it before the next; then, in walk order, a net those turns
+    /// pass over for now, one held for a transition that waits for its token
+    /// or in an outer-first place while something here is in flight. Said
+    /// where.
+    fn first_in_turns(&self, find: &mut dyn FnMut(&Net) -> Option<String>) -> Option<String> {
+        let ahead = self.turns(Part::Ahead);
+        let behind = self.turns(Part::Behind);
+        let passed_over: Vec<Member> = self
+            .members()
+            .into_iter()
+            .filter(|member| {
+                !self.held(member) && !ahead.iter().chain(&behind).any(|turn| turn.id == member.id)
+            })
+            .collect();
+        let inside = |member: &Member, find: &mut dyn FnMut(&Net) -> Option<String>| {
+            let words = self.member(*member)?.first_in_turns(find)?;
+            let step = match member.at {
+                At::Token { token, .. } => PathStep::Token {
+                    place: PlaceId(member.place as u32),
+                    token,
+                    net: String::new(),
+                },
+                At::Subnet => PathStep::Subnet {
+                    place: PlaceId(member.place as u32),
+                },
+            };
+            Some(words + &self.where_words(&step))
+        };
+        for member in &ahead {
+            if let Some(words) = inside(member, find) {
+                return Some(words);
+            }
+        }
+        if let Some(words) = find(self) {
+            return Some(words);
+        }
+        for member in behind.iter().chain(&passed_over) {
+            if let Some(words) = inside(member, find) {
+                return Some(words);
+            }
+        }
+        None
     }
 
     /// Whether something firable here, or in a net a deep step enters, can
@@ -1641,11 +1742,32 @@ impl Net {
     /// `words` of a net inside this one, said where: in the net of `token`
     /// of `place`, or of the subnet place `place` where `token` is `None`.
     pub(crate) fn said_where(&self, place: PlaceId, token: Option<TokenId>, words: &str) -> String {
-        let at = match token {
-            Some(token) => format!("token {token:?} of place"),
-            None => "the subnet place".to_owned(),
+        let step = match token {
+            Some(token) => PathStep::Token {
+                place,
+                token,
+                net: String::new(),
+            },
+            None => PathStep::Subnet { place },
         };
-        format!("{words} (in the net of {at} {:?})", self.place_name(place))
+        format!("{words}{}", self.where_words(&step))
+    }
+
+    /// Where the net `step` leads to from this one is, as
+    /// [`waiting`](Net::waiting) says it after words about that net: ` (in
+    /// the net of token TokenId(3) of place "Tills")`, or ` (in the net of
+    /// the subnet place "Desk")`.
+    pub(crate) fn where_words(&self, step: &PathStep) -> String {
+        match step {
+            PathStep::Token { place, token, .. } => format!(
+                " (in the net of token {token:?} of place {:?})",
+                self.place_name(*place)
+            ),
+            PathStep::Subnet { place } => format!(
+                " (in the net of the subnet place {:?})",
+                self.place_name(*place)
+            ),
+        }
     }
 
     // ----- internals ------------------------------------------------------

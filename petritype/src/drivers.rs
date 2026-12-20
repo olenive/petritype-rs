@@ -529,13 +529,15 @@ pub struct RunSummary {
     /// [`Net::waiting`] tells it: a firing reserved waits for its launch,
     /// which a run does not make; the net waits for the clock, for a timed
     /// transition or for the next try or the deadline of a firing between
-    /// tries, a passive place's net's included; a firing between tries
+    /// tries, a passive place's net's included, the words naming the one
+    /// first due, and when; a firing between tries
     /// waits for its transition to be switched on; a transition
     /// is enabled, and every token it fits is in use by a firing the call
     /// did not launch, which the words name; or a net a reader holds still
     /// has something enabled. A run given [`Limits::until`] on a clock that
     /// stands still that cannot advance past something due in a net no step
-    /// enters waits for the clock too, unless a launch is waited for.
+    /// enters waits for the clock too, for that, unless a launch is waited
+    /// for.
     /// `None` otherwise: the call quiesced, a limit, the fuse or the signal's
     /// stop ended it with something it could still launch, or it failed. A
     /// summary carried by a [`DriverError`] has none. Words rather than a
@@ -1324,7 +1326,8 @@ fn sequential_round(
 /// The summary of a run that came to rest ([`Tally::summary_at_end`]). One
 /// given [`Limits::until`] on a clock that stands still, short of it, could
 /// not advance past something due at the reading in a net no step enters:
-/// it waits for the clock, unless a launch is waited for.
+/// it waits for the clock, for that, which the advance was refused for,
+/// unless a launch is waited for.
 fn summary_at_rest(net: &Net, tally: &Tally, limits: Limits) -> RunSummary {
     let mut summary = tally.summary_at_end(net, true);
     let now = net.now();
@@ -1332,7 +1335,7 @@ fn summary_at_rest(net: &Net, tally: &Tally, limits: Limits) -> RunSummary {
         && limits.until.is_some_and(|until| now < until)
         && net.next_due().is_some_and(|due| due <= now);
     if held_by_clock && summary.waiting.as_deref() != Some(crate::WAITS_FOR_LAUNCH) {
-        summary.waiting = Some(crate::WAITS_FOR_CLOCK.to_owned());
+        summary.waiting = net.first_due_words();
         summary.quiesced = false;
     }
     summary

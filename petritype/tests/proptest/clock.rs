@@ -514,11 +514,15 @@ fn assert_still_invariants(
         // Waiting reason must agree with firable & timed-not-yet-due.
         let waiting = fix.net.waiting();
         if firable.is_empty() && any_waiting_later {
-            prop_assert_eq!(
-                waiting.as_deref(),
-                Some(WAITS_FOR_CLOCK),
-                "{}: expected WAITS_FOR_CLOCK when only future timed transitions enabled",
-                label
+            let head = format!("{WAITS_FOR_CLOCK}: transition ");
+            prop_assert!(
+                waiting.as_deref().is_some_and(
+                    |words| words.starts_with(&head) && words.contains(" is due to fire at ")
+                ),
+                "{}: expected WAITS_FOR_CLOCK and the timed transition first due when only \
+                 future timed transitions enabled, got {:?}",
+                label,
+                waiting
             );
         } else if !firable.is_empty() {
             prop_assert_eq!(
@@ -1328,11 +1332,13 @@ proptest! {
                     let timed_later = net.due(t_timed).is_some_and(|d| d > net.now());
                     if firable.is_empty() && !timed_later {
                         let waiting = net.waiting();
-                        prop_assert_ne!(
-                            waiting.as_deref(),
-                            Some(WAITS_FOR_CLOCK),
-                            "{}: recheck alone must not report WAITS_FOR_CLOCK",
-                            label
+                        prop_assert!(
+                            !waiting
+                                .as_deref()
+                                .is_some_and(|words| words.starts_with(WAITS_FOR_CLOCK)),
+                            "{}: recheck alone must not report WAITS_FOR_CLOCK, got {:?}",
+                            label,
+                            waiting
                         );
                     }
                 }

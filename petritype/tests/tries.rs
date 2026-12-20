@@ -1090,6 +1090,11 @@ fn a_placement_function_that_panics_is_tried_again_as_itself() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
+/// What a till's net says, at rest at nine with `Charge`'s next try due a
+/// second on.
+const NEXT_TRY_AT_ONE_SECOND: &str = "waits for the clock: the next try of firing 1 of \
+                                      transition \"Charge\" is due at 2027-01-15T08:00:01.000Z";
+
 #[test]
 fn a_firing_between_tries_is_cancelled_by_its_id() {
     let mut till = still(&[false, true], nothing, |charge| {
@@ -1097,7 +1102,11 @@ fn a_firing_between_tries_is_cancelled_by_its_id() {
     });
     // A run on a clock that stands still ends at rest with it between tries.
     let summary = drivers::run(&mut till.net, Mode::Sequential, Limits::default()).unwrap();
-    assert_eq!(summary.waiting.as_deref(), Some(petritype::WAITS_FOR_CLOCK));
+    assert_eq!(
+        summary.waiting.as_deref(),
+        Some(NEXT_TRY_AT_ONE_SECOND),
+        "the try is due"
+    );
     let between = till.net.firings_between_tries();
     assert_eq!(between.len(), 1);
     // A cancel of the oldest reservation passes it by.
@@ -1278,7 +1287,7 @@ fn a_run_on_a_clock_that_stands_still_rests_between_tries() {
         let summary = drivers::run(&mut till.net, mode, Limits::default()).unwrap();
         assert_eq!(
             summary.waiting.as_deref(),
-            Some(petritype::WAITS_FOR_CLOCK),
+            Some(NEXT_TRY_AT_ONE_SECOND),
             "{mode:?}"
         );
         assert_eq!(till.net.firings_between_tries().len(), 1, "{mode:?}");
@@ -2973,15 +2982,23 @@ fn said_where(net: &Net, within: Option<Within>) -> String {
 fn waits_for(net: &Net, within: Option<Within>, left: Left) -> String {
     let switch = "firing 1 of transition \"Charge\" waits between tries for its transition to be \
                   switched on";
-    match left {
-        Left::Try | Left::Deadline => petritype::WAITS_FOR_CLOCK.to_owned(),
-        Left::SwitchedOff => format!(
-            "{}: {switch}, and reaches its net_time_deadline at 2027-01-15T08:00:01.000Z{}",
-            petritype::WAITS_FOR_CLOCK,
-            said_where(net, within)
-        ),
-        Left::Switch => format!("{switch}{}", said_where(net, within)),
-    }
+    let due = match left {
+        Left::Try => "the next try of firing 1 of transition \"Charge\" is due at \
+                      2027-01-15T08:00:01.000Z"
+            .to_owned(),
+        Left::Deadline => "firing 1 of transition \"Charge\" reaches its net_time_deadline at \
+                           2027-01-15T08:00:01.000Z"
+            .to_owned(),
+        Left::SwitchedOff => {
+            format!("{switch}, and reaches its net_time_deadline at 2027-01-15T08:00:01.000Z")
+        }
+        Left::Switch => return format!("{switch}{}", said_where(net, within)),
+    };
+    format!(
+        "{}: {due}{}",
+        petritype::WAITS_FOR_CLOCK,
+        said_where(net, within)
+    )
 }
 
 /// The nets a till may be in, for [`left_till`].
@@ -3126,7 +3143,10 @@ fn a_firing_held_by_its_switch_is_said_where_it_is_and_after_the_clock() {
             let (net, _, _) = left_till(within, Clock::simulated(nine()), Left::Switch, true);
             assert_eq!(
                 net.waiting().as_deref(),
-                Some(petritype::WAITS_FOR_CLOCK),
+                Some(
+                    "waits for the clock: transition \"Ring\" is due to fire at \
+                     2027-01-15T08:00:30.000Z"
+                ),
                 "{case}: Ring is due later"
             );
             assert_eq!(net.next_due(), Some(nine() + secs(30)), "{case}");

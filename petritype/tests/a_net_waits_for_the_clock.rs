@@ -32,6 +32,11 @@ fn secs(n: u64) -> Duration {
 
 const MODES: [Mode; 2] = [Mode::Sequential, Mode::Concurrent];
 
+/// What a net that waits for the clock says, `what` due first.
+fn clock_due(what: &str) -> String {
+    format!("{WAITS_FOR_CLOCK}: {what}")
+}
+
 /// A builder going by `clock`, its places open to the test.
 fn going_by(clock: Clock) -> NetBuilder {
     let mut b = NetBuilder::new();
@@ -117,7 +122,8 @@ fn a_net_that_waits_for_the_clock_says_so() {
     assert_eq!(net.waiting(), None, "Toil is in flight");
     gate.open();
     net.wait(&[firing]).unwrap();
-    assert_eq!(net.waiting().as_deref(), Some(WAITS_FOR_CLOCK));
+    let words = clock_due("transition \"Send\" is due to fire at 2027-01-15T09:00:10.000Z");
+    assert_eq!(net.waiting(), Some(words));
     assert!(!net.is_quiescent_deep());
     assert_eq!(net.enabled(), [send], "not a dead marking");
     assert!(net.firable().unwrap().is_empty());
@@ -269,8 +275,10 @@ fn on_a_still_clock_a_run_ends_waiting_for_the_clock() {
         assert_eq!(summary.counts.launched, 1, "{mode:?}: Post");
         assert!(!summary.quiesced, "{mode:?}");
         assert_eq!(
-            summary.waiting.as_deref(),
-            Some(WAITS_FOR_CLOCK),
+            summary.waiting,
+            Some(clock_due(
+                "transition \"Send\" is due to fire at 2027-01-15T09:00:10.000Z"
+            )),
             "{mode:?}"
         );
         assert_eq!(net.next_due(), Some(nine() + secs(10)), "{mode:?}");
@@ -328,7 +336,11 @@ fn on_a_still_clock_a_run_that_goes_on_idles_until_its_signal() {
             (summary, net)
         });
         let next = || heard.recv_timeout(PATIENCE).expect("the run goes on");
-        assert_eq!(next(), WAITS_FOR_CLOCK, "{mode:?}");
+        assert_eq!(
+            next(),
+            clock_due("transition \"Send\" is due to fire at 2027-01-15T09:00:10.000Z"),
+            "{mode:?}"
+        );
         woken.store(true, Ordering::SeqCst);
         signal.wake();
         assert_eq!(next(), "landed", "{mode:?}");
@@ -394,7 +406,11 @@ fn on_a_moving_clock_a_run_that_goes_on_sleeps_until_the_next_due() {
                 let counter = net.state_counter();
                 if net.counts().landed == 1 {
                     run_signal.stop();
-                } else if last == Some(counter) && net.waiting().as_deref() == Some(WAITS_FOR_CLOCK)
+                } else if last == Some(counter)
+                    && net.waiting()
+                        == Some(clock_due(
+                            "transition \"Ring\" is due to fire at 2027-01-15T09:00:10.000Z",
+                        ))
                 {
                     arm.store(true, Ordering::SeqCst);
                 }
@@ -481,8 +497,10 @@ fn on_a_moving_clock_a_run_that_ends_sleeps_until_until() {
         assert_eq!(summary.counts.launched, 1, "{mode:?}: Kick");
         assert!(!summary.quiesced, "{mode:?}");
         assert_eq!(
-            summary.waiting.as_deref(),
-            Some(WAITS_FOR_CLOCK),
+            summary.waiting,
+            Some(clock_due(
+                "transition \"Ring\" is due to fire at 2027-01-15T09:01:00.000Z"
+            )),
             "{mode:?}"
         );
     }
@@ -772,9 +790,12 @@ fn what_is_due_where_no_step_goes_holds_a_run_given_until() {
         assert_eq!(net.now(), nine() + secs(20), "{mode:?}: as far as it");
         assert!(!summary.quiesced, "{mode:?}");
         assert_eq!(
-            summary.waiting.as_deref(),
-            Some(WAITS_FOR_CLOCK),
-            "{mode:?}"
+            summary.waiting,
+            Some(clock_due(
+                "transition \"Carried\" is due to fire at 2027-01-15T09:00:20.000Z \
+                 (in the net of token TokenId(0) of place \"Shelf\")"
+            )),
+            "{mode:?}: what the advance is refused for"
         );
         assert_eq!(net.next_due(), Some(nine() + secs(20)), "{mode:?}");
         assert!(
@@ -810,8 +831,10 @@ fn on_a_still_clock_a_run_advances_to_each_due_and_ends_at_until() {
         assert_eq!(net.now(), nine() + secs(35), "{mode:?}");
         assert!(!summary.quiesced, "{mode:?}");
         assert_eq!(
-            summary.waiting.as_deref(),
-            Some(WAITS_FOR_CLOCK),
+            summary.waiting,
+            Some(clock_due(
+                "transition \"Ping\" is due to fire at 2027-01-15T09:00:40.000Z"
+            )),
             "{mode:?}"
         );
         let on_time: Vec<(SystemTime, Option<SystemTime>)> = [10, 20, 30]

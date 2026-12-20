@@ -2610,35 +2610,12 @@ fn due_first(
 ) -> String {
     use crate::clock::DueKind;
     let way = way_words(path, names) + if path.is_empty() { "" } else { "," };
-    let due = crate::clock::written(due);
-    let (what, when) = match kind {
-        DueKind::Fires => (
-            format!("transition {name:?}{} is due to fire at {due}", way),
-            "it happens when its net next chooses",
-        ),
-        DueKind::Recheck => (
-            format!(
-                "transition {name:?}{} is due to be asked again at {due}",
-                way
-            ),
-            "it happens when its net next chooses or is read",
-        ),
-        DueKind::Deadline(firing) => (
-            format!(
-                "{}{} reaches its net_time_deadline at {due}",
-                firing_of(firing, name),
-                way
-            ),
-            "it ends when its net next lands or fails it",
-        ),
-        DueKind::Try(firing) => (
-            format!(
-                "the next try of {}{} is due at {due}",
-                firing_of(firing, name),
-                way
-            ),
-            "it happens when its net next lands and fails firings",
-        ),
+    let what = due_what(name, &way, due, kind);
+    let when = match kind {
+        DueKind::Fires => "it happens when its net next chooses",
+        DueKind::Recheck => "it happens when its net next chooses or is read",
+        DueKind::Deadline(_) => "it ends when its net next lands or fails it",
+        DueKind::Try(_) => "it happens when its net next lands and fails firings",
     };
     let tail = match (reached, kind) {
         (true, DueKind::Fires) => "the clock's reading, and has not been chosen: that happens \
@@ -2656,6 +2633,33 @@ fn due_first(
         (false, _) => format!("before the instant asked: advance to that first, and {when}"),
     };
     format!("the clock stands still, and {what}, {tail}")
+}
+
+/// What is due, and when, in the words of a [`DueFirst`] and of
+/// [`Net::waiting`](crate::Net::waiting): of transition `name`, `way`
+/// saying where it is, or empty, at `due`.
+pub(crate) fn due_what(
+    name: &str,
+    way: &str,
+    due: crate::SystemTime,
+    kind: crate::clock::DueKind,
+) -> String {
+    use crate::clock::DueKind;
+    let due = crate::clock::written(due);
+    match kind {
+        DueKind::Fires => format!("transition {name:?}{way} is due to fire at {due}"),
+        DueKind::Recheck => format!("transition {name:?}{way} is due to be asked again at {due}"),
+        DueKind::Deadline(firing) => format!(
+            "{}{way} reaches its net_time_deadline at {due}",
+            firing_of(firing, name)
+        ),
+        DueKind::Try(firing) => {
+            format!(
+                "the next try of {}{way} is due at {due}",
+                firing_of(firing, name)
+            )
+        }
+    }
 }
 
 /// A named [`fire`](crate::Net::fire) of a [timed](crate::timing)

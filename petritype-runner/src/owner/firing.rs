@@ -912,8 +912,8 @@ impl Owner {
             .ok()
             .flatten();
         let reserved = net.in_flight_summary().reserved > 0;
-        // The words go on after the head where a firing between tries waits
-        // for its switch as well (`Net::waiting`).
+        // The words go on after the head with what is first due
+        // (`Net::waiting`).
         let waits_for_clock = !reserved
             && catch_unwind(AssertUnwindSafe(|| net.waiting()))
                 .ok()

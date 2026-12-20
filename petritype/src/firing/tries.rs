@@ -9,7 +9,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Weak};
 
-use crate::clock::SystemTime;
+use crate::clock::{DueKind, SystemTime};
 use crate::encapsulated::{Hold, RefusedNets};
 use crate::error::{FiringFailed, LaterFailure, Panicked, WaitFailed, failure_text};
 use crate::event::{Event, FailureKind, InputToken};
@@ -465,13 +465,8 @@ impl Net {
 impl Net {
     /// What [`waiting`](Net::waiting) says of the first firing of this
     /// net's own between tries, in the order of ids, whose transition is
-    /// switched off, which no clock launches; with `deadline`, of the first
-    /// whose net-time deadline is then, that deadline said as well: `None`
-    /// where none is.
-    pub(crate) fn switched_off_between_tries(
-        &self,
-        deadline: Option<SystemTime>,
-    ) -> Option<String> {
+    /// switched off, which no clock launches: `None` where none is.
+    pub(crate) fn switched_off_between_tries(&self) -> Option<String> {
         if !self.has_between_tries() {
             return None;
         }
@@ -482,26 +477,76 @@ impl Net {
                 slot.flights
                     .iter()
                     .filter(|flight| flight.is_between_tries())
-                    .filter(move |flight| {
-                        deadline.is_none_or(|at| flight.watch.deadline_at() == Some(at))
-                    })
                     .map(move |flight| (flight.id, &slot.name))
             })
             .min_by_key(|(id, _)| id.0)
-            .map(|(id, name)| {
-                let waits = format!(
-                    "{} waits between tries for its transition to be switched on",
-                    crate::error::firing_of(id, name)
-                );
-                match deadline {
-                    Some(at) => format!(
-                        "{waits}, and reaches its net_time_deadline at {}",
-                        crate::clock::written(at)
-                    ),
-                    None => waits,
-                }
-            })
+            .map(|(id, name)| held_by_switch(id, name))
     }
+
+    /// What a run's round does first at `at` of this net's own firings
+    /// between tries, in [`waiting`](Net::waiting)'s words: it fails each
+    /// whose net-time deadline is then before it launches any try, so the
+    /// first of those by id, whatever its switch says; else, of those whose
+    /// transition is switched on and whose next try is then, the first by
+    /// id. `None` where none is.
+    pub(crate) fn between_first_at(&self, at: SystemTime) -> Option<String> {
+        if !self.has_between_tries() {
+            return None;
+        }
+        let deadline = self
+            .transitions
+            .iter()
+            .enumerate()
+            .flat_map(|(index, slot)| {
+                slot.flights
+                    .iter()
+                    .filter(|flight| {
+                        flight.is_between_tries() && flight.watch.deadline_at() == Some(at)
+                    })
+                    .map(move |flight| (flight.id, index))
+            })
+            .min_by_key(|(id, _)| id.0);
+        if let Some((id, index)) = deadline {
+            return Some(self.own_due_words(index, at, DueKind::Deadline(id)));
+        }
+        self.next_tries()
+            .into_iter()
+            .filter(|&(due, _, _)| due == at)
+            .min_by_key(|&(_, _, id)| id.0)
+            .map(|(_, index, id)| self.own_due_words(index, at, DueKind::Try(id)))
+    }
+
+    /// What is due at `at` of this net's own transition at `index`, in the
+    /// words of a [`DueFirst`](crate::DueFirst), where it is left unsaid:
+    /// the deadline of a firing between tries whose transition is switched
+    /// off says that first, `firing 1 of transition "Charge" waits between
+    /// tries for its transition to be switched on, and reaches its
+    /// net_time_deadline at ...`.
+    pub(crate) fn own_due_words(&self, index: usize, at: SystemTime, kind: DueKind) -> String {
+        let slot = &self.transitions[index];
+        if let DueKind::Deadline(id) = kind
+            && !slot.switched_on
+            && slot
+                .flight(id)
+                .is_some_and(|flight| flight.is_between_tries())
+        {
+            return format!(
+                "{}, and reaches its net_time_deadline at {}",
+                held_by_switch(id, &slot.name),
+                crate::clock::written(at)
+            );
+        }
+        crate::error::due_what(&slot.name, "", at, kind)
+    }
+}
+
+/// That firing `id` of transition `name` waits between tries for its
+/// transition to be switched on, in [`waiting`](Net::waiting)'s words.
+fn held_by_switch(id: FiringId, name: &str) -> String {
+    format!(
+        "{} waits between tries for its transition to be switched on",
+        crate::error::firing_of(id, name)
+    )
 }
 
 /// What a walk down a tree from the net asked keeps as it goes

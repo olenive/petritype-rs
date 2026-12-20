@@ -297,7 +297,7 @@ pub enum Stepping {
     /// turn-takers have nothing to fire.
     OuterFirst,
     /// `"passive"`: deep stepping never enters the place; the program or a
-    /// body steps its nets.
+    /// transition function steps its nets.
     Passive,
 }
 
@@ -346,18 +346,21 @@ pub struct Transition {
     /// transition alone, beside `batch_at_least`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_at_most: Option<BatchAtMost>,
-    /// How many of its bodies are counted for each thread of a run's
-    /// capacity, each running on a thread of its own, at least 1 (§5.1).
+    /// How many calls of its transition function are counted for each
+    /// thread of a run's capacity, each running on a thread of its own, at
+    /// least 1 (§5.1).
     pub per_thread: u32,
     /// Its priority (§5.1): a number, 0 for one that
     /// declares none, or its priority function's name.
     pub priority: Priority,
-    /// How its body runs (§5.1): `"thread"`, on a thread of its own;
-    /// `"inline"`, on the thread that runs its firing; or `"async"`, as a
-    /// task of the runtime's executor, using no thread (§6.3).
+    /// How its transition function runs (§5.1): `"thread"`, on a thread of
+    /// its own; `"inline"`, on the thread that runs its firing; or
+    /// `"async"`, as a task of the runtime's executor, using no thread
+    /// (§6.3).
     pub runs: petritype::Runs,
     /// Whether its firings wait to be launched (§5.1): one chosen is
-    /// reserved, its tokens held, and its body starts at a `launch`.
+    /// reserved, its tokens held, and its transition function starts at a
+    /// `launch`.
     pub waits_for_launch: bool,
     /// The seconds of real time one of its firings may take, its own or its
     /// net's (§5.1, §6.3).
@@ -371,9 +374,9 @@ pub struct Transition {
     /// transition with one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<Guard>,
-    /// The placement function composed after its body (§5.1), by its name
-    /// alone, in a designer's guard's shape; written only for a transition
-    /// with one.
+    /// The placement function composed after its transition function
+    /// (§5.1), by its name alone, in a designer's guard's shape; written
+    /// only for a transition with one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement_function: Option<PlacementFunction>,
     /// What one of its functions reads that the net does not hold (§5.1);
@@ -406,8 +409,8 @@ pub struct Transition {
 }
 
 /// A [`Transition`]'s `placement_function` (§5.1): the function composed
-/// after its body that says what goes along which output arc, and in what
-/// order, by its name alone: `{"function": "route"}`.
+/// after its transition function that says what goes along which output
+/// arc, and in what order, by its name alone: `{"function": "route"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlacementFunction {
     /// Its name.
@@ -487,7 +490,8 @@ pub struct TransitionDetail {
 /// token; an inhibitor arc carries `count` in place of `list_of`; an output
 /// arc is `{name, place, port?, transition, direction: "out"}` with either
 /// `count` or both `at_least` and `at_most`, and `passes_on` for one that
-/// passes tokens on: a body gives its result per output arc, by name.
+/// passes tokens on: a transition function gives its result per output arc,
+/// by name.
 ///
 /// An arc on a port place of one of the net's subnet places names the
 /// subnet place as `place` and the port as `port` (§12.7). A reader keys an
@@ -519,9 +523,9 @@ pub struct TopologyArc {
     /// arc.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub does: Option<Does>,
-    /// How many tokens an input arc that takes or reads hands its body as a
-    /// list, where it declares one, a list of 1 included; an arc of one
-    /// token, handed as it is, carries none.
+    /// How many tokens an input arc that takes or reads hands its
+    /// transition function as a list, where it declares one, a list of 1
+    /// included; an arc of one token, handed as it is, carries none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_of: Option<ListOf>,
     /// For an inhibitor arc, how many tokens hold its transition back;
@@ -548,9 +552,9 @@ pub struct TopologyArc {
     /// (§13.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<Filter>,
-    /// The places of its tokens' nets an input arc says its body changes,
-    /// each with what the body puts there, in the declared order (§5.1);
-    /// written only when there are some.
+    /// The places of its tokens' nets an input arc says its transition
+    /// function changes, each with what the function puts there, in the
+    /// declared order (§5.1); written only when there are some.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reaches: Vec<Reach>,
     /// `true` on an input arc that takes and cancels what is reserved in
@@ -563,16 +567,16 @@ pub struct TopologyArc {
 
 /// An entry of an input [`TopologyArc`]'s `reaches`: `{"place"}`, a place
 /// of the nets the arc's tokens carry, by its name there, with what the
-/// body puts there each firing, in each net taken, where the entry declares
-/// it, in an output arc's words: `count`, or `at_least` and `at_most`, and
-/// `passes_on` for an entry that moves the tokens an input arc took; and
-/// what the body removes there, where the entry states it: `removes`, an
-/// exact number, or `removes_at_least` and `removes_at_most`, a number or
-/// `"any"`. An entry that declares no number carries the place alone, and
-/// one that states a removal alone, which puts none there, carries no
-/// number of what it puts. A least with no most has `"at_most": "any"`, and
-/// `"removes_at_most": "any"` for a removal. A numeric most is never below
-/// the least, and never 0.
+/// transition function puts there each firing, in each net taken, where the
+/// entry declares it, in an output arc's words: `count`, or `at_least` and
+/// `at_most`, and `passes_on` for an entry that moves the tokens an input
+/// arc took; and what the function removes there, where the entry states
+/// it: `removes`, an exact number, or `removes_at_least` and
+/// `removes_at_most`, a number or `"any"`. An entry that declares no number
+/// carries the place alone, and one that states a removal alone, which puts
+/// none there, carries no number of what it puts. A least with no most has
+/// `"at_most": "any"`, and `"removes_at_most": "any"` for a removal. A
+/// numeric most is never below the least, and never 0.
 ///
 /// `{"place": "Driver", "count": 1, "removes": 1}`, `{"place": "Log",
 /// "removes_at_least": 0, "removes_at_most": 2}`.
@@ -580,8 +584,8 @@ pub struct TopologyArc {
 pub struct Reach {
     /// The place, by its name in the nets the arc's tokens carry.
     pub place: String,
-    /// Exactly how many tokens the body puts there: a number of 1 or more,
-    /// or as many as an input arc took.
+    /// Exactly how many tokens the transition function puts there: a number
+    /// of 1 or more, or as many as an input arc took.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<Count>,
     /// The fewest it puts there, with `at_most`.
@@ -590,10 +594,12 @@ pub struct Reach {
     /// The most it puts there, 1 or more, with `at_least`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_most: Option<AtMost>,
-    /// The input arc whose tokens the body moves there, by name.
+    /// The input arc whose tokens the transition function moves there, by
+    /// name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passes_on: Option<String>,
-    /// Exactly how many tokens the body removes there, 1 or more.
+    /// Exactly how many tokens the transition function removes there, 1 or
+    /// more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removes: Option<u32>,
     /// The fewest it removes there, with `removes_at_most`.
@@ -805,8 +811,9 @@ pub enum Does {
     Take,
     /// Lends its tokens where they lie, to look at.
     Read,
-    /// Hands the body nothing, and enables its transition only while its
-    /// place holds fewer than its `count` of tokens its filter accepts.
+    /// Hands the transition function nothing, and enables its transition
+    /// only while its place holds fewer than its `count` of tokens its
+    /// filter accepts.
     Inhibit,
     /// A word this version does not know, written back unchanged.
     #[serde(untagged)]
@@ -846,9 +853,9 @@ impl Count {
 }
 
 /// How many tokens an input [`TopologyArc`] that takes or reads hands its
-/// body as a list, its `list_of`: a number of 1 or more, a 1 included, or
-/// `"all"`, every token the place holds that its filter accepts, of which
-/// the arc's `at_least` must be present.
+/// transition function as a list, its `list_of`: a number of 1 or more, a 1
+/// included, or `"all"`, every token the place holds that its filter
+/// accepts, of which the arc's `at_least` must be present.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ListOf {
     /// A number of tokens, 1 or more: the arc weight.
@@ -1028,7 +1035,8 @@ impl<'de> Deserialize<'de> for BatchAtMost {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AtMost {
     /// A number, not below the least: 1 or more on an output arc, and 0 or
-    /// more on a reach entry, where 0 says the body puts nothing there.
+    /// more on a reach entry, where 0 says the transition function puts
+    /// nothing there.
     Number(u32),
     /// `"any"`: any number from the least.
     Any,

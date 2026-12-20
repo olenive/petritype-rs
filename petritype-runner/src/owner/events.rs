@@ -69,9 +69,10 @@ pub(super) fn taken(tokens: &[InputToken]) -> Vec<InputToken> {
 }
 
 /// The entries as an inner firing's launch left them, taken just before
-/// its body ran within an unnamed `fire` (`Net::fire_choice_with`): what
-/// the `enabled`s right after its `launched` tell, ahead of the landing the
-/// same call made ([`Owner::tell_events`]).
+/// its transition function ran within an unnamed `fire`
+/// (`Net::fire_choice_with`): what the `enabled`s right after its
+/// `launched` tell, ahead of the landing the same call made
+/// ([`Owner::tell_events`]).
 pub(super) struct AfterLaunch {
     /// The loaded net's.
     outer: Vec<(String, Enabling)>,
@@ -543,7 +544,7 @@ pub(super) struct Telling<'a> {
     /// The id of the net the events happened in.
     pub(super) id: NetId,
     /// That net; `None` when it cannot be read, an inner net whose token a
-    /// body holds.
+    /// transition function holds.
     pub(super) net: Option<&'a Net>,
     /// Its generation, which a `reloaded` carries: 1 for an inner net,
     /// which is in its first generation for as long as it exists.
@@ -750,8 +751,8 @@ impl Telling<'_> {
                 }
             }
             // The token as its event found it: by the time the line is
-            // written the same call may have taken it again, and a body may
-            // hold the inner net it is in.
+            // written the same call may have taken it again, and a
+            // transition function may hold the inner net it is in.
             event @ (Event::Added { place, token, .. } | Event::Mutated { place, token, .. }) => {
                 let told = told(*place, *token);
                 token_line(names, net, lens, event, told, version, running).expect("a token event")
@@ -777,7 +778,8 @@ impl Telling<'_> {
             },
             // An `import_marking`: the marking was replaced wholesale and is
             // not told as events (DESIGN §8.1), so a reader refetches. Inside
-            // an inner net, a body loading a saved cabin, say.
+            // an inner net, a transition function loading a saved cabin,
+            // say.
             Event::Resynced => Notification::Reloaded {
                 generation: self.generation,
                 reason: "resync".into(),

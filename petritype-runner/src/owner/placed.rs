@@ -1,7 +1,8 @@
 //! What a batch's lines tell of a token or a net, read as each event
 //! happens (PROTOCOL.md §7.1, §12.3, §13.4): a batch is told after the call
 //! that logged it, when a token one of its events placed may already be
-//! taken again, or replaced, and an inner net may be held by a body.
+//! taken again, or replaced, and an inner net may be held by a transition
+//! function.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};

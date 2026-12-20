@@ -171,7 +171,7 @@ pub struct DistinctResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LogOutcome {
-    /// It landed: its body's result is in the net.
+    /// It landed: its transition function's result is in the net.
     Landed,
     /// It failed: what it took is put back, and the entry carries `error`.
     Failed,
@@ -207,7 +207,7 @@ pub struct LogEntry {
     pub firing: u64,
     /// The transition.
     pub transition: String,
-    /// When the body started.
+    /// When the transition function started.
     pub started_at: String,
     /// For a timed transition's firing, the due instant it was chosen for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -229,7 +229,8 @@ pub struct LogEntry {
     pub consumed: Vec<LogToken>,
     /// The tokens it placed, by output arc; none for a firing that failed.
     pub produced: Vec<LogToken>,
-    /// The note its body set, for a firing that landed with one.
+    /// The note its transition function set, for a firing that landed with
+    /// one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// The failure's text, for `"failed"`.

@@ -169,11 +169,11 @@ impl Method {
 
     /// Whether it acts on the outer net alone (PROTOCOL.md §12.3): a `path`
     /// or a `nested_id` on it is `invalid_params`. An inner net's switches
-    /// and parameters are its template's, or an outer body's to set. A
-    /// `launch` takes one, as `inject` does: a reservation in a net inside
-    /// is launched by the program or the wire, since a control acts on the
-    /// loaded net alone, and so does a `cancel`. The clock is the loaded
-    /// net's, which every net inside goes by.
+    /// and parameters are its template's, or an outer transition function's
+    /// to set. A `launch` takes one, as `inject` does: a reservation in a
+    /// net inside is launched by the program or the wire, since a control
+    /// acts on the loaded net alone, and so does a `cancel`. The clock is
+    /// the loaded net's, which every net inside goes by.
     fn is_outer_only(self) -> bool {
         match self {
             Method::Fire

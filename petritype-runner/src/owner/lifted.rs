@@ -93,7 +93,8 @@ impl<'e> Lifted<'e> {
     }
 
     /// The net it happened in, if its token is where the event says, at
-    /// every level: not while a body holds it, nor once it is gone.
+    /// every level: not while a transition function holds it, nor once it
+    /// is gone.
     pub(super) fn live<'a>(&self, outer: &'a Net) -> Option<&'a Net> {
         self.levels.iter().try_fold(outer, |here, level| {
             let found = match level.token {

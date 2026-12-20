@@ -4,15 +4,15 @@
 //!
 //! [`Owner`] owns the registry and the loaded net and turns each [`Input`]
 //! into the [`Outgoing`] lines it causes. It creates no threads of its own:
-//! the net starts a thread for each body that is not inline, and the
-//! function given to [`Owner::wake_on_return`] tells the caller when a body
-//! returns, for it to feed [`Input::Returned`]. Every instant it tells is
-//! read from the loaded net's clock ([`Net::now`]) as it is told, and every
-//! real time it counts, how long a firing took and when a firing in flight
-//! runs out of time ([`Owner::wake_in`]), from that clock's source of real
-//! time ([`Net::real_time`]). It writes nothing, so every behaviour of the protocol can be
-//! tested by feeding it inputs, a net's clock moved by hand among them, and
-//! reading what comes out.
+//! the net starts a thread for each transition function that is not inline,
+//! and the function given to [`Owner::wake_on_return`] tells the caller
+//! when a function returns, for it to feed [`Input::Returned`]. Every
+//! instant it tells is read from the loaded net's clock ([`Net::now`]) as
+//! it is told, and every real time it counts, how long a firing took and
+//! when a firing in flight runs out of time ([`Owner::wake_in`]), from that
+//! clock's source of real time ([`Net::real_time`]). It writes nothing, so
+//! every behaviour of the protocol can be tested by feeding it inputs, a
+//! net's clock moved by hand among them, and reading what comes out.
 
 mod address;
 mod args;
@@ -137,7 +137,7 @@ pub struct InnerAddress {
 /// How many entries `get_log` keeps (PROTOCOL.md §8).
 const LOG_CAPACITY: usize = 1000;
 
-/// What a body's return calls ([`Owner::wake_on_return`]).
+/// What a transition function's return calls ([`Owner::wake_on_return`]).
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// One thing that happened to the runner.
@@ -145,8 +145,8 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 pub enum Input {
     /// A request line, already parsed.
     Request(Request),
-    /// A body of the loaded net has returned, a function the engine
-    /// abandoned among them: what the function given to
+    /// A transition function of the loaded net has returned, a function the
+    /// engine abandoned among them: what the function given to
     /// [`Owner::wake_on_return`] says. The owner lands what has returned,
     /// tells what that changed, and answers the requests it ended.
     Returned,
@@ -169,10 +169,10 @@ pub enum Outgoing {
 
 /// What the heartbeat thread reads besides the status cell: whether the
 /// net runs, mirrored after every [`Owner::handle`] and also just before a
-/// body runs inline. The marking version and whether a net is loaded are
-/// not here: [`main`](crate::main) hands them to the writer with each
-/// batch of lines, so that a heartbeat carries the version of the lines
-/// written before it.
+/// transition function runs inline. The marking version and whether a net
+/// is loaded are not here: [`main`](crate::main) hands them to the writer
+/// with each batch of lines, so that a heartbeat carries the version of the
+/// lines written before it.
 #[derive(Debug, Default)]
 pub(crate) struct Gauges {
     pub(crate) running: AtomicBool,
@@ -195,20 +195,21 @@ pub struct Owner {
     /// Never decreases, and continues across `load` and `reset`.
     marking_version: u64,
     loaded: Option<Loaded>,
-    /// Set when a run's turn ended within the last `handle`, an inline body
-    /// or a firing inside, and it could take the next at once.
+    /// Set when a run's turn ended within the last `handle`, an inline
+    /// transition function or a firing inside, and it could take the next
+    /// at once.
     poke: bool,
     /// The loaded net is the host program's ([`Owner::hosted`]): the wire
     /// reads it and never loads, fires or changes it.
     hosted: bool,
     /// What the caller gave [`Owner::wake_on_return`], which every net the
-    /// owner installs calls when a body returns.
+    /// owner installs calls when a transition function returns.
     wake: Option<Wake>,
     /// What the caller gave [`Owner::set_spawner`], which every net the
     /// owner installs hands the tasks of its async functions to.
     spawner: Option<petritype::Spawner>,
-    /// Set by a body's return, so that whichever input comes next lands
-    /// what has returned first.
+    /// Set by a transition function's return, so that whichever input comes
+    /// next lands what has returned first.
     returned: Arc<AtomicBool>,
     /// Someone reads the lines that tell of a hosted net's changes. While
     /// nobody does, [`host_changes`](Owner::host_changes) builds no line
@@ -230,8 +231,8 @@ struct Loaded {
     topology: Topology,
     names: Names,
     running: bool,
-    /// The capacity in threads, and the bodies on threads as the lines told
-    /// them (PROTOCOL.md §5, §6.3).
+    /// The capacity in threads, and the functions on threads as the lines
+    /// told them (PROTOCOL.md §5, §6.3).
     room: Room,
     /// What is in use as the last `enabled` told it, or `[]` from `load`.
     last_in_use: Vec<(u32, u64)>,
@@ -364,8 +365,8 @@ struct Inner {
     /// of this net. Never the outer net's.
     marking_version: u64,
     /// Its shape, which never changes once built (§12.6). `None` only for a
-    /// net first heard of while its token was in a body's hands, until it is
-    /// seen.
+    /// net first heard of while its token was in a transition function's
+    /// hands, until it is seen.
     topology: Option<Topology>,
     /// Its name tables, empty while `topology` is `None`.
     names: Names,
@@ -491,13 +492,14 @@ struct Flight {
     /// own reckoning, so that the core finds it out of time then
     /// ([`Owner::wake_in`]): its try's, counted from that try's launch.
     deadline: Duration,
-    /// Whether it is between tries: no body runs, and its time is not
-    /// counted until its next try's launch.
+    /// Whether it is between tries: no transition function runs, and its
+    /// time is not counted until its next try's launch.
     between: bool,
 }
 
 /// A firing of the loaded net told reserved and not yet launched or failed:
-/// a reservation has no time limit, and its body has not started.
+/// a reservation has no time limit, and its transition function has not
+/// started.
 #[derive(Debug, Clone)]
 struct ReservedFlight {
     firing: FiringId,
@@ -598,16 +600,18 @@ impl Owner {
     /// An owner serving `nets`, with nothing loaded.
     ///
     /// `status` is the heartbeat thread's view: after each input the owner
-    /// sets it to the body that runs, of those of the loaded net in flight
-    /// the one launched earliest, by its transition and the `now` of its
-    /// launch, or clears it when none runs. While a firing inside an inner
-    /// net runs within a request, which an unnamed `fire` makes, and no body
-    /// of the loaded net runs, it names that body, with the net's
-    /// [`InnerAddress`]. `heartbeat` is the period the caller should write
-    /// its heartbeat at; see [`heartbeat`](Owner::heartbeat).
+    /// sets it to the transition function that runs, of those of the loaded
+    /// net in flight the one launched earliest, by its transition and the
+    /// `now` of its launch, or clears it when none runs. While a firing
+    /// inside an inner net runs within a request, which an unnamed `fire`
+    /// makes, and no function of the loaded net runs, it names that
+    /// function, with the net's [`InnerAddress`]. `heartbeat` is the period
+    /// the caller should write its heartbeat at; see
+    /// [`heartbeat`](Owner::heartbeat).
     ///
     /// Give it [`wake_on_return`](Owner::wake_on_return) before the first
-    /// `load`: without it nothing tells the caller that a body returned.
+    /// `load`: without it nothing tells the caller that a function
+    /// returned.
     pub fn new(nets: Vec<NetEntry>, status: StatusCell, heartbeat: Duration) -> Self {
         Owner {
             nets,
@@ -626,13 +630,14 @@ impl Owner {
         }
     }
 
-    /// Has every net this owner installs call `wake`, on the body's thread,
-    /// each time a body of a firing it launched returns, an abandoned
-    /// function among them (`Net::wake_on_return`): the caller then feeds
-    /// [`Input::Returned`], which lands it. It must be quick, and must not
-    /// call the owner: sending on the caller's own channel is the use.
-    /// Whatever input comes next lands what has returned first, so a wake
-    /// the caller drops, its channel full, loses nothing.
+    /// Has every net this owner installs call `wake`, on the transition
+    /// function's thread, each time a function of a firing it launched
+    /// returns, an abandoned function among them (`Net::wake_on_return`):
+    /// the caller then feeds [`Input::Returned`], which lands it. It must
+    /// be quick, and must not call the owner: sending on the caller's own
+    /// channel is the use. Whatever input comes next lands what has
+    /// returned first, so a wake the caller drops, its channel full, loses
+    /// nothing.
     pub fn wake_on_return(&mut self, wake: impl Fn() + Send + Sync + 'static) {
         let returned = Arc::clone(&self.returned);
         let wake: Wake = Arc::new(move || {
@@ -677,8 +682,8 @@ impl Owner {
     }
 
     /// Whether a running net's turn ended within the last
-    /// [`handle`](Owner::handle), an inline body or a firing inside, and it
-    /// is free to take the next at once.
+    /// [`handle`](Owner::handle), an inline transition function or a firing
+    /// inside, and it is free to take the next at once.
     ///
     /// Such a turn lands inside `handle`, so no [`Input::Returned`] will
     /// come to prompt the next. A caller that sees `true` should feed an
@@ -701,8 +706,8 @@ impl Owner {
     /// transition comes due ([`Net::recheck_in`](petritype::Net::recheck_in)),
     /// the net-time deadline of a firing in flight, and the run's `until`
     /// on a clock that moves. `None` while none is. Not running, the owner
-    /// sets no timer for what is due on the clock. A body's return is told
-    /// by [`wake_on_return`](Owner::wake_on_return).
+    /// sets no timer for what is due on the clock. A transition function's
+    /// return is told by [`wake_on_return`](Owner::wake_on_return).
     pub fn wake_in(&self) -> Option<Duration> {
         let loaded = self.loaded.as_ref().filter(|_| !self.hosted)?;
         let net = &loaded.net;
@@ -743,10 +748,10 @@ impl Owner {
         [out, recheck, deadline, until].into_iter().flatten().min()
     }
 
-    /// Whether a body of the loaded net, or a function the engine abandoned
-    /// in it or in a net inside it, still runs: what will call the function
-    /// given to [`wake_on_return`](Owner::wake_on_return) when it returns.
-    /// For a caller that waits for that, a test say.
+    /// Whether a transition function of the loaded net, or a function the
+    /// engine abandoned in it or in a net inside it, still runs: what will
+    /// call the function given to [`wake_on_return`](Owner::wake_on_return)
+    /// when it returns. For a caller that waits for that, a test say.
     pub fn functions_running(&self) -> bool {
         self.loaded
             .as_ref()
@@ -785,12 +790,12 @@ impl Owner {
         out
     }
 
-    /// Copies whether the net runs into its gauge, just before a body runs
-    /// inline: the heartbeat thread reads it while the body runs, and the
-    /// first body of a run runs in the `handle` that started it, before
-    /// [`mirror_gauges`](Owner::mirror_gauges) would copy it. A heartbeat's
-    /// version stays that of the lines written so far, which the writer
-    /// keeps.
+    /// Copies whether the net runs into its gauge, just before a transition
+    /// function runs inline: the heartbeat thread reads it while the
+    /// function runs, and the first function of a run runs in the `handle`
+    /// that started it, before [`mirror_gauges`](Owner::mirror_gauges)
+    /// would copy it. A heartbeat's version stays that of the lines written
+    /// so far, which the writer keeps.
     fn mirror_running(&self) {
         self.gauges.running.store(
             self.loaded.as_ref().is_some_and(|l| l.running),

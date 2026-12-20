@@ -27,9 +27,10 @@ use super::{Does, HeldBack, Holder, LeftBehind, PathStep, RoomReserved, to_line}
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Notification {
     /// A firing of a transition that waits for its launch was reserved:
-    /// its tokens are taken or read, and its body waits for a `launch`
-    /// (PROTOCOL.md §7.1). Shaped as a [`Launched`](Notification::Launched)
-    /// with `reserved_at` in place of `launched_at`.
+    /// its tokens are taken or read, and its transition function waits for
+    /// a `launch` (PROTOCOL.md §7.1). Shaped as a
+    /// [`Launched`](Notification::Launched) with `reserved_at` in place of
+    /// `launched_at`.
     Reserved {
         /// The firing's id in its net, from the one sequence of firing ids
         /// that a launched firing's comes from.
@@ -72,8 +73,8 @@ pub enum Notification {
         /// See the type's documentation.
         running: bool,
     },
-    /// A firing was launched: its tokens are taken and its body runs
-    /// (PROTOCOL.md §7.1).
+    /// A firing was launched: its tokens are taken and its transition
+    /// function runs (PROTOCOL.md §7.1).
     Launched {
         /// The firing's id in its net: 1 for the net's first firing, never
         /// used twice in that net, a reset included.
@@ -97,8 +98,9 @@ pub enum Notification {
         /// `reserved` told them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tokens: Option<Vec<FiringToken>>,
-        /// The value its launch handed the body, for a firing that was
-        /// reserved and launched with one; absent otherwise.
+        /// The value its launch handed the transition function, for a
+        /// firing that was reserved and launched with one; absent
+        /// otherwise.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launch_value: Option<LaunchValue>,
         /// The room it reserved, as a `reserved` tells it; absent for a
@@ -128,7 +130,8 @@ pub enum Notification {
         /// See the type's documentation.
         running: bool,
     },
-    /// A firing landed: its body returned and its outputs are placed.
+    /// A firing landed: its transition function returned and its outputs
+    /// are placed.
     Landed {
         /// The firing's id, as its `launched` gave it.
         firing: u64,
@@ -137,11 +140,11 @@ pub enum Notification {
         /// Each token produced, with its arc, label, fill and keys
         /// ([`Produced`]).
         produced: Vec<Produced>,
-        /// The note its body set, what the firing meant; absent when it set
-        /// none.
+        /// The note its transition function set, what the firing meant;
+        /// absent when it set none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
-        /// How long the body ran.
+        /// How long the transition function ran.
         duration_ms: f64,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -286,9 +289,9 @@ pub enum Notification {
         port: Option<String>,
         /// Its id.
         id: String,
-        /// For a write the body of a firing made into a net its token
-        /// carries: that firing's id, in the net that holds the token, whose
-        /// `landed` follows. Absent for a program's write.
+        /// For a write the transition function of a firing made into a net
+        /// its token carries: that firing's id, in the net that holds the
+        /// token, whose `landed` follows. Absent for a program's write.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         firing: Option<u64>,
         /// Its label.
@@ -581,9 +584,9 @@ pub struct Longest {
     pub nested_id: Option<String>,
 }
 
-/// The value a `launch` handed a reserved firing's body, as a `launched`
-/// carries it: a boolean, a finite number or a text, the bare JSON value
-/// (PROTOCOL.md §6.3, §7.1). A whole number is written without a
+/// The value a `launch` handed a reserved firing's transition function, as
+/// a `launched` carries it: a boolean, a finite number or a text, the bare
+/// JSON value (PROTOCOL.md §6.3, §7.1). A whole number is written without a
 /// fraction, `3` and not `3.0`, as the Python runner writes the whole
 /// number a launch was handed; any other number as JSON writes it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -730,7 +733,8 @@ pub enum FailureKind {
     /// a later try launched: a Rust net's failure, which a Python net never
     /// tells.
     ParameterCopy,
-    /// What the body returned could not be placed: `"result"` on the wire.
+    /// What the transition function returned could not be placed:
+    /// `"result"` on the wire.
     #[serde(rename = "result")]
     Unplaced,
     /// The firing was cancelled, or let go of, before it landed.
@@ -782,7 +786,7 @@ pub struct Enabling {
     /// priority function fails is told not firable.
     pub firable: bool,
     /// Whether it waits for a thread: firable, its tokens free, and its
-    /// body does not fit the capacity in threads.
+    /// transition function does not fit the capacity in threads.
     pub waiting_for_thread: bool,
     /// What holds it back by priority, when it is enabled and not firable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -809,17 +813,18 @@ pub struct Enabling {
 }
 
 /// The loaded net's capacity in threads, as the state and an `enabled`
-/// tell it (PROTOCOL.md §5, §7.2): the cap `load` set, and what the bodies
-/// of the firings in flight on threads use, in the loaded net and every
-/// net inside it, each counted from its `launched` to its `landed` or
+/// tell it (PROTOCOL.md §5, §7.2): the cap `load` set, and what the
+/// functions of the firings in flight on threads use, in the loaded net and
+/// every net inside it, each counted from its `launched` to its `landed` or
 /// `failed`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capacity {
     /// The cap, a whole number of threads.
     pub threads: u64,
-    /// `[per_thread, bodies]` pairs in ascending `per_thread`, each with
-    /// `bodies` above 0: so many bodies of transitions that run that many
-    /// bodies to a thread. Empty when no body is on a thread.
+    /// `[per_thread, count]` pairs in ascending `per_thread`, each with
+    /// `count` above 0: so many functions on threads of transitions that
+    /// count that many calls to a thread. Empty when no transition function
+    /// is on a thread.
     pub in_use: Vec<(u32, u64)>,
 }
 

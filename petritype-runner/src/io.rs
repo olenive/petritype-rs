@@ -24,9 +24,9 @@ const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(30);
 pub(crate) const HEARTBEAT_ENV: &str = "PETRITYPE_RUNNER_HEARTBEAT_MS";
 
 /// How many messages may wait for the owner loop: requests and the returns
-/// of bodies. While that many wait, the reader reads no more of stdin, so a
-/// host that writes faster than the net is served is slowed down, never
-/// held in memory.
+/// of transition functions. While that many wait, the reader reads no more
+/// of stdin, so a host that writes faster than the net is served is slowed
+/// down, never held in memory.
 const OWNER_QUEUE: usize = 1024;
 
 /// How many batches of lines may wait for the writer. While that many wait,
@@ -60,13 +60,13 @@ const USAGE: &str = "usage: <binary> [--net <name>]              serve the net p
 /// While serving, file descriptor 1 is moved, for the rest of the process
 /// (Unix only): the protocol keeps a private copy of the real stdout, opened
 /// close-on-exec, and fd 1 becomes a copy of stderr. Whatever writes to
-/// stdout from then on, a `println!` in a transition body, a library, another
-/// thread, lands on stderr instead of corrupting the protocol, and a child
-/// process a body starts inherits stderr as its stdout and never the
-/// protocol stream. Anything written to stdout before `main` is flushed
-/// first. Elsewhere stdout is shared, and nothing else may print to it. So
-/// `main` is meant to be the whole of the binary's `main`, called once:
-/// called again, it would take stderr for the protocol.
+/// stdout from then on, a `println!` in a transition function, a library,
+/// another thread, lands on stderr instead of corrupting the protocol, and
+/// a child process a function starts inherits stderr as its stdout and
+/// never the protocol stream. Anything written to stdout before `main` is
+/// flushed first. Elsewhere stdout is shared, and nothing else may print to
+/// it. So `main` is meant to be the whole of the binary's `main`, called
+/// once: called again, it would take stderr for the protocol.
 ///
 /// The heartbeat goes out every 30 seconds, or every
 /// `PETRITYPE_RUNNER_HEARTBEAT_MS` milliseconds when that variable is set.
@@ -79,13 +79,13 @@ const USAGE: &str = "usage: <binary> [--net <name>]              serve the net p
 /// the process serves the lines after it, as the Python runner does
 /// (PROTOCOL.md §2).
 ///
-/// The loop around the owner waits for a request, a body's return, which
-/// the net tells it ([`Owner::wake_on_return`]), or the earliest real-time
-/// limit of a firing in flight or, while a run goes, the next thing due on
-/// the clock ([`Owner::wake_in`]), and for nothing else:
-/// no poll and no periodic look. The tick a running net asks for once a
-/// turn ended within a request waits behind every request that has come in,
-/// so a `stop` sent then is answered before the net fires again.
+/// The loop around the owner waits for a request, a function's return,
+/// which the net tells it ([`Owner::wake_on_return`]), or the earliest
+/// real-time limit of a firing in flight or, while a run goes, the next
+/// thing due on the clock ([`Owner::wake_in`]), and for nothing else: no
+/// poll and no periodic look. The tick a running net asks for once a turn
+/// ended within a request waits behind every request that has come in, so a
+/// `stop` sent then is answered before the net fires again.
 ///
 /// What waits between the threads is bounded: while 1024 requests and
 /// returns wait for the owner, stdin is not read further, and while 1024
@@ -93,9 +93,9 @@ const USAGE: &str = "usage: <binary> [--net <name>]              serve the net p
 /// neither a host that writes faster than it is served nor one that stops
 /// reading is buffered for without end. At exit the process waits 5 seconds
 /// at most for its last lines to be written, then ends with whatever the
-/// host has not read, abandoning the bodies still running. It exits 1 when
-/// it cannot start one of its threads. A body runs on the thread its launch
-/// started for it, unless its transition is inline.
+/// host has not read, abandoning the functions still running. It exits 1
+/// when it cannot start one of its threads. A function runs on the thread
+/// its launch started for it, unless its transition is inline.
 ///
 /// `nets` is any list of entries, for example an array:
 ///
@@ -320,9 +320,9 @@ fn serve(nets: Vec<NetEntry>, spawner: Option<petritype::Spawner>) -> ExitCode {
     let period = owner.heartbeat();
 
     let (to_owner, inbox) = mpsc::sync_channel::<Message>(OWNER_QUEUE);
-    // A body's return is told on the loop's own channel. It must not wait:
-    // with the channel full, the loop has inputs enough, and the next of
-    // them lands what has returned.
+    // A transition function's return is told on the loop's own channel. It
+    // must not wait: with the channel full, the loop has inputs enough, and
+    // the next of them lands what has returned.
     let returns = to_owner.clone();
     owner.wake_on_return(move || {
         let _ = returns.try_send(Message::Input(Input::Returned));
@@ -476,11 +476,11 @@ fn finish(
 /// A tick that comes in is not handed out at once. It sets `tick_waiting`,
 /// and the loop gets [`Input::Tick`] only when the channel is empty, so the
 /// ticks that came in while the owner was busy count as one, and a request
-/// that arrived during an inline body is handled when that body lands,
-/// before any tick fires the net again. The loop sets `tick_waiting` itself
-/// when the owner [wants a tick](Owner::wants_tick), and waits no longer
-/// than `wake_in` for a message before it hands out a tick of its own
-/// ([`Owner::wake_in`]).
+/// that arrived during an inline transition function is handled when that
+/// function lands, before any tick fires the net again. The loop sets
+/// `tick_waiting` itself when the owner [wants a tick](Owner::wants_tick),
+/// and waits no longer than `wake_in` for a message before it hands out a
+/// tick of its own ([`Owner::wake_in`]).
 fn next_message(
     inbox: &Receiver<Message>,
     tick_waiting: &mut bool,
@@ -576,13 +576,13 @@ fn write_lines(out: &mut dyn Write, inbox: &Receiver<WriterMessage>) {
 }
 
 /// Keeps a private copy of the real stdout for the protocol and points file
-/// descriptor 1 at stderr, so that a body's `println!` cannot corrupt the
-/// protocol stream.
+/// descriptor 1 at stderr, so that a transition function's `println!`
+/// cannot corrupt the protocol stream.
 #[cfg(unix)]
 fn guard_stdout() -> io::Result<Box<dyn Write + Send>> {
     io::stdout().flush()?;
-    // Close-on-exec, and above the standard three: a child process a body
-    // spawns must not inherit the protocol stream.
+    // Close-on-exec, and above the standard three: a child process a
+    // transition function spawns must not inherit the protocol stream.
     let protocol = rustix::io::fcntl_dupfd_cloexec(io::stdout(), 3)?;
     rustix::stdio::dup2_stdout(io::stderr())?;
     Ok(Box::new(io::BufWriter::new(std::fs::File::from(protocol))))

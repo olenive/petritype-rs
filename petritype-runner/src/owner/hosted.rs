@@ -125,8 +125,9 @@ impl Owner {
             self.note_events(&events);
         }
         let loaded = self.loaded.as_mut().expect(HOSTED);
-        // While the body of a firing the host launched holds tokens, or a
-        // reservation does, the nets inside them keep their records.
+        // While the transition function of a firing the host launched holds
+        // tokens, or a reservation does, the nets inside them keep their
+        // records.
         if loaded.flights.is_empty() && loaded.net.in_flight_summary().reserved == 0 {
             loaded.prune(&live);
         }
@@ -181,7 +182,7 @@ impl Owner {
 }
 
 /// Forgets every firing among `flights` that `net`, a hosted net, no
-/// longer has in flight, matched by its id, and its body in
+/// longer has in flight, matched by its id, and its transition function in
 /// `room` with it: its landing never reached the owner as events, because
 /// the program drained the net's events itself inside a change.
 pub(super) fn reconcile(flights: &mut Vec<Flight>, room: &mut Room, net: &Net) {
@@ -398,8 +399,8 @@ impl Loaded {
     /// outer net's and those of every inner net with a record, and tells no
     /// one: what a hosted net does when someone starts listening, so that
     /// what it remembers is what that reader's `get_state` reports. An inner
-    /// net whose token a body holds is read as it was at the launch, as a
-    /// reader reads it (PROTOCOL.md §12.3).
+    /// net whose token a transition function holds is read as it was at the
+    /// launch, as a reader reads it (PROTOCOL.md §12.3).
     fn refresh_enabled(&mut self) {
         self.last_enabled = enablings(&self.net, &self.names, &self.room);
         self.last_in_use = self.room.in_use();

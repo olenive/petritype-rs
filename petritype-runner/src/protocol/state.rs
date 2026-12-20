@@ -157,7 +157,7 @@ pub struct TransitionState {
     /// in its net firable or with a firing in flight.
     pub firable: bool,
     /// Whether it waits for a thread: firable, its tokens free, and its
-    /// body does not fit the capacity in threads.
+    /// transition function does not fit the capacity in threads.
     pub waiting_for_thread: bool,
     /// The priority of its binding, the oldest; omitted for a
     /// transition with no binding, and for one whose priority function
@@ -527,7 +527,7 @@ pub struct Progress {
 pub struct Counts {
     /// Reserved: their tokens taken.
     pub reserved: u64,
-    /// Launched: their bodies started.
+    /// Launched: their transition functions started.
     pub launched: u64,
     /// Landed: their outputs placed.
     pub landed: u64,

@@ -1,5 +1,5 @@
-//! A runner binary whose bodies take their time: what the heartbeat says
-//! while one runs.
+//! A runner binary whose transition functions take their time: what the
+//! heartbeat says while one runs.
 //!
 //! ```text
 //! PETRITYPE_RUNNER_HEARTBEAT_MS=100 cargo run -p petritype-runner --example slow_functions
@@ -12,13 +12,13 @@
 //! It carries one net, `slow-office`: a clerk at the `Desk`, a net the
 //! desk's one token carries, who files `jobs` letters one at a time, and
 //! out in the office a `Tally`, which moves `tallies` receipts one at a
-//! time to `Tallied` and reads the office's `Stamp` as it does. Every body
-//! sleeps `ms` milliseconds. `File` runs inline, on the owner's thread,
-//! inside the deep step, so while it runs the process answers no request;
-//! `Tally` runs on a thread of its own, as every body of the loaded net
-//! does, one that reads included, so reads are answered meanwhile. The
-//! heartbeat names the body that runs: `File` with the clerk's `path` and
-//! `nested_id`, `Tally` with neither. The desk
+//! time to `Tallied` and reads the office's `Stamp` as it does. Every
+//! transition function sleeps `ms` milliseconds. `File` runs inline, on the
+//! owner's thread, inside the deep step, so while it runs the process
+//! answers no request; `Tally` runs on a thread of its own, as every
+//! function of the loaded net does, one that reads included, so reads are
+//! answered meanwhile. The heartbeat names the function that runs: `File`
+//! with the clerk's `path` and `nested_id`, `Tally` with neither. The desk
 //! is inner first, so the clerk files every letter before the first tally.
 //! `Tally` prints a line for each receipt, which the runner sends to
 //! stderr, never into the protocol on stdout. The runner's tests over real
@@ -35,7 +35,7 @@ use serde::Deserialize;
 /// `load {params}` for `slow-office`.
 #[derive(Debug, Deserialize)]
 struct Office {
-    /// How long every body takes, in milliseconds.
+    /// How long every transition function takes, in milliseconds.
     ms: u64,
     /// How many letters the clerk files.
     jobs: u32,

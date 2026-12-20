@@ -86,9 +86,9 @@ pub(crate) struct Names {
     capacities: HashSet<PlaceId>,
     /// The transitions an arc of which touches a limit: one that takes from
     /// a place with a minimum, one into a place with a capacity, or one
-    /// whose reach declares a most for what its body puts, which an entry
-    /// that states a removal alone does not. Only these can be held back by
-    /// a limit (§5.2).
+    /// whose reach declares a most for what its transition function puts,
+    /// which an entry that states a removal alone does not. Only these can
+    /// be held back by a limit (§5.2).
     limited: HashSet<TransitionId>,
 }
 
@@ -787,8 +787,8 @@ pub(crate) fn place_id(name: &protocol::PlaceName, net: &Net) -> Result<PlaceId,
 /// when true, `stepping` for every place that holds nets, the default rule
 /// included (§12.3), and `keys` with their kinds when they declare some;
 /// arcs as their definitions declare them ([`input_arc`]), an output arc by
-/// its name and its ends alone, since a body's result is given per output
-/// arc by name; `detail: {params}`; and no `hints`.
+/// its name and its ends alone, since a transition function's result is
+/// given per output arc by name; `detail: {params}`; and no `hints`.
 ///
 /// `net` is the net `topology` was taken from. A subnet place of it
 /// (PROTOCOL.md §12.7) is written with its subnet's template as its
@@ -797,7 +797,7 @@ pub(crate) fn place_id(name: &protocol::PlaceName, net: &Net) -> Result<PlaceId,
 /// not listed on their own, and an arc on one names the subnet place and
 /// the port. Every net marks its own ports `port: true`, the loaded net
 /// and a net a token carries as well as a subnet (§5.1). An input arc
-/// carries the places it says its body changes in the nets its tokens
+/// carries the places it says its function changes in the nets its tokens
 /// carry as `reaches`, and every arc what it declares it carries. A place
 /// carries its `capacity` and its `minimum` where it declares them, a port
 /// listed under its subnet place too.
@@ -1112,9 +1112,9 @@ fn value_of(value: Option<&Value>, what: &str) -> Result<petritype::control::Val
     })
 }
 
-/// The value a launch handed a body, as a `launched` carries it
-/// (PROTOCOL.md §7.1): `None`, and so no `launch_value`, for none, and for
-/// a number JSON cannot hold, which no launch hands.
+/// The value a launch handed a transition function, as a `launched` carries
+/// it (PROTOCOL.md §7.1): `None`, and so no `launch_value`, for none, and
+/// for a number JSON cannot hold, which no launch hands.
 pub(crate) fn launch_value_out(value: &petritype::control::Value) -> Option<protocol::LaunchValue> {
     use petritype::control::Value as V;
     match value {
@@ -1202,9 +1202,9 @@ fn produced(
 }
 
 /// A reach entry as the wire writes it (PROTOCOL.md §5.1): its place, what
-/// it declares the body puts there and passes on, and what it states the
-/// body removes there. An entry whose count or removal this runner does not
-/// know is written without it.
+/// it declares the transition function puts there and passes on, and what
+/// it states the function removes there. An entry whose count or removal
+/// this runner does not know is written without it.
 fn reach(entry: &petritype::Reach) -> protocol::Reach {
     let (count, at_least, at_most) = entry.count.as_ref().and_then(produced).unwrap_or_default();
     let (removes, removes_at_least, removes_at_most) = match entry.removes {

@@ -85,8 +85,9 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // A launch no thread can be had for: its transition is not
             // inline.
             NetError::ThreadUnavailable(_) => ErrorCode::ThreadUnavailable,
-            // A launch of an async body no executor took, and a wait the
-            // owner's thread would block for one: the host's executor.
+            // A launch of an async transition function no executor took,
+            // and a wait the owner's thread would block for one: the host's
+            // executor.
             NetError::NoSpawner(_) => ErrorCode::NoSpawner,
             NetError::WaitWouldBlock(_) => ErrorCode::WaitWouldBlock,
             // The refusals of a launch, in the library's order (§6.3): held
@@ -198,7 +199,7 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
 /// gave it, `net "controls"`; an inner net by its template and nested id,
 /// `net "Cabin" (nested_id 17)`, or by its nested id alone when no template
 /// built it, `the net with nested_id 17`; and a net that is not loaded, one
-/// a body built itself, say, `net "Cabin" (not loaded)`, or
+/// a transition function built itself, say, `net "Cabin" (not loaded)`, or
 /// `a net that is not loaded`. The core names a net with no template by
 /// its id's `Debug` form, `NetId(17)`, which the wire spells nowhere else.
 #[derive(Debug)]
@@ -309,7 +310,8 @@ pub(crate) struct Reached {
 /// So a template that looks like an id names its own net. `None`, the
 /// message staying the core's, for any other error, for a name that is not
 /// the expected net's, and for a refusal no request meets: an import, and a
-/// body's ([`EncapsulatedRefusal::Undeclared`], [`EncapsulatedRefusal::Deeper`]).
+/// transition function's ([`EncapsulatedRefusal::Undeclared`],
+/// [`EncapsulatedRefusal::Deeper`]).
 pub(crate) fn encapsulated_message(error: CoreError<'_>, reached: &Reached) -> Option<String> {
     let (CoreError::Net(error) | CoreError::Command(CommandError::Net(error))) = error else {
         return None;

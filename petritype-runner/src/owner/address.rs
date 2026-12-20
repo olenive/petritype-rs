@@ -317,13 +317,13 @@ fn around_of(outer: &Net, levels: &[Level]) -> Option<Around> {
     })
 }
 
-/// The address of the net an inner body is about to run in, as the core's
-/// unnamed `fire` tells of it: the path and the nested id its firing's
-/// answer and log entry will carry, the places named as
-/// [`lifted_path`](Loaded::lifted_path) names them, from `names`, the loaded
-/// net's, and the records `inner` keeps of the nets on the way. `steps`
-/// and `nested_ids` are the firing's way down. `None` for a level of a kind
-/// this runner does not know, and for the loaded net's own.
+/// The address of the net an inner transition function is about to run in,
+/// as the core's unnamed `fire` tells of it: the path and the nested id its
+/// firing's answer and log entry will carry, the places named as
+/// [`lifted_path`](Loaded::lifted_path) names them, from `names`, the
+/// loaded net's, and the records `inner` keeps of the nets on the way.
+/// `steps` and `nested_ids` are the firing's way down. `None` for a level
+/// of a kind this runner does not know, and for the loaded net's own.
 pub(super) fn inner_address(
     names: &Names,
     inner: &HashMap<NetId, Inner>,
@@ -493,7 +493,8 @@ pub(super) fn descend_mut<R>(
             .subnet_scope(place, |subnet| descend_mut(subnet, rest, f))
             .ok()
             .flatten(),
-        // A token a firing holds is its body's until it lands.
+        // A token a firing holds is its transition function's until it
+        // lands.
         Level::Taken { .. } => None,
     }
 }
@@ -693,8 +694,8 @@ impl Loaded {
     /// a firing consumed their token and did not put it back. `live` is
     /// what [`know_new`](Loaded::know_new) found, with the marking as it is
     /// now. Called when a firing lands and after an inner firing, never
-    /// while a body holds a token, so that a vehicle in transit keeps its
-    /// record and version.
+    /// while a transition function holds a token, so that a vehicle in
+    /// transit keeps its record and version.
     pub(super) fn prune(&mut self, live: &HashSet<NetId>) {
         self.inner.retain(|id, _| live.contains(id));
         self.touched.retain(|id| live.contains(id));

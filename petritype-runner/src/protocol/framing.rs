@@ -151,15 +151,16 @@ pub enum ErrorCode {
     /// the engine abandoned still runs, in the net or in any net inside it
     /// (§6.3). A `reset` does not lift it.
     FunctionStillRunning,
-    /// A launch whose body's thread the system refused with nothing in
-    /// flight. Nothing was taken.
+    /// A launch whose transition function's thread the system refused with
+    /// nothing in flight. Nothing was taken.
     ThreadUnavailable,
-    /// A launch of an async body that no executor took: the runtime has
-    /// none, or its executor refused the task. Nothing was taken.
+    /// A launch of an async transition function that no executor took: the
+    /// runtime has none, or its executor refused the task. Nothing was
+    /// taken.
     NoSpawner,
-    /// A request that would wait for an async body whose executor runs
-    /// tasks only on the runner's own thread, which the wait would block.
-    /// The wait changed nothing.
+    /// A request that would wait for an async transition function whose
+    /// executor runs tasks only on the runner's own thread, which the wait
+    /// would block. The wait changed nothing.
     WaitWouldBlock,
     /// A launch in a net held still (§12.3); no request
     /// reaches one yet.
@@ -181,8 +182,8 @@ pub enum ErrorCode {
     /// A `fire` or a press of a transition that waits for a free token: one
     /// carrying a net with a firing in flight.
     CarrierBusy,
-    /// A `fire` or a press of a transition whose body does not fit the
-    /// capacity in threads.
+    /// A `fire` or a press of a transition whose function does
+    /// not fit the capacity in threads.
     WaitingForThread,
     /// A request that would change a net, addressed into a net a firing
     /// holds (§12.3): an `inject` by its `nested_id`, or by a path through a

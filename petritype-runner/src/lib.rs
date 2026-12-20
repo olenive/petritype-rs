@@ -9,9 +9,9 @@
 //! and the rest, reading the notifications the process writes as the net
 //! changes.
 //!
-//! A net's transition bodies are the author's code, so the net process is
-//! always the author's own binary. It lists the nets it carries and hands
-//! over to [`main`]:
+//! A net's transition functions are the author's code, so the net process
+//! is always the author's own binary. It lists the nets it carries and
+//! hands over to [`main`]:
 //!
 //! ```no_run
 //! use petritype::{Lent, Net, NetBuilder, TakeArc};
@@ -47,8 +47,8 @@
 //! carries the one net registered as `<name>` and no other, so that
 //! `describe` lists it alone: a host replays a shared transcript of
 //! PROTOCOL.md §11, which may pin `describe` in full, against the binary
-//! started that way. While serving, a `println!` in a body goes to stderr,
-//! never into the protocol stream (Unix).
+//! started that way. While serving, a `println!` in a transition function
+//! goes to stderr, never into the protocol stream (Unix).
 //!
 //! A program that builds a net and fires it from its own code (a game, a
 //! simulation) can be watched too: it gives the net to a [`HostServer`],
@@ -66,12 +66,13 @@
 //!   calls alone, reads every instant from the loaded net's clock and every
 //!   real time from its source, and writes nothing, so a host or a test can
 //!   embed it without a
-//!   process: the net starts a thread for each body that is not inline, and
-//!   [`Owner::wake_on_return`] says when one returns.
+//!   process: the net starts a thread for each transition function that is
+//!   not inline, and [`Owner::wake_on_return`] says when one returns.
 //! - [`main`]: the stdout guard, a reader, a writer, a heartbeat, and the
-//!   loop around the owner, which waits for a request, a body's return,
-//!   the earliest real-time limit or, while a run goes, the next thing due
-//!   on the clock ([`Owner::wake_in`]), and for nothing else.
+//!   loop around the owner, which waits for a request, a transition
+//!   function's return, the earliest real-time limit or, while a run goes,
+//!   the next thing due on the clock ([`Owner::wake_in`]), and for nothing
+//!   else.
 //! - [`Host`]: the state machine around a net the program owns, and
 //!   [`HostServer`], the TCP listener in front of it, whose limits a
 //!   [`HostServerConfig`] sets.
@@ -84,26 +85,26 @@
 //!   threads `load` stated. `fire`, `step`, `launch` and a press that fires
 //!   or launches answer at launch, or, with `wait`, once what they launched
 //!   has ended; a firing of a transition that waits for its launch is
-//!   reserved, listed apart and never waited for, until a `launch`. A body runs
-//!   on a thread of its own unless its transition is inline or async, an
-//!   async one as a task of the executor the host gave
-//!   ([`main_with_spawner`], [`Owner::set_spawner`]), and a topology says
-//!   which as its transition's `runs`; its landing is told when it returns. Any number of firings are in flight, and every
-//!   request is handled when it arrives, `reset` and `load`, which cancel
-//!   what is in flight, among them, and a read addressed into a net a
-//!   firing holds, which reads it as it was at that launch. A running net
-//!   fires one transition at a time. A timed transition tells its timing
-//!   and since when it is enabled and when it is due; a run given `until`
-//!   on a clock that stands still advances it, and one with nothing left
-//!   stops for the clock, or on a clock that moves sleeps until what is
-//!   next due.
+//!   reserved, listed apart and never waited for, until a `launch`. A
+//!   transition function runs on a thread of its own unless its transition
+//!   is inline or async, an async one as a task of the executor the host
+//!   gave ([`main_with_spawner`], [`Owner::set_spawner`]), and a topology
+//!   says which as its transition's `runs`; its landing is told when it
+//!   returns. Any number of firings are in flight, and every request is
+//!   handled when it arrives, `reset` and `load`, which cancel what is in
+//!   flight, among them, and a read addressed into a net a firing holds,
+//!   which reads it as it was at that launch. A running net fires one
+//!   transition at a time. A timed transition tells its timing and since
+//!   when it is enabled and when it is due; a run given `until` on a clock
+//!   that stands still advances it, and one with nothing left stops for the
+//!   clock, or on a clock that moves sleeps until what is next due.
 //! - A firing inside an inner net, which an unnamed `fire`, a run's turn or
 //!   a `launch` addressed to that net makes, is launched, run and landed
-//!   within that request: the owner answers nothing else while its body
-//!   runs. The heartbeat counts the firings reserved, those in flight and
-//!   the abandoned functions in the whole tree and names the firing
-//!   launched earliest, with its net's `path` and `nested_id` for one
-//!   inside ([`StatusCell`]).
+//!   within that request: the owner answers nothing else while its
+//!   transition function runs. The heartbeat counts the firings reserved,
+//!   those in flight and the abandoned functions in the whole tree and
+//!   names the firing launched earliest, with its net's `path` and
+//!   `nested_id` for one inside ([`StatusCell`]).
 //! - Token labels are the token's `Debug`, cut to 1000 characters, the
 //!   `"..."` that ends a cut one among them; a token on a place marked
 //!   `serializable` also has a JSON form, which is what `inject` and
@@ -150,9 +151,9 @@
 //!   `read` or `inhibit`; a reader keeps any other word), its `list_of`
 //!   where it declares a list (a number, or `"all"` with its `at_least`) or
 //!   an inhibitor arc's `count`, its filter and the places it reaches, each
-//!   with what the body puts and removes there; and an output with how many
-//!   tokens it carries (`count`, or `at_least` and `at_most`) and the input
-//!   arc it `passes_on`, if any.
+//!   with what the transition function puts and removes there; and an
+//!   output with how many tokens it carries (`count`, or `at_least` and
+//!   `at_most`) and the input arc it `passes_on`, if any.
 //! - A place that declares keys (`NetBuilder::key`) lists them with their
 //!   kinds as `keys`, and its tokens carry theirs as `keys` wherever a token is
 //!   given, `produced` entries included (PROTOCOL.md §13). `query` asks for

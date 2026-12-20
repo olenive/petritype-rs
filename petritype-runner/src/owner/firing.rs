@@ -1,7 +1,8 @@
 //! The firing cycle (PROTOCOL.md §6.3): `fire`, `step` and a press that
 //! fires launch through the library's own calls and are answered at
-//! launch, or, with `wait`, once what they launched has ended; a body's
-//! return lands its firing; a running net fires one transition at a time.
+//! launch, or, with `wait`, once what they launched has ended; a transition
+//! function's return lands its firing; a running net fires one transition
+//! at a time.
 
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -229,11 +230,11 @@ impl Owner {
     /// of a net inside it. The answer is about that net, as an `inject`'s
     /// is: its version, `path` and `nested_id`, the firing listed with its
     /// end. The capacity in threads is the loaded tree's: the library
-    /// judges a launch made in a net inside against the bodies of that net
-    /// and of the nets inside it, so the runner first counts the bodies on
-    /// threads anywhere in the tree ([`waits_in_tree`]), and refuses as a
-    /// named `fire` is refused for want of a thread, the reservation
-    /// standing.
+    /// judges a launch made in a net inside against the functions running
+    /// on threads in that net and the nets inside it, so the runner first
+    /// counts the functions running on threads anywhere in the tree
+    /// ([`waits_in_tree`]), and refuses as a named `fire` is refused for
+    /// want of a thread, the reservation standing.
     fn launch_inside(
         &mut self,
         id: &str,
@@ -282,8 +283,8 @@ impl Owner {
         };
         let key = (firing.net(), firing.id());
         // The entries as the launch left them, for the `enabled`s told
-        // after its `launched`, and what the heartbeat reads while the body
-        // runs; an inline body has landed already.
+        // after its `launched`, and what the heartbeat reads while the
+        // transition function runs; an inline function has landed already.
         let after = firing.outcome().is_none().then(|| {
             let Loaded {
                 net,
@@ -446,9 +447,9 @@ impl Owner {
     /// An unnamed `fire` of the loaded net, one deep step (PROTOCOL.md
     /// §12.3), `act` naming it in a refusal: the firing launched, or `None`
     /// when nothing could launch. Where the turn falls to a net inside, the
-    /// sets the launch left are taken just before that body runs, to be told
-    /// after its `launched`, and the heartbeat reads the tree as that launch
-    /// left it while the body runs within the call.
+    /// sets the launch left are taken just before that transition function
+    /// runs, to be told after its `launched`, and the heartbeat reads the
+    /// tree as that launch left it while the function runs within the call.
     pub(super) fn fire_choice(
         &mut self,
         act: &str,
@@ -621,11 +622,11 @@ impl Owner {
         }
     }
 
-    /// Lands every firing whose body has returned, fails every one whose
-    /// time is up and launches the tries due, in the loaded net and in every
-    /// net inside it with a firing in flight or between tries, and tells
-    /// what that changed ([`Net::catch_up_deep`]): a function the engine
-    /// abandoned that returned among it.
+    /// Lands every firing whose transition function has returned, fails
+    /// every one whose time is up and launches the tries due, in the loaded
+    /// net and in every net inside it with a firing in flight or between
+    /// tries, and tells what that changed ([`Net::catch_up_deep`]): a
+    /// function the engine abandoned that returned among it.
     pub(super) fn catch_up(&mut self, out: &mut Vec<Outgoing>) {
         if self.hosted || self.loaded.is_none() {
             return;
@@ -1143,8 +1144,8 @@ fn panicked(act: &str, payload: &(dyn std::any::Any + Send)) -> Refusal {
     }
 }
 
-/// The room as an inner launch left it, read at that launch: the bodies of
-/// the loaded net `outer` still in flight, as the lines have told them,
+/// The room as an inner launch left it, read at that launch: the functions
+/// of the loaded net `outer` still in flight, as the lines have told them,
 /// and the inner firing `key`, on a thread unless its transition is inline
 /// (`per_thread` is `None` then).
 fn at_launch(
@@ -1164,11 +1165,12 @@ fn at_launch(
 
 /// The name of the transition whose firing `reservation` names in `inner`,
 /// a net inside the loaded one, when its launch would come as far as a
-/// thread and its body does not fit a cap of `threads` beside `in_use`, the
-/// bodies on threads anywhere in the loaded tree. `None` when it fits, when
-/// its body runs inline, or when the library refuses the launch for an
-/// earlier reason, in the library's order: a function abandoned that still
-/// runs, nothing so reserved, then its transition switched off.
+/// thread and its transition function does not fit a cap of `threads`
+/// beside `in_use`, the functions on threads anywhere in the loaded tree.
+/// `None` when it fits, when its function runs inline, or when the library
+/// refuses the launch for an earlier reason, in the library's order: a
+/// function abandoned that still runs, nothing so reserved, then its
+/// transition switched off.
 fn waits_in_tree(
     inner: &Net,
     reservation: Reservation,
@@ -1198,9 +1200,10 @@ fn waits_in_tree(
 }
 
 /// The refusal of `act`, a launch in a net inside, when the loaded tree has
-/// no thread free for the body of the transition `name`: `waiting_for_thread`,
-/// in the words the library gives a named `fire` refused so, with the cap
-/// and the bodies on threads anywhere in the tree.
+/// no thread free for the transition function of the transition `name`:
+/// `waiting_for_thread`, in the words the library gives a named `fire`
+/// refused so, with the cap and the functions on threads anywhere in the
+/// tree.
 fn no_thread_in_tree(
     act: &str,
     name: &str,

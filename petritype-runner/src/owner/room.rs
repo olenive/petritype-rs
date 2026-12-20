@@ -1,7 +1,7 @@
 //! The loaded net's capacity in threads as the wire tells it (PROTOCOL.md
-//! §5, §6.3): the cap `load` stated, and the bodies on threads, each counted
-//! from its `launched` line to its `landed` or `failed` line, so that the
-//! lines are exact whatever the threads do between them.
+//! §5, §6.3): the cap `load` stated, and the functions on threads, each
+//! counted from its `launched` line to its `landed` or `failed` line, so
+//! that the lines are exact whatever the threads do between them.
 
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
@@ -10,13 +10,14 @@ use petritype::{FiringId, Net, NetId, TransitionId};
 
 use crate::protocol;
 
-/// The capacity in threads and the bodies told launched and not yet ended,
-/// in the loaded net and every net inside it.
+/// The capacity in threads and the functions on threads told launched and
+/// not yet ended, in the loaded net and every net inside it.
 #[derive(Debug, Clone)]
 pub(super) struct Room {
     threads: u64,
-    /// Each firing told launched whose body runs on a thread, by its net
-    /// and its id there, with its transition's `per_thread`.
+    /// Each firing told launched whose transition function runs on a
+    /// thread, by its net and its id there, with its transition's
+    /// `per_thread`.
     on_threads: HashMap<(NetId, FiringId), NonZeroU32>,
 }
 
@@ -35,7 +36,7 @@ impl Room {
     }
 
     /// A firing of `transition` of `net` told launched: counted in when its
-    /// body runs on a thread.
+    /// transition function runs on a thread.
     pub(super) fn launched(&mut self, net: &Net, firing: FiringId, transition: TransitionId) {
         if let Some(per_thread) = share(net, transition) {
             self.on_threads.insert((net.id(), firing), per_thread);
@@ -43,8 +44,8 @@ impl Room {
     }
 
     /// A firing told launched in the net `net` whose transition runs that
-    /// many bodies to a thread, or none for an inline one: for a net that
-    /// cannot be read as its event is told.
+    /// many calls of its transition function to a thread, or none for an
+    /// inline one: for a net that cannot be read as its event is told.
     pub(super) fn launched_as(
         &mut self,
         net: NetId,
@@ -61,7 +62,7 @@ impl Room {
         self.on_threads.remove(&(net, firing));
     }
 
-    /// What is in use, as `[per_thread, bodies]` pairs in ascending
+    /// What is in use, as `[per_thread, count]` pairs in ascending
     /// `per_thread`, none at 0.
     pub(super) fn in_use(&self) -> Vec<(u32, u64)> {
         let mut counts: BTreeMap<u32, u64> = BTreeMap::new();
@@ -79,8 +80,8 @@ impl Room {
         }
     }
 
-    /// This room with the bodies of the net `net` kept only for the firings
-    /// `in_flight`: what it was when those of the others had ended.
+    /// This room with the functions of the net `net` kept only for the
+    /// firings `in_flight`: what it was when those of the others had ended.
     pub(super) fn keeping(&self, net: NetId, in_flight: &[FiringId]) -> Room {
         let mut room = self.clone();
         room.on_threads
@@ -94,8 +95,8 @@ impl Room {
         self.threads = threads;
     }
 
-    /// This room with one more body counted in: what a launch just made
-    /// left, for the sets told right after it.
+    /// This room with one more transition function counted in: what a
+    /// launch just made left, for the sets told right after it.
     pub(super) fn with(
         &self,
         net: NetId,
@@ -108,10 +109,10 @@ impl Room {
     }
 
     /// Whether a transition waits for a thread: `firable`, its tokens free
-    /// (`degree` above 0), and its body, which needs one unless
-    /// `no_thread` says it runs inline, async or waits for its launch,
-    /// does not fit what is left of the cap with `per_thread` bodies to a
-    /// thread.
+    /// (`degree` above 0), and its transition function, which needs one
+    /// unless `no_thread` says it runs inline, async or waits for its
+    /// launch, does not fit what is left of the cap with `per_thread`
+    /// calls to a thread.
     pub(super) fn waits(
         &self,
         no_thread: bool,
@@ -125,8 +126,9 @@ impl Room {
         !self.fits(NonZeroU32::new(per_thread).unwrap_or(NonZeroU32::MIN))
     }
 
-    /// Whether one more body of a transition that runs `per_thread` bodies
-    /// to a thread fits: `Σ n / p + 1 / per_thread ≤ threads`, exactly.
+    /// Whether one more call of a transition function counted `per_thread`
+    /// to a thread fits: `Σ n / p + 1 / per_thread ≤
+    /// threads`, exactly.
     fn fits(&self, per_thread: NonZeroU32) -> bool {
         let mut in_use = BTreeMap::new();
         for each in self.on_threads.values() {
@@ -136,10 +138,10 @@ impl Room {
     }
 }
 
-/// Whether one more body of a transition that runs `per_thread` bodies to a
-/// thread fits a cap of `threads` beside `in_use`, how many bodies are on
-/// threads at each `per_thread`: `Σ n / p + 1 / per_thread ≤ threads`,
-/// exactly.
+/// Whether one more call of a transition function counted `per_thread`
+/// to a thread fits a cap of `threads` beside `in_use`,
+/// how many functions are on threads at each `per_thread`: `Σ n / p + 1 /
+/// per_thread ≤ threads`, exactly.
 pub(super) fn fits_beside(
     threads: u64,
     in_use: &BTreeMap<NonZeroU32, u64>,
@@ -154,7 +156,7 @@ pub(super) fn fits_beside(
 }
 
 /// The `per_thread` of `transition` of `net`, or `None` for an inline or an
-/// async one, whose body runs on no thread of its own.
+/// async one, whose transition function runs on no thread of its own.
 pub(super) fn share(net: &Net, transition: TransitionId) -> Option<NonZeroU32> {
     let (_, info) = net.transitions().nth(transition.index() as usize)?;
     if info.runs != petritype::Runs::Thread {
@@ -163,8 +165,8 @@ pub(super) fn share(net: &Net, transition: TransitionId) -> Option<NonZeroU32> {
     Some(NonZeroU32::new(info.per_thread).unwrap_or(NonZeroU32::MIN))
 }
 
-/// Whether `Σ n / p ≤ cap` over `counts`, `n` bodies at each `p`: in whole
-/// numbers, as `Σ n · Π(other p) ≤ cap · Π p`, of any size.
+/// Whether `Σ n / p ≤ cap` over `counts`, `n` functions at each `p`: in
+/// whole numbers, as `Σ n · Π(other p) ≤ cap · Π p`, of any size.
 fn within(cap: u64, counts: &BTreeMap<u64, u64>) -> bool {
     let mut used = Whole::from(0);
     for (&each, &count) in counts {

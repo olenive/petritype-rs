@@ -223,7 +223,7 @@ pub fn traffic_light_registry() -> Vec<NetEntry> {
 /// places of nets under each of the four stepping rules, and a second level,
 /// so that a transcript shows which transition each `step` fires. Its
 /// names, places, transitions, templates and seed match its Python twin's,
-/// `tests/protocol_nets/stepping_rules.py`. Every body
+/// `tests/protocol_nets/stepping_rules.py`. Every transition function
 /// passes its job on unchanged, and every token is an integer or a net.
 pub mod stepping_rules {
     use std::error::Error;
@@ -419,8 +419,8 @@ pub fn levels_registry() -> Vec<NetEntry> {
 /// group of its own, `Sealing`, so that a transcript shows `groups` and
 /// `group` in the topology of a net and of an inner net. Its names, places,
 /// transitions, groups, template and seed match its Python twin's,
-/// `tests/protocol_nets/groups.py`. Every body hands its letter on
-/// unchanged, and none fails.
+/// `tests/protocol_nets/groups.py`. Every transition function hands its
+/// letter on unchanged, and none fails.
 pub mod groups {
     use petritype::{Lent, Net, NetBuilder, Params, TakeArc, Templates};
     use petritype_runner::LoadError;
@@ -531,20 +531,20 @@ pub fn groups_registry() -> Vec<NetEntry> {
 /// The workshop reads real time from a source of its own
 /// ([`ManualTime`](petritype::ManualTime)), which stands still at
 /// [`opening`](workshop::opening) until a drying pot moves it, so that how
-/// `Dry` fails does not depend on how fast the machine is. `Dry`'s body,
-/// once begun, moves that source on by [`DRYING`](workshop::DRYING), past
-/// its real-time limit of [`DRY_LIMIT`](workshop::DRY_LIMIT): its firing
-/// has run out of time while the body runs, and the body is abandoned. The
-/// body then cools for [`COOLING`](workshop::COOLING) of the machine's
-/// time, so that it still runs while the host asks for the state and fires
-/// again, and returns, or, for a cracked pot, panics. `Ship`'s async
-/// function, for a lost pot, has the
-/// source moved on by [`LOST_FOR`](workshop::LOST_FOR), past its limit of
-/// [`SHIP_LIMIT`](workshop::SHIP_LIMIT), once its first step has returned
-/// and its task waits for what never comes
+/// `Dry` fails does not depend on how fast the machine is. `Dry`'s
+/// transition function, once begun, moves that source on by
+/// [`DRYING`](workshop::DRYING), past its real-time limit of
+/// [`DRY_LIMIT`](workshop::DRY_LIMIT): its firing has run out of time while
+/// the function runs, and the function is abandoned. The function then
+/// cools for [`COOLING`](workshop::COOLING) of the machine's time, so that
+/// it still runs while the host asks for the state and fires again, and
+/// returns, or, for a cracked pot, panics. `Ship`'s async function, for a
+/// lost pot, has the source moved on by [`LOST_FOR`](workshop::LOST_FOR),
+/// past its limit of [`SHIP_LIMIT`](workshop::SHIP_LIMIT), once its first
+/// step has returned and its task waits for what never comes
 /// ([`Steps`](crate::nets::executor::Steps)), so that the call that notices
-/// stops it while it waits. So no body can find its limit passed before it
-/// begins, and no limit but `Dry`'s and `Ship`'s is ever reached.
+/// stops it while it waits. So no function can find its limit passed before
+/// it begins, and no limit but `Dry`'s and `Ship`'s is ever reached.
 pub mod workshop {
     use std::collections::HashSet;
     use std::fmt;
@@ -565,7 +565,7 @@ pub mod workshop {
     pub const DRY_LIMIT: Duration = Duration::from_millis(50);
 
     /// How long, in the machine's time, a dried pot cools in its abandoned
-    /// body.
+    /// transition function.
     pub const COOLING: Duration = Duration::from_millis(1000);
 
     /// The most real time a firing of `Ship` may take.
@@ -594,8 +594,8 @@ pub mod workshop {
 
     impl std::error::Error for Cracked {}
 
-    /// The body of `Glaze`, `Unload` and `Pack`: a cracked pot fails the
-    /// firing, and any other is passed on unchanged.
+    /// The transition function of `Glaze`, `Unload` and `Pack`: a cracked
+    /// pot fails the firing, and any other is passed on unchanged.
     fn handle(pot: Lent<'_, String>) -> Result<(PassOn<String>,), Cracked> {
         if pot.starts_with("Cracked") {
             Err(Cracked((*pot).clone()))
@@ -625,9 +625,9 @@ pub mod workshop {
 
     impl std::error::Error for Unpolished {}
 
-    /// `Polish`'s body, which knows the pots it has coated once, for one
-    /// net: a cracked pot breaks, and any other is passed on at its second
-    /// coat.
+    /// `Polish`'s transition function, which knows the pots it has coated
+    /// once, for one net: a cracked pot breaks, and any other is passed on
+    /// at its second coat.
     fn polishing() -> impl Fn(Lent<'_, String>) -> Result<(PassOn<String>,), Unpolished> {
         let coated: Arc<Mutex<HashSet<String>>> = Arc::default();
         move |pot: Lent<'_, String>| {
@@ -641,10 +641,10 @@ pub mod workshop {
         }
     }
 
-    /// `Dry`'s body, on the workshop's source of real time: the pot, passed
-    /// on once it has dried, long after its firing ran out of time, and
-    /// cooled; a cracked pot, whose text begins with `"Cracked"`, breaks as
-    /// it cools, a panic, as its Python twin raises.
+    /// `Dry`'s transition function, on the workshop's source of real time:
+    /// the pot, passed on once it has dried, long after its firing ran out
+    /// of time, and cooled; a cracked pot, whose text begins with
+    /// `"Cracked"`, breaks as it cools, a panic, as its Python twin raises.
     fn dry(source: ManualTime) -> impl Fn(Lent<'_, String>) -> (PassOn<String>,) {
         move |pot: Lent<'_, String>| {
             source.move_on(DRYING);
@@ -656,10 +656,11 @@ pub mod workshop {
         }
     }
 
-    /// `Mould`'s body: the pot it took, passed on along `pot`, an arc of
-    /// new tokens, so its result cannot be placed. (The Python twin gives it
-    /// along an arc `Mould` does not have, which a result by position cannot
-    /// name; the wire sees the same failure, of kind `result`.)
+    /// `Mould`'s transition function: the pot it took, passed on along
+    /// `pot`, an arc of new tokens, so its result cannot be placed. (The
+    /// Python twin gives it along an arc `Mould` does not have, which a
+    /// result by position cannot name; the wire sees the same failure, of
+    /// kind `result`.)
     fn mould(pot: Lent<'_, String>) -> (Out<String>,) {
         (Out::from(pot.pass_on()),)
     }
@@ -686,21 +687,22 @@ pub mod workshop {
     /// `Sent`, every place empty.
     /// `Dry` takes a pot from the rack, with a real-time limit of
     /// [`DRY_LIMIT`], and, since a pot that dries is waited for, not
-    /// worked on, ten of its bodies are counted for each of a run's
-    /// threads, each running on a thread of its own (`per_thread`); `Mould` one from the clay; `Glaze` one from the
+    /// worked on, ten calls of its transition function are counted for each
+    /// of a run's threads, each running on a thread of its own
+    /// (`per_thread`); `Mould` one from the clay; `Glaze` one from the
     /// bench and `Unload` one from the kiln's `Hatch`; each puts it on the
     /// shelf, `Mould` trying elsewhere. `Pack`, declared last, takes a pot
-    /// from the shelf into the crate, its body inline, and waits for its
-    /// launch, so that a running workshop, which is `"24/7"` and idles at
-    /// rest, reserves it and leaves the launch to the host. `Polish`, after
-    /// it, takes a pot from `Rough` and passes it on to the shelf, its body
-    /// inline; it has 2 tries, its wait the default, and is switched off
-    /// when a firing of it fails. `Ship`, declared last, takes a pot from
-    /// the crate and passes it on to `Sent`; its function is async, with a
-    /// real-time limit of [`SHIP_LIMIT`], and passes a pot on at once,
-    /// but for one whose text begins with `"Lost"`, which waits for what
-    /// never comes, `steps` having real time moved on by [`LOST_FOR`] once
-    /// its first step has returned. `Dry` and
+    /// from the shelf into the crate, its transition function inline, and
+    /// waits for its launch, so that a running workshop, which is `"24/7"`
+    /// and idles at rest, reserves it and leaves the launch to the host.
+    /// `Polish`, after it, takes a pot from `Rough` and passes it on to the
+    /// shelf, its function inline; it has 2 tries, its wait the default,
+    /// and is switched off when a firing of it fails. `Ship`, declared
+    /// last, takes a pot from the crate and passes it on to `Sent`; its
+    /// function is async, with a real-time limit of [`SHIP_LIMIT`], and
+    /// passes a pot on at once, but for one whose text begins with
+    /// `"Lost"`, which waits for what never comes, `steps` having real time
+    /// moved on by [`LOST_FOR`] once its first step has returned. `Dry` and
     /// `Mould` are declared first, so each is the one a step chooses once
     /// its place has a pot.
     ///
@@ -894,7 +896,8 @@ pub mod cellar {
     /// a new bottle a year older, the newest in the rack, so it is enabled
     /// whenever the rack holds a bottle. `Inspect` reads the bottle at the
     /// front of the rack and waits for its launch, so that a reservation
-    /// holds a port's token from outside; its body produces nothing.
+    /// holds a port's token from outside; its transition function produces
+    /// nothing.
     ///
     /// The house is declared exposed, so that a transcript's `inject` by the
     /// pair on the house brings a bottle into the rack: an encapsulated net refuses
@@ -965,8 +968,8 @@ pub fn cellar_registry() -> Vec<NetEntry> {
 /// carries, its path through the token's step, its path as the token moves,
 /// and its end when the token is consumed. Its names, places, transitions,
 /// templates and seed match its Python twin's,
-/// `tests/protocol_nets/harbour.py`. Every body hands its token on
-/// unchanged, and none fails.
+/// `tests/protocol_nets/harbour.py`. Every transition function hands its
+/// token on unchanged, and none fails.
 pub mod harbour {
     use std::error::Error;
 
@@ -1081,7 +1084,7 @@ pub fn harbour_registry() -> Vec<NetEntry> {
 /// transcript shows such names addressed by path and carried in requests,
 /// results, notifications and the log, compared exactly as given. Its
 /// names, places, transitions, template and seed match its Python twin's,
-/// `tests/protocol_nets/odd_names.py`. Every body hands its
+/// `tests/protocol_nets/odd_names.py`. Every transition function hands its
 /// memo on unchanged, and none fails.
 pub mod odd_names {
     use petritype::{Lent, Net, NetBuilder, Params, TakeArc, Templates};
@@ -1244,13 +1247,12 @@ pub mod couriers {
     /// Ben and Dot, none carrying anything; `Orders` (keyed by `courier`)
     /// holding a lamp for Cleo, a book for Ben and a kite for Ada; `Calls`
     /// (keyed by `courier`), `Loaded` and `On Road` empty. `Load` takes an
-    /// order and hands its body the courier it names, which carries one
-    /// parcel more, the order going on to `Loaded`; `Dispatch` takes a call
-    /// and the courier it names, which goes on the road, or fails the
-    /// firing when it carries nothing, its inputs back where they were.
-    /// `Couriers` and
-    /// `Calls` are its ports, where a transcript `inject`s a courier and the
-    /// calls.
+    /// order and hands its transition function the courier it names, which
+    /// carries one parcel more, the order going on to `Loaded`; `Dispatch`
+    /// takes a call and the courier it names, which goes on the road, or
+    /// fails the firing when it carries nothing, its inputs back where they
+    /// were. `Couriers` and `Calls` are its ports, where a transcript
+    /// `inject`s a courier and the calls.
     pub fn couriers(_: &petritype_runner::Params) -> Result<Net, LoadError> {
         let mut b = NetBuilder::new();
         let couriers = b.place::<Courier>("Couriers");
@@ -1532,13 +1534,13 @@ pub mod roll_call {
 /// The protocol's conformance net `trays` (PROTOCOL.md §11, §5.1, §12): a
 /// unit, a token that is a net with two ports, handed an order through one
 /// and its shots collected from the other by the net around it, each outer
-/// arc naming the port it reaches with what its body puts and removes
-/// there; and room in a carried net, since a unit's `Orders In` holds one
-/// order at most: `Hand Over` reserves room there and is held back while it
-/// is full, while `Change Order`, which removes the order there as it moves
-/// the new one in, swaps it in a full place and passes over a unit with no
-/// order to remove. Its names, places, limits, template, transitions,
-/// guard, shot and seed match its Python twin's,
+/// arc naming the port it reaches with what its transition function puts
+/// and removes there; and room in a carried net, since a unit's `Orders In`
+/// holds one order at most: `Hand Over` reserves room there and is held
+/// back while it is full, while `Change Order`, which removes the order
+/// there as it moves the new one in, swaps it in a full place and passes
+/// over a unit with no order to remove. Its names, places, limits,
+/// template, transitions, guard, shot and seed match its Python twin's,
 /// `tests/protocol_nets/trays.py`.
 pub mod trays {
     use petritype::{
@@ -1626,8 +1628,8 @@ pub mod trays {
         );
         b.transition(
             "Collect",
-            // The body removes every shot, at least the one the guard waits
-            // for, and puts none back there.
+            // The transition function removes every shot, at least the one
+            // the guard waits for, and puts none back there.
             (TakeArc::new(field)
                 .reaching([Reach::new("Shots Out").removes_at_least(1)])
                 .named("unit"),),
@@ -1657,8 +1659,9 @@ pub mod trays {
             "Change Order",
             (
                 TakeArc::new(changes).named("change"),
-                // The body removes the order there and moves the change in:
-                // no room is needed, so a full tray is swapped.
+                // The transition function removes the order there and moves
+                // the change in: no room is needed, so a full tray is
+                // swapped.
                 TakeArc::new(field)
                     .reaching([Reach::new("Orders In").passing_on("change").removes(1)])
                     .named("unit"),
@@ -1682,14 +1685,15 @@ pub mod trays {
 /// The protocol's conformance net `post-office` (PROTOCOL.md §11, §12,
 /// DESIGN §6.9): posts, tokens that are each a net, one encapsulated, as every
 /// net not declared exposed is, and one the same but declared exposed, so that a
-/// transcript shows a body's write at a port landing, an `inject` by path
-/// landing at a port, refused at a private place of the encapsulated post, and
-/// landing there in the exposed one, and last a body's write into a private
-/// place failing its firing. Its names, places, templates, transitions and
-/// seed match its Python twin's, `tests/protocol_nets/post_office.py`.
+/// transcript shows a transition function's write at a port landing, an
+/// `inject` by path landing at a port, refused at a private place of the
+/// encapsulated post, and landing there in the exposed one, and last a
+/// function's write into a private place failing its firing. Its names,
+/// places, templates, transitions and seed match its Python twin's,
+/// `tests/protocol_nets/post_office.py`.
 ///
 /// The refused `Forge` puts back the forgery and the post it took, the post
-/// with its net as it was: what a body writes into a net lands with its
+/// with its net as it was: what a function writes into a net lands with its
 /// firing.
 pub mod post_office {
     use petritype::{Lent, Net, NetBuilder, NetError, Params, PassOn, Reach, TakeArc, Templates};
@@ -1991,9 +1995,10 @@ pub mod kitchen {
     /// one. `Clear Crates` takes every crate once two stand, `Compost`
     /// every scrap that is food once there is one, and `Brief Staff` takes
     /// a notice and reads every member of staff once there is one. Each of
-    /// these bodies writes one line into `Log`. The kitchen's selector,
-    /// [`prefer_urgent`], serves an urgent order whenever that is one of
-    /// the things it could do, and otherwise does the first declared.
+    /// these transition functions writes one line into `Log`. The kitchen's
+    /// selector, [`prefer_urgent`], serves an urgent order whenever that is
+    /// one of the things it could do, and otherwise does the first
+    /// declared.
     ///
     /// The transitions declared after them show arcs of one transition
     /// sharing a place, each place empty at load. `Sort Fridge` has three
@@ -2567,9 +2572,9 @@ pub mod bakery {
     use petritype_runner::LoadError;
     use serde::Deserialize;
 
-    /// How long `Proof`'s body waits for a `Ring` before it gives up, in
-    /// real time: far longer than any transcript, so that only a `Ring`
-    /// lets it go there.
+    /// How long `Proof`'s transition function waits for a `Ring` before it
+    /// gives up, in real time: far longer than any transcript, so that only
+    /// a `Ring` lets it go there.
     pub const HELD_AT_MOST: Duration = Duration::from_secs(30);
 
     /// `bakery`'s load parameters, both lengths in seconds on the wire:
@@ -2636,7 +2641,7 @@ pub mod bakery {
         start.checked_add(*rising)
     }
 
-    /// The body of every transition but `Proof` and `Ring`.
+    /// The transition function of every transition but `Proof` and `Ring`.
     fn passed_on(token: Lent<'_, String>) -> (PassOn<String>,) {
         (token.pass_on(),)
     }
@@ -2655,13 +2660,14 @@ pub mod bakery {
     /// - `Open`, `Door` back to `Door`, daily at 07:30 at +01:00, and waits
     ///   for its launch;
     /// - `Proof`, `Tray` to `Proofed`, which must land within `proving` of
-    ///   its launch on the net's clock; its body, on a thread, is held open
-    ///   until a `Ring` lets it go, and fails after [`HELD_AT_MOST`];
-    /// - `Ring`, `Bell` to `Rung`, untimed; its body lets one `Proof` go,
-    ///   now or when one next starts.
+    ///   its launch on the net's clock; its transition function, on a
+    ///   thread, is held open until a `Ring` lets it go, and fails after
+    ///   [`HELD_AT_MOST`];
+    /// - `Ring`, `Bell` to `Rung`, untimed; its transition function lets
+    ///   one `Proof` go, now or when one next starts.
     ///
-    /// Every body but `Proof`'s is inline. The net is declared exposed, so
-    /// that a transcript injects into any place.
+    /// Every transition function but `Proof`'s is inline. The net is
+    /// declared exposed, so that a transcript injects into any place.
     pub fn bakery(params: BakeryParams) -> Result<Net, LoadError> {
         let oven = Oven::default();
         let mut b = NetBuilder::new();
@@ -2789,7 +2795,7 @@ pub mod kiln {
     /// The template `crate`: one place, `Slots`, of pots, serializable,
     /// holding two at most and the pots its parameter `pots` names (a list
     /// of ids, none unless given), and no transition. Exposed, so that a
-    /// body whose arc reaches `Slots` may put a pot there.
+    /// transition function whose arc reaches `Slots` may put a pot there.
     fn crate_net(params: &Params) -> Result<Net, petritype::BuildError> {
         let pots: Vec<Pot> = params
             .get("pots")
@@ -2837,13 +2843,13 @@ pub mod kiln {
     /// shelf it may, at least one; and `Throw`, which fires in batches of 2
     /// to 3, takes two lumps a time from `Clay`, reads the wheel, and puts
     /// a new pot a time into `Greenware`, named `pot-` and the id of that
-    /// time's first lump. Every body but `Throw`'s passes its pots on, and
-    /// `Pack` its crate. The
-    /// controls on `Shelf`: `break_one` removes the shelf's oldest pot, and
-    /// `glaze_one` puts `-glazed` after the id of its oldest pot not
-    /// glazed, the pot keeping its token; each does nothing when there is
-    /// no such pot. `load_switch`, `launch_load` and `cancel_load` switch
-    /// `Load`, launch and cancel its oldest reservation.
+    /// time's first lump. Every transition function but `Throw`'s passes
+    /// its pots on, and `Pack` its crate. The controls on `Shelf`:
+    /// `break_one` removes the shelf's oldest pot, and `glaze_one` puts
+    /// `-glazed` after the id of its oldest pot not glazed, the pot keeping
+    /// its token; each does nothing when there is no such pot.
+    /// `load_switch`, `launch_load` and `cancel_load` switch `Load`, launch
+    /// and cancel its oldest reservation.
     pub fn kiln(_: &petritype_runner::Params) -> Result<Net, LoadError> {
         let templates = templates();
         let older = a_crate(&templates, &["s1", "s2"])?;

@@ -254,10 +254,11 @@ Every net is **encapsulated** unless its definition declares it exposed: from ou
 removed, replaced or set only at its ports, and a net that marks no port takes no token from outside at all. A port
 is where tokens enter a net from outside, so a drawing shows every way in: `petritype-dot` dots a port's outline and
 dashes every other place of a net declared exposed.
-That holds for everyone outside: a body of the net around it, lent the net with the token an arc takes, the program and
-its drivers, and the runner's `inject`, at the top level and by path. Its own transitions, the commands of its own
-controls and the tokens its definition starts it with are inside, and the place a net has for a port of one of its
-subnet places is a place of that net, so a write there from outside is refused unless that net is exposed.
+That holds for everyone outside: a transition function of the net around it, lent the net with the token an arc takes,
+the program and its drivers, and the runner's `inject`, at the top level and by path. Its own transitions, the
+commands of its own controls and the tokens its definition starts it with are inside, and the place a net has for a
+port of one of its subnet places is a place of that net, so a write there from outside is refused unless that net is
+exposed.
 
 ```rust
 b.port(inbox);                                   // from outside, only Inbox takes tokens
@@ -269,23 +270,24 @@ post.try_put(ledger, letter)?;                   // NetError::EncapsulatedNet in
 `remove`, `replace` and an erased `Command` return `NetError::EncapsulatedNet`, and `inject` answers
 `encapsulated_net`. Three more rules hold, so that the drawing shows every way a token comes in:
 
-- **A body is held to its arc.** It changes a net its arc handed it only at the places the arc names in its
-  `reaching`, an encapsulated net at its ports alone and an exposed one at any place; an arc that names none lets it
-  change none. Naming more than the body changes is no error.
-- **A body writes no net inside the one it holds**, a net one of its tokens carries or a subnet, at a port or not: through
-  a handle to its place, encapsulated or exposed, and through a window, an encapsulated subnet. An arc names ports of the
-  net it hands over only.
+- **A transition function is held to its arc.** It changes a net its arc handed it only at the places the arc names in
+  its `reaching`, an encapsulated net at its ports alone and an exposed one at any place; an arc that names none lets
+  it change none. Naming more than the function changes is no error.
+- **A transition function writes no net inside the one it holds**, a net one of its tokens carries or a subnet, at a
+  port or not: through a handle to its place, encapsulated or exposed, and through a window, an encapsulated subnet.
+  An arc names ports of the net it hands over only.
 - **An encapsulated net shields the nets inside it.** The program, its drivers and the runner write no place of a net inside
   an encapsulated net, at any depth, at a port or not, through `nested_scope`, `subnet_scope` or `inject` by path or nested
   id, and import no marking into it. Declare every net around exposed, or give the encapsulated net a port and a transition
   that carries the token in.
 
-`EncapsulatedNet::why` says which refusal it was (`EncapsulatedRefusal`), and the message how to put it right. A body that is
-refused fails its firing with the error, whether or not it passed the error on, and the firing's tokens are back, as
-after any failure, a token carrying a net with its net as it was: what the body wrote lands only with its firing. A body
-is lent the net a token carries to read and to change at the places its arc reaches (`CarriedNet`), so its knobs, its controls, firing it and
-stepping it stay with the program, and the knobs of a net inside an encapsulated net stay with the program too.
-`DESIGN.md` §6.9 has the rules; `petritype-runner`'s conformance net `post-office` shows them on the wire.
+`EncapsulatedNet::why` says which refusal it was (`EncapsulatedRefusal`), and the message how to put it right. A
+transition function that is refused fails its firing with the error, whether or not it passed the error on, and the
+firing's tokens are back, as after any failure, a token carrying a net with its net as it was: what the function wrote
+lands only with its firing. A transition function is lent the net a token carries to read and to change at the places
+its arc reaches (`CarriedNet`), so its knobs, its controls, firing it and stepping it stay with the program, and the
+knobs of a net inside an encapsulated net stay with the program too. `DESIGN.md` §6.9 has the rules;
+`petritype-runner`'s conformance net `post-office` shows them on the wire.
 
 What a program changes:
 
@@ -294,12 +296,12 @@ What a program changes:
 - **Three ways to make a refused write land.** Mark the place as a port; start the net with the token in its
   definition, as a seed or a template's token; or declare the net exposed (`b.exposed()`, Python `exposed=True`).
 - **Knobs and firing by name** (a parameter, a switch, the stepping rule, `fire`, `step`, a control) stay with the
-  program, its drivers and the runner on any net. A body of the net around has none of them on a net it was lent,
-  exposed or encapsulated, since declaring a net exposed exposes its places and not its knobs: give such a setting
-  to a transition of the net's own, or leave it to the program.
-- **A body's write at a place its arc does not name** is put right by naming the place in the arc's `reaching`. A
-  write into a net inside the one the body took is refused (`EncapsulatedRefusal::Deeper`): it goes to a port of the
-  net the body took, and a transition of that net carries it further in.
+  program, its drivers and the runner on any net. A transition function of the net around has none of them on a net it
+  was lent, exposed or encapsulated, since declaring a net exposed exposes its places and not its knobs: give such a
+  setting to a transition of the net's own, or leave it to the program.
+- **A transition function's write at a place its arc does not name** is put right by naming the place in the arc's
+  `reaching`. A write into a net inside the one its firing took is refused (`EncapsulatedRefusal::Deeper`): it goes to
+  a port of the net its firing took, and a transition of that net carries it further in.
 - **A write or an import from outside into a net inside an encapsulated net** is put right by declaring every net around
   exposed, or by giving the encapsulated net a port and a transition that carries the token in.
 - **Whole-state acts** (importing a marking, restoring, duplicating, resetting, saving) stay allowed for the program, but
@@ -410,10 +412,10 @@ filter keeps, the rest told as `hidden` (PROTOCOL.md §13, `DESIGN.md` §19.3.12
 
 ## Input arcs
 
-An input arc says what a transition does with a place's tokens, and so what its body is handed. Each is made from
-its place with `new`, given the rest by chainable methods, and named last with `.named(..)`:
+An input arc says what a transition does with a place's tokens, and so what its transition function is handed. Each is
+made from its place with `new`, given the rest by chainable methods, and named last with `.named(..)`:
 
-| arc | takes | body parameter | holds its transition back until the place has |
+| arc | takes | function parameter | holds its transition back until the place has |
 |---|---|---|---|
 | `TakeArc::new(orders).named("order")` | the oldest token | `Lent<T>` | a token |
 | `TakeArc::new(eggs).list_of(3).named("eggs")` | the 3 oldest | `Vec<Lent<T>>`, oldest first | 3 tokens |
@@ -421,45 +423,44 @@ its place with `new`, given the rest by chainable methods, and named last with `
 | `ReadArc::new(limit).named("limit")` | nothing: the oldest token, lent to look at | `&T` | a token |
 | `ReadArc::new(recipes).list_of(2).named("recipes")` | nothing: the 2 oldest, lent | `Vec<&T>` | 2 tokens |
 | `SurveyArc::new(promos).named("promos")` | nothing: every token, lent to look at | `Vec<&T>`, possibly empty | nothing; with `.at_least(n)`, n tokens |
-| `InhibitorArc::new(closed).named("closed")` | nothing, and hands the body nothing | none | fewer than 1 token, or than its `.count(n)` |
+| `InhibitorArc::new(closed).named("closed")` | nothing, and hands the function nothing | none | fewer than 1 token, or than its `.count(n)` |
 
 `.filter(f)` on any of them chooses, or counts, only the tokens a filter accepts ([Keys and
 queries](#keys-and-queries)). The number of a list, the arc weight, is a value, so it may come from data;
-`.list_of(1)` hands a list of one, to the body and to a guard or a priority, and is drawn and sent with its 1, but
-counts as the arc without one; `.list_of(0)` is refused at build. An inhibitor arc hands the body nothing, so
-it is added on the transition, `b.transition(..).inhibitor(InhibitorArc::new(closed).named("closed"))`, beside a
-tuple of inputs or a wiring, and counts every token in its place but those out with a firing: "cook while no sign
-says closed", or "take a routine order while fewer than two urgent ones wait" with a take and an inhibitor arc on one
-place. An output arc is a place
+`.list_of(1)` hands a list of one, to the transition function and to a guard or a priority, and is drawn and sent with
+its 1, but counts as the arc without one; `.list_of(0)` is refused at build. An inhibitor arc hands the transition
+function nothing, so it is added on the transition,
+`b.transition(..).inhibitor(InhibitorArc::new(closed).named("closed"))`, beside a tuple of inputs or a wiring, and
+counts every token in its place but those out with a firing: "cook while no sign says closed", or "take a routine
+order while fewer than two urgent ones wait" with a take and an inhibitor arc on one place. An output arc is a place
 with its name, `invoices.named("invoice")`, and carries exactly one new token each firing unless it declares otherwise
 after its name: `count(3)`; `as_many_as("cars")`, as many as that input arc took; a range, `at_most(1)`,
 `at_least(2).at_most(12)`, `at_most_any()` or `at_most_as_many_as("cars")`; and `passing_on("cars")` for an arc whose
-tokens are those that input arc took, all of them unless it declares fewer. A body's type that cannot keep to its arc,
-such as an `Option` on an arc of one, is refused at build, and a result that does not fails its firing as it lands.
-Every arc is named, and a name is unique among a transition's inputs and among its outputs.
+tokens are those that input arc took, all of them unless it declares fewer. A transition function's return type that
+cannot keep to its arc, such as an `Option` on an arc of one, is refused at build, and a result that does not fails
+its firing as it lands. Every arc is named, and a name is unique among a transition's inputs and among its outputs.
 
-A take lends the body what it takes, `Lent<T>`, which reads the token through `Deref` and never changes it. The engine
-keeps the token while the body runs, so a firing that fails, by an `Err`, a panic or at landing, has every token back
-where it was, with its id, whatever its type; a failure ends a driver's run, but for a cancel and one that switches
-its transition off ([tries](#tries-and-a-failure-that-switches-a-transition-off)). To send a token on as it is, the body
-returns `lent.pass_on()`, or a whole list with `cars.pass_on()` (`PassOnAll`), along an arc that declares
-`passing_on`; back to its own place it keeps its id and its position, and elsewhere it arrives as the newest with the
-id it had. A loan compares as its token
-does: `colour == "red"`. A changed token is a new one, built from a clone of what it keeps, so a token with large data
-holds it in an `Arc`, which a clone shares (Python says the same with a `Shared[...]` field). A body reads a net its token
-carries through `lent.net()` or `lent.nets()`, a `CarriedNet`, and changes the places its arc reaches with `put`,
-`remove` and `put_lent` (a token the firing took, moved in); the writes land with the firing, and the net fires only on
-its own turn. One that carries a net is changed with `lent.carry_on(new)`, a `CarryOn`, `new` built round
-`Net::stand_in()`, which keeps the net: a new token, along an arc that does not pass on. Landing is all or nothing:
-every output, every write and their keys are checked before any token lands. Guards,
-filters, key functions and priorities are handed `&T`; changing a token through interior mutability there is at the
-designer's own risk.
+A take lends the transition function what it takes, `Lent<T>`, which reads the token through `Deref` and never changes
+it. The engine keeps the token while the function runs, so a firing that fails, by an `Err`, a panic or at landing,
+has every token back where it was, with its id, whatever its type; a failure ends a driver's run, but for a cancel and
+one that switches its transition off ([tries](#tries-and-a-failure-that-switches-a-transition-off)). To send a token
+on as it is, the function returns `lent.pass_on()`, or a whole list with `cars.pass_on()` (`PassOnAll`), along an arc
+that declares `passing_on`; back to its own place it keeps its id and its position, and elsewhere it arrives as the
+newest with the id it had. A loan compares as its token does: `colour == "red"`. A changed token is a new one, built
+from a clone of what it keeps, so a token with large data holds it in an `Arc`, which a clone shares (Python says the
+same with a `Shared[...]` field). The function reads a net its token carries through `lent.net()` or `lent.nets()`, a
+`CarriedNet`, and changes the places its arc reaches with `put`, `remove` and `put_lent` (a token the firing took,
+moved in); the writes land with the firing, and the net fires only on its own turn. One that carries a net is changed
+with `lent.carry_on(new)`, a `CarryOn`, `new` built round `Net::stand_in()`, which keeps the net: a new token, along
+an arc that does not pass on. Landing is all or nothing: every output, every write and their keys are checked before
+any token lands. Guards, filters, key functions and priorities are handed `&T`; changing a token through interior
+mutability there is at the designer's own risk.
 
-The read and survey arcs lend the body tokens without taking or copying them, so they ask no `Clone` of the token type
-and can read a place whose tokens carry nets. The firing holds what it reads until it lands: any number of firings may
-read one token at once, a take passes over a token being read for the oldest free one, and nothing changes, removes or
-steps a token being read meanwhile. A body is `Fn`, runs off the engine's turn, and keeps no state between firings:
-what it must remember is a token it takes and hands on.
+The read and survey arcs lend the transition function tokens without taking or copying them, so they ask no `Clone` of
+the token type and can read a place whose tokens carry nets. The firing holds what it reads until it lands: any number
+of firings may read one token at once, a take passes over a token being read for the oldest free one, and nothing
+changes, removes or steps a token being read meanwhile. A transition function is `Fn`, runs off the engine's turn, and
+keeps no state between firings: what it must remember is a token it takes and hands on.
 
 Input arcs of one transition may share a place, each with tokens of its own. Two oxygen
 radicals make a molecule, and the transition waits while the place holds one; a ballroom gives a couple through two
@@ -484,23 +485,24 @@ arc in the order the arcs are declared, or in the order of the list a placement 
 to its own place where it stood. Two that carry the same are
 `BuildError::DuplicateOutputPlace`: one arc with a count or a range puts several tokens there.
 
-An arc that takes from a place whose tokens carry nets names every place in them its body changes, a put, a removal
-or a token moved in: `TakeArc::new(field).reaching([Reach::new("Orders In").passing_on("order"), "Notes".into()])
-.named("unit")`. An entry says what the body puts there in an output arc's words, a name alone any number of new
-tokens, and what it removes in an input arc's words, `removes(1)`, `removes_at_least`, `removes_at_most` or
-`removes_at_most_any`; a token the firing took is moved in only where the entry passes on its arc. An entry that states
-no removal lets the body remove none there, and one that states a removal alone lets it put none. The runner sends the
-entries as `reaches`, a drawing shows a cell for each place reached in the place that holds the nets, with an arrow to
-it for what the body puts and one from it for what it removes, and the body is held to the entries as it writes and as
-its firing lands. A token whose net has too few tokens there to remove the least is passed over, as one its filter
-refuses is. At a place with a capacity an entry declares a most for what it puts, a number or as many as an input arc
-took, or states a removal alone: the firing reserves that most less the least it removes in the net it takes, and a
-token whose net has not the room is passed over; so `Reach::new("Driver").count(1).removes(1)` swaps the one driver
-of a full place, the body removing first. A net that arrives where an arc would reach such a place with no most is
-refused, at a subnet's port by the arcs of either net. A read or survey arc has no reach, which does not compile: a
-body that reads a token only reads its net. Every net shows its
-own ports on the wire, the nets that tokens carry included. A token's net is encapsulated unless it is declared exposed, so the body changes it
-only at the ports its arc names (see [Encapsulated nets](#encapsulated-nets)).
+An arc that takes from a place whose tokens carry nets names every place in them its transition function changes, a
+put, a removal or a token moved in:
+`TakeArc::new(field).reaching([Reach::new("Orders In").passing_on("order"), "Notes".into()]).named("unit")`. An entry
+says what the function puts there in an output arc's words, a name alone any number of new tokens, and what it removes
+in an input arc's words, `removes(1)`, `removes_at_least`, `removes_at_most` or `removes_at_most_any`; a token the
+firing took is moved in only where the entry passes on its arc. An entry that states no removal lets the function
+remove none there, and one that states a removal alone lets it put none. The runner sends the entries as `reaches`, a
+drawing shows a cell for each place reached in the place that holds the nets, with an arrow to it for what the
+function puts and one from it for what it removes, and the function is held to the entries as it writes and as its
+firing lands. A token whose net has too few tokens there to remove the least is passed over, as one its filter refuses
+is. At a place with a capacity an entry declares a most for what it puts, a number or as many as an input arc took, or
+states a removal alone: the firing reserves that most less the least it removes in the net it takes, and a token whose
+net has not the room is passed over; so `Reach::new("Driver").count(1).removes(1)` swaps the one driver of a full
+place, the function removing first. A net that arrives where an arc would reach such a place with no most is refused,
+at a subnet's port by the arcs of either net. A read or survey arc has no reach, which does not compile: a transition
+function that reads a token only reads its net. Every net shows its own ports on the wire, the nets that tokens carry
+included. A token's net is encapsulated unless it is declared exposed, so the function changes it only at the ports
+its arc names (see [Encapsulated nets](#encapsulated-nets)).
 
 A reset arc with no least and a survey arc are for a place a transition only needs to empty, or to look at, when
 something is there. A shop prices an order with whatever promotions are running, and a shop with none running still
@@ -548,7 +550,8 @@ meet is refused at build.
 
 A transition may fire in batches: one firing does it `times` times, as many as its tokens, filters, guard and places'
 limits allow, from a least, 1 unless declared, to a most, any unless declared. It is one firing, with one id, one call
-of the body, one landing or failure and one real-time limit, and it counts once against auto-concurrency.
+of the transition function, one landing or failure and one real-time limit, and it counts once against
+auto-concurrency.
 
 ```rust
 b.transition("Throw", (TakeArc::new(lumps).list_of(2).named("lumps"),), (pots.named("pot"),),
@@ -557,20 +560,21 @@ b.transition("Throw", (TakeArc::new(lumps).list_of(2).named("lumps"),), (pots.na
     .batch_at_most(3); // drawn `batch 2..3`; `.batch()` alone is `batch`, 1 time to any
 ```
 
-Each arc that takes declares a list and hands the body `times` times its weight, the first time's tokens first; a read
-arc reads the first time's tokens once; an output arc's numbers are for one time, and the body gives a `Vec` along
-every output arc. Below its least the transition is not enabled. An arc that takes all, and a reach, are refused on a
-batch transition at build. `times` is fixed at the firing's first moment and told there, and a body that asks for its
-firing reads it (`FiringInfo::times`).
+Each arc that takes declares a list and hands the transition function `times` times its weight, the first time's
+tokens first; a read arc reads the first time's tokens once; an output arc's numbers are for one time, and the
+function gives a `Vec` along every output arc. Below its least the transition is not enabled. An arc that takes all,
+and a reach, are refused on a batch transition at build. `times` is fixed at the firing's first moment and told there,
+and a function that asks for its firing reads it (`FiringInfo::times`).
 
 ## Auto-concurrency, threads and the real-time limit
 
 Up to a transition's auto-concurrency of its firings, 1 unless declared, may be reserved or in flight at once, in no
-promised order; `net.enabling_degree(t)` says how many more could start now. A body runs on a thread of its own unless
-its transition is `inline`, which runs it on the thread of the call that launches it. Bodies on threads count against
-a capacity in threads, the call's (`Launch`, `Mode::ConcurrentWith`), else 16 on every machine, across the net and the nets
-inside it, each using `1 / per_thread` of a thread. A firing launches only when its body can start at once; until then
-a step or a run leaves its transition waiting, firable, its tokens in their places, and a fire by name is refused.
+promised order; `net.enabling_degree(t)` says how many more could start now. A transition function runs on a thread of
+its own unless its transition is `inline`, which runs it on the thread of the call that launches it. Calls of
+transition functions on threads count against a capacity in threads, the call's (`Launch`, `Mode::ConcurrentWith`),
+else 16 on every machine, across the net and the nets inside it, each using `1 / per_thread` of a thread. A firing
+launches only when its function can start at once; until then a step or a run leaves its transition waiting, firable,
+its tokens in their places, and a fire by name is refused.
 
 ```rust
 b.transition("Fetch", (TakeArc::new(urls).named("url"),), (pages.named("page"),), fetch)
@@ -581,10 +585,10 @@ let mut net = b.build()?;
 drivers::run(&mut net, Mode::ConcurrentWith { threads: NonZeroUsize::new(2).unwrap() }, Limits::default())?;
 ```
 
-A firing that runs past its real-time limit, counted in real time from its launch, fails as timed out. A body on a
-thread cannot be stopped: it is abandoned, its result and writes refused, and until it returns nothing launches in its
-net, the nets around it or the nets inside them (`net.abandoned()`). An inline body is never cut off: it fails as
-timed out when it returns late.
+A firing that runs past its real-time limit, counted in real time from its launch, fails as timed out. A transition
+function on a thread cannot be stopped: it is abandoned, its result and writes refused, and until it returns nothing
+launches in its net, the nets around it or the nets inside them (`net.abandoned()`). An inline one is never cut off:
+it fails as timed out when it returns late.
 
 ## Async functions
 
@@ -616,9 +620,9 @@ An async function does not yet reach into the nets its tokens carry.
 ## Firings that wait for their launch
 
 A transition may declare that its firings wait for their launch. A firing chosen for it, by a fire, a step or a run, is
-then reserved: it has its id and holds its tokens, but takes no thread and starts no body until it is launched, the
-transition's oldest or one named by id, with a value the body reads as `FiringInfo::launch_value`. The parameters the
-body names are read at the launch.
+then reserved: it has its id and holds its tokens, but takes no thread and does not start its transition function
+until it is launched, the transition's oldest or one named by id, with a value the function reads as
+`FiringInfo::launch_value`. The parameters the function names are read at the launch.
 
 ```rust
 let approve = b.transition("Approve", (TakeArc::new(claims).named("claim"),), (paid.named("paid"),), pay)
@@ -635,9 +639,10 @@ a cancel fails it, switched on or off, its tokens back. `net.firings_reserved()`
 
 ## Tries, and a failure that switches a transition off
 
-A transition, or its net for each transition that does not, may declare its tries, how many times a firing's body may
-be started; the wait between them, a timing handed the instant a try was found failed and the try's number; and that a
-failure switches it off. Without them: 1 try, a wait that doubles from 1 second (`Timing::doubling`), no switch-off.
+A transition, or its net for each transition that does not, may declare its tries, how many times a firing's
+transition function may be started; the wait between them, a timing handed the instant a try was found failed and the
+try's number; and that a failure switches it off. Without them: 1 try, a wait that doubles from 1 second
+(`Timing::doubling`), no switch-off.
 
 ```rust
 b.transition("Charge", (TakeArc::new(orders).named("order"),), (receipts.named("receipt"),), charge)
@@ -646,13 +651,13 @@ b.transition("Charge", (TakeArc::new(orders).named("order"),), (receipts.named("
     .switched_off_when_failed(true);                            // drawn `switched off when failed`
 ```
 
-A body that fails or runs past its real-time limit while tries remain fails only its try: the same firing, with its
-id, tokens and binding, holds them between tries and tries again once due (`Event::TryFailed`, `TryLaunched`), and a
-failed try leaves nothing behind. A cancel, a passed deadline and a result that cannot be placed fail the firing
-whatever tries remain. Where a transition declares that a failure switches it off, a firing of it that fails, a cancel
-excepted, switches it off in the same change and ends no run; it stays off until switched on (`net.switch_on(t)`), and
-its firings reserved or between tries wait until then. `rules/firing.md` and `rules/places.md` state all of this in
-full.
+A transition function that fails or runs past its real-time limit while tries remain fails only its try: the same
+firing, with its id, tokens and binding, holds them between tries and tries again once due (`Event::TryFailed`,
+`TryLaunched`), and a failed try leaves nothing behind. A cancel, a passed deadline and a result that cannot be placed
+fail the firing whatever tries remain. Where a transition declares that a failure switches it off, a firing of it that
+fails, a cancel excepted, switches it off in the same change and ends no run; it stays off until switched on
+(`net.switch_on(t)`), and its firings reserved or between tries wait until then. `rules/firing.md` and
+`rules/places.md` state all of this in full.
 
 ## Controls and token styles
 
@@ -680,9 +685,9 @@ traffic_light --features serde`); `DESIGN.md` §18 has the decisions.
 
 ## Wiring by name
 
-A body is wired to a net by position (a tuple of inputs is its parameter list, a returned tuple fills the outputs in
-order), by type (a routed return), or by name: a library function takes and returns structs that name no place and no
-arc, and each net wires their fields its own way.
+A transition function is wired to a net by position (a tuple of inputs is its parameter list, a returned tuple fills
+the outputs in order), by type (a routed return), or by name: a library function takes and returns structs that name
+no place and no arc, and each net wires their fields its own way.
 
 ```rust
 #[derive(Inputs)]
@@ -738,15 +743,15 @@ while each inhibitor arc finds fewer than its count; a reset arc with no
 least and a survey arc accept whatever their place holds, nothing included.
 An enabled transition is firable once any delay has passed and nothing of
 higher priority in its net is firable or in flight. A firing consumes the
-tokens it takes, runs the body and lands the outputs. The tokens across all
-places are the live state of the system.
+tokens it takes, runs its transition function and lands the outputs. The
+tokens across all places are the live state of the system.
 
 ### Where this sits among Petri nets
 
 In the literature a net whose tokens carry data is a *coloured Petri net*: a
 token's value is its colour, and the type a place holds is its colour set. That
 is what petritype builds, with Rust types as the colour sets, guards as guards
-and a transition's body in place of arc expressions. A place is a bag, as in
+and transition functions in place of arc expressions. A place is a bag, as in
 the textbook; it keeps its tokens in order of arrival, and where several
 would do the engine takes the oldest, so a run of one firing at a time
 repeats. What differs is that the net is run as the program itself, with no
@@ -764,15 +769,15 @@ display ([Controls and token styles](#controls-and-token-styles)).
 
 | term | what it is | who writes it |
 |---|---|---|
-| **transition** | name + input arcs + output arcs + body + optional placement function + optional guard, priority and timing | you, in the builder |
-| **body** | the domain function; knows nothing about places | you, usually it already exists |
-| **placement function** | named; handed the body's result alone, it answers which token goes along which output arc, in what order; composed onto the body with `body.placement_function("route", f)` | you, next to the net, where the arc handles are in scope |
+| **transition** | name + input arcs + output arcs + transition function + optional placement function + optional guard, priority and timing | you, in the builder |
+| **transition function** | a transition's own function; knows nothing about places | you, usually it already exists |
+| **placement function** | named; handed the transition function's result alone, it answers which token goes along which output arc, in what order; composed onto the transition function with `function.placement_function("route", f)` | you, next to the net, where the arc handles are in scope |
 | `Placement` | what a placement function answers: an ordered list of typed (output arc, token) pairs, each arc named by its handle, `arc.arc_ref()` | returned, not written |
-| `land` | the engine step that applies whatever the body or placement function returned | nobody; internal |
+| `land` | the engine step that applies whatever the transition function or placement function returned | nobody; internal |
 
-Without a placement function, a body gives its result per output arc in one of
-three ways, chosen by its return type, and the tokens land arc by arc in the
-order the arcs are declared:
+Without a placement function, a transition function gives its result per
+output arc in one of three ways, chosen by its return type, and the tokens
+land arc by arc in the order the arcs are declared:
 
 - **Positional**: a tuple; position *i* goes to the *i*-th output arc. Use when
   output places share a type.
@@ -782,16 +787,17 @@ order the arcs are declared:
   place has its type (two such arcs are `AmbiguousOutput`). Use when types are
   distinct.
 
-With a placement function the body returns any value, and the function's
-`Placement` names each arc by a handle taken from it; its tokens land in the
-order of the list, so two arcs into one place may be interleaved. Use it for
-data-dependent routing among arcs into same-typed places, dynamic fan-out, or
-an order of arrival. Only a placement function answers a `Placement`: a body
-that returns one does not compile. It keeps domain functions unchanged when the
-net's connectivity changes, the decision living beside the net. A drawing shows
-it as `placement route`, and the wire lists it as `{"function": "route"}`.
+With a placement function the transition function returns any value, and
+the placement function's `Placement` names each arc by a handle taken from
+it; its tokens land in the order of the list, so two arcs into one place may
+be interleaved. Use it for data-dependent routing among arcs into same-typed
+places, dynamic fan-out, or an order of arrival. Only a placement function
+answers a `Placement`: a transition function that returns one does not
+compile. It keeps domain functions unchanged when the net's connectivity
+changes, the decision living beside the net. A drawing shows it as
+`placement route`, and the wire lists it as `{"function": "route"}`.
 
-A value sent along two arcs is cloned by the body.
+A value sent along two arcs is cloned by the transition function.
 
 ## Licence
 

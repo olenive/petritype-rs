@@ -10,7 +10,8 @@ The words the two libraries share. Each rename and its reason is in
    words.
 2. **One name for one thing in both libraries.** A name differs only where
    a language forces it: Rust has no type named bare `Arc`, and a Rust
-   body takes its inputs by position, so each Rust arc declares its name.
+   transition function takes its inputs by position, so each Rust arc
+   declares its name.
 3. **A name comes from the concept**, not from a library underneath.
 4. **No aliases.** An old name is gone when its new one lands.
 
@@ -23,13 +24,13 @@ The words the two libraries share. Each rename and its reason is in
 | A place that stands for one net | subnet place, its subnet | `SubnetPlace` in Python |
 | A place of a net that the net around it may use | port | In, out, or both from stage 6 |
 | An executable node | transition | `Transition` in Python |
-| A transition's own function | transition function | `TransitionFn` in Rust; never "body" |
+| A transition's own function | transition function | `TransitionFn` in Rust; never "body". Its optional second function is its placement function (below) |
 | A connection | arc | Never "edge", which is a graph's word |
 | An arc that takes a number of tokens | arc | `TakeArc` in Rust; the number is the arc weight |
 | An arc that takes all | reset arc | With a least, it holds its transition back |
 | An arc that reads a number, leaving them | read arc | Held, shared, until the firing lands |
 | An arc that reads all | survey arc | Needs no token present |
-| An arc that enables only while few enough tokens are present | inhibitor arc | Hands the body nothing |
+| An arc that enables only while few enough tokens are present | inhibitor arc | Hands the transition function nothing |
 | Which tokens an arc accepts | filter | A function; the standard ones take their arguments as data |
 | A condition across a transition's inputs | guard | Handed its transition's inputs and the net's parameters |
 | What says which token goes along which output arc, in what order | placement function | Named; handed the transition function's result alone; answers a placement, an ordered list of output arcs and tokens |
@@ -47,7 +48,7 @@ The words the two libraries share. Each rename and its reason is in
 | How many more firings a transition could start now | enabling degree | The literature's term; 0 for one enabled only by tokens in use |
 | Every firing that can start now, launched together | step | The literature's maximal step; one firing is `fire` |
 | The real time one firing may take, from its launch | real-time limit | Plain words; the net's clock is for timed transitions |
-| A body run on the engine's own thread | inline | Plain words; any other runs on a thread of its own |
+| A transition function run on the engine's own thread | inline | Plain words; any other runs on a thread of its own, or as a task where it is async |
 | A failed firing's function, let run on | abandoned | Its net launches nothing until it returns |
 | Kept by a firing: a token it reserves or reads, a net such a token carries | held | A held net fires nothing and takes nothing in until the firing ends; a net is held still while a transition around it waits for its token |
 | The manual switch | switched on, switched off | The event is `switched` |
@@ -57,7 +58,7 @@ The words the two libraries share. Each rename and its reason is in
 | What a token looks like | fill | "Colour" only for a drawing's colours |
 | A function that builds a net, by name | template; a net built from one is a net instance | |
 | A net carried by a token, and the net holding that token | inner net, outer net | |
-| The ports a body may write in a net it took | reach | |
+| The ports a transition function may write in a net its firing took | reach | |
 | A set of places and transitions that only drawings read | group | Drawn open or closed |
 | A widget a net declares, and running it | control, press | |
 | How a conflict is settled | selector, tie-break | |
@@ -79,13 +80,14 @@ load's, and in ordinary English.
 
 An arc's name is the designer's to choose. What is enforced is small: a
 name is not empty, no two arcs of one transition in one direction share
-one, and in Python an input's name is the body's argument. Beyond that,
-guidelines:
+one, and in Python an input's name is the transition function's argument.
+Beyond that, guidelines:
 
-- An input says what the token is to the body: `order`, `courier`.
-- An output says what the body returns there. It may be the thing
-  (`invoice`), where it goes when the body chooses between places for the
-  same kind of thing (`depot`, `central`), or what is done to the token
+- An input says what the token is to the transition function: `order`,
+  `courier`.
+- An output says what the function returns there. It may be the thing
+  (`invoice`), where it goes when the function chooses between places for
+  the same kind of thing (`depot`, `central`), or what is done to the token
   (`deliver`, `condense`).
 - A name that only repeats its place's adds nothing; prefer one that
   says more where there is one.

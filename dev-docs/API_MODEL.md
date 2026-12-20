@@ -28,11 +28,12 @@ in `API_OPERATIONS.md`.
 ## Creating and changing a net
 
 - **A caller creates a net by sending its definition as data**: places,
-  transitions, arcs, groups, ports. Each transition names a body a
-  programmer registered in that runner; placement functions, guards,
-  priorities and selectors are registered by name too. Sending code is ruled out (not
-  interchangeable, and it runs a caller's code in the net's process).
-  Loading a registered net by name stays as the first stage.
+  transitions, arcs, groups, ports. Each transition names a transition
+  function a programmer registered in that runner; placement functions,
+  guards, priorities and selectors are registered by name too. Sending
+  code is ruled out (not interchangeable, and it runs a caller's code in
+  the net's process). Loading a registered net by name stays as the first
+  stage.
 - **A net's structure is fixed once built and changed by replacement**: a
   whole new definition is built, checked and swapped in, tokens carried
   over by place name. In-place editing may come later as a shorthand with
@@ -67,9 +68,10 @@ in `API_OPERATIONS.md`.
 - **Every firing has a real-time limit**, its transition's or its net's,
   five minutes unless declared, counted from its launch. One that runs
   out fails, and its net launches nothing while the function it let go
-  of still runs. A body runs on another thread, so that its time can be
-  watched, unless its transition declares it inline, and a run launches
-  a firing only when its body can start at once.
+  of has not returned. A transition function runs on another thread, so
+  that its time can be watched, unless its transition declares it inline
+  or it is async, and a run launches a firing only when its function can
+  start at once.
 - **A binding** is the choice of tokens for one firing (the code's "plan").
 - **`fire` fires one transition**: the one named, or the selector's choice
   when none is named. **`step` launches a maximal step**: every firing
@@ -91,10 +93,10 @@ in `API_OPERATIONS.md`.
 - **Auto-concurrency** is declared per transition: the most of its firings
   that may be in flight at once: a number, 1 by default. There is no
   "no limit" (Oleg, 2026-12-06): a transition that takes no token could
-  then start firings without end, and one that does would start a body
+  then start firings without end, and one that does would start a firing
   for every token; it can be added later without breaking a net. It is
-  part of the definition and is drawn. Above 1, no order is promised between
-  firings of the transition.
+  part of the definition and is drawn. Above 1, no order is promised
+  between firings of the transition.
 - **Enabled** means the transition's conditions hold: switched on, its
   arcs satisfied, its guard passing, and fewer firings in flight than its
   auto-concurrency. It is **firable** when it is enabled, any delay it
@@ -134,58 +136,59 @@ in `API_OPERATIONS.md`.
 - **No arc changes a token in place.** A token is changed by an arc that
   takes it and an output arc that returns it, as in the literature. So a
   token at rest never changes: a place changes only at a launch or a
-  landing, a body's work shows only when it lands, a failed body leaves
-  nothing behind, and a token's keys, worked out when it lands, stay true.
-  The one exception is a token that carries a net, whose net runs. The
-  costs accepted: a changed token is a new token with a new id, so a
-  long-lived thing is identified by a key; and its place is one token
-  short while the body runs, which an inhibitor arc or a survey from
-  another transition sees (a capacity does not).
-- **A body is lent what it takes; the engine keeps it** (Oleg,
-  2026-12-01). At launch a taken token is marked as taken and stays with
-  the engine; if the firing fails the mark is removed, and if it lands
-  the token is removed. So taking and reading are one thing until
+  landing, a transition function's work shows only when its firing lands,
+  a failed firing leaves nothing behind, and a token's keys, worked out
+  when it lands, stay true. The one exception is a token that carries a
+  net, whose net runs. The costs accepted: a changed token is a new token
+  with a new id, so a long-lived thing is identified by a key; and its
+  place is one token short while the transition function runs, which an
+  inhibitor arc or a survey from another transition sees (a capacity does
+  not).
+- **A transition function is lent what it takes; the engine keeps it**
+  (Oleg, 2026-12-01). At launch a taken token is marked as taken and stays
+  with the engine; if the firing fails the mark is removed, and if it
+  lands the token is removed. So taking and reading are one thing until
   landing, a failed firing always has its tokens to put back, a save in
   mid-flight has them to write, and a taken token keeps its room because
-  it is still there. The body cannot change what it was lent: to hand on
-  a changed token it builds a new one, and it may pass a token it took on
-  to an output arc as it is. Passing on is said outright, and the engine
-  moves the token it kept, so the token keeps its id (Oleg, 2026-12-02)
-  and, passed on to the place it came from, the position it had there
-  (Oleg, 2026-12-04); in any other place it is the newest. A token keeps
-  its id for as long as its value is the same, and a changed token is a
-  new token. This is how a token that carries a
-  net moves between places. Python cannot prevent a change, so
-  it copies a token at launch unless its type is frozen. In Rust every
-  token type must be safe to share between threads, checked at build;
-  Rust cannot refuse a type that holds a lock or an atomic, which a body
-  could change through a loan, so for those the rule is stated, as in
-  Python. A token that carries a net is no exception (Oleg, 2026-12-04,
-  where a body could fire the net and what a failed body did to it
-  stayed): the body reads the net and writes at the ports its arc
-  reaches, its writes land with its firing, and the net fires on its
-  own turn, so a failed body leaves the net as it was. So in Rust a
-  carrier is lent like any token and stays in its place, and a save in
-  mid-flight writes it where it stood. Not taken: giving the body the
-  token and keeping a copy made at launch, a copy on every firing; and
-  losing tokens whose type cannot be copied.
+  it is still there. The function cannot change what it was lent: to hand
+  on a changed token it builds a new one, and it may pass a token it took
+  on to an output arc as it is. Passing on is said outright, and the
+  engine moves the token it kept, so the token keeps its id (Oleg,
+  2026-12-02) and, passed on to the place it came from, the position it
+  had there (Oleg, 2026-12-04); in any other place it is the newest. A
+  token keeps its id for as long as its value is the same, and a changed
+  token is a new token. This is how a token that carries a net moves
+  between places. Python cannot prevent a change, so it copies a token at
+  launch unless its type is frozen. In Rust every token type must be safe
+  to share between threads, checked at build; Rust cannot refuse a type
+  that holds a lock or an atomic, which a transition function could change
+  through a loan, so for those the rule is stated, as in Python. A token
+  that carries a net is no exception (Oleg, 2026-12-04, where a transition
+  function could fire the net and what a failed firing did to it stayed):
+  the function reads the net and writes at the ports its arc reaches, its
+  writes land with its firing, and the net fires on its own turn, so a
+  failed firing leaves the net as it was. So in Rust a carrier is lent
+  like any token and stays in its place, and a save in mid-flight writes
+  it where it stood. Not taken: giving the transition function the token
+  and keeping a copy made at launch, a copy on every firing; and losing
+  tokens whose type cannot be copied.
 - **One kind of arc leaves a token and looks at it: the read arc.** The
   token is held, shared, until the firing lands, so what a firing read is
-  still true when it lands. Whether the body gets the token on loan or a
-  copy of it is how each language hands it over, and is drawn the same.
-  The snapshot is no longer a kind: its copy freed the token at once, so a
-  firing could land on a value the net had since replaced. A value to be
-  read without holding anything is a net parameter. A "not held" option
-  can be added later without breaking a net.
+  still true when it lands. Whether the transition function gets the token
+  on loan or a copy of it is how each language hands it over, and is drawn
+  the same. The snapshot is no longer a kind: its copy freed the token at
+  once, so a firing could land on a value the net had since replaced. A
+  value to be read without holding anything is a net parameter. A "not
+  held" option can be added later without breaking a net.
 - **Readers overlap in both libraries.** Two firings that read one token
   may be in flight at once, and the rest of the net carries on. In Rust a
-  reading body holds a share of the token while in flight and a taker
+  firing that reads holds a share of the token while in flight and a taker
   waits until the shares are back; every token type must be safe to share
   between threads, as lending requires (above). With no arc changing a
-  token in place, no body of a net's own runs inside a launch, so the
-  Rust runner is not silent for the length of such a body. It still is
-  for a firing inside a net within the net, which a deep step runs
-  within the call; that goes with nets inside nets (stage 6). A net a
+  token in place, no transition function of a net's own runs inside a
+  launch, so the Rust runner is not silent for the length of such a call.
+  It still is for a firing inside a net within the net, which a deep step
+  runs within the call; that goes with nets inside nets (stage 6). A net a
   token carries does not run while a reader holds the token.
 - **A priority holds lower transitions back**, the literature's meaning
   (Oleg, 2026-12-01): a transition may fire only while no transition of
@@ -199,8 +202,8 @@ in `API_OPERATIONS.md`.
   literature a firing is instant, so its effect is complete before
   anything lower is considered, and a firing that takes time must be
   treated the same, or "End phase" would launch while "Apply change" was
-  still in flight. A long body of high priority therefore holds up what
-  is below it. One waiting out its delay holds nothing back. A `step`
+  still in flight. A long firing of high priority therefore holds up
+  what is below it. One waiting out its delay holds nothing back. A `step`
   launches only the highest priority level that is firable when it
   starts. Being outranked does not stop a delay
   counting, since the transition is still enabled. The literature on
@@ -217,10 +220,10 @@ in `API_OPERATIONS.md`.
 - **A place that holds nets declares one thing: its nets are autonomous
   (the default) or driven.** An autonomous net fires on its own, the
   literature's word for a net inside a token that does so; a driven net
-  fires only when a body or a caller fires it. The four stepping rules
-  go: between nets only cause before effect is promised, a `step` has no
-  turns, a net hosted elsewhere cannot be held to an order, and "inner
-  first" let a net that never rests starve the net around it.
+  fires only when a transition function or a caller fires it. The four
+  stepping rules go: between nets only cause before effect is promised, a
+  `step` has no turns, a net hosted elsewhere cannot be held to an order,
+  and "inner first" let a net that never rests starve the net around it.
 - **Firing one at a time, nets take turns in one fair rotation**, the same
   in both libraries: the net itself and each autonomous net inside it, in
   a fixed order, one firing a turn, starting after whoever fired last and
@@ -233,10 +236,10 @@ in `API_OPERATIONS.md`.
   of firing, is drawn where it matters, shows on the wire and can be
   queried. A turn-based game: characters wait in a driven place, act in an
   autonomous place of capacity 1, and "End turn" takes only a quiescent
-  one. The other way, for a turn with no outside input: a body fires the
-  net it took until a dead marking, the whole turn one outer firing (later
-  the invocation transition). This key is how the one exception to "a
-  token at rest never changes" shows.
+  one. The other way, for a turn with no outside input: a transition
+  function fires the net it took until a dead marking, the whole turn one
+  outer firing (later the invocation transition). This key is how the one
+  exception to "a token at rest never changes" shows.
 - **A read arc may point at a subnet place itself**, not only at one of
   its ports (Oleg, 2026-12-01, asked by a game whose turn waits for its
   map). For reading, a subnet place is a place that always holds exactly
@@ -264,52 +267,53 @@ in `API_OPERATIONS.md`.
   guard that reads the whole net is a dependency the drawing does not
   show, and could reach into a net hosted elsewhere. Viewers, saving and
   the engine keep full read access.
-- **Functions that decide are pure; a body acts, and only outside the
-  net** (Oleg, 2026-12-01). A guard, filter, key, priority, selector or
-  timing function gives the same answer for the same inputs, and the
-  engine may call it any number of times, or keep its answer between
-  calls until what it reads changes. A transition whose guard, filter or
-  priority reads what the net does not hold, a clock for one, is marked
-  `reads_external_state`, drawn, and asked again each time its net
-  chooses. A body is where a net touches
-  the world (it pings a host, sends a message), so it is not pure, but
-  towards the net it is: all it knows of the net arrives by its arcs, all
-  it changes in the net leaves by its arcs, and it runs once per firing.
-  What follows:
-  - A body that needs the time asks to be handed the instant of its
-    launch on the net's clock, as it may ask for a net parameter, so it
-    works under a simulated clock.
-  - Randomness is a token: a body takes the generator's state, draws, and
-    returns the advanced state, so the same tokens give the same run.
+- **Functions that decide are pure; a transition function acts, and only
+  outside the net** (Oleg, 2026-12-01). A guard, filter, key, priority,
+  selector or timing function gives the same answer for the same inputs,
+  and the engine may call it any number of times, or keep its answer
+  between calls until what it reads changes. A transition whose guard,
+  filter or priority reads what the net does not hold, a clock for one, is
+  marked `reads_external_state`, drawn, and asked again each time its net
+  chooses. A transition function is where a net touches the world (it
+  pings a host, sends a message), so it is not pure, but towards the net
+  it is: all it knows of the net arrives by its arcs, all it changes in
+  the net leaves by its arcs, and it runs once per firing. What follows:
+  - A transition function that needs the time asks to be handed the
+    instant of its launch on the net's clock, as it may ask for a net
+    parameter, so it works under a simulated clock.
+  - Randomness is a token: a transition function takes the generator's
+    state, draws, and returns the advanced state, so the same tokens give
+    the same run.
   - An effect on the world can happen twice: a failed firing puts its
     tokens back, and a firing in flight at a save runs again after a
     restore. Guarding against that is the designer's.
   - None of it can be fully enforced; it is stated, and the engine relies
     on it.
-- **A body may hand back a note beside its tokens** (Oleg, 2026-12-01):
-  what the firing meant, such as "a casualty at hub 2". It is carried on
-  the firing's landing event and in the answer of `fire` and `step`, tied
-  to the firing's and the net's ids, so a host, a viewer and a remote
-  caller all see it. It is data, not control: nothing in a net or the
-  engine reads it, and it is no part of the marking, so a save holds
-  none. A body may still write to something its host owns, which is an
-  effect on the world; the note is the form the library can show. Not
-  taken: a journal place in every net.
+- **A transition function may hand back a note beside its tokens** (Oleg,
+  2026-12-01): what the firing meant, such as "a casualty at hub 2". It is
+  carried on the firing's landing event and in the answer of `fire` and
+  `step`, tied to the firing's and the net's ids, so a host, a viewer and
+  a remote caller all see it. It is data, not control: nothing in a net or
+  the engine reads it, and it is no part of the marking, so a save holds
+  none. A transition function may still write to something its host owns,
+  which is an effect on the world; the note is the form the library can
+  show. Not taken: a journal place in every net.
 - **No function of a net keeps state between firings** (Oleg,
-  2026-12-01): not a body, a placement function, a guard, a filter or a
-  timing function. What
-  must be remembered is a token. Reasons: a save, a restore and a
-  duplicate hold tokens and would lose or share anything hidden; hidden
-  state is a dependency the drawing does not show; and two firings of one
-  transition could not overlap. Rust enforces it through the function's
-  type, Python states it. A body may still hold what is not the net's
-  state, such as a connection or a cache.
-- **A guard is a registered function**, named in the definition as a body
-  is and shown by name on its transition. It gives the same answer for the
-  same inputs: no clock, no outside state (a rule stated, not enforced).
-  The guard is for conditions that relate tokens from several arcs, whose
-  cost grows as the sizes of those places multiplied together; a condition
-  on one arc's tokens is that arc's filter.
+  2026-12-01): not a transition function, a placement function, a guard, a
+  filter or a timing function. What must be remembered is a token.
+  Reasons: a save, a restore and a duplicate hold tokens and would lose or
+  share anything hidden; hidden state is a dependency the drawing does not
+  show; and two firings of one transition could not overlap. Rust enforces
+  it through the function's type, Python states it. A transition function
+  may still hold what is not the net's state, such as a connection or a
+  cache.
+- **A guard is a registered function**, named in the definition as a
+  transition function is and shown by name on its transition. It gives the
+  same answer for the same inputs: no clock, no outside state (a rule
+  stated, not enforced). The guard is for conditions that relate tokens
+  from several arcs, whose cost grows as the sizes of those places
+  multiplied together; a condition on one arc's tokens is that arc's
+  filter.
 - **A filter, on an arc, is a function** (Oleg, 2026-12-01, changing his
   answer of the same day that it be declared data: no bespoke rules where
   the designer can supply a function, and arcs that narrow their places
@@ -384,8 +388,9 @@ in `API_OPERATIONS.md`.
   from Out ports, and the ports' token types travel. That is worked out at
   build and shown in the description.
 - **No sockets**: an arc names a subnet's port directly. **No synchronous
-  channels**: an outer body writes into an inner net's port, two firings
-  linked as cause and effect, which also suits separate machines.
+  channels**: an outer transition function writes into an inner net's
+  port, two firings linked as cause and effect, which also suits separate
+  machines.
 
 ## Places
 
@@ -400,16 +405,15 @@ in `API_OPERATIONS.md`.
   is refused.
 - **Every output arc has a count**: how many tokens one firing produces
   along it, the literature's arc weight, exact as on an input arc and
-  drawn as the number (Oleg, 2026-12-12). Where the body decides the
-  number the arc declares a range, also drawn. A launch reserves the
-  count or the range's most; what is unused is given back at landing; a
-  firing that produces a number the arc does not allow fails. A range
-  with no most may not point at a place with a capacity (refused at
-  build). An arc that declares nothing carries exactly 1, so a
-  transition that answers along one of two arcs declares 0 to 1 on each.
-  An output arc may take its number from a named input arc, which is
-  what every list output in the nets does; its room is then reserved
-  from what was taken.
+  drawn as the number (Oleg, 2026-12-12). Where the transition function
+  decides the number the arc declares a range, also drawn. A launch
+  reserves the count or the range's most; what is unused is given back at
+  landing; a firing that produces a number the arc does not allow fails. A
+  range with no most may not point at a place with a capacity (refused at
+  build). An arc that declares nothing carries exactly 1, so a transition
+  that answers along one of two arcs declares 0 to 1 on each. An output
+  arc may take its number from a named input arc, which is what every list
+  output in the nets does; its room is then reserved from what was taken.
 - **A minimum limits withdrawing** (Oleg, 2026-12-12): a token leaves a
   place only if at least the minimum remain, whoever takes it. A place
   may start below its minimum and fill.
@@ -463,19 +467,19 @@ in `API_OPERATIONS.md`.
   - How the functions of a transition relate: filters say which tokens
     an arc may use, and have no part on a quantitative place; the amounts
     function says how much moves; the guard, seeing both, says yes or no;
-    the timing says when; the body does the work after launch and is
-    handed what was taken and moved; the placement function, handed the
-    body's result alone, says which token goes along which output arc and
-    in what order. A transition that only moves
-    amounts needs no body. A body that brings a number in from outside
-    (it reads a meter) may still decide an output's amount within the
-    arc's declared most.
+    the timing says when; the transition function does the work after
+    launch and is handed what was taken and moved; the placement
+    function, handed its result alone, says which token goes along which
+    output arc and in what order. A transition that only moves amounts
+    needs no transition function. One that brings a number in from
+    outside (it reads a meter) may still decide an output's amount within
+    the arc's declared most.
   - Decided on the way (Oleg): a limit never refers to a net parameter.
     A limit that changes is another quantitative place the transition
     reads, or a new definition. Not taken: a list of sources for an
     amount; a bound per arc with the engine taking the largest that fits,
     which cannot say that two amounts add up; and leaving the split to
-    the body, which runs after room has been reserved.
+    the transition function, which runs after room has been reserved.
   - A date and time is not a quantity: it is one value that changes, a
     place holding one token replaced by an arc out and an arc back.
   - Transitions fire as single events. Flows at a rate, the literature's
@@ -561,7 +565,7 @@ repository's `AGENTS.md`).
 |---|---|---|
 | edge | arc (never a bare `Arc` type in Rust) | The literature's word, and its compounds: inhibitor arc, read arc, arc weight |
 | read edge | read arc | Same thing |
-| drain edge | reset arc | Same effect; ours also hands the tokens to the body |
+| drain edge | reset arc | Same effect; ours also hands the tokens to the transition function |
 | take-all edge | reset arc, at least 1 | The literature's ordinary arc and reset arc on one place |
 | read-all and survey edges | survey arc | Needs no token present, so it is not a read arc |
 | snapshot edge | read arc | The copy is how a language hands the token over |
@@ -581,7 +585,7 @@ repository's `AGENTS.md`).
 | stepping rule: inner first, take turns, outer first | removed | One fair rotation; an arc filters on the `quiescent` key |
 | stepping rule: passive | driven (the default is autonomous) | "Autonomous" is the literature's word for a net in a token firing on its own |
 | path (where an inner net sits) | location | "Path" keeps the literature's meaning, a route along arcs; a location describes where a net sits now and is never its address |
-| body | transition function (`TransitionFn` in Rust) | Named as its peers, the guard and the placement function, are; a body is the code inside a function |
+| body | transition function (`TransitionFn` in Rust); a transition's optional second function is its placement function | Named as its peers, the guard and the placement function, are; a body is the code inside a function |
 
 Kept: launched and in flight; value and type (the literature's colour and
 colour set, to be said once; "colour" is never used without saying which

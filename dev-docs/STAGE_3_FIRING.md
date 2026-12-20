@@ -1301,10 +1301,10 @@ is built.
   - A transition function that changes a net it does not hold, or writes
     to places directly, is misuse in Python and not guarded; Rust cannot
     express it.
-  - Left for step 7, which replaces what they hang on: Rust's
-    `before_body` hooks on the deep step and the press; Python's
-    handed-in `Fire` run on a helper thread; the last-firing histories
-    Python's drawing reads.
+  - Left for step 7, which replaces what they hang on: Rust's hooks on
+    the deep step and the press, called before a transition function
+    runs; Python's handed-in `Fire` run on a helper thread; the
+    last-firing histories Python's drawing reads.
 - Step 7, part one, the libraries' calls (2026-12-07):
   - A call that refuses still lands first what had returned: landing
     is not the refusal changing anything.

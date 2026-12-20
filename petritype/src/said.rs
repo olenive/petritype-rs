@@ -18,8 +18,8 @@ use crate::drivers::DriverError;
 use crate::encapsulated::RefusedNets;
 use crate::error::{
     CommandError, FiringFailed, LandError, LaterFailure, NetError, Piece, SelectionFailed,
-    StepError, THEN, WaitFailed, beyond_reach_pieces, encapsulated_pieces, inside_net, leading,
-    selection_pieces,
+    StepError, THEN, TRIED, WaitFailed, beyond_reach_pieces, encapsulated_pieces, inside_net,
+    leading, selection_pieces,
 };
 use crate::ids::NetId;
 use crate::placement::PlacementError;
@@ -101,6 +101,17 @@ impl Said {
         )
     }
 
+    /// `text`, where it quotes `words`, the words of a library error that
+    /// says `said`: the text with `said` in place of the first quote.
+    /// `None` where it does not quote them.
+    pub(crate) fn quoting(text: &str, words: &str, said: &Said) -> Option<Said> {
+        let at = text.find(words)?;
+        let mut quoting = Said::text(&text[..at]);
+        quoting.extend(said.clone());
+        quoting.extend(Said::text(&text[at + words.len()..]));
+        Some(quoting)
+    }
+
     /// The text, each net written by `name`.
     pub(crate) fn render(&self, name: &mut dyn FnMut(NetMention<'_>) -> String) -> String {
         self.parts
@@ -129,10 +140,19 @@ impl Said {
         later: Option<(&LaterFailure, Option<RefusedNets>)>,
     ) -> Option<Said> {
         // A wait between tries that failed is told with the try it followed
-        // in the library's words, as that try's `TryFailed` would have
-        // told it.
+        // as that try's `TryFailed` would have told it, with the nets that
+        // try's failures named.
         if error.is::<WaitFailed>() {
-            return None;
+            let (tried, _) = later?;
+            let then = Said::of_failure(
+                (&*tried.error, tried.nets),
+                tried.later.as_deref().map(|later| (later, later.nets)),
+            )?;
+            let mut said = Said::text(error.to_string());
+            said.lead();
+            said.extend(Said::text(TRIED));
+            said.extend(then);
+            return Some(said);
         }
         let first = Said::of(error, nets);
         let Some((later, later_nets)) = later else {
@@ -428,9 +448,13 @@ mod tests {
             panic: Some("no wait.".to_owned()),
         };
         let tried = LaterFailure::tried(
-            FailureKind::TransitionFunction,
-            says("C: it was refused."),
+            (
+                FailureKind::TransitionFunction,
+                says("C: it was refused."),
+                None,
+            ),
             Some(Box::new(later(FailureKind::Unplaced, "D: late."))),
+            None,
         );
         assert_eq!(
             failure_text(&wait, Some(&tried)),

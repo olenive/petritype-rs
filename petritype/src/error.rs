@@ -4019,6 +4019,11 @@ pub struct LaterFailure {
     /// first failure in that try, as its `TryFailed` would have told it;
     /// `None` otherwise.
     pub later: Option<Box<LaterFailure>>,
+    /// For the try a failing wait followed and what failed after it there,
+    /// the nets a refusal it is names, as the firing's hold recorded them:
+    /// what a caller that names nets its own way writes them by, as the
+    /// try's `TryFailed` would have been written.
+    pub(crate) nets: Option<crate::encapsulated::RefusedNets>,
 }
 
 impl LaterFailure {
@@ -4031,18 +4036,28 @@ impl LaterFailure {
             kind,
             error: std::sync::Arc::from(error),
             later: None,
+            nets: None,
         }
     }
 
     /// The try a failing wait between tries followed, which failed as
-    /// `kind` with `error`, and `later` after it.
+    /// `kind` with `error`, which names `nets`, and `later` after it, with
+    /// `later_nets`.
     pub(crate) fn tried(
-        kind: crate::event::FailureKind,
-        error: Box<dyn std::error::Error + Send + Sync>,
+        (kind, error, nets): (
+            crate::event::FailureKind,
+            Box<dyn std::error::Error + Send + Sync>,
+            Option<crate::encapsulated::RefusedNets>,
+        ),
         later: Option<Box<LaterFailure>>,
+        later_nets: Option<crate::encapsulated::RefusedNets>,
     ) -> LaterFailure {
         LaterFailure {
-            later,
+            later: later.map(|mut later| {
+                later.nets = later_nets;
+                later
+            }),
+            nets,
             ..LaterFailure::of(kind, error)
         }
     }

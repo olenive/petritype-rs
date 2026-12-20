@@ -352,7 +352,9 @@ impl Net {
                         let tried = super::tries::Tried {
                             kind,
                             error,
+                            nets: None,
                             later,
+                            later_nets,
                             abandoned: running,
                             watch,
                             hold: hold.or(kept_hold),
@@ -373,7 +375,11 @@ impl Net {
                     // The wait leads, and the try it followed is told
                     // after it, as its `TryFailed` would have told it.
                     Err(failed) => {
-                        later = Some(Box::new(LaterFailure::tried(kind, error, later)));
+                        later = Some(Box::new(LaterFailure::tried(
+                            (kind, error, None),
+                            later,
+                            later_nets,
+                        )));
                         kind = FailureKind::NetFunction;
                         error = Box::new(failed);
                     }
@@ -512,7 +518,10 @@ impl Net {
                         .is_none_or(|later| tried_again(later.kind))
             })
             && let Some(Failure {
-                error, kind, later, ..
+                error,
+                kind,
+                later,
+                later_nets,
             }) = failure.take()
         {
             match self.next_try_due(transition, id, flight.try_number) {
@@ -520,7 +529,9 @@ impl Net {
                     let tried = super::tries::Tried {
                         kind,
                         error,
+                        nets: refused_nets,
                         later,
+                        later_nets,
                         abandoned: false,
                         watch,
                         hold: hold.or(kept_hold),
@@ -542,7 +553,11 @@ impl Net {
                 // as its `TryFailed` would have told it.
                 Err(failed) => {
                     failure = Some(Failure {
-                        later: Some(Box::new(LaterFailure::tried(kind, error, later))),
+                        later: Some(Box::new(LaterFailure::tried(
+                            (kind, error, refused_nets),
+                            later,
+                            later_nets,
+                        ))),
                         ..Failure::alone(Box::new(failed), FailureKind::NetFunction)
                     });
                 }

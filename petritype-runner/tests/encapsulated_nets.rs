@@ -11,8 +11,11 @@
 
 use std::time::Duration;
 
+use std::time::SystemTime;
+
 use petritype::{
-    Guard, Lent, Net, NetBuilder, NetError, Params, PassOn, Stepping, TakeArc, Templates,
+    Clock, Guard, Lent, ManualTime, Net, NetBuilder, NetError, Params, PassOn, Stepping, TakeArc,
+    Templates,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner};
@@ -22,7 +25,7 @@ use serde_json::{Value, json};
 #[allow(dead_code)]
 mod gate;
 
-use gate::{Wakes, settle};
+use gate::{Gate, Wakes, settle};
 
 #[path = "../examples/parcel_runner/nets.rs"]
 #[allow(dead_code)]
@@ -843,4 +846,147 @@ fn the_post_office_delivers_at_a_port_refuses_an_inject_into_its_ledger_and_a_fo
         Vec::<String>::new(),
         "the post's net as it was: a failed firing's writes do not land"
     );
+}
+
+// ----- a refused write told on a try and on an abandoned function's return ----
+
+/// `Use`'s real-time limit in [`late_field`], on a clock moved by hand.
+const LATE_LIMIT: Duration = Duration::from_millis(10);
+
+/// `use` as [`field`], encapsulated, `Use` keeping the refusal of its write
+/// into `Shots Out` and passing it on once it has passed `gate`, of `tries`
+/// tries, the next at once, with a real-time limit on `hand`.
+fn late_field(gate: &Gate, hand: &ManualTime, tries: u32) -> Result<Net, LoadError> {
+    let templates = unit_templates();
+    let unit = templates
+        .build("Unit", &petritype::Params::new())
+        .map_err(|error| LoadError::Other(error.to_string()))?;
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    b.templates(&templates);
+    let orders = b.place::<String>("Orders");
+    let field = b.place_nested::<Net>("Field");
+    b.serializable(orders);
+    b.serializable(field);
+    b.seed(orders, ["Hold".to_owned()]);
+    b.seed(field, [unit]);
+    b.stepping(field, Stepping::Passive);
+    let gate = gate.clone();
+    let mut used = b.transition(
+        "Use",
+        (
+            TakeArc::new(orders).named("orders"),
+            TakeArc::new(field).reaching(["Orders In"]).named("field"),
+        ),
+        (field.named("field").passing_on("field"),),
+        move |order: Lent<String>, unit: Lent<Net>| -> Result<(PassOn<Net>,), NetError> {
+            let shots = unit.place_ref::<String>("Shots Out").expect("a unit");
+            let refused = unit.net().put(shots, (*order).clone());
+            gate.pass();
+            refused?;
+            Ok((unit.pass_on(),))
+        },
+    );
+    used.real_time_limit(LATE_LIMIT);
+    if tries > 1 {
+        used.tries(tries)
+            .wait_between_tries(petritype::Timing::after(Duration::ZERO));
+    }
+    Ok(b.build()?)
+}
+
+/// How the wire names the unit in `Field` of the loaded net.
+fn unit_named(h: &mut H) -> String {
+    let state = h.result("get_state", json!({}));
+    wire_name(&state["marking"]["places"]["Field"]["tokens"][0]["nets"][0])
+}
+
+/// A try that fails with a refused write is told `try_failed` with the net
+/// named as the wire names it, as the firing's `failed` is.
+#[test]
+fn a_try_s_refused_write_names_its_net_as_the_wire_does() {
+    let (gate, hand) = (Gate::new(), ManualTime::new(SystemTime::UNIX_EPOCH));
+    gate.open();
+    let entries = vec![NetEntry::new("use", move |_| late_field(&gate, &hand, 2))];
+    let mut h = H::loaded(entries, "use");
+    let unit = unit_named(&mut h);
+    let lines = h.send("fire", json!({"wait": true}));
+    let error = |method: &str| {
+        lines
+            .iter()
+            .find(|line| line["method"] == method)
+            .unwrap_or_else(|| panic!("a {method}: {lines:#?}"))["params"]["error"]
+            .clone()
+    };
+    let failed = error("failed");
+    assert!(
+        failed.as_str().is_some_and(|error| error.contains(&unit)),
+        "{failed}"
+    );
+    assert_eq!(error("try_failed"), failed, "each try met the same refusal");
+}
+
+/// An abandoned function that passes on the write refused to it before it
+/// was abandoned is told `function_returned` with that refusal, its net
+/// named as the wire names it, as the firing's `failed` names it.
+#[test]
+fn an_abandoned_function_s_refusal_passed_on_names_its_net_as_the_wire_does() {
+    let (gate, hand) = (Gate::new(), ManualTime::new(SystemTime::UNIX_EPOCH));
+    let (held, moved) = (gate.clone(), hand.clone());
+    let mut owner = Owner::new(
+        vec![NetEntry::new("use", move |_| late_field(&held, &moved, 1))],
+        Default::default(),
+        Duration::from_secs(30),
+    );
+    let wakes = Wakes::of(&mut owner);
+    let mut next = 0;
+    let send = |owner: &mut Owner, input: Input| -> Vec<Value> {
+        settle(owner, &wakes, input, false)
+            .into_iter()
+            .filter_map(|outgoing| match outgoing {
+                Outgoing::Line(line) => Some(serde_json::from_str(&line).unwrap()),
+                Outgoing::Exit => None,
+            })
+            .collect()
+    };
+    let mut request = |method: &str, params: Value| {
+        next += 1;
+        Input::Request(Request {
+            id: next.to_string(),
+            method: method.into(),
+            params,
+        })
+    };
+    send(
+        &mut owner,
+        request("load", json!({"net": "use", "threads": 4})),
+    );
+    let state = send(&mut owner, request("get_state", json!({})));
+    let unit = wire_name(
+        &state.last().unwrap()["result"]["marking"]["places"]["Field"]["tokens"][0]["nets"][0],
+    );
+    send(&mut owner, request("fire", json!({"transition": "Use"})));
+    gate.arrivals(1);
+    hand.move_on(LATE_LIMIT);
+    let lines = send(&mut owner, Input::Tick);
+    let failed = &lines
+        .iter()
+        .find(|line| line["method"] == "failed")
+        .unwrap_or_else(|| panic!("a failed: {lines:#?}"))["params"];
+    assert_eq!(failed["kind"], "timed_out");
+    let refusal = failed["error"]
+        .as_str()
+        .and_then(|error| error.split_once("; then its transition function failed: "))
+        .map(|(_, refusal)| refusal.to_owned())
+        .unwrap_or_else(|| panic!("the refusal follows the limit: {failed}"));
+    assert!(refusal.contains(&unit), "{refusal}");
+    wakes.all_taken();
+    gate.open();
+    wakes.take(1);
+    let lines = send(&mut owner, Input::Returned);
+    let returned = &lines
+        .iter()
+        .find(|line| line["method"] == "function_returned")
+        .unwrap_or_else(|| panic!("a function_returned: {lines:#?}"))["params"];
+    assert_eq!(returned["error"], json!(refusal), "{returned}");
 }

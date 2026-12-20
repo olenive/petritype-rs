@@ -1054,6 +1054,9 @@ enum Then {
     PassesOn,
     /// Unwraps the refusal.
     Unwraps,
+    /// Keeps the refusal, and passes it on, wrapped, once it has done what
+    /// it does meanwhile.
+    PassesOnLater,
 }
 
 /// How `File`'s function fails: the pen broke, or a write was refused.
@@ -1156,21 +1159,24 @@ fn filing_with(
             (back, receipt),
             (move |unit: Lent<Net>| -> Result<(PassOn<Net>, u32), Filing> {
                 counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut kept = None;
                 if writes {
                     let carried = unit.net();
                     let put = carried.put(place(&carried, "Notes"), "Forged".to_owned());
                     match then {
                         Then::PassesOn => put?,
                         Then::Unwraps => put.unwrap(),
+                        Then::PassesOnLater => kept = put.err(),
                         _ => drop(put),
                     }
                 }
                 if let Some(does) = &does {
                     does();
                 }
-                match then {
-                    Then::Errs => Err(Filing::PenBroke),
-                    Then::Panics => panic!("the pen broke"),
+                match (then, kept) {
+                    (Then::Errs, _) => Err(Filing::PenBroke),
+                    (Then::Panics, _) => panic!("the pen broke"),
+                    (_, Some(refusal)) => Err(Filing::Refused(refusal)),
                     _ => Ok((unit.pass_on(), 7)),
                 }
             })
@@ -1554,8 +1560,9 @@ fn a_try_that_failed_twice_is_told_whole_after_the_wait_that_then_failed() {
         assert_eq!(failed.error_text(), both, "{then:?}");
         assert_eq!(told, both, "{then:?}: the Failed, in the library's words");
 
-        // A caller that names nets its own way reads the try in the
-        // library's words, as its `TryFailed` would have told it.
+        // A caller that names nets its own way reads the try in its words,
+        // as its `TryFailed` would have told it: the refused write's net as
+        // it names it, and the rest in the library's words.
         let meanwhile = Meanwhile {
             limits: Some(Box::new(move |file| {
                 file.wait_between_tries(no_wait());
@@ -1564,6 +1571,7 @@ fn a_try_that_failed_twice_is_told_whole_after_the_wait_that_then_failed() {
         };
         let (mut net, file, _) = filing_with(true, then, 2, false, meanwhile);
         net.record_events(true);
+        let unit = unit_id(&net);
         let failed = failed_with(net.fire_and_wait(file).expect_err("File fails"));
         let both = failed.error_text();
         assert!(both.contains("; its try had failed: "), "{then:?}: {both}");
@@ -1575,7 +1583,100 @@ fn a_try_that_failed_twice_is_told_whole_after_the_wait_that_then_failed() {
                 _ => None,
             })
             .expect("a Failed");
-        assert_eq!(named, both, "{then:?}");
+        let library = format!("net \"{unit:?}\"");
+        assert!(both.contains(&library), "{then:?}: {both}");
+        assert_eq!(named, both.replace(&library, "the unit"), "{then:?}");
+    }
+}
+
+/// The id of the unit in `Field`.
+fn unit_id(net: &Net) -> petritype::NetId {
+    let field = net.place_named("Field").expect("Field");
+    let (token, _) = net.tokens(field).next().expect("the unit");
+    net.nested(field, token).expect("its nets")[0].1.id()
+}
+
+/// A try that fails with a refused write tells it on its `TryFailed` in the
+/// words of a caller that names nets its own way, as the firing's `Failed`
+/// does, the net named as the hold recorded it.
+#[test]
+fn a_try_s_refused_write_is_told_in_the_caller_s_words() {
+    let (mut net, file, _) = filing(true, Then::Files, 2, false);
+    net.record_events(true);
+    let unit = unit_id(&net);
+    let _ = net.fire_and_wait(file);
+    let named: Vec<(&str, String)> = net
+        .drain_events_naming(|mention| {
+            assert_eq!(mention.id, Some(unit), "{mention:?}");
+            "the unit".to_owned()
+        })
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::TryFailed { error, .. } => Some(("try_failed", error)),
+            Event::Failed { error, .. } => Some(("failed", error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(named.len(), 2, "{named:?}");
+    for (what, error) in &named {
+        assert!(
+            error.starts_with("cannot put a token into \"Notes\" from outside the unit,"),
+            "{what}: {error}"
+        );
+    }
+}
+
+/// An abandoned function that passes on, wrapped, the write refused to it
+/// before it was abandoned tells it with its return, in the words of a
+/// caller that names nets its own way, as the firing's `Failed` told the
+/// refusal: after the limit and after a cancel.
+#[test]
+fn an_abandoned_function_s_refusal_passed_on_is_told_in_the_caller_s_words() {
+    for cancel in [false, true] {
+        let returned = |naming: bool| {
+            let mut o = overrun(Runs::Thread, Limit::TimedOut, Then::PassesOnLater, 1);
+            let unit = unit_id(&o.net);
+            let returns = Returns::of(&mut o.net);
+            o.begun();
+            if cancel {
+                o.net.cancel_in_flight();
+            } else {
+                o.hand.move_on(Limit::TimedOut.past());
+                o.net.catch_up();
+            }
+            o.gate.open();
+            returns.next();
+            o.net.catch_up();
+            let events: Vec<Event> = if naming {
+                o.net
+                    .drain_events_naming(|mention| {
+                        assert_eq!(mention.id, Some(unit), "{mention:?}");
+                        "the unit".to_owned()
+                    })
+                    .into_iter()
+                    .collect()
+            } else {
+                o.net.drain_events().collect()
+            };
+            let mut told = events.into_iter().filter_map(|event| match event {
+                Event::FunctionReturned { error, .. } => error,
+                _ => None,
+            });
+            (told.next().expect("an error told with the return"), unit)
+        };
+        let (plain, unit) = returned(false);
+        let library = format!("net \"{unit:?}\"");
+        assert!(
+            plain.starts_with("could not file: cannot put a token into \"Notes\" from outside"),
+            "cancel {cancel}: {plain}"
+        );
+        assert!(plain.contains(&library), "cancel {cancel}: {plain}");
+        let (named, _) = returned(true);
+        assert_eq!(
+            named,
+            plain.replace(&library, "the unit"),
+            "cancel {cancel}"
+        );
     }
 }
 

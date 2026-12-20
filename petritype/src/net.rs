@@ -26,15 +26,20 @@ use crate::topology::Topology;
 use crate::transition::{Counts, TransitionInfo, TransitionSlot};
 
 /// One entry of a net's log: an event, and beside a
-/// [`Failed`](Event::Failed) what its error said, when it is the library's.
+/// [`Failed`](Event::Failed), a [`TryFailed`](Event::TryFailed) or a
+/// [`FunctionReturned`](Event::FunctionReturned) what its error said, when
+/// it is the library's.
 pub(crate) type Logged = (Event, Option<Box<Said>>);
 
-/// The text of the [`Failed`](Event::Failed) that `event` is, or wraps at
-/// any depth.
-fn failed_error(event: &mut Event) -> Option<&mut String> {
+/// The error text of the [`Failed`](Event::Failed),
+/// [`TryFailed`](Event::TryFailed) or
+/// [`FunctionReturned`](Event::FunctionReturned) that `event` is, or wraps
+/// at any depth.
+fn failure_error(event: &mut Event) -> Option<&mut String> {
     match event {
-        Event::Failed { error, .. } => Some(error),
-        Event::Nested { event, .. } | Event::Subnet { event, .. } => failed_error(event),
+        Event::Failed { error, .. } | Event::TryFailed { error, .. } => Some(error),
+        Event::FunctionReturned { error, .. } => error.as_mut(),
+        Event::Nested { event, .. } | Event::Subnet { event, .. } => failure_error(event),
         _ => None,
     }
 }
@@ -919,12 +924,14 @@ impl Net {
     }
 
     /// [`drain_events`](Net::drain_events), the text of each
-    /// [`Event::Failed`], lifted or not, written for a reader outside the
-    /// process: when the firing failed with an error of this library, every place and transition
-    /// it names is named by its name alone, without the id its message writes beside it, and
-    /// every net it names is written by `name`, given what the failure knew of the net
-    /// ([`NetMention`]). Every other event, and a failure with an error of its body's own, is as
-    /// `drain_events` gives it.
+    /// [`Event::Failed`] and [`Event::TryFailed`], lifted or not, written for a reader outside
+    /// the process: when the firing failed with an error of this library, every place and
+    /// transition it names is named by its name alone, without the id its message writes beside
+    /// it, and every net it names is written by `name`, given what the failure knew of the net
+    /// ([`NetMention`]). So is the error of an [`Event::FunctionReturned`] where it quotes a
+    /// write refused to the function before the engine abandoned it, as one passed on does.
+    /// Every other event, and a failure with an error of its body's own, is as `drain_events`
+    /// gives it.
     ///
     /// A runner writes nets by the names on its wire this way, where a
     /// message says `NetId(7)` of a net no template built. What the text is
@@ -988,7 +995,7 @@ impl Net {
         self.take_record()
             .map(|(mut event, said)| {
                 if let Some(said) = said
-                    && let Some(error) = failed_error(&mut event)
+                    && let Some(error) = failure_error(&mut event)
                 {
                     *error = said.render(&mut name);
                 }

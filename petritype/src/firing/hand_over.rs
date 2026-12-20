@@ -21,6 +21,7 @@ use crate::error::{
 use crate::event::FailureKind;
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::place::ErasedToken;
+use crate::said::Said;
 
 use super::task::{Stopped, TaskCell, TaskSeat};
 use super::{Arg, Holding, call_body, loans};
@@ -101,8 +102,14 @@ pub(crate) struct BodyWatch {
     /// ([`keep_late_outcome`](BodyWatch::keep_late_outcome),
     /// [`keep_late_panic`](BodyWatch::keep_late_panic)). Set before its
     /// thread or task is done with the firing, so that a net that finds it
-    /// returned finds this too.
-    late_error: OnceLock<String>,
+    /// returned finds this too; with what it says, for a caller that names
+    /// nets its own way, where it quotes the write refused to the function
+    /// before it was abandoned.
+    late_error: OnceLock<(String, Option<Box<Said>>)>,
+    /// The words of the write refused to the function before the engine
+    /// abandoned it, and what they say, the nets named as the hold recorded
+    /// them: what its late error is named by where it quotes them.
+    refused_before: OnceLock<(String, Said)>,
     /// What the function came to that a firing its limit or a cancel ends
     /// tells after that, as its later failure
     /// ([`FiringFailed::later`](crate::FiringFailed::later)): a write
@@ -246,6 +253,7 @@ impl BodyWatch {
             task: OnceLock::new(),
             loans: Arc::new(()),
             late_error: OnceLock::new(),
+            refused_before: OnceLock::new(),
             came_to: Mutex::default(),
             hold: OnceLock::new(),
         }
@@ -666,6 +674,11 @@ impl BodyWatch {
         let hold = self.hold.get().and_then(Weak::upgrade)?;
         if let Some(refusal) = hold.take_refusal() {
             let nets = hold.refused_nets();
+            // Kept for a late error that passes it on, which its return
+            // tells.
+            if let Some(said) = Said::of(&refusal, nets) {
+                let _ = self.refused_before.set((refusal.to_string(), said));
+            }
             let (told, _) = told_after(ErasedOutcome::Refused(Box::new((
                 refusal,
                 ErasedOutcome::Ok(Vec::new()),
@@ -718,8 +731,20 @@ impl BodyWatch {
         if self.given_up()
             && let Some(text) = went_wrong(outcome)
         {
-            let _ = self.late_error.set(text);
+            self.keep_late_error(text);
         }
+    }
+
+    /// Keeps `text` as what first went wrong as the function ended once
+    /// abandoned, with what it says where it quotes the write refused to
+    /// the function before then ([`late_said`](BodyWatch::late_said)).
+    fn keep_late_error(&self, text: String) {
+        let said = self
+            .refused_before
+            .get()
+            .and_then(|(words, said)| Said::quoting(&text, words, said))
+            .map(Box::new);
+        let _ = self.late_error.set((text, said));
     }
 
     /// Keeps the panic `payload`, caught as what the function came to was
@@ -736,7 +761,7 @@ impl BodyWatch {
             return Err(payload);
         }
         let panicked = Panicked::from_payload(payload);
-        let _ = self.late_error.set(failure_text(&panicked, None));
+        self.keep_late_error(failure_text(&panicked, None));
         Ok(())
     }
 
@@ -744,7 +769,14 @@ impl BodyWatch {
     /// abandoned it, if anything did: what its
     /// [`FunctionReturned`](crate::Event::FunctionReturned) tells.
     pub(crate) fn late_error(&self) -> Option<String> {
-        self.late_error.get().cloned()
+        self.late_error.get().map(|(text, _)| text.clone())
+    }
+
+    /// What [`late_error`](BodyWatch::late_error) says, for a caller that
+    /// names nets its own way, where it quotes a write refused to the
+    /// function before the engine abandoned it: `None` otherwise.
+    pub(crate) fn late_said(&self) -> Option<Box<Said>> {
+        self.late_error.get().and_then(|(_, said)| said.clone())
     }
 
     /// Whether the body returned after it had run out of a limit. False

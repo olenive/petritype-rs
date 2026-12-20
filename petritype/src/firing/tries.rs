@@ -10,7 +10,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Weak};
 
 use crate::clock::SystemTime;
-use crate::encapsulated::Hold;
+use crate::encapsulated::{Hold, RefusedNets};
 use crate::error::{FiringFailed, LaterFailure, Panicked, WaitFailed, failure_text};
 use crate::event::{Event, FailureKind, InputToken};
 use crate::ids::{FiringId, NetId, TransitionId};
@@ -32,13 +32,15 @@ pub(crate) struct NextTry {
 }
 
 /// A try that failed and is followed by another: how it failed and what
-/// failed after that in the try, whether its function runs on, abandoned,
-/// its watch, the firing's hold on the nets it took, and when the next try
-/// is due.
+/// failed after that in the try, each with the nets a refusal it is names,
+/// whether its function runs on, abandoned, its watch, the firing's hold on
+/// the nets it took, and when the next try is due.
 pub(crate) struct Tried {
     pub(crate) kind: FailureKind,
     pub(crate) error: BoxedError,
+    pub(crate) nets: Option<RefusedNets>,
     pub(crate) later: Option<Box<LaterFailure>>,
+    pub(crate) later_nets: Option<RefusedNets>,
     pub(crate) abandoned: bool,
     pub(crate) watch: Arc<BodyWatch>,
     pub(crate) hold: Option<Arc<Hold>>,
@@ -127,7 +129,8 @@ impl Net {
     /// again, its function listed as abandoned if it runs on, and the
     /// firing as its next try takes it up kept, with its tokens as their
     /// places keep them, a mark of its own and a watch for the next try.
-    /// Its [`TryFailed`](Event::TryFailed) is told.
+    /// Its [`TryFailed`](Event::TryFailed) is told, with what its error
+    /// said beside it, for a caller that names nets its own way.
     pub(crate) fn go_between_tries(
         &mut self,
         transition: TransitionId,
@@ -137,7 +140,9 @@ impl Net {
         let Tried {
             kind,
             error,
+            nets,
             later,
+            later_nets,
             abandoned,
             watch,
             hold,
@@ -219,14 +224,23 @@ impl Net {
         slot.flights.insert(at, flight);
         self.mark_transition(transition);
         let told = TransitionId::of(self.id, index);
-        self.emit(|| Event::TryFailed {
-            firing: id,
-            transition: told,
-            try_number,
-            kind,
-            error: failure_text(&*error, later.as_deref()),
-            next_try_at: next_try.at,
-            abandoned,
+        self.emit_said(|| {
+            let said = crate::said::Said::of_failure(
+                (&*error, nets),
+                later.as_deref().map(|later| (later, later_nets)),
+            );
+            (
+                Event::TryFailed {
+                    firing: id,
+                    transition: told,
+                    try_number,
+                    kind,
+                    error: failure_text(&*error, later.as_deref()),
+                    next_try_at: next_try.at,
+                    abandoned,
+                },
+                said.map(Box::new),
+            )
         });
     }
 

@@ -262,10 +262,13 @@ impl Net {
         }
         let (kind, error) =
             watch.ran_out_failure(transition, self.transition_name(transition), running);
+        let came_to = watch.take_came_to();
         let tried = super::tries::Tried {
             kind,
             error,
-            later: watch.take_came_to().map(|came_to| Box::new(came_to.later)),
+            nets: None,
+            later_nets: came_to.as_ref().and_then(|came_to| came_to.nets),
+            later: came_to.map(|came_to| Box::new(came_to.later)),
             abandoned: running,
             watch,
             hold,
@@ -381,7 +384,11 @@ impl Net {
         // follows it, as its `TryFailed` would have told it.
         if after_try {
             let (tried, error) = watch.ran_out_failure(transition, name.clone(), running);
-            later = Some(Box::new(LaterFailure::tried(tried, error, later)));
+            later = Some(Box::new(LaterFailure::tried(
+                (tried, error, None),
+                later,
+                later_nets,
+            )));
         }
         let mut failed = FiringFailed {
             firing: id,
@@ -780,11 +787,18 @@ impl Net {
             for (place, _) in held {
                 self.touch(place);
             }
-            self.emit(|| Event::FunctionReturned {
-                firing,
-                transition: TransitionId::of(net, transition.0 as usize),
-                net,
-                error: watch.late_error(),
+            // What its late error said goes beside it, for a caller that
+            // names nets its own way.
+            self.emit_said(|| {
+                (
+                    Event::FunctionReturned {
+                        firing,
+                        transition: TransitionId::of(net, transition.0 as usize),
+                        net,
+                        error: watch.late_error(),
+                    },
+                    watch.late_said(),
+                )
             });
         }
     }

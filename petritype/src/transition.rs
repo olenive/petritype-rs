@@ -611,6 +611,10 @@ pub(crate) struct BetweenTries {
     /// The value its launch handed its transition function, which each try
     /// is handed.
     pub(crate) launch_value: crate::control::Value,
+    /// Its last try, which failed, as its [`TryFailed`](crate::Event::TryFailed)
+    /// told it: what a deadline, a cancel or a copy of a parameter that ends
+    /// the firing here tells after itself.
+    pub(crate) tried: crate::error::LaterFailure,
 }
 
 /// A function the engine abandoned that had not returned when the net last

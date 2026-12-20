@@ -346,6 +346,8 @@ impl Net {
         // A firing between tries runs no function: past its deadline, its
         // next try never runs.
         let between = matches!(stage, Stage::BetweenTries(_));
+        // The try it last failed, of one between tries.
+        let mut last_try = None;
         // A reserved firing, which the net kept, is let go of first, as a
         // dropped one was: its hold on the nets it took ends, and its
         // shares of its tokens go.
@@ -356,9 +358,15 @@ impl Net {
             }
             Stage::Launched(at) => Some(at),
             Stage::BetweenTries(between) => {
-                let at = between.launched_at;
-                drop(between);
-                Some(at)
+                let crate::transition::BetweenTries {
+                    launched,
+                    launched_at,
+                    tried,
+                    ..
+                } = *between;
+                drop(launched);
+                last_try = Some(tried);
+                Some(launched_at)
             }
         };
         self.mark_transition(transition);
@@ -382,6 +390,17 @@ impl Net {
         // is let go of.
         let dropped = matches!(ending, Ending::Dropped | Ending::LetGo);
         let after_try = matches!(ending, Ending::TryThenWait(_));
+        // Ended between tries by its deadline, a cancel or a copy that failed
+        // as its next try was to launch, it tells the try it last failed
+        // after that, as its `TryFailed` told it; a wait that failed for a
+        // changed parameter is told alone. No function of it ran since, so
+        // nothing else follows.
+        let last_try = last_try.filter(|_| {
+            matches!(
+                ending,
+                Ending::RanOut | Ending::Cancelled | Ending::ParameterCopy(_)
+            )
+        });
         let kind = match &ending {
             Ending::Dropped | Ending::LetGo | Ending::Cancelled => FailureKind::Cancelled,
             Ending::RanOut => watch.ran_out_kind(),
@@ -466,6 +485,9 @@ impl Net {
                 later,
                 later_nets,
             )));
+        }
+        if let Some(tried) = last_try {
+            later = Some(Box::new(tried));
         }
         let mut failed = FiringFailed {
             firing: id,

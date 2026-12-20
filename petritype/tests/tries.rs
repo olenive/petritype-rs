@@ -882,6 +882,133 @@ fn a_deadline_before_the_next_try_fails_the_firing() {
     assert_eq!(till.net.count(till.orders.id()), 1);
 }
 
+/// A deadline that passes while the firing waits between tries, found
+/// between them or as its failed try, on a thread, lands after it, leads,
+/// `deadline_passed`, and the try goes on after it as its `TryFailed` told
+/// it, the error's `later`, as after a failing wait. The try is no cause of
+/// the deadline: the deadline's error has no source.
+#[test]
+fn a_deadline_between_tries_leads_and_the_try_it_ended_is_told_after_it() {
+    for inline in [true, false] {
+        let mut till = still(&[false, true], nothing, |charge| {
+            charge
+                .tries(3)
+                .wait_between_tries(Timing::after(millis(100)))
+                .net_time_deadline(Timing::after(millis(1)));
+            if inline {
+                charge.inline();
+            }
+        });
+        let returns = Returns::of(&mut till.net);
+        let firing = till.net.fire(till.charge).unwrap().unwrap();
+        // On a thread, its function has returned and its result waits.
+        if !inline {
+            returns.next();
+        }
+        assert_eq!(firing.is_between_tries(), inline);
+        till.net.advance_to(nine() + millis(1)).unwrap();
+        assert_eq!(till.net.catch_up(), std::slice::from_ref(&firing));
+        let failed = firing.outcome().and_then(Outcome::failure).unwrap();
+        assert_eq!(failed.kind, FailureKind::DeadlinePassed, "inline {inline}");
+        let deadline = "firing 1 of transition 'Charge' ran past its net_time_deadline of \
+                        2027-01-15T08:00:00.001Z: it was between tries, and its next try never \
+                        runs";
+        assert_eq!(failed.error.to_string(), deadline, "the deadline leads");
+        assert!(
+            std::error::Error::source(&*failed.error).is_none(),
+            "inline {inline}"
+        );
+        let tried = failed.later.as_deref().expect("the try follows");
+        assert_eq!(tried.kind, FailureKind::TransitionFunction);
+        assert_eq!(tried.error.to_string(), "declined on call 1");
+        assert!(tried.later.is_none(), "nothing failed after it in its try");
+        let both = format!("{deadline}; its try had failed: declined on call 1");
+        assert_eq!(failed.error_text(), both);
+        assert_eq!(
+            told(&mut till.net),
+            [
+                "launched".to_owned(),
+                // Found failed as it lands, at the deadline, on a thread.
+                format!(
+                    "try_failed 1 TransitionFunction (declined on call 1) next at {}",
+                    if inline { 100 } else { 101 }
+                ),
+                format!("failed DeadlinePassed ({both})")
+            ],
+            "inline {inline}"
+        );
+        assert_eq!(till.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(till.net.count(till.orders.id()), 1);
+    }
+}
+
+/// A cancel by the firing's id, or of what is in flight, ends the firing
+/// between tries: the cancel leads, `cancelled`, and the try goes on after
+/// it as its `TryFailed` told it, of its kind, the error's `later`, as after
+/// a failing wait. The cancel's error has no source.
+#[test]
+fn a_cancel_between_tries_leads_and_the_try_it_ended_is_told_after_it() {
+    for kind in [
+        FailureKind::TransitionFunction,
+        FailureKind::PlacementFunction,
+        FailureKind::TimedOut,
+    ] {
+        for by_id in [true, false] {
+            let case = format!("{kind:?}, by its id {by_id}");
+            let hand = ManualTime::new(nine());
+            let (mut net, charge, orders) = failing_as(kind, &hand, Timing::after(secs(10)));
+            let firing = net.fire(charge).unwrap().unwrap();
+            assert!(firing.is_between_tries(), "{case}");
+            if by_id {
+                assert_eq!(net.cancel(firing.id()).unwrap(), firing, "{case}");
+            } else {
+                assert_eq!(
+                    net.cancel_in_flight(),
+                    std::slice::from_ref(&firing),
+                    "{case}"
+                );
+            }
+            let failed = firing.outcome().and_then(Outcome::failure).unwrap();
+            assert_eq!(failed.kind, FailureKind::Cancelled, "{case}");
+            assert!(
+                std::error::Error::source(&*failed.error).is_none(),
+                "{case}"
+            );
+            let tried = failed.later.as_deref().expect("the try follows");
+            assert_eq!(tried.kind, kind, "{case}");
+            assert_eq!(tried.error.to_string(), failed_alone(kind), "{case}");
+            assert!(tried.later.is_none(), "{case}");
+            let both = format!(
+                "the firing was cancelled in flight; its try had failed: {}",
+                failed_alone(kind)
+            );
+            assert_eq!(failed.error_text(), both, "{case}");
+            let failures: Vec<String> = told(&mut net)
+                .into_iter()
+                .filter(|word| word.starts_with("failed") || word.starts_with("try_failed"))
+                .collect();
+            assert_eq!(
+                failures,
+                [
+                    // Found failed once its function has moved real time on.
+                    format!(
+                        "try_failed 1 {kind:?} ({}) next at {}",
+                        failed_alone(kind),
+                        if kind == FailureKind::TimedOut {
+                            10_060
+                        } else {
+                            10_000
+                        }
+                    ),
+                    format!("failed Cancelled ({both})")
+                ],
+                "{case}"
+            );
+            assert_eq!(net.count(orders.id()), 1, "{case}");
+        }
+    }
+}
+
 #[test]
 fn a_result_that_cannot_be_placed_is_not_tried_again() {
     let mut b = NetBuilder::new();
@@ -1641,6 +1768,67 @@ fn a_wait_that_fails_leads_and_the_try_it_followed_is_told_after_it() {
     }
 }
 
+/// `Orders -Charge-> Paid` on a real clock read from `hand`, `Charge`
+/// inline, of 2 tries waiting `between` and a real-time limit of 50 ms,
+/// whose first try fails as `kind`: its transition function's `Err`, its
+/// placement function's panic, or past its limit, the function moving
+/// `hand` 60 ms on. With `Orders`.
+fn failing_as(
+    kind: FailureKind,
+    hand: &ManualTime,
+    between: Timing,
+) -> (Net, TransitionId, PlaceRef<u32>) {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [1]);
+    let to_paid = paid.named("paid");
+    let along = to_paid.arc_ref();
+    let late = hand.clone();
+    let tried = Arc::new(AtomicU32::new(0));
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (to_paid,),
+            (move |order: Lent<u32>| {
+                if tried.fetch_add(1, Ordering::SeqCst) == 0 {
+                    match kind {
+                        FailureKind::TransitionFunction => return Err(Declined(1)),
+                        FailureKind::TimedOut => late.move_on(millis(60)),
+                        _ => {}
+                    }
+                }
+                Ok(*order)
+            })
+            .placement_function("onto_the_tray", move |paid: u32| {
+                assert!(kind != FailureKind::PlacementFunction, "no tray for {paid}");
+                Placement::new().along(&along, paid)
+            }),
+        )
+        .inline()
+        .tries(2)
+        .real_time_limit(millis(50))
+        .wait_between_tries(between)
+        .id();
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    (net, charge, orders)
+}
+
+/// What a try of [`failing_as`] fails with, alone, of each kind.
+fn failed_alone(kind: FailureKind) -> &'static str {
+    match kind {
+        FailureKind::TransitionFunction => "declined on call 1",
+        FailureKind::PlacementFunction => "panicked: no tray for 1",
+        _ => {
+            "firing 1 of transition 'Charge' ran past its real_time_limit of 0.05 s: it ended \
+             late, and its result is refused"
+        }
+    }
+}
+
 /// The try a failing wait followed is told by the kind its `TryFailed`
 /// would have had: its transition function's, its placement function's, or
 /// out of time.
@@ -1652,39 +1840,7 @@ fn the_try_a_failing_wait_followed_is_told_by_the_kind_its_try_failed_would_have
         FailureKind::TimedOut,
     ] {
         let hand = ManualTime::new(nine());
-        let mut b = NetBuilder::new();
-        b.clock(Clock::real().source(hand.clone()));
-        let orders = b.place::<u32>("Orders");
-        let paid = b.place::<u32>("Paid");
-        b.seed(orders, [1]);
-        let to_paid = paid.named("paid");
-        let along = to_paid.arc_ref();
-        let late = hand.clone();
-        let charge = b
-            .transition(
-                "Charge",
-                (TakeArc::new(orders).named("order"),),
-                (to_paid,),
-                (move |order: Lent<u32>| {
-                    match kind {
-                        FailureKind::TransitionFunction => return Err(Declined(1)),
-                        FailureKind::TimedOut => late.move_on(millis(60)),
-                        _ => {}
-                    }
-                    Ok(*order)
-                })
-                .placement_function("onto_the_tray", move |paid: u32| {
-                    assert!(kind != FailureKind::PlacementFunction, "no tray for {paid}");
-                    Placement::new().along(&along, paid)
-                }),
-            )
-            .inline()
-            .tries(2)
-            .real_time_limit(millis(50))
-            .wait_between_tries(no_wait())
-            .id();
-        let mut net = b.build().unwrap();
-        net.record_events(true);
+        let (mut net, charge, orders) = failing_as(kind, &hand, no_wait());
         let firing = net.fire(charge).unwrap().unwrap();
         let failed = firing
             .outcome()
@@ -1692,14 +1848,7 @@ fn the_try_a_failing_wait_followed_is_told_by_the_kind_its_try_failed_would_have
             .expect("failed as it landed");
         let (both, tried, words) = after_the_wait(failed);
         assert_eq!(tried, kind);
-        let alone = match kind {
-            FailureKind::TransitionFunction => "declined on call 1".to_owned(),
-            FailureKind::PlacementFunction => "panicked: no tray for 1".to_owned(),
-            _ => "firing 1 of transition 'Charge' ran past its real_time_limit of 0.05 s: it \
-                  ended late, and its result is refused"
-                .to_owned(),
-        };
-        assert_eq!(words, alone, "{kind:?}");
+        assert_eq!(words, failed_alone(kind), "{kind:?}");
         let failures: Vec<String> = told(&mut net)
             .into_iter()
             .filter(|word| word.starts_with("failed") || word.starts_with("try_failed"))
@@ -2359,8 +2508,8 @@ fn late_till(
 }
 
 /// That a run of a [`late_till`], which `ended` so, ended with its firing
-/// failed past its deadline between tries: no second try, and its order
-/// back.
+/// failed past its deadline between tries, the try it last failed after
+/// that: no second try, and its order back.
 fn ended_past_its_deadline(
     case: &str,
     till: &mut LateTill,
@@ -2372,6 +2521,11 @@ fn ended_past_its_deadline(
     assert_eq!(error.kind, FailureKind::DeadlinePassed, "{case}");
     assert_eq!(error.firing, till.firing.id(), "{case}");
     assert_between_tries(&till.firing);
+    assert_eq!(
+        error.error_text(),
+        format!("{}; its try had failed: declined on call 1", error.error),
+        "{case}: the try it last failed follows"
+    );
     assert_eq!(
         till.calls.load(Ordering::SeqCst),
         1,
@@ -3420,9 +3574,14 @@ fn brittle_till() -> Till {
     }
 }
 
+/// What the `Failed` of a firing whose parameter could not be copied for
+/// its next try says: the panic, then the try it last failed.
+const COPY_FAILED: &str =
+    "panicked: the recipe would not copy; its try had failed: declined on call 1";
+
 /// What a firing whose parameter could not be copied for its next try
-/// fails with: of kind `parameter_copy`, the panic's words, and nothing
-/// after it.
+/// fails with: of kind `parameter_copy`, the panic's words, and after it
+/// the try it last failed, as its `TryFailed` told it, the error's `later`.
 fn parameter_copy_failed(failed: &petritype::FiringFailed) {
     assert_eq!(failed.kind, FailureKind::ParameterCopy);
     assert_eq!(
@@ -3432,8 +3591,11 @@ fn parameter_copy_failed(failed: &petritype::FiringFailed) {
             .map(|panicked| panicked.message.as_str()),
         Some("the recipe would not copy")
     );
-    assert_eq!(failed.error_text(), "panicked: the recipe would not copy");
-    assert!(failed.later.is_none());
+    assert_eq!(failed.error_text(), COPY_FAILED);
+    let tried = failed.later.as_ref().expect("the try follows");
+    assert_eq!(tried.kind, FailureKind::TransitionFunction);
+    assert_eq!(tried.error.to_string(), "declined on call 1");
+    assert!(tried.later.is_none());
 }
 
 /// A firing between tries whose next try finds a net parameter's `Clone`
@@ -3468,11 +3630,11 @@ fn a_parameter_copy_that_panics_as_a_try_launches_fails_the_firing() {
                 .unwrap_or_else(|| panic!("{how}: ended")),
         );
         assert!(till.net.firings_between_tries().is_empty(), "{how}");
-        let failed = "failed ParameterCopy (panicked: the recipe would not copy)";
+        let failed = format!("failed ParameterCopy ({COPY_FAILED})");
         let mut expected = vec![
             "launched",
             "try_failed 1 TransitionFunction (declined on call 1) next at 1000",
-            failed,
+            &failed,
         ];
         let calls = match how {
             // The order back, the call launches the firing it was asked for.
@@ -3540,7 +3702,7 @@ fn a_run_ends_with_a_parameter_copy_that_panics_as_a_try_launches() {
         let words = told(&mut till.net);
         assert_eq!(
             words.last().map(String::as_str),
-            Some("failed ParameterCopy (panicked: the recipe would not copy)"),
+            Some(format!("failed ParameterCopy ({COPY_FAILED})").as_str()),
             "{mode:?}"
         );
         assert!(

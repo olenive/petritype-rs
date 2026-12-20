@@ -1589,6 +1589,93 @@ fn a_try_that_failed_twice_is_told_whole_after_the_wait_that_then_failed() {
     }
 }
 
+/// A try fails after a refused write, and then a cancel, or its deadline,
+/// ends the firing between tries: the cancel or the deadline leads, then
+/// the try as its `TryFailed` told it, both its failures in order; `later`
+/// is the try's first, the refusal, and its own `later` the failure after
+/// it. A caller that names nets its own way reads the try in its words, as
+/// its `TryFailed` was written.
+#[test]
+fn a_try_that_failed_twice_is_told_whole_after_a_cancel_or_a_deadline_between_tries() {
+    let nine = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+    for deadline in [false, true] {
+        for (then, after) in [
+            (Then::Errs, "its transition function failed: the pen broke"),
+            (
+                Then::PlacementPanics,
+                "its placement function failed: panicked: no tray for receipt 7",
+            ),
+        ] {
+            let case = format!("{then:?}, deadline {deadline}");
+            let meanwhile = Meanwhile {
+                clock: Some(petritype::Clock::simulated(nine)),
+                limits: Some(Box::new(|file| {
+                    file.wait_between_tries(petritype::Timing::after(
+                        std::time::Duration::from_secs(10),
+                    ))
+                    .net_time_deadline(petritype::Timing::after(std::time::Duration::from_secs(1)));
+                })),
+                ..Meanwhile::default()
+            };
+            let (mut net, file, calls) = filing_with(true, then, 2, false, meanwhile);
+            net.record_events(true);
+            let unit = unit_id(&net);
+            let firing = net.fire(file).unwrap().expect("named");
+            let waited = net.wait(std::slice::from_ref(&firing)).unwrap();
+            assert!(matches!(waited[..], [Waited::BetweenTries(_)]), "{case}");
+            if deadline {
+                net.advance().unwrap();
+                net.catch_up();
+            } else {
+                net.cancel(firing.id()).unwrap();
+            }
+            let failed = firing
+                .outcome()
+                .and_then(petritype::Outcome::failure)
+                .expect("failed")
+                .clone();
+            let kind = if deadline {
+                FailureKind::DeadlinePassed
+            } else {
+                FailureKind::Cancelled
+            };
+            assert_eq!(failed.kind, kind, "{case}");
+            let tried = failed.later.as_ref().expect("the try follows");
+            assert_eq!(tried.kind, FailureKind::TransitionFunction, "{case}");
+            assert!(
+                matches!(tried.error.downcast_ref::<NetError>(), Some(NetError::EncapsulatedNet { place, .. }) if place.as_deref() == Some("Notes")),
+                "{case}: {tried}"
+            );
+            let its_later = tried.later.as_ref().expect("the try's own later failure");
+            assert_eq!(its_later.to_string(), after, "{case}");
+            let its_try = format!("{}; then {after}", tried.error);
+            let both = format!("{}; its try had failed: {its_try}", failed.error);
+            assert_eq!(failed.error_text(), both, "{case}");
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "{case}");
+
+            let library = format!("net \"{unit:?}\"");
+            assert!(both.contains(&library), "{case}: {both}");
+            let named: Vec<(&str, String)> = net
+                .drain_events_naming(|_| "the unit".to_owned())
+                .into_iter()
+                .filter_map(|event| match event {
+                    Event::TryFailed { error, .. } => Some(("TryFailed", error)),
+                    Event::Failed { error, .. } => Some(("Failed", error)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                named,
+                [
+                    ("TryFailed", its_try.replace(&library, "the unit")),
+                    ("Failed", both.replace(&library, "the unit"))
+                ],
+                "{case}"
+            );
+        }
+    }
+}
+
 /// The id of the unit in `Field`.
 fn unit_id(net: &Net) -> petritype::NetId {
     let field = net.place_named("Field").expect("Field");

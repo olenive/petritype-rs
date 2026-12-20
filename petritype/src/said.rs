@@ -18,8 +18,8 @@ use crate::drivers::DriverError;
 use crate::encapsulated::RefusedNets;
 use crate::error::{
     CommandError, FiringFailed, LandError, LaterFailure, NetError, Piece, SelectionFailed,
-    StepError, THEN, TRIED, WaitFailed, beyond_reach_pieces, encapsulated_pieces, inside_net,
-    leading, selection_pieces,
+    StepError, THEN, TRIED, beyond_reach_pieces, encapsulated_pieces, inside_net, leading,
+    selection_pieces,
 };
 use crate::ids::NetId;
 use crate::placement::PlacementError;
@@ -139,11 +139,11 @@ impl Said {
         (error, nets): (&(dyn Error + 'static), Option<RefusedNets>),
         later: Option<(&LaterFailure, Option<RefusedNets>)>,
     ) -> Option<Said> {
-        // A wait between tries that failed is told with the try it followed
-        // as that try's `TryFailed` would have told it, with the nets that
-        // try's failures named.
-        if error.is::<WaitFailed>() {
-            let (tried, _) = later?;
+        // A try of the firing, the one a failing wait between tries followed
+        // or the one it last failed before a deadline, a cancel or a copy
+        // ended it there, is told as its `TryFailed` told it, or would have,
+        // with the nets that try's failures named.
+        if let Some((tried, _)) = later.filter(|(later, _)| later.tried) {
             let then = Said::of_failure(
                 (&*tried.error, tried.nets),
                 tried.later.as_deref().map(|later| (later, later.nets)),

@@ -48,6 +48,16 @@ impl std::error::Error for Declined {}
 /// its firing fails where `switched_off`; and `Refunds -Refund-> Paid`, a
 /// refund waiting, of priority below `Charge`'s.
 fn till(plan: &[bool], tries: u32, switched_off: bool) -> Result<Net, LoadError> {
+    till_with(plan, tries, switched_off, |_| {})
+}
+
+/// [`till`], `Charge` declared further by `declare`.
+fn till_with(
+    plan: &[bool],
+    tries: u32,
+    switched_off: bool,
+    declare: impl FnOnce(&mut TransitionBuilder<'_>),
+) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     b.clock(Clock::simulated(nine()));
     let orders = b.place::<u32>("Orders");
@@ -60,7 +70,7 @@ fn till(plan: &[bool], tries: u32, switched_off: bool) -> Result<Net, LoadError>
     b.seed(orders, [1]);
     b.seed(refunds, [2]);
     let plan = Arc::new(Mutex::new(plan.iter().copied().collect::<VecDeque<bool>>()));
-    b.transition(
+    let mut charge = b.transition(
         "Charge",
         (TakeArc::new(orders).named("order"),),
         (paid.named("paid"),),
@@ -71,10 +81,12 @@ fn till(plan: &[bool], tries: u32, switched_off: bool) -> Result<Net, LoadError>
                 Err(Declined)
             }
         },
-    )
-    .tries(tries)
-    .switched_off_when_failed(switched_off)
-    .priority(1.0);
+    );
+    charge
+        .tries(tries)
+        .switched_off_when_failed(switched_off)
+        .priority(1.0);
+    declare(&mut charge);
     b.transition(
         "Refund",
         (TakeArc::new(refunds).named("refund"),),
@@ -202,6 +214,18 @@ impl H {
             vec![
                 NetEntry::new("till", |_| till(&[false, true], 3, false)),
                 NetEntry::new("closing-till", |_| till(&[false], 1, true)),
+                // `till`, `Charge` inline, whose firing must land within half
+                // a second of its launch on the net's clock: the deadline
+                // passes before the next try, a second after the first. A
+                // started net idles, and an `advance` wakes it.
+                NetEntry::new("late-till", |_| {
+                    till_with(&[false, true], 3, false, |charge| {
+                        charge
+                            .inline()
+                            .net_time_deadline(Timing::after(Duration::from_millis(500)));
+                    })
+                })
+                .hosting(Hosting::Continuous),
                 NetEntry::new("kiln", move |_| kiln(&held.0, &held.1, |_| {})),
                 NetEntry::new("switching-kiln", move |_| {
                     kiln(&declared.0, &declared.1, |dry| {
@@ -638,8 +662,8 @@ fn a_running_net_tries_again_and_carries_on() {
 
 /// A try whose copy of a net parameter panics as it launches fails its
 /// firing there, whatever tries remain: `failed` of kind `parameter_copy`,
-/// the panic's words, the order put back, no `try_launched`, and the call
-/// that found the try due answers.
+/// the panic's words and then the try it last failed, the order put back,
+/// no `try_launched`, and the call that found the try due answers.
 #[test]
 fn a_parameter_copy_that_panics_as_a_try_launches_is_told_failed() {
     let mut h = H::loading("brittle-till");
@@ -663,7 +687,7 @@ fn a_parameter_copy_that_panics_as_a_try_launches_is_told_failed() {
         (
             &json!(1),
             &json!("parameter_copy"),
-            &json!("panicked: the recipe would not copy"),
+            &json!("panicked: the recipe would not copy; its try had failed: declined"),
             &json!([{"arc": "order", "place": "Orders", "id": "0"}])
         ),
         "{lines:#?}"
@@ -672,6 +696,97 @@ fn a_parameter_copy_that_panics_as_a_try_launches_is_told_failed() {
     let charge = &h.state()["transitions"]["Charge"];
     assert_eq!(charge["between_tries"], json!([]));
     assert_eq!(charge["counts"]["failed"], 1, "{charge}");
+}
+
+/// A started net stopped by such a failure says so in the same words, the
+/// try it last failed after the panic.
+#[test]
+fn a_parameter_copy_that_panics_as_a_try_launches_stops_a_started_net_with_the_try_after_it() {
+    let mut h = H::loading("brittle-till");
+    let fired = h.send("fire", json!({"transition": "Charge"}));
+    assert_eq!(H::told(&fired, "try_failed")["params"]["error"], "declined");
+    h.send("advance", json!({}));
+    let lines = h.send("start", json!({}));
+    let told = "panicked: the recipe would not copy; its try had failed: declined";
+    let failed = &H::told(&lines, "failed")["params"];
+    assert_eq!(
+        (&failed["kind"], &failed["error"]),
+        (&json!("parameter_copy"), &json!(told))
+    );
+    let stopped = &H::told(&lines, "execution_stopped")["params"];
+    assert_eq!(
+        (
+            &stopped["reason"],
+            &stopped["error_type"],
+            &stopped["message"]
+        ),
+        (&json!("transition_failed"), &json!("error"), &json!(told)),
+        "{lines:#?}"
+    );
+}
+
+/// What `late-till`'s deadline says, passed between tries, and the try
+/// after it.
+const BETWEEN_TRIES: &str = "firing 1 of transition 'Charge' ran past its net_time_deadline of \
+                             2027-01-15T08:00:00.500Z: it was between tries, and its next try \
+                             never runs; its try had failed: declined";
+
+/// The deadline passes while the firing waits between tries: `failed`
+/// tells it, `deadline_passed`, then the try as its `try_failed` told it,
+/// found by a step or by a started net; and the started net stops with the
+/// same words.
+#[test]
+fn a_deadline_between_tries_is_told_with_the_try_it_ended_after_it() {
+    for start in [false, true] {
+        let mut h = H::loading("late-till");
+        let lines = if start {
+            let started = h.send("start", json!({}));
+            assert!(
+                H::methods(&started).contains(&"try_failed".to_owned()),
+                "{started:#?}"
+            );
+            h.send("advance", json!({}))
+        } else {
+            h.send("fire", json!({"transition": "Charge", "wait": true}));
+            h.send("advance", json!({}));
+            h.send("step", json!({}))
+        };
+        let failed = &H::told(&lines, "failed")["params"];
+        assert_eq!(
+            (&failed["kind"], &failed["error"]),
+            (&json!("deadline_passed"), &json!(BETWEEN_TRIES)),
+            "start {start}"
+        );
+        if start {
+            let stopped = &H::told(&lines, "execution_stopped")["params"];
+            assert_eq!(
+                (&stopped["error_type"], &stopped["message"]),
+                (&json!("error"), &json!(BETWEEN_TRIES))
+            );
+        }
+    }
+}
+
+/// A cancel by the firing's id ends it between tries: `failed` tells the
+/// cancel, `cancelled`, then the try as its `try_failed` told it, and so
+/// does the answer to the cancel.
+#[test]
+fn a_cancel_between_tries_is_told_with_the_try_it_ended_after_it() {
+    let mut h = H::loading("till");
+    let fired = h.send("fire", json!({"transition": "Charge", "wait": true}));
+    assert!(
+        H::methods(&fired).contains(&"try_failed".to_owned()),
+        "{fired:#?}"
+    );
+    let lines = h.send("cancel", json!({"firing": 1}));
+    let told = "the firing was cancelled in flight; its try had failed: declined";
+    let failed = &H::told(&lines, "failed")["params"];
+    assert_eq!(
+        (&failed["kind"], &failed["error"]),
+        (&json!("cancelled"), &json!(told))
+    );
+    let answer = lines.last().unwrap();
+    assert_eq!(answer["result"]["firings"][0]["error"], told, "{answer}");
 }
 
 /// The methods of the `nested` lines of `lines`, as their events name them.

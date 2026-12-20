@@ -130,7 +130,9 @@ impl Net {
     /// firing as its next try takes it up kept, with its tokens as their
     /// places keep them, a mark of its own and a watch for the next try.
     /// Its [`TryFailed`](Event::TryFailed) is told, with what its error
-    /// said beside it, for a caller that names nets its own way.
+    /// said beside it, for a caller that names nets its own way, and the try
+    /// is kept as that tells it, for a deadline, a cancel or a copy that
+    /// ends the firing between tries to tell after itself.
     pub(crate) fn go_between_tries(
         &mut self,
         transition: TransitionId,
@@ -189,6 +191,9 @@ impl Net {
             })
             .collect();
         let reads = flight.shares.iter().map(Arc::clone).collect();
+        // The try as its `TryFailed` tells it, kept for what ends the firing
+        // between tries to tell after itself.
+        let last = LaterFailure::tried((kind, Arc::clone(&error), nets), later.clone(), later_nets);
         let next = Arc::new(FunctionWatch::for_try(&watch, try_number + 1));
         let mark = Arc::new(FlightMark);
         flight.mark = Arc::downgrade(&mark);
@@ -215,6 +220,7 @@ impl Net {
             next_try_at: next_try.at,
             wait_failed: None,
             launch_value: watch.launch_value().clone(),
+            tried: last,
         }));
         flight.end.between_tries(try_number + 1);
         // Back among its transition's firings, which are kept in the order

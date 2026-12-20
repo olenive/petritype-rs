@@ -138,7 +138,7 @@ impl<T> Deref for Lent<'_, T> {
 /// was taken from keeps them.
 const NOT_CARRIED: &str = "this token's place was not declared with `place_nested`, so the \
                            engine does not lend its nets: declare the place with \
-                           `place_nested` for a body to reach into them";
+                           `place_nested` for a transition function to reach into them";
 
 impl<T: Nested> Lent<'_, T> {
     /// The nets the token carries, under their names, as

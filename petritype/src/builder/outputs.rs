@@ -85,9 +85,13 @@ pub(super) fn resolve_reaches(slot: &TransitionSlot) -> Result<Vec<Vec<OutputRul
                         name: &slot.input_names[at],
                         reach: Some(&reach.place),
                     };
-                    if reaches[..entry].iter().any(|other| other.place == reach.place) {
+                    if reaches[..entry]
+                        .iter()
+                        .any(|other| other.place == reach.place)
+                    {
                         return Err(arc.invalid(String::from(
-                            "names it twice: a reach names each place once, with what the body puts there",
+                            "names it twice: a reach names each place once, with what the \
+                             transition function puts there",
                         )));
                     }
                     arc.removal(reach.declared_removal())?;
@@ -214,14 +218,14 @@ impl Arc<'_> {
         }
         if declared.exactly == Some(0) {
             return Err(self.invalid(String::from(
-                "states removes(0): a removal is 1 or more, and an entry whose body removes no \
-                 token there states no removal",
+                "states removes(0): a removal is 1 or more, and an entry where the transition \
+                 function removes no token states no removal",
             )));
         }
         if declared.at_most == Some(Some(0)) {
             return Err(self.invalid(String::from(
                 "states removes_at_most(0): a removal's most is 1 or more, or any, and an entry \
-                 whose body removes no token there states no removal",
+                 where the transition function removes no token states no removal",
             )));
         }
         if let (Some(least), Some(Some(most))) = (declared.at_least, declared.at_most)
@@ -242,7 +246,10 @@ impl Arc<'_> {
         if declared.count == Some(Exact::Number(0)) {
             let none = match self.reach {
                 None => "",
-                Some(_) => "puts no token states only what its body removes there, and one that ",
+                Some(_) => {
+                    "puts no token states only what the transition function removes there, and one \
+                     that "
+                }
             };
             return Err(self.invalid(format!(
                 "declares a count of 0: a count is 1 or more, and {what} that {none}may {does} \
@@ -259,9 +266,9 @@ impl Arc<'_> {
                      a token is no arc"
                 }
                 Some(_) => {
-                    "declares a most of 0 for what its body puts: an entry whose body puts no \
-                     token there states only what it removes, with removes, removes_at_least or \
-                     removes_at_most"
+                    "declares a most of 0 for what the transition function puts: an entry where \
+                     it puts no token states only what it removes, with removes, removes_at_least \
+                     or removes_at_most"
                 }
             })));
         }
@@ -433,7 +440,7 @@ impl Arc<'_> {
             transition: self.slot.name.clone(),
             arc: self.name.to_owned(),
             why: format!(
-                "carries {}, and the body's type gives {gives}: {how}",
+                "carries {}, and the transition function's type gives {gives}: {how}",
                 resolved.count.carries(resolved.passes_on.as_deref())
             ),
         };
@@ -487,10 +494,10 @@ impl Arc<'_> {
                 transition: self.slot.name.clone(),
                 arc: self.name.to_owned(),
                 why: String::from(
-                    "is given tokens the body passes on (its type gives `PassOn<T>`, or an \
-                     `Option` or a `Vec` of one), and does not declare passing them on: declare \
-                     it with passing_on(\"<input arc>\"), naming the input arc that took them, \
-                     or have the body send new tokens",
+                    "is given tokens the transition function passes on (its type gives \
+                     `PassOn<T>`, or an `Option` or a `Vec` of one), and does not declare passing \
+                     them on: declare it with passing_on(\"<input arc>\"), naming the input arc \
+                     that took them, or have the function send new tokens",
                 ),
             }),
             _ => Ok(()),

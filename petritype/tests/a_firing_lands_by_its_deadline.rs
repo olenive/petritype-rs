@@ -223,7 +223,7 @@ fn a_deadline_is_a_whole_millisecond_never_before_the_launch() {
     assert_eq!(
         failed.error.to_string(),
         "firing 1 of transition 'Early' ran past its net_time_deadline of \
-         2027-01-15T09:00:00.000Z: its body had not begun, and never runs"
+         2027-01-15T09:00:00.000Z: its transition function had not begun, and never runs"
     );
     let between = net.fire(between).unwrap().unwrap();
     assert_eq!(

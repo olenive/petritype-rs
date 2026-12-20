@@ -1065,9 +1065,9 @@ mod tests {
         ));
         assert_eq!(
             failed.error.to_string(),
-            "cannot put a token into \"Seats\", which has a capacity of 4, from a body: arc \
-             \"bus\" of transition \"Board\" reaches \"Seats\" and declares no most there: \
-             declare a most on the reach, a number or as many as an input arc took, so that \
+            "cannot put a token into \"Seats\", which has a capacity of 4, from a transition \
+             function: arc \"bus\" of transition \"Board\" reaches \"Seats\" and declares no most \
+             there: declare a most on the reach, a number or as many as an input arc took, so that \
              each firing can reserve room there"
         );
     }

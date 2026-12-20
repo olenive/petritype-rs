@@ -342,8 +342,8 @@ impl<T> IntoTokens<T> for Vec<Out<T>> {
     note = "write `(heavy.named(\"heavy\"), light.named(\"light\"))`, or `()` for a transition \
             that produces nothing; a single output needs the trailing comma: \
             `(count.named(\"count\"),)`",
-    note = "or wire them by name: derive `Outputs` on the struct the body returns and pass the \
-            `...Arcs` struct it generates, whole, as the outputs"
+    note = "or wire them by name: derive `Outputs` on the struct the transition function returns \
+            and pass the `...Arcs` struct it generates, whole, as the outputs"
 )]
 pub trait OutputPlaces: PlaceTupleSealed {}
 
@@ -496,7 +496,7 @@ impl<T: Send + Sync + 'static, V: IntoTokens<T>> Accepts<V> for OutputArc<T, ()>
 /// Two arcs into places of the *same* type, or into one place, are
 /// distinguished only by order, and the author has to care anyway.
 #[diagnostic::on_unimplemented(
-    message = "a transition body must return one slot per output arc",
+    message = "a transition function must return one slot per output arc",
     label = "`{Self}` does not match the output arcs",
     note = "outputs `{Outputs}` want a tuple of that many slots, where slot i is `T`, \
             `Option<T>` or `Vec<T>` for the token type of output arc i",
@@ -548,7 +548,7 @@ pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
 /// placement its function answers, so what the body inside returns need not
 /// be an outcome at all.
 #[diagnostic::on_unimplemented(
-    message = "a transition body must return its outputs, or a `Result` of them",
+    message = "a transition function must return its outputs, or a `Result` of them",
     label = "`{Self}` is not a transition outcome",
     note = "positional: outputs `{Outputs}` want a tuple of that many slots, where slot i is \
             `T`, `Option<T>` or `Vec<T>` for the token type of output arc i, and `()` for no \
@@ -560,8 +560,8 @@ pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
     note = "any of these may be wrapped in `Result<_, E>` where \
             `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, \
             never routing",
-    note = "a `Placement` is answered by a placement function, never by a body: return the \
-            value and declare `body.placement_function(\"name\", |value| \
+    note = "a `Placement` is answered by a placement function, never by a transition function: \
+            return the value and declare `f.placement_function(\"name\", |value| \
             Placement::new().along(&arc, token))`, with each arc's handle from `arc_ref()`"
 )]
 pub trait IntoOutcome<Outputs, Marker>: OutcomeSealed<Outputs, Marker> {}
@@ -711,18 +711,18 @@ where
 ///
 /// `Marker` is inferred; see [`marker`].
 #[diagnostic::on_unimplemented(
-    message = "transition body parameters do not match its input arcs",
-    label = "this body cannot be called with what `{Arcs}` produces",
+    message = "transition function parameters do not match its input arcs",
+    label = "this transition function cannot be called with what `{Arcs}` produces",
     note = "one parameter per input, in order: `TakeArc` gives `Lent<T>`, `ResetArc` gives \
             `Vec<Lent<T>>`, `ReadArc` gives `&T` and `SurveyArc` gives `Vec<&T>`, whatever their \
             filter, least or reach; `Param::<T>::named(..)` gives `T`; a struct of arcs from `#[derive(Inputs)]` gives the \
             struct it was derived from",
     note = "with `.placement_function(\"name\", f)`, the placement function `f` takes exactly \
-            what the body returns (the value inside the `Ok` if that is a `Result`) and answers \
-            a `Placement`, and nothing else",
-    note = "a body must be `Fn` and `Send + Sync + 'static`: it keeps no state between \
-            firings, so what it must remember is a token, and it captures an `Arc`, a `Mutex` \
-            or an atomic rather than an `Rc` or a `RefCell`"
+            what the transition function returns (the value inside the `Ok` if that is a \
+            `Result`) and answers a `Placement`, and nothing else",
+    note = "a transition function must be `Fn` and `Send + Sync + 'static`: it keeps no state \
+            between firings, so what it must remember is a token, and it captures an `Arc`, a \
+            `Mutex` or an atomic rather than an `Rc` or a `RefCell`"
 )]
 pub trait TransitionFn<Arcs, Outputs, Marker>: TransitionFnSealed<Arcs, Outputs, Marker> {}
 

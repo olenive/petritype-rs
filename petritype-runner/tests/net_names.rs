@@ -182,18 +182,18 @@ fn import_inside(net: &str, around: &str, again: &str) -> String {
 
 fn undeclared(place: &str, net: &str) -> String {
     format!(
-        "cannot put a token into {place:?} of {net} from a body: the arc that hands the body the \
-         net does not name the place in its reaching. Name it there, .reaching([{place:?}]), \
-         beside any place the arc names already"
+        "cannot put a token into {place:?} of {net} from a transition function: the arc that hands \
+         the function the net does not name the place in its reaching. Name it there, \
+         .reaching([{place:?}]), beside any place the arc names already"
     )
 }
 
 fn deeper(place: &str, net: &str) -> String {
     format!(
-        "cannot put a token into {place:?} of {net} from a body: the net is inside the net the \
-         body holds, and an arc's reaching names ports of the net it hands over, not of the nets \
-         inside it. Put the token at a port of the net the body holds, and let a transition of \
-         that net carry it further in"
+        "cannot put a token into {place:?} of {net} from a transition function: the net is inside \
+         the net the function holds, and an arc's reaching names ports of the net it hands over, \
+         not of the nets inside it. Put the token at a port of the net the function holds, and let \
+         a transition of that net carry it further in"
     )
 }
 
@@ -716,9 +716,10 @@ fn a_body_s_refusal_names_the_net_it_holds_by_nested_id_or_by_template_and_neste
             "removes-unstated",
             Box::new(|unit: &str| {
                 format!(
-                    "cannot remove a token from \"Orders In\" of {unit} from a body: {field} \
-                     stating no removal, so the body may remove none there: state what it \
-                     removes on the reach, with removes, removes_at_least or removes_at_most"
+                    "cannot remove a token from \"Orders In\" of {unit} from a transition \
+                     function: {field} stating no removal, so the transition function may remove \
+                     none there: state what it removes on the reach, with removes, \
+                     removes_at_least or removes_at_most"
                 )
             }) as Box<dyn Fn(&str) -> String>,
         ),
@@ -726,9 +727,9 @@ fn a_body_s_refusal_names_the_net_it_holds_by_nested_id_or_by_template_and_neste
             "puts-unstated",
             Box::new(|unit: &str| {
                 format!(
-                    "cannot put a token into \"Orders In\" of {unit} from a body: {field} \
-                     stating only a removal, so the body may put none there: state what it puts \
-                     on the reach"
+                    "cannot put a token into \"Orders In\" of {unit} from a transition function: \
+                     {field} stating only a removal, so the transition function may put none \
+                     there: state what it puts on the reach"
                 )
             }),
         ),

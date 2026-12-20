@@ -1,4 +1,4 @@
-error[E0277]: transition body parameters do not match its input arcs
+error[E0277]: transition function parameters do not match its input arcs
   --> tests/ui/fail_a_placement_function_answers_a_placement.rs:19:9
    |
 15 |       b.transition(
@@ -7,12 +7,12 @@ error[E0277]: transition body parameters do not match its input arcs
 19 | /         (|n: Lent<u32>| *n).placement_function("by_size", |n: u32| {
 20 | |             if n < 10 { (Some(n), None) } else { (None, Some(n)) }
 21 | |         }),
-   | |__________^ this body cannot be called with what `(NamedArc<TakeArc<u32>>,)` produces
+   | |__________^ this transition function cannot be called with what `(NamedArc<TakeArc<u32>>,)` produces
    |
    = help: the trait `TransitionFn<(NamedArc<TakeArc<u32>>,), (OutputArc<u32>, OutputArc<u32>), _>` is not implemented for `WithPlacementFunction<{closure@$DIR/tests/ui/fail_a_placement_function_answers_a_placement.rs:19:10: 19:24}, {closure@$DIR/tests/ui/fail_a_placement_function_answers_a_placement.rs:19:59: 19:67}>`
    = note: one parameter per input, in order: `TakeArc` gives `Lent<T>`, `ResetArc` gives `Vec<Lent<T>>`, `ReadArc` gives `&T` and `SurveyArc` gives `Vec<&T>`, whatever their filter, least or reach; `Param::<T>::named(..)` gives `T`; a struct of arcs from `#[derive(Inputs)]` gives the struct it was derived from
-   = note: with `.placement_function("name", f)`, the placement function `f` takes exactly what the body returns (the value inside the `Ok` if that is a `Result`) and answers a `Placement`, and nothing else
-   = note: a body must be `Fn` and `Send + Sync + 'static`: it keeps no state between firings, so what it must remember is a token, and it captures an `Arc`, a `Mutex` or an atomic rather than an `Rc` or a `RefCell`
+   = note: with `.placement_function("name", f)`, the placement function `f` takes exactly what the transition function returns (the value inside the `Ok` if that is a `Result`) and answers a `Placement`, and nothing else
+   = note: a transition function must be `Fn` and `Send + Sync + 'static`: it keeps no state between firings, so what it must remember is a token, and it captures an `Arc`, a `Mutex` or an atomic rather than an `Rc` or a `RefCell`
 note: required by a bound in `NetBuilder::transition`
   --> src/builder/mod.rs
    |

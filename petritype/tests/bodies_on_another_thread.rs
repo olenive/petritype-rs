@@ -249,7 +249,8 @@ fn a_thread_starter_that_refuses_refuses_each_launch_before_it_takes_anything() 
         refused.to_string(),
         format!(
             "transition \"Work\" in net \"{inner:?}\", which token {token} at place \"Desk\" \
-             carries, cannot launch: no thread can be had for its body, which is not inline: {}",
+             carries, cannot launch: no thread can be had for its transition function, which is \
+             not inline: {}",
             refused.reason
         ),
         "the way by name"

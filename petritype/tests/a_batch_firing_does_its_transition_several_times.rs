@@ -1279,9 +1279,10 @@ fn one_token_along_an_output_arc_of_a_batch_transition_is_refused() {
     let one = b.build().expect_err("refused");
     assert_eq!(
         one.to_string(),
-        "output arc \"w\" of transition \"React\" carries exactly 1 token, and the body's type gives exactly one token (`T`, `PassOn<T>`, \
-         `CarryOn<T>` or `Out<T>`): the transition fires in batches, so its function gives a \
-         `Vec` along every output arc, the tokens of every time of the firing"
+        "output arc \"w\" of transition \"React\" carries exactly 1 token, and the transition \
+         function's type gives exactly one token (`T`, `PassOn<T>`, `CarryOn<T>` or `Out<T>`): the \
+         transition fires in batches, so its function gives a `Vec` along every output arc, the \
+         tokens of every time of the firing"
     );
     let mut b = NetBuilder::new();
     let places = lab_places(&mut b, 0, 0, 0);

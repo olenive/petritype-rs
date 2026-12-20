@@ -422,7 +422,7 @@ impl Net {
             let failed = self.fail_so(firing, failure, held_by, None);
             return Err(failed);
         }
-        let outcome = outcome.expect("a body that returned in time has an outcome");
+        let outcome = outcome.expect("a function that returned in time has an outcome");
         // Told only if the firing lands: `land_outcome` drops it otherwise.
         let note = watch.take_note();
         // The body has returned, so the firing's hold on the nets it lent
@@ -588,7 +588,7 @@ impl Net {
                 self.land_outcome(firing, produced, (writes, limited), refused_nets, note)
             }
             (_, Some(failure)) => Err(self.fail(firing, failure, refused_nets)),
-            (None, None) => unreachable!("a body that failed has its failure"),
+            (None, None) => unreachable!("a function that failed has its failure"),
         }
     }
 
@@ -1576,8 +1576,8 @@ impl Net {
                     (Act::Remove(token), _) => net
                         .remove_admitted(write.place, token, Some(firing))
                         .expect(
-                            "a token a body removes is in its net, held still, and no firing \
-                             reads it, as checked when the body removed it",
+                            "a token a function removes is in its net, held still, and no firing \
+                             reads it, as checked when the function removed it",
                         ),
                     (Act::Move(_), Some(value)) => {
                         // Read again: its own nets were written just now.
@@ -1817,7 +1817,7 @@ fn swap(
     new: &mut ErasedToken,
 ) -> Result<(), BoxedError> {
     let old = Arc::get_mut(old).expect(UNSHARED);
-    let new = Arc::get_mut(new).expect("a token a body built is its own");
+    let new = Arc::get_mut(new).expect("a token a function built is its own");
     catch_unwind(AssertUnwindSafe(|| {
         let olds = (nested.nets_mut)(old);
         let news = (nested.nets_mut)(new);

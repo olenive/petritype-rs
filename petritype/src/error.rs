@@ -230,9 +230,9 @@ pub enum BuildError {
     /// what its placement function needs, and the function answer the
     /// `Placement`.
     #[error(
-        "the body of transition {transition:?} returns a Placement, which only a placement \
-         function gives: have the body return what its placement function needs, and the \
-         function answer the Placement"
+        "the transition function of transition {transition:?} returns a Placement, which only \
+         a placement function gives: have the transition function return what its placement \
+         function needs, and the placement function answer the Placement"
     )]
     TransitionFunctionGivesPlacement {
         /// The transition whose body it is.
@@ -603,8 +603,8 @@ pub enum BuildError {
     /// ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)).
     /// Reported for the first such transition in declaration order.
     #[error(
-        "transition {transition:?} has a per_thread of 0: at least 1 of its bodies is counted for \
-         each thread of the capacity"
+        "transition {transition:?} has a per_thread of 0: at least 1 call of its transition \
+         function is counted for each thread of the capacity"
     )]
     InvalidPerThread {
         /// The transition.
@@ -618,7 +618,7 @@ pub enum BuildError {
     /// Reported for the first such transition in declaration order.
     #[error(
         "transition {transition:?} is inline and declares {per_thread} per thread: an inline \
-         body counts for none of a run's threads; leave per_thread at 1"
+         transition function counts for none of a run's threads; leave per_thread at 1"
     )]
     PerThreadInline {
         /// The transition.
@@ -1788,8 +1788,8 @@ pub enum NetError {
     /// already in the same firing: what a body writes lands with its
     /// firing, so the token is still there to see, and goes once.
     #[error(
-        "place {name:?} ({place:?}) loses token {token:?} once: this body removed it already, \
-         and the removal lands with the firing"
+        "place {name:?} ({place:?}) loses token {token:?} once: this transition function \
+         removed it already, and the removal lands with the firing"
     )]
     RemovedAlready {
         /// The place the token is in.
@@ -2198,8 +2198,8 @@ pub enum NetError {
     /// entry states a removal alone, which puts none, `most` 0. Refused as
     /// it is made, and the firing fails.
     #[error(
-        "cannot put a token into {place:?} of {net} from a body: arc {arc:?} of transition \
-         {transition:?} {}",
+        "cannot put a token into {place:?} of {net} from a transition function: arc {arc:?} of \
+         transition {transition:?} {}",
         beyond_reach_words(*.most, *.put)
     )]
     BeyondReach {
@@ -2223,8 +2223,8 @@ pub enum NetError {
     /// the entry removes, its earlier removals from that place of that net
     /// counted. Refused as it is made, and the firing fails.
     #[error(
-        "cannot remove a token from {place:?} of {net} from a body: arc {arc:?} of transition \
-         {transition:?} {}",
+        "cannot remove a token from {place:?} of {net} from a transition function: arc {arc:?} \
+         of transition {transition:?} {}",
         removal_beyond_reach_words(*.most, *.removed)
     )]
     RemovalBeyondReach {
@@ -2540,7 +2540,7 @@ fn abandoned_words(firing: FiringId, kind: crate::event::FailureKind) -> String 
         FailureKind::DeadlinePassed => "passed its deadline and was abandoned",
         _ => "was cancelled and abandoned",
     };
-    format!("firing {firing} {why}: a write by its body is refused")
+    format!("firing {firing} {why}: a write by its transition function is refused")
 }
 
 /// The bound of the instants a clock keeps that `instant` is past: `starts
@@ -2806,8 +2806,8 @@ impl std::fmt::Display for Outranked {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(
-    "transition {name:?}{}{} cannot launch: no thread can be had for its body, which is not \
-     inline: {reason}",
+    "transition {name:?}{}{} cannot launch: no thread can be had for its transition function, \
+     which is not inline: {reason}",
     way_words(.path, .names.as_deref()),
     if .path.is_empty() { "" } else { "," }
 )]
@@ -3059,7 +3059,7 @@ fn reach_without_most_message(
         ),
         None => format!(
             "cannot put a token into {reached:?}, which has a capacity of {capacity}, from a \
-             body: {}",
+             transition function: {}",
             reach_without_most(transition, arc, reached)
         ),
     }
@@ -3083,10 +3083,10 @@ fn below_minimum_words(
             if present == 1 { "is" } else { "are" }
         ),
         Some(net) => format!(
-            "landing the body's writes into net {net:?} is refused: place {name:?} keeps \
-             {minimum}, and it would be left with {left} of the {present} present. A body's \
-             removal is checked against the minimum as its firing lands, so a body that removes \
-             puts others there before it returns"
+            "landing the transition function's writes into net {net:?} is refused: place \
+             {name:?} keeps {minimum}, and it would be left with {left} of the {present} \
+             present. A transition function's removal is checked against the minimum as its \
+             firing lands, so a function that removes puts others there before it returns"
         ),
     }
 }
@@ -3105,12 +3105,16 @@ fn nets_share_name_words(place: &str, name: &str) -> String {
 fn beyond_reach_words(most: u32, put: u32) -> String {
     match most {
         0 => String::from(
-            "reaches it stating only a removal, so the body may put none there: state what it \
-             puts on the reach",
+            "reaches it stating only a removal, so the transition function may put none there: \
+             state what it puts on the reach",
         ),
-        1 => format!("reaches it with at most 1 token, and the body has put {put} there already"),
+        1 => format!(
+            "reaches it with at most 1 token, and the transition function has put {put} there \
+             already"
+        ),
         _ => format!(
-            "reaches it with at most {most} tokens, and the body has put {put} there already"
+            "reaches it with at most {most} tokens, and the transition function has put {put} \
+             there already"
         ),
     }
 }
@@ -3120,15 +3124,16 @@ fn beyond_reach_words(most: u32, put: u32) -> String {
 fn removal_beyond_reach_words(most: u32, removed: u32) -> String {
     match most {
         0 => String::from(
-            "reaches it stating no removal, so the body may remove none there: state what it \
-             removes on the reach, with removes, removes_at_least or removes_at_most",
+            "reaches it stating no removal, so the transition function may remove none there: \
+             state what it removes on the reach, with removes, removes_at_least or removes_at_most",
         ),
         1 => format!(
-            "reaches it removing at most 1 token, and the body has removed {removed} there already"
+            "reaches it removing at most 1 token, and the transition function has removed \
+             {removed} there already"
         ),
         _ => format!(
-            "reaches it removing at most {most} tokens, and the body has removed {removed} there \
-             already"
+            "reaches it removing at most {most} tokens, and the transition function has removed \
+             {removed} there already"
         ),
     }
 }
@@ -3292,9 +3297,9 @@ fn thread_words(
     let why = if refused {
         "the system refused a thread"
     } else {
-        "its body does not fit"
+        "its transition function does not fit"
     };
-    format!("{why}, with a capacity of {cap} threads and bodies in flight: {used}")
+    format!("{why}, with a capacity of {cap} threads and functions running on threads: {used}")
 }
 
 /// The end of the words of a [`TimedOut`] or a [`DeadlinePassed`]: what
@@ -3310,7 +3315,7 @@ fn body_after_its_time(begun: bool, abandoned: bool, stopped: bool, raised: bool
     } else if begun {
         "it ended late, and its result is refused"
     } else {
-        "its body had not begun, and never runs"
+        "its transition function had not begun, and never runs"
     }
 }
 
@@ -3679,7 +3684,7 @@ impl NetError {
             }
             NetError::BeyondReach { net: own, .. }
             | NetError::RemovalBeyondReach { net: own, .. } => worded(
-                &beyond_reach_pieces(self).expect("a refusal of a body's reach"),
+                &beyond_reach_pieces(self).expect("a refusal of a transition function's reach"),
                 &[wording(net, own.as_str())],
             ),
             other => other.to_string(),
@@ -4484,29 +4489,30 @@ fn reach_sentence(transition: &str, arc: &str, place: &str, why: &OutputFault) -
                 _ => String::new(),
             };
             format!(
-                "{at} with {}{took}, and the body put {produced} there: declare the number it \
-                 puts there on the reach, a count, as_many_as, or a range from at_least to \
-                 at_most, at_most_any or at_most_as_many_as",
+                "{at} with {}{took}, and the transition function put {produced} there: declare \
+                 the number it puts there on the reach, a count, as_many_as, or a range from \
+                 at_least to at_most, at_most_any or at_most_as_many_as",
                 count.carries(passes_on.as_deref())
             )
         }
         OutputFault::New { passes_on } => format!(
-            "{at} passing on what {passes_on} took, and the body put a new token there: move \
-             {passes_on}'s tokens in with CarriedNet::put_lent, or put new tokens into a place \
-             whose reach does not pass on"
+            "{at} passing on what {passes_on} took, and the transition function put a new token \
+             there: move {passes_on}'s tokens in with CarriedNet::put_lent, or put new tokens \
+             into a place whose reach does not pass on"
         ),
         OutputFault::FromAnotherArc { passes_on, from } => format!(
-            "{at} passing on what {passes_on} took, and the body moved in a token {from} took: \
-             move {from}'s tokens into a place whose reach declares passing_on({from:?})"
+            "{at} passing on what {passes_on} took, and the transition function moved in a token \
+             {from} took: move {from}'s tokens into a place whose reach declares \
+             passing_on({from:?})"
         ),
         OutputFault::Undeclared { from } => format!(
-            "{at} with no passing on, and the body moved in a token {from} took: declare \
-             passing_on({from:?}) on the reach, or put a new token"
+            "{at} with no passing on, and the transition function moved in a token {from} took: \
+             declare passing_on({from:?}) on the reach, or put a new token"
         ),
         OutputFault::Removed { removes, removed } => format!(
-            "{at} removing {}, and the body removed {removed} there: remove as many as the reach \
-             states, or state the number it removes on the reach, removes, or a range from \
-             removes_at_least to removes_at_most or removes_at_most_any",
+            "{at} removing {}, and the transition function removed {removed} there: remove as \
+             many as the reach states, or state the number it removes on the reach, removes, or \
+             a range from removes_at_least to removes_at_most or removes_at_most_any",
             removes.words()
         ),
     }
@@ -5295,7 +5301,7 @@ pub(crate) fn beyond_reach_pieces(error: &NetError) -> Option<Vec<Piece>> {
             again: false,
         },
         Piece::text(format!(
-            " from a body: arc {arc:?} of transition {transition:?} {words}"
+            " from a transition function: arc {arc:?} of transition {transition:?} {words}"
         )),
     ])
 }
@@ -5360,19 +5366,19 @@ pub(crate) fn encapsulated_pieces(
             Piece::text(format!("cannot {act} {place:?} of ")),
             net,
             Piece::text(
-                " from a body: the net is inside the net the body holds, and an arc's reaching \
-                 names ports of the net it hands over, not of the nets inside it. Put the token \
-                 at a port of the net the body holds, and let a transition of that net carry it \
-                 further in",
+                " from a transition function: the net is inside the net the function holds, and \
+                 an arc's reaching names ports of the net it hands over, not of the nets inside \
+                 it. Put the token at a port of the net the function holds, and let a transition \
+                 of that net carry it further in",
             ),
         ],
         EncapsulatedRefusal::Undeclared => vec![
             Piece::text(format!("cannot {act} {place:?} of ")),
             net,
             Piece::text(format!(
-                " from a body: the arc that hands the body the net does not name the place in its \
-                 reaching. Name it there, .reaching([{place:?}]), beside any place the arc names \
-                 already"
+                " from a transition function: the arc that hands the function the net does not \
+                 name the place in its reaching. Name it there, .reaching([{place:?}]), beside any \
+                 place the arc names already"
             )),
         ],
         EncapsulatedRefusal::NotAPort => vec![
@@ -5411,12 +5417,12 @@ fn key_refused_sentence(place: &str, key: &str, why: &KeyFault) -> String {
 fn pass_on_sentence(name: &str, transition: &TransitionId, why: &PassOnFault) -> String {
     let what = match why {
         PassOnFault::NotThisFiring => {
-            "passed on a token another firing was lent: a body passes on the tokens its own \
-             firing lent it, each once"
+            "passed on a token another firing was lent: a transition function passes on the \
+             tokens its own firing lent it, each once"
         }
         PassOnFault::Twice => {
-            "passed on one token twice: a body passes on the tokens its own firing lent it, each \
-             once"
+            "passed on one token twice: a transition function passes on the tokens its own \
+             firing lent it, each once"
         }
         PassOnFault::RealNet => {
             "carried a token on with a real net where a stand-in belongs: a token with a net of \

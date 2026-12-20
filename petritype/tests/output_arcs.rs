@@ -285,7 +285,9 @@ macro_rules! fits {
 fn a_type_of_one_token_fits_only_an_arc_of_exactly_one() {
     let why = does_not_fit(fits!(|out| out.named("out").count(2), |n, _rest| *n));
     assert!(
-        why.starts_with("carries exactly 2 tokens, and the body's type gives exactly one token"),
+        why.starts_with(
+            "carries exactly 2 tokens, and the transition function's type gives exactly one token"
+        ),
         "{why}"
     );
     does_not_fit(fits!(|out| out.named("out").at_most(1), |n, _rest| *n));
@@ -312,7 +314,9 @@ fn a_type_of_one_token_fits_only_an_arc_of_exactly_one() {
 fn an_option_fits_only_an_arc_of_none_or_one() {
     let why = does_not_fit(fits!(|out| out.named("out"), |n, _rest| Some(*n)));
     assert!(
-        why.starts_with("carries exactly 1 token, and the body's type gives none or one token"),
+        why.starts_with(
+            "carries exactly 1 token, and the transition function's type gives none or one token"
+        ),
         "{why}"
     );
     does_not_fit(fits!(|out| out.named("out").at_most(2), |n, _rest| Some(
@@ -336,7 +340,9 @@ fn an_option_fits_only_an_arc_of_none_or_one() {
 fn a_vec_fits_any_arc_that_declares_how_many() {
     let why = does_not_fit(fits!(|out| out.named("out"), |n, _rest| vec![*n]));
     assert!(
-        why.starts_with("carries exactly 1 token, and the body's type gives any number of tokens"),
+        why.starts_with(
+            "carries exactly 1 token, and the transition function's type gives any number of tokens"
+        ),
         "{why}"
     );
     assert!(fits!(|out| out.named("out").count(1), |n, _rest| vec![*n]).is_ok());
@@ -354,9 +360,9 @@ fn new_tokens_do_not_fit_an_arc_that_passes_on() {
     let why = does_not_fit(fits!(|out| out.named("out").passing_on("n"), |n, _rest| *n));
     assert!(
         why.ends_with(
-            "the body's type gives new tokens (`T` or `CarryOn<T>`, or an `Option` or a `Vec` \
-             of one): pass on what n took with `Lent::pass_on`, or send new tokens along an arc \
-             that does not pass on"
+            "the transition function's type gives new tokens (`T` or `CarryOn<T>`, or an `Option` \
+             or a `Vec` of one): pass on what n took with `Lent::pass_on`, or send new tokens \
+             along an arc that does not pass on"
         ),
         "{why}"
     );
@@ -374,10 +380,10 @@ fn tokens_passed_on_do_not_fit_an_arc_that_does_not_pass_on() {
     let why = does_not_fit(fits!(|out| out.named("out"), |n, _rest| n.pass_on()));
     assert_eq!(
         why,
-        "is given tokens the body passes on (its type gives `PassOn<T>`, or an `Option` or a \
-         `Vec` of one), and does not declare passing them on: declare it with \
-         passing_on(\"<input arc>\"), naming the input arc that took them, or have the body send \
-         new tokens"
+        "is given tokens the transition function passes on (its type gives `PassOn<T>`, or an \
+         `Option` or a `Vec` of one), and does not declare passing them on: declare it with \
+         passing_on(\"<input arc>\"), naming the input arc that took them, or have the function \
+         send new tokens"
     );
     does_not_fit(fits!(|out| out.named("out").at_most(1), |n, _rest| Some(
         n.pass_on()
@@ -855,7 +861,7 @@ fn a_token_carried_on_is_new_and_goes_along_an_arc_that_does_not_pass_on() {
         other => panic!("expected OutputDoesNotFit, got {:?}", other.map(|_| ())),
     };
     assert!(
-        why.contains("the body's type gives new tokens (`T` or `CarryOn<T>`"),
+        why.contains("the transition function's type gives new tokens (`T` or `CarryOn<T>`"),
         "{why}"
     );
     assert!(matches!(

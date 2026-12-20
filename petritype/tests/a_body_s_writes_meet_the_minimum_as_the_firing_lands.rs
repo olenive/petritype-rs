@@ -156,10 +156,10 @@ fn landed(firing: &Firing) -> bool {
 /// net `net`, which keeps 1 and would be left with `left` of `present`.
 fn short_words(net: NetId, place: &str, present: u32, left: u32) -> String {
     format!(
-        "landing the body's writes into net \"{net:?}\" is refused: place \"{place}\" keeps 1, \
-         and it would be left with {left} of the {present} present. A body's removal is checked \
-         against the minimum as its firing lands, so a body that removes puts others there \
-         before it returns"
+        "landing the transition function's writes into net \"{net:?}\" is refused: place \
+         \"{place}\" keeps 1, and it would be left with {left} of the {present} present. A \
+         transition function's removal is checked against the minimum as its firing lands, so a \
+         function that removes puts others there before it returns"
     )
 }
 
@@ -297,7 +297,7 @@ fn a_put_over_the_capacity_is_refused_as_it_is_made() {
         failed
             .error
             .to_string()
-            .contains("at most 1 token, and the body has put 1 there already"),
+            .contains("at most 1 token, and the transition function has put 1 there already"),
         "{}",
         failed.error
     );

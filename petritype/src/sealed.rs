@@ -47,10 +47,10 @@ use crate::ids::{NetId, PlaceId};
 /// No `Copy` bound: an arc holds its name, and may hold a
 /// [`Filter`](crate::Filter), and describes itself by reference.
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` is no input of the body",
-    label = "not an input the body is handed",
-    note = "an `InhibitorArc` hands the body nothing, so it is no input: add it on the \
-            transition, `.inhibitor(InhibitorArc::new(p).named(\"none_waiting\"))`"
+    message = "`{Self}` is no input of the transition function",
+    label = "not an input the transition function is handed",
+    note = "an `InhibitorArc` hands the transition function nothing, so it is no input: add it on \
+            the transition, `.inhibitor(InhibitorArc::new(p).named(\"none_waiting\"))`"
 )]
 pub trait ArcSealed {
     /// The body parameter this input produces, for a body called with tokens
@@ -110,18 +110,18 @@ pub trait NameWrittenLast {}
 #[diagnostic::on_unimplemented(
     message = "only a take or a read arc declares `list_of`",
     label = "this arc takes or reads every token",
-    note = "`list_of(n)` has a `TakeArc` or a `ReadArc` hand the body a list of `n` tokens; a \
-            `ResetArc` or a `SurveyArc` hands every token as a list, and says how many must be \
-            there with `.at_least(n)`"
+    note = "`list_of(n)` has a `TakeArc` or a `ReadArc` hand the transition function a list of `n` \
+            tokens; a `ResetArc` or a `SurveyArc` hands every token as a list, and says how many \
+            must be there with `.at_least(n)`"
 )]
 pub trait ListOfOnTakeOrRead {}
 
 #[diagnostic::on_unimplemented(
     message = "only an inhibitor arc or an output arc has a count",
     label = "this arc has no count",
-    note = "a `TakeArc` or a `ReadArc` says how many tokens it hands the body, as a list, with \
-            `.list_of(n)`, a 1 included, and hands one token as it is with none; a `ResetArc` \
-            or a `SurveyArc` hands every token, and says how many must be there with \
+    note = "a `TakeArc` or a `ReadArc` says how many tokens it hands the transition function, as a \
+            list, with `.list_of(n)`, a 1 included, and hands one token as it is with none; a \
+            `ResetArc` or a `SurveyArc` hands every token, and says how many must be there with \
             `.at_least(n)`"
 )]
 pub trait CountOnInhibitorOrOutput {}
@@ -129,9 +129,10 @@ pub trait CountOnInhibitorOrOutput {}
 #[diagnostic::on_unimplemented(
     message = "only an arc that takes has a reach",
     label = "this arc does not take",
-    note = "a reach names the ports a body writes at in the nets of the tokens it took: \
-            `TakeArc::new(p).reaching([..])` or `ResetArc::new(p).reaching([..])`; a body that \
-            reads a token only reads the net it carries, and an inhibitor arc hands it nothing",
+    note = "a reach names the ports a transition function writes at in the nets of the tokens it \
+            took: `TakeArc::new(p).reaching([..])` or `ResetArc::new(p).reaching([..])`; a \
+            function that reads a token only reads the net it carries, and an inhibitor arc hands \
+            it nothing",
     note = "to work on a carried net where its token stands, take the token with the reach and \
             pass it on to its own place, `(token.pass_on(),)`: it keeps its id and its position"
 )]
@@ -493,10 +494,10 @@ pub enum GuardInput<'a> {
 #[diagnostic::on_unimplemented(
     message = "a guard, a priority or a selector is handed `&T` or `&[&T]`, not `{Self}`",
     label = "a guard, a priority or a selector cannot take `{Self}`",
-    note = "a guard or a priority is handed by reference what the body is handed for an arc: \
-            `&T` for an arc that declares no list and for a parameter, `&[&T]` for an arc that \
-            declares `list_of` or takes or reads all, oldest first; a selector names parameters \
-            alone"
+    note = "a guard or a priority is handed by reference what the transition function is handed \
+            for an arc: `&T` for an arc that declares no list and for a parameter, `&[&T]` for an \
+            arc that declares `list_of` or takes or reads all, oldest first; a selector names \
+            parameters alone"
 )]
 pub trait GuardArg {
     /// The argument as the guard is handed it, borrowed for `'v`.

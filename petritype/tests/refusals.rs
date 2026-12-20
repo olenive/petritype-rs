@@ -157,8 +157,8 @@ fn a_refusal_names_the_nets_the_firing_held_by_id() {
     };
     let undeclared = |net: &str| {
         format!(
-            "cannot put a token into \"Inbox\" of {net} from a body: the arc that hands the body \
-             the net does not name the place in its reaching. Name it there, \
+            "cannot put a token into \"Inbox\" of {net} from a transition function: the arc that \
+             hands the function the net does not name the place in its reaching. Name it there, \
              .reaching([\"Inbox\"]), beside any place the arc names already"
         )
     };
@@ -447,16 +447,17 @@ fn each_refusal_names_its_nets_as_the_caller_gives_them_and_keeps_every_other_wo
         ),
         (
             encapsulated(Some("Inbox"), EncapsulatedRefusal::Undeclared),
-            "cannot put a token into \"Inbox\" of the net with nested_id 7 from a body: the arc \
-             that hands the body the net does not name the place in its reaching. Name it there, \
-             .reaching([\"Inbox\"]), beside any place the arc names already",
+            "cannot put a token into \"Inbox\" of the net with nested_id 7 from a transition \
+             function: the arc that hands the function the net does not name the place in its \
+             reaching. Name it there, .reaching([\"Inbox\"]), beside any place the arc names \
+             already",
         ),
         (
             encapsulated(Some("Inbox"), EncapsulatedRefusal::Deeper),
-            "cannot put a token into \"Inbox\" of the net with nested_id 7 from a body: the net \
-             is inside the net the body holds, and an arc's reaching names ports of the net it \
-             hands over, not of the nets inside it. Put the token at a port of the net the body \
-             holds, and let a transition of that net carry it further in",
+            "cannot put a token into \"Inbox\" of the net with nested_id 7 from a transition \
+             function: the net is inside the net the function holds, and an arc's reaching names \
+             ports of the net it hands over, not of the nets inside it. Put the token at a port of \
+             the net the function holds, and let a transition of that net carry it further in",
         ),
         (
             encapsulated(Some("Inbox"), around()),

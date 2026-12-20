@@ -1288,4 +1288,4 @@ pub(crate) fn run_on(jobs: &Sender<Job>, work: Work) -> Option<Returned> {
 /// Why a job can always be handed to its thread: a body's thread, and a
 /// driver's worker given to the firing, take jobs for as long as the
 /// sender lives, which the firing holds.
-pub(crate) const WAITING: &str = "a body's thread waits for its job while the firing holds it";
+pub(crate) const WAITING: &str = "a function's thread waits for its job while the firing holds it";

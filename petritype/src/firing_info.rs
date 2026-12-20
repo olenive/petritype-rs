@@ -75,7 +75,7 @@ impl FiringInfo {
     pub fn launched_at(&self) -> SystemTime {
         self.watch
             .launched_at()
-            .expect("a body is handed its firing once the firing is launched")
+            .expect("a function is handed its firing once the firing is launched")
     }
 
     /// For a firing of a [timed](crate::timing) transition, the due

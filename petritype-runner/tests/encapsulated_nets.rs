@@ -351,7 +351,7 @@ fn unit_templates() -> Templates {
 
 /// `use`: `Orders` holding `"Hold"`, and `Field` holding a unit; `Use`
 /// takes the order and the unit, through an arc that names `Orders In`,
-/// and the body puts the order into `Shots Out`, which its arc does not
+/// and the transition function puts the order into `Shots Out`, which its arc does not
 /// name, and passes the unit on. Declared exposed when `exposed` is.
 fn field(exposed: bool) -> Result<Net, LoadError> {
     let templates = unit_templates();

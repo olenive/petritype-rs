@@ -1932,7 +1932,7 @@ impl<T> ListOf<ReadArc<T>> {
             `TakeArc::new(p).named(\"order\")`, and so for `ResetArc`, `ReadArc` and \
             `SurveyArc`; `Param::<T>::named(..)` and `AskFiring` are the inputs that read no \
             place",
-    note = "a struct of such inputs, bound to a body's struct by field name, is the \
+    note = "a struct of such inputs, bound to a transition function's struct by field name, is the \
             `...Arcs` struct that `#[derive(Inputs)]` generates for it"
 )]
 pub trait InputArc: ArcSealed {}

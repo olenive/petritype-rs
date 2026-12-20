@@ -264,9 +264,9 @@ fn a_body_that_removes_fewer_than_the_exact_number_fails_as_it_lands() {
     assert_eq!(
         failed.error.to_string(),
         "arc \"taxi\" of transition \"Change shift\" reaches \"Driver\" removing exactly 1 token, \
-         and the body removed 0 there: remove as many as the reach states, or state the number \
-         it removes on the reach, removes, or a range from removes_at_least to removes_at_most \
-         or removes_at_most_any"
+         and the transition function removed 0 there: remove as many as the reach states, or state \
+         the number it removes on the reach, removes, or a range from removes_at_least to \
+         removes_at_most or removes_at_most_any"
     );
     assert_eq!(rank.strings(id, "Driver"), ["Ann"]);
 }
@@ -340,9 +340,9 @@ fn a_removal_where_no_entry_states_one_is_refused_as_made() {
     );
     assert!(
         failed.error.to_string().ends_with(
-            "from a body: arc \"taxi\" of transition \"Change shift\" reaches it stating no \
-             removal, so the body may remove none there: state what it removes on the reach, \
-             with removes, removes_at_least or removes_at_most"
+            "from a transition function: arc \"taxi\" of transition \"Change shift\" reaches it \
+             stating no removal, so the transition function may remove none there: state what it \
+             removes on the reach, with removes, removes_at_least or removes_at_most"
         ),
         "{}",
         failed.error
@@ -381,7 +381,8 @@ fn a_removal_beyond_the_most_is_refused_as_made() {
     );
     assert!(
         failed.error.to_string().ends_with(
-            "reaches it removing at most 2 tokens, and the body has removed 2 there already"
+            "reaches it removing at most 2 tokens, and the transition function has removed 2 there \
+             already"
         ),
         "{}",
         failed.error
@@ -471,8 +472,8 @@ fn a_removal_alone_puts_nothing() {
     );
     assert!(
         failed.error.to_string().ends_with(
-            "reaches it stating only a removal, so the body may put none there: state what it \
-             puts on the reach"
+            "reaches it stating only a removal, so the transition function may put none there: \
+             state what it puts on the reach"
         ),
         "{}",
         failed.error
@@ -677,8 +678,8 @@ fn a_removal_no_firing_can_keep_to_and_a_most_of_0_are_refused_at_build() {
         (
             Reach::new("Driver").at_most(0),
             format!(
-                "{at} declares a most of 0 for what its body puts: an entry whose body puts no \
-                 token there states only what it removes, with removes, removes_at_least or \
+                "{at} declares a most of 0 for what the transition function puts: an entry where \
+                 it puts no token states only what it removes, with removes, removes_at_least or \
                  removes_at_most"
             ),
         ),
@@ -701,15 +702,15 @@ fn a_removal_no_firing_can_keep_to_and_a_most_of_0_are_refused_at_build() {
         (
             Reach::new("Driver").removes(0),
             format!(
-                "{at} states removes(0): a removal is 1 or more, and an entry whose body removes \
-                 no token there states no removal"
+                "{at} states removes(0): a removal is 1 or more, and an entry where the transition \
+                 function removes no token states no removal"
             ),
         ),
         (
             Reach::new("Driver").removes_at_most(0),
             format!(
                 "{at} states removes_at_most(0): a removal's most is 1 or more, or any, and an \
-                 entry whose body removes no token there states no removal"
+                 entry where the transition function removes no token states no removal"
             ),
         ),
         (

@@ -1047,7 +1047,9 @@ fn binding(
                     one: count == Count::One,
                 });
             }
-            (Does::Inhibit, _) => unreachable!("an inhibitor arc fills no argument of the body"),
+            (Does::Inhibit, _) => {
+                unreachable!("an inhibitor arc fills no argument of the function")
+            }
         }
     }
 

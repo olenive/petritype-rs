@@ -67,7 +67,7 @@ error[E0277]: a guard, a priority or a selector is handed `&T` or `&[&T]`, not `
    | |_________^ a guard, a priority or a selector cannot take `&mut u32`
    |
    = help: the trait `petritype::sealed::GuardArg` is not implemented for `&mut u32`
-   = note: a guard or a priority is handed by reference what the body is handed for an arc: `&T` for an arc that declares no list and for a parameter, `&[&T]` for an arc that declares `list_of` or takes or reads all, oldest first; a selector names parameters alone
+   = note: a guard or a priority is handed by reference what the transition function is handed for an arc: `&T` for an arc that declares no list and for a parameter, `&[&T]` for an arc that declares `list_of` or takes or reads all, oldest first; a selector names parameters alone
 help: the following other types implement trait `petritype::sealed::GuardArg`
   --> src/guard.rs
    |

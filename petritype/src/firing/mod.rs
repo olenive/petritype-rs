@@ -584,7 +584,8 @@ impl Launched {
             args,
             watch,
         };
-        let seat = seat.expect("a firing whose body starts was launched, which gave it its seat");
+        let seat =
+            seat.expect("a firing whose function starts was launched, which gave it its seat");
         (work, seat, head)
     }
 
@@ -800,7 +801,7 @@ pub(crate) fn loans<'a>(
         .map(|arg| match arg {
             Arg::Ready(input) => input,
             Arg::Param => {
-                unreachable!("a firing's launch reads its parameters before its body starts")
+                unreachable!("a firing's launch reads its parameters before its function starts")
             }
             Arg::Take => ErasedInput::Taken(held.next().expect(PACKED)),
             Arg::TakeMany(count) => ErasedInput::TakenMany(held.by_ref().take(count).collect()),
@@ -841,7 +842,7 @@ pub(crate) fn owned_loans(
             Arg::Ready(ErasedInput::Token(token)) => OwnedInput::Token(token),
             Arg::Ready(_) => unreachable!("an argument in hand is a parameter's clone"),
             Arg::Param => {
-                unreachable!("a firing's launch reads its parameters before its body starts")
+                unreachable!("a firing's launch reads its parameters before its function starts")
             }
             Arg::Take => OwnedInput::Taken(held.next().expect(PACKED)),
             Arg::TakeMany(count) => OwnedInput::TakenMany(held.by_ref().take(count).collect()),

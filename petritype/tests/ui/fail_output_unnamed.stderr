@@ -6,7 +6,7 @@ error[E0277]: a transition's outputs must be a tuple of output arcs
    |
    = help: the trait `OutputPlaces` is not implemented for `(PlaceRef<u32>,)`
    = note: write `(heavy.named("heavy"), light.named("light"))`, or `()` for a transition that produces nothing; a single output needs the trailing comma: `(count.named("count"),)`
-   = note: or wire them by name: derive `Outputs` on the struct the body returns and pass the `...Arcs` struct it generates, whole, as the outputs
+   = note: or wire them by name: derive `Outputs` on the struct the transition function returns and pass the `...Arcs` struct it generates, whole, as the outputs
    = help: the following other types implement trait `OutputPlaces`:
              (T₁, T₂, …, Tₙ) up to tuples of arity 16
 note: required by a bound in `NetBuilder::transition`
@@ -19,7 +19,7 @@ note: required by a bound in `NetBuilder::transition`
    |         Outputs: OutputPlaces,
    |                  ^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`
 
-error[E0277]: a transition body must return its outputs, or a `Result` of them
+error[E0277]: a transition function must return its outputs, or a `Result` of them
   --> tests/ui/fail_output_unnamed.rs:10:71
    |
 10 |     b.transition("Double", (TakeArc::new(inbox).named("n"),), (out,), |n: Lent<u32>| (*n * 2,));
@@ -30,7 +30,7 @@ error[E0277]: a transition body must return its outputs, or a `Result` of them
    = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` struct, each field going to the output of the same name
    = note: routed: a value that is not a tuple, whose every payload goes along the output arc its type fits. Derive `Routed` on the enum or struct you return
    = note: any of these may be wrapped in `Result<_, E>` where `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, never routing
-   = note: a `Placement` is answered by a placement function, never by a body: return the value and declare `body.placement_function("name", |value| Placement::new().along(&arc, token))`, with each arc's handle from `arc_ref()`
+   = note: a `Placement` is answered by a placement function, never by a transition function: return the value and declare `f.placement_function("name", |value| Placement::new().along(&arc, token))`, with each arc's handle from `arc_ref()`
 help: the trait `IntoOutcome<Outputs, Failing<M>>` is implemented for `Result<O, E>`
   --> src/body.rs
    |

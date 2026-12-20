@@ -254,7 +254,7 @@ impl Summary {
             }
         }
         if watches(self) != watches(other) {
-            return Err("the bodies on threads differ".into());
+            return Err("the functions on threads differ".into());
         }
         if abandoned(self) != abandoned(other) {
             return Err("the abandoned functions differ".into());

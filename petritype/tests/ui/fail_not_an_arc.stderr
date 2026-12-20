@@ -8,7 +8,7 @@ error[E0277]: `PlaceRef<u32>` is not an input arc
    |
    = help: the trait `InputArc` is not implemented for `PlaceRef<u32>`
    = note: an input in a tuple is an arc with its name, the last of its chain: `TakeArc::new(p).named("order")`, and so for `ResetArc`, `ReadArc` and `SurveyArc`; `Param::<T>::named(..)` and `AskFiring` are the inputs that read no place
-   = note: a struct of such inputs, bound to a body's struct by field name, is the `...Arcs` struct that `#[derive(Inputs)]` generates for it
+   = note: a struct of such inputs, bound to a transition function's struct by field name, is the `...Arcs` struct that `#[derive(Inputs)]` generates for it
 help: the following other types implement trait `InputArc`
   --> src/arc.rs
    |
@@ -43,7 +43,7 @@ error[E0277]: `PlaceRef<u32>` is not an input arc
    |
    = help: the trait `InputArc` is not implemented for `PlaceRef<u32>`
    = note: an input in a tuple is an arc with its name, the last of its chain: `TakeArc::new(p).named("order")`, and so for `ResetArc`, `ReadArc` and `SurveyArc`; `Param::<T>::named(..)` and `AskFiring` are the inputs that read no place
-   = note: a struct of such inputs, bound to a body's struct by field name, is the `...Arcs` struct that `#[derive(Inputs)]` generates for it
+   = note: a struct of such inputs, bound to a transition function's struct by field name, is the `...Arcs` struct that `#[derive(Inputs)]` generates for it
 help: the following other types implement trait `InputArc`
   --> src/arc.rs
    |

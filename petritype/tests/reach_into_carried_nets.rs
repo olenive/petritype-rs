@@ -141,7 +141,7 @@ fn fire(stop: &mut Stop) -> Firing {
 
 // ----- A: what a reach declares ----------------------------------------------------
 
-/// An entry is a name, or a name with what the body puts there in an output
+/// An entry is a name, or a name with what the transition function puts there in an output
 /// arc's words, read as an output arc's count is read, on every reader of
 /// the net's wiring.
 #[test]
@@ -332,17 +332,18 @@ fn refusal(reach: Vec<Reach>, bus_count: u32) -> String {
 fn a_reach_entry_no_firing_can_keep_to_is_refused_at_build() {
     let at = "arc \"bus\" of transition \"Board\" reaches \"Seats\" and";
     let most_of_0 = format!(
-        "{at} declares a most of 0 for what its body puts: an entry whose body puts no token \
-         there states only what it removes, with removes, removes_at_least or removes_at_most"
+        "{at} declares a most of 0 for what the transition function puts: an entry where it puts \
+         no token states only what it removes, with removes, removes_at_least or removes_at_most"
     );
     let cases: [(Reach, u32, String); 15] = [
         (
             Reach::new("Seats").count(0),
             1,
             format!(
-                "{at} declares a count of 0: a count is 1 or more, and a reach that puts no \
-                 token states only what its body removes there, and one that may put no token \
-                 declares a range, at_least(0) with at_most, at_most_any or at_most_as_many_as"
+                "{at} declares a count of 0: a count is 1 or more, and a reach that puts no token \
+                 states only what the transition function removes there, and one that may put no \
+                 token declares a range, at_least(0) with at_most, at_most_any or \
+                 at_most_as_many_as"
             ),
         ),
         (Reach::new("Seats").at_most(0), 1, most_of_0.clone()),
@@ -437,7 +438,8 @@ fn a_reach_entry_no_firing_can_keep_to_is_refused_at_build() {
     assert_eq!(
         refusal(vec!["Seats".into(), Reach::new("Seats").at_most(2)], 1),
         format!(
-            "{at} names it twice: a reach names each place once, with what the body puts there"
+            "{at} names it twice: a reach names each place once, with what the transition function \
+             puts there"
         )
     );
     // What is allowed: a least alone, a removal alone, a number that follows
@@ -538,9 +540,9 @@ fn a_body_changes_only_the_places_its_arc_reaches_in_an_exposed_net_too() {
         }
         assert!(
             failed.error.to_string().ends_with(&format!(
-                "from a body: the arc that hands the body the net does not name the place in its \
-                 reaching. Name it there, .reaching([\"{place}\"]), beside any place the arc names \
-                 already"
+                "from a transition function: the arc that hands the function the net does not name \
+                 the place in its reaching. Name it there, .reaching([\"{place}\"]), beside any \
+                 place the arc names already"
             )),
             "{}",
             failed.error
@@ -632,8 +634,8 @@ fn a_put_beyond_the_most_a_reach_declares_is_refused_as_it_is_made() {
     assert!(
         words[0].starts_with("cannot put a token into \"Notes\" of NetId(")
             && words[0].ends_with(
-                "from a body: arc \"bus\" of transition \"Board\" reaches it with at most 2 tokens, \
-                 and the body has put 2 there already"
+                "from a transition function: arc \"bus\" of transition \"Board\" reaches it with \
+                 at most 2 tokens, and the transition function has put 2 there already"
             ),
         "{}",
         words[0]
@@ -677,14 +679,16 @@ fn a_body_that_puts_fewer_than_a_reach_declares_fails_as_its_firing_lands() {
         (
             Reach::new("Notes").count(2),
             "arc \"bus\" of transition \"Board\" reaches \"Notes\" with exactly 2 tokens, and the \
-             body put 1 there: declare the number it puts there on the reach, a count, \
-             as_many_as, or a range from at_least to at_most, at_most_any or at_most_as_many_as",
+             transition function put 1 there: declare the number it puts there on the reach, a \
+             count, as_many_as, or a range from at_least to at_most, at_most_any or \
+             at_most_as_many_as",
         ),
         (
             Reach::new("Notes").at_least(2),
             "arc \"bus\" of transition \"Board\" reaches \"Notes\" with 2 or more tokens, and the \
-             body put 1 there: declare the number it puts there on the reach, a count, \
-             as_many_as, or a range from at_least to at_most, at_most_any or at_most_as_many_as",
+             transition function put 1 there: declare the number it puts there on the reach, a \
+             count, as_many_as, or a range from at_least to at_most, at_most_any or \
+             at_most_as_many_as",
         ),
     ] {
         let mut stop = stop(vec![reach], vec![bus(None, 0, false)], &["Ada"], note);
@@ -789,9 +793,9 @@ fn a_token_moved_in_goes_only_where_the_reach_passes_on_its_arc() {
         .unwrap()
         .map(|firing| reach_refused(failure(&firing)).to_string()),
         Some(
-            "arc \"bus\" of transition \"Board\" reaches \"Seats\" with no passing on, and the body \
-             moved in a token rider took: declare passing_on(\"rider\") on the reach, or put a new \
-             token"
+            "arc \"bus\" of transition \"Board\" reaches \"Seats\" with no passing on, and the \
+             transition function moved in a token rider took: declare passing_on(\"rider\") on the \
+             reach, or put a new token"
                 .to_owned()
         )
     );
@@ -1107,8 +1111,9 @@ fn a_reach_that_states_a_removal_alone_puts_none_and_reserves_no_room() {
             );
             assert!(
                 failed.error.to_string().ends_with(
-                    "from a body: arc \"bus\" of transition \"Board\" reaches it stating only a \
-                     removal, so the body may put none there: state what it puts on the reach"
+                    "from a transition function: arc \"bus\" of transition \"Board\" reaches it \
+                     stating only a removal, so the transition function may put none there: state \
+                     what it puts on the reach"
                 ),
                 "{}",
                 failed.error

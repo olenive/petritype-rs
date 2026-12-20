@@ -1257,9 +1257,9 @@ fn a_body_that_returns_a_placement_to_its_placement_function_is_refused() {
         );
         assert_eq!(
             refused.to_string(),
-            "the body of transition \"Split\" returns a Placement, which only a placement \
-             function gives: have the body return what its placement function needs, and the \
-             function answer the Placement"
+            "the transition function of transition \"Split\" returns a Placement, which only a \
+             placement function gives: have the transition function return what its placement \
+             function needs, and the placement function answer the Placement"
         );
     }
 

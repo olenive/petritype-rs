@@ -1523,10 +1523,9 @@ fn a_body_s_put_keeps_to_its_reach_as_made_and_its_removal_to_the_minimum_as_it_
     let failed = failed(&firing);
     assert_eq!(failed.kind, petritype::FailureKind::TransitionFunction);
     assert!(
-        failed
-            .error
-            .to_string()
-            .contains("reaches it with at most 1 token, and the body has put 1 there already"),
+        failed.error.to_string().contains(
+            "reaches it with at most 1 token, and the transition function has put 1 there already"
+        ),
         "{}",
         failed.error
     );
@@ -1547,10 +1546,10 @@ fn a_body_s_put_keeps_to_its_reach_as_made_and_its_removal_to_the_minimum_as_it_
     assert_eq!(
         failure.error.to_string(),
         format!(
-            "landing the body's writes into net \"{garage:?}\" is refused: place \"Bay\" keeps 1, \
-             and it would be left with 0 of the 1 present. A body's removal is checked against \
-             the minimum as its firing lands, so a body that removes puts others there before it \
-             returns"
+            "landing the transition function's writes into net \"{garage:?}\" is refused: place \
+             \"Bay\" keeps 1, and it would be left with 0 of the 1 present. A transition \
+             function's removal is checked against the minimum as its firing lands, so a function \
+             that removes puts others there before it returns"
         )
     );
     assert_eq!(tokens, [1]);

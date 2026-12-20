@@ -482,7 +482,7 @@ fn a_write_by_an_abandoned_body_says_why_it_was_abandoned() {
         assert_eq!(
             refused.to_string(),
             format!(
-                "firing {} {why}: a write by its body is refused",
+                "firing {} {why}: a write by its transition function is refused",
                 firing.id()
             ),
             "{how}"

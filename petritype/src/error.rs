@@ -4745,7 +4745,7 @@ impl FiringFailed {
             transition,
             kind,
             error: std::sync::Arc::from(error),
-            later: watch.take_came_to().map(Box::new),
+            later: watch.take_came_to().map(|came_to| Box::new(came_to.later)),
             name: name.into_boxed_str(),
             path: Vec::new(),
             nested_ids: Vec::new(),

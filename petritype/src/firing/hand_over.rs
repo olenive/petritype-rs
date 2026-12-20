@@ -7,16 +7,16 @@
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::thread;
 use std::time::Duration;
 
 use crate::clock::{RealTime, SharedClock, SystemTime};
 use crate::control::Value;
-use crate::encapsulated::Hold;
+use crate::encapsulated::{Hold, RefusedNets};
 use crate::erased::{ErasedOutcome, Function};
 use crate::error::{
-    DeadlineFailed, DeadlinePassed, LaterFailure, Panicked, TimedOut, failure_text,
+    DeadlineFailed, DeadlinePassed, LaterFailure, NetError, Panicked, TimedOut, failure_text,
 };
 use crate::event::FailureKind;
 use crate::ids::{FiringId, NetId, TransitionId};
@@ -105,11 +105,26 @@ pub(crate) struct BodyWatch {
     late_error: OnceLock<String>,
     /// What the function came to that a firing its limit or a cancel ends
     /// tells after that, as its later failure
-    /// ([`FiringFailed::later`](crate::FiringFailed::later)): its own
-    /// failure as it returned late, kept as it is marked returned
-    /// ([`finish`](BodyWatch::finish)), or a panic of its future as the
-    /// engine's stop, or its executor, drops it. The first kept stays.
-    came_to: Mutex<Option<LaterFailure>>,
+    /// ([`FiringFailed::later`](crate::FiringFailed::later)): a write
+    /// refused to it that it went on from, taken off its hold where the
+    /// engine abandoned it or it returned late; else its own failure as it
+    /// returned late ([`finish`](BodyWatch::finish)), or a panic of its
+    /// future as the engine's stop, or its executor, drops it. The first
+    /// kept stays.
+    came_to: Mutex<Option<CameTo>>,
+    /// The firing's hold, once it lends its function a token's net: where
+    /// a refused write is kept until the function returns or the engine
+    /// abandons it, whichever comes first, under the lock of the phase.
+    hold: OnceLock<Weak<Hold>>,
+}
+
+/// What a function came to that its firing, ended by its limit or a
+/// cancel, tells after that ([`BodyWatch::take_came_to`]): the later
+/// failure, and the nets a refused write names, as its hold recorded them.
+#[derive(Debug)]
+pub(crate) struct CameTo {
+    pub(crate) later: LaterFailure,
+    pub(crate) nets: Option<RefusedNets>,
 }
 
 /// What a net calls on a body's thread when the body of a firing it
@@ -229,6 +244,7 @@ impl BodyWatch {
             loans: Arc::new(()),
             late_error: OnceLock::new(),
             came_to: Mutex::default(),
+            hold: OnceLock::new(),
         }
     }
 
@@ -542,47 +558,99 @@ impl BodyWatch {
     }
 
     /// Marks the function returned with `outcome`, late if it has run out
-    /// of a limit, and hands back what goes on with its result. A function
+    /// of a limit, and hands back what goes on with its result, told with
+    /// a write a net of `hold`, its firing's, refused it
+    /// ([`with_refusal`](super::with_refusal)).
+    ///
+    /// Under the lock that marks it returned, so that whichever call ends
+    /// the firing finds it so: the refusal is taken off the hold, unless
+    /// the engine has abandoned the function, and took it then. A function
     /// that returned late, and that the engine has not abandoned, fails its
-    /// firing by the limit whatever it came to: its own failure, or its
-    /// placement function's, is kept here
-    /// ([`take_came_to`](BodyWatch::take_came_to)) under the lock that
-    /// marks it returned, so that whichever call ends the firing tells it,
-    /// and what goes on holds no failure. A token it made is let go of
-    /// with its result, outside the lock.
-    pub(super) fn finish(&self, outcome: ErasedOutcome) -> ErasedOutcome {
+    /// firing by the limit whatever it came to: the refusal, else its own
+    /// failure or its placement function's, is kept here
+    /// ([`take_came_to`](BodyWatch::take_came_to)), and what goes on holds
+    /// no failure. A token it made is let go of with its result, outside
+    /// the lock.
+    pub(super) fn finish(&self, outcome: ErasedOutcome, hold: Option<&Hold>) -> ErasedOutcome {
         let late = self.ran_out();
-        let mut phase = self.phase();
-        let outcome = if late.is_some() && !phase.abandoned {
-            let (failure, rest) = own_failure(outcome);
-            if let Some(failure) = failure {
-                self.keep_came_to(failure);
+        let (outcome, refusal) = {
+            let mut phase = self.phase();
+            phase.returned = Some(late);
+            if phase.abandoned {
+                drop(phase);
+                // What it wrote once abandoned was refused, and is told, if
+                // at all, with its return.
+                return super::with_refusal(outcome, hold.and_then(Hold::take_refusal));
             }
-            rest
-        } else {
-            outcome
+            let refusal = hold.and_then(Hold::take_refusal);
+            if late.is_none() {
+                (outcome, refusal)
+            } else {
+                let nets = refusal.as_ref().and(hold.and_then(Hold::refused_nets));
+                let outcome = match refusal {
+                    Some(refusal) => ErasedOutcome::Refused(Box::new((refusal, outcome))),
+                    None => outcome,
+                };
+                let (told, rest) = told_after(outcome);
+                if let Some((later, refused)) = told {
+                    let nets = if refused { nets } else { None };
+                    self.keep_came_to(CameTo { later, nets });
+                }
+                return rest;
+            }
         };
-        phase.returned = Some(late);
-        outcome
+        super::with_refusal(outcome, refusal)
     }
 
-    /// Keeps `later` as what the function came to, unless something is
+    /// Keeps `came_to` as what the function came to, unless something is
     /// kept already ([`came_to`](BodyWatch#structfield.came_to)).
-    pub(crate) fn keep_came_to(&self, later: LaterFailure) {
+    pub(crate) fn keep_came_to(&self, came_to: CameTo) {
         self.came_to
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert(later);
+            .get_or_insert(came_to);
     }
 
     /// What the function came to that a firing its limit or a cancel
     /// ended tells after that, taken out: `None` when it came to nothing
     /// such, or has not returned.
-    pub(crate) fn take_came_to(&self) -> Option<LaterFailure> {
+    pub(crate) fn take_came_to(&self) -> Option<CameTo> {
         self.came_to
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
+    }
+
+    /// The firing's `hold`, which its function's refused writes are kept
+    /// on. Once.
+    pub(crate) fn hold_by(&self, hold: &Arc<Hold>) {
+        let _ = self.hold.set(Arc::downgrade(hold));
+    }
+
+    /// Marks the firing abandoned, under the lock of `phase`, the first
+    /// time: a function that runs on then, begun and not returned, has a
+    /// write refused to it that it went on from taken off its hold here,
+    /// before it can find itself abandoned as it returns, and kept as what
+    /// it came to. The hold, to be let go of once the lock is.
+    fn abandon_in(&self, phase: &mut Phase) -> Option<Arc<Hold>> {
+        if std::mem::replace(&mut phase.abandoned, true)
+            || !phase.begun()
+            || phase.returned.is_some()
+        {
+            return None;
+        }
+        let hold = self.hold.get().and_then(Weak::upgrade)?;
+        if let Some(refusal) = hold.take_refusal() {
+            let nets = hold.refused_nets();
+            let (told, _) = told_after(ErasedOutcome::Refused(Box::new((
+                refusal,
+                ErasedOutcome::Ok(Vec::new()),
+            ))));
+            if let Some((later, _)) = told {
+                self.keep_came_to(CameTo { later, nets });
+            }
+        }
+        Some(hold)
     }
 
     /// Marks a firing whose deadline failed at its launch as returned in
@@ -601,7 +669,9 @@ impl BodyWatch {
         if phase.returned.is_some() {
             return true;
         }
-        phase.abandoned = true;
+        let hold = self.abandon_in(&mut phase);
+        drop(phase);
+        drop(hold);
         false
     }
 
@@ -716,10 +786,11 @@ impl BodyWatch {
             Some(None) => Overdue::No,
             Some(Some(_)) => Overdue::Yes { running: false },
             None if phase.abandoned || ran_out => {
-                phase.abandoned = true;
-                Overdue::Yes {
-                    running: phase.begun(),
-                }
+                let hold = self.abandon_in(&mut phase);
+                let running = phase.begun();
+                drop(phase);
+                drop(hold);
+                Overdue::Yes { running }
             }
             None => Overdue::No,
         }
@@ -733,11 +804,12 @@ impl BodyWatch {
     /// the firing, a panic of it kept as what it came to, and it runs on,
     /// abandoned, only while the step it is in has not returned.
     pub(crate) fn abandon(&self) -> bool {
-        let running = {
+        let (running, hold) = {
             let mut phase = self.phase();
-            phase.abandoned = true;
-            phase.begun() && phase.returned.is_none()
+            let hold = self.abandon_in(&mut phase);
+            (phase.begun() && phase.returned.is_none(), hold)
         };
+        drop(hold);
         let Some(task) = self.task.get() else {
             return running;
         };
@@ -924,29 +996,38 @@ fn went_wrong(outcome: &ErasedOutcome) -> Option<String> {
     }
 }
 
-/// The function's own failure in `outcome`, as a later failure of its
-/// firing, and what is left of `outcome` without it: its `Err` or panic,
-/// or its placement function's panic, after any refused write it went on
-/// from. `None` for a result, and for a deadline that failed at the launch,
-/// which no function came to.
-pub(crate) fn own_failure(outcome: ErasedOutcome) -> (Option<LaterFailure>, ErasedOutcome) {
+/// What a firing its limit or a cancel ended tells after that of
+/// `outcome`, what its function came to, and what is left of `outcome`
+/// without it: a write refused to the function that it went on from, else
+/// its own `Err` or panic, or its placement function's panic; and whether
+/// it is the refusal. A write refused because the engine had abandoned
+/// the function follows from what ended the firing, and is not told; the
+/// function's own failure is told in its place. `None` for a result, and
+/// for a deadline that failed at the launch, which no function came to.
+pub(crate) fn told_after(outcome: ErasedOutcome) -> (Option<(LaterFailure, bool)>, ErasedOutcome) {
     match outcome {
+        ErasedOutcome::Refused(refused) => {
+            let (refusal, then) = *refused;
+            if matches!(refusal, NetError::FiringAbandoned { .. }) {
+                return told_after(then);
+            }
+            let later = LaterFailure::of(FailureKind::TransitionFunction, Box::new(refusal));
+            (Some((later, true)), then)
+        }
         ErasedOutcome::Err(error) if !error.is::<DeadlineFailed>() => (
-            Some(LaterFailure::of(FailureKind::TransitionFunction, error)),
-            ErasedOutcome::Ok(Vec::new()),
-        ),
-        ErasedOutcome::PlacementPanicked(panicked) => (
-            Some(LaterFailure::of(
-                FailureKind::PlacementFunction,
-                Box::new(panicked),
+            Some((
+                LaterFailure::of(FailureKind::TransitionFunction, error),
+                false,
             )),
             ErasedOutcome::Ok(Vec::new()),
         ),
-        ErasedOutcome::Refused(refused) => {
-            let (refusal, then) = *refused;
-            let (failure, rest) = own_failure(then);
-            (failure, ErasedOutcome::Refused(Box::new((refusal, rest))))
-        }
+        ErasedOutcome::PlacementPanicked(panicked) => (
+            Some((
+                LaterFailure::of(FailureKind::PlacementFunction, Box::new(panicked)),
+                false,
+            )),
+            ErasedOutcome::Ok(Vec::new()),
+        ),
         outcome @ (ErasedOutcome::Ok(_) | ErasedOutcome::Err(_)) => (None, outcome),
     }
 }
@@ -1019,7 +1100,7 @@ impl Work {
                     )
                 };
                 let args = loans(args, &taken, &reads, net, id, &watch);
-                let outcome = watch.finish(call_body(body, args, hold.as_deref()));
+                let outcome = watch.finish(call_body(body, args), hold.as_deref());
                 watch.keep_late_outcome(&outcome);
                 outcome
             })

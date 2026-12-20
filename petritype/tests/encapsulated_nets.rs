@@ -1100,10 +1100,41 @@ fn filing(
     tries: u32,
     inline: bool,
 ) -> (Net, TransitionId, Arc<std::sync::atomic::AtomicU32>) {
+    filing_with(writes, then, tries, inline, Meanwhile::default())
+}
+
+/// What `File` does after its write, before it ends as it is told, and
+/// the clock and limits it runs on: nothing, on the net's own, unless set.
+#[derive(Default)]
+struct Meanwhile {
+    clock: Option<petritype::Clock>,
+    does: Option<Arc<dyn Fn() + Send + Sync>>,
+    limits: Option<Declare>,
+}
+
+/// What declares more of `File`.
+type Declare = Box<dyn FnOnce(&mut petritype::TransitionBuilder<'_>)>;
+
+/// [`filing`], `File` doing `meanwhile` after its write.
+fn filing_with(
+    writes: bool,
+    then: Then,
+    tries: u32,
+    inline: bool,
+    meanwhile: Meanwhile,
+) -> (Net, TransitionId, Arc<std::sync::atomic::AtomicU32>) {
     let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let counted = Arc::clone(&calls);
     let mut file = None;
+    let Meanwhile {
+        clock,
+        does,
+        limits,
+    } = meanwhile;
     let net = field_of(unit(), |b, field| {
+        if let Some(clock) = clock {
+            b.clock(clock);
+        }
         let receipts = b.place::<u32>("Receipts");
         let elsewhere = b.place::<u32>("Elsewhere");
         let pens = b.place::<u32>("Pens");
@@ -1134,6 +1165,9 @@ fn filing(
                         _ => drop(put),
                     }
                 }
+                if let Some(does) = &does {
+                    does();
+                }
                 match then {
                     Then::Errs => Err(Filing::PenBroke),
                     Then::Panics => panic!("the pen broke"),
@@ -1156,6 +1190,9 @@ fn filing(
         }
         if inline {
             declared.inline();
+        }
+        if let Some(limits) = limits {
+            limits(&mut declared);
         }
         file = Some(declared.id());
     });
@@ -1364,6 +1401,318 @@ fn a_try_that_fails_after_a_refused_write_tells_both() {
         net.count(net.place_named("Elsewhere").expect("Elsewhere")),
         0
     );
+}
+
+// ----- a refused write after the limit or a cancel -------------------------
+
+/// Where `File` runs as it goes past its limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Runs {
+    Thread,
+    Inline,
+}
+
+/// What ends `File`'s firing: its real-time limit, five seconds on a
+/// real-time clock, or its net-time deadline, five minutes on a simulated
+/// clock that moves with real time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Limit {
+    TimedOut,
+    DeadlinePassed,
+}
+
+impl Limit {
+    fn kind(self) -> FailureKind {
+        match self {
+            Limit::TimedOut => FailureKind::TimedOut,
+            Limit::DeadlinePassed => FailureKind::DeadlinePassed,
+        }
+    }
+
+    /// How far real time moves to take the firing past it.
+    fn past(self) -> std::time::Duration {
+        std::time::Duration::from_secs(match self {
+            Limit::TimedOut => 6,
+            Limit::DeadlinePassed => 360,
+        })
+    }
+}
+
+/// [`filing`] on a clock read from `hand`, moved by hand, `File` writing its
+/// note, refused, and going on past `limit`. After the write its function,
+/// on a thread, waits at `gate` while the test moves the time on; inline,
+/// it moves the time on itself.
+struct Overrun {
+    net: Net,
+    file: TransitionId,
+    gate: Gate,
+    hand: petritype::ManualTime,
+    limit: Limit,
+}
+
+fn overrun(runs: Runs, limit: Limit, then: Then, tries: u32) -> Overrun {
+    let start = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+    let (gate, hand) = (Gate::new(), petritype::ManualTime::new(start));
+    let (held, moves) = (gate.clone(), hand.clone());
+    let clock = match limit {
+        Limit::TimedOut => petritype::Clock::real(),
+        Limit::DeadlinePassed => petritype::Clock::simulated(start).rate(1.0),
+    };
+    let meanwhile = Meanwhile {
+        clock: Some(clock.source(hand.clone())),
+        does: Some(Arc::new(move || match runs {
+            Runs::Thread => held.pass(),
+            Runs::Inline => moves.move_on(limit.past()),
+        })),
+        limits: Some(Box::new(move |file| {
+            match limit {
+                Limit::TimedOut => file.real_time_limit(std::time::Duration::from_secs(5)),
+                Limit::DeadlinePassed => file
+                    .real_time_limit(std::time::Duration::from_secs(600))
+                    .net_time_deadline(petritype::Timing::after(std::time::Duration::from_secs(
+                        300,
+                    ))),
+            };
+        })),
+    };
+    let (mut net, file, _) = filing_with(true, then, tries, runs == Runs::Inline, meanwhile);
+    net.record_events(true);
+    Overrun {
+        net,
+        file,
+        gate,
+        hand,
+        limit,
+    }
+}
+
+impl Overrun {
+    /// `File` fired and, once its function has begun, held past its
+    /// write.
+    fn begun(&mut self) -> petritype::Firing {
+        let firing = self.net.fire(self.file).unwrap().expect("named");
+        self.gate.arrivals(1);
+        firing
+    }
+
+    /// `File` fired and, once its function has ended past its limit, no
+    /// call on the net having looked meanwhile, landed.
+    fn ended_late(&mut self, runs: Runs) -> petritype::Firing {
+        if runs == Runs::Inline {
+            return self.net.fire(self.file).unwrap().expect("named");
+        }
+        let returns = Returns::of(&mut self.net);
+        let firing = self.begun();
+        self.hand.move_on(self.limit.past());
+        self.gate.open();
+        returns.next();
+        self.net.catch_up();
+        firing
+    }
+
+    /// The `TryFailed` and `Failed` events told since, as (kind, error,
+    /// abandoned).
+    fn told(&mut self) -> Vec<(FailureKind, String, bool)> {
+        self.net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::TryFailed {
+                    kind,
+                    error,
+                    abandoned,
+                    ..
+                }
+                | Event::Failed {
+                    kind,
+                    error,
+                    abandoned,
+                    ..
+                } => Some((kind, error, abandoned)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The unit is back in `Field`, and nothing landed.
+    fn as_before(&self) {
+        assert_eq!(
+            self.net
+                .count(self.net.place_named("Field").expect("Field")),
+            1
+        );
+        assert_eq!(
+            self.net
+                .count(self.net.place_named("Receipts").expect("Receipts")),
+            0
+        );
+    }
+}
+
+/// What a firing ended by `failed`'s limit or cancel, its function having
+/// gone on from a refused write, tells: what ended it, then the refused
+/// write, its transition function's.
+fn refusal_after(failed: &FiringFailed) -> String {
+    let later = failed.later.as_ref().expect("the refused write follows");
+    assert_eq!(later.kind, FailureKind::TransitionFunction);
+    assert!(
+        matches!(later.error.downcast_ref::<NetError>(), Some(NetError::EncapsulatedNet { place, .. }) if place.as_deref() == Some("Notes")),
+        "{later}"
+    );
+    format!(
+        "{}; then its transition function failed: {}",
+        failed.error, later.error
+    )
+}
+
+/// Ended past its limit, the firing is told by the limit, then the refused
+/// write; a failure of the function's own after both is told by neither.
+#[test]
+fn a_refused_write_is_told_after_the_limit_its_function_then_ran_past() {
+    for runs in [Runs::Thread, Runs::Inline] {
+        for limit in [Limit::TimedOut, Limit::DeadlinePassed] {
+            for then in [Then::Files, Then::Errs] {
+                let case = format!("{runs:?}, {limit:?}, {then:?}");
+                let mut o = overrun(runs, limit, then, 1);
+                let firing = o.ended_late(runs);
+                let failed = firing
+                    .outcome()
+                    .and_then(petritype::Outcome::failure)
+                    .expect("failed")
+                    .clone();
+                assert_eq!(failed.kind, limit.kind(), "{case}: the limit sets the kind");
+                assert!(
+                    failed
+                        .error
+                        .to_string()
+                        .ends_with(": it ended late, and its result is refused"),
+                    "{case}: {failed}"
+                );
+                let both = refusal_after(&failed);
+                assert_eq!(failed.error_text(), both, "{case}");
+                assert!(!both.contains("the pen broke"), "{case}: {both}");
+                assert_eq!(o.told(), [(limit.kind(), both, false)], "{case}");
+                o.as_before();
+            }
+        }
+    }
+}
+
+/// A try past its limit after a refused write tells both on its
+/// `TryFailed`, and the last on the firing's `Failed`.
+#[test]
+fn a_try_past_its_limit_after_a_refused_write_tells_both() {
+    let mut o = overrun(Runs::Inline, Limit::TimedOut, Then::Files, 2);
+    let firing = o.net.fire(o.file).unwrap().expect("named");
+    assert!(firing.is_between_tries());
+    o.net.catch_up();
+    let failed = firing
+        .outcome()
+        .and_then(petritype::Outcome::failure)
+        .expect("failed")
+        .clone();
+    let both = refusal_after(&failed);
+    assert_eq!(
+        o.told(),
+        [
+            (FailureKind::TimedOut, both.clone(), false),
+            (FailureKind::TimedOut, both, false)
+        ]
+    );
+    o.as_before();
+}
+
+/// A call that finds the firing past its limit, or a cancel, while its
+/// function still runs after its refused write, abandons the function and
+/// tells the refused write after the limit or the cancel. The function's
+/// return tells nothing of it.
+#[test]
+fn a_refused_write_is_told_after_the_limit_or_cancel_that_abandons_its_function() {
+    for ending in [Some(Limit::TimedOut), Some(Limit::DeadlinePassed), None] {
+        let case = format!("{ending:?}");
+        let limit = ending.unwrap_or(Limit::TimedOut);
+        let mut o = overrun(Runs::Thread, limit, Then::Files, 1);
+        let returns = Returns::of(&mut o.net);
+        let firing = o.begun();
+        let ended = match ending {
+            Some(limit) => {
+                o.hand.move_on(limit.past());
+                o.net.catch_up()
+            }
+            None => o.net.cancel_in_flight(),
+        };
+        assert_eq!(ended, std::slice::from_ref(&firing), "{case}");
+        let failed = firing
+            .outcome()
+            .and_then(petritype::Outcome::failure)
+            .expect("failed")
+            .clone();
+        let kind = ending.map_or(FailureKind::Cancelled, Limit::kind);
+        assert_eq!(failed.kind, kind, "{case}");
+        assert_eq!(o.net.abandoned().len(), 1, "{case}: its function runs on");
+        let both = refusal_after(&failed);
+        assert_eq!(o.told(), [(kind, both, true)], "{case}");
+
+        o.gate.open();
+        returns.next();
+        o.net.catch_up();
+        let returned: Vec<Option<String>> = o
+            .net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::FunctionReturned { error, .. } => Some(error),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(returned, [None], "{case}: a good return, told so");
+        o.as_before();
+    }
+}
+
+/// The text a caller names nets in gives the refused write after the
+/// limit, its net known by its id, as the hold recorded it: landed late,
+/// on a thread or inline, or found running and abandoned.
+#[test]
+fn a_refused_write_after_the_limit_is_told_in_the_caller_s_words() {
+    for (runs, found_running) in [
+        (Runs::Thread, false),
+        (Runs::Inline, false),
+        (Runs::Thread, true),
+    ] {
+        let mut o = overrun(runs, Limit::TimedOut, Then::Files, 1);
+        let field = o.net.place_named("Field").expect("Field");
+        let (token, _) = o.net.tokens(field).next().expect("the unit");
+        let unit = o.net.nested(field, token).expect("its nets")[0].1.id();
+        if found_running {
+            o.begun();
+            o.hand.move_on(Limit::TimedOut.past());
+            o.net.catch_up();
+            o.gate.open();
+        } else {
+            o.ended_late(runs);
+        }
+        let told = o
+            .net
+            .drain_events_naming(|mention| {
+                if mention.id == Some(unit) {
+                    "the unit".to_owned()
+                } else {
+                    format!("{mention:?}")
+                }
+            })
+            .into_iter()
+            .find_map(|event| match event {
+                Event::Failed { error, .. } => Some(error),
+                _ => None,
+            })
+            .expect("a Failed");
+        assert!(
+            told.contains(
+                "; then its transition function failed: cannot put a token into \"Notes\" from \
+                 outside the unit,"
+            ),
+            "{runs:?}, found running {found_running}: {told}"
+        );
+    }
 }
 
 #[test]

@@ -634,6 +634,7 @@ impl Net {
         launched.watch.launch(launch_value, first, None);
         if let Some(hold) = &launched.hold {
             hold.next_try(&launched.watch);
+            launched.watch.hold_by(hold);
         }
         launched.end.tried();
         // Its priority holds lower transitions back from now.

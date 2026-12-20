@@ -1964,8 +1964,9 @@ declare it exposed.
   first refusal on the hold, and the firing fails with it once the body
   returns, whether the body passed it on or dropped the `Err`. A body that
   went on and then failed, or whose placement function or result did, is
-  told after it (`FiringFailed::later`): the first failure sets the kind,
-  and none is lost (decided 2026-12-19). The firing's tokens are back, as
+  told after it (`FiringFailed::later`): a limit or a cancel that ends the
+  firing sets the kind, else the first failure, and none is lost (decided
+  2026-12-19). The firing's tokens are back, as
   after any failure, and every net it reached is as it was: its writes
   land with the firing or not at all (§7).
 - **For the runner**, `inject` refused this way answers `encapsulated_net`, at

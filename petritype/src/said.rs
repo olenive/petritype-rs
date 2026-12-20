@@ -112,18 +112,18 @@ impl Said {
 
     /// What a firing that failed with `error`, and `later` after it, says
     /// it failed with: [`of`](Said::of) each, joined as the message joins
-    /// them; `None` where neither is the library's.
+    /// them, each with the nets a refusal it is names, as the firing's hold
+    /// recorded them; `None` where neither is the library's.
     pub(crate) fn of_failure(
-        error: &(dyn Error + 'static),
-        later: Option<&LaterFailure>,
-        nets: Option<RefusedNets>,
+        (error, nets): (&(dyn Error + 'static), Option<RefusedNets>),
+        later: Option<(&LaterFailure, Option<RefusedNets>)>,
     ) -> Option<Said> {
         let first = Said::of(error, nets);
-        let Some(later) = later else {
+        let Some((later, later_nets)) = later else {
             return first;
         };
         let then: &(dyn Error + 'static) = &*later.error;
-        let after = Said::of(then, None);
+        let after = Said::of(then, later_nets);
         if first.is_none() && after.is_none() {
             return None;
         }
@@ -319,8 +319,11 @@ fn firing(failed: &FiringFailed) -> Said {
     said.extend(Said::text(" failed: "));
     let error: &(dyn Error + 'static) = &*failed.error;
     said.extend(
-        Said::of_failure(error, failed.later.as_deref(), None)
-            .unwrap_or_else(|| Said::text(failed.error_text())),
+        Said::of_failure(
+            (error, None),
+            failed.later.as_deref().map(|later| (later, None)),
+        )
+        .unwrap_or_else(|| Said::text(failed.error_text())),
     );
     said
 }

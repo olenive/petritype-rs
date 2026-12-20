@@ -47,11 +47,13 @@ struct Landing {
 }
 
 /// A firing's failure as its landing finds it: what it fails with, of which
-/// kind, and what failed after that in the same firing.
+/// kind, and what failed after that in the same firing, with the nets a
+/// refused write that followed names, as the firing's hold recorded them.
 struct Failure {
     error: BoxedError,
     kind: FailureKind,
     later: Option<Box<LaterFailure>>,
+    later_nets: Option<RefusedNets>,
 }
 
 impl Failure {
@@ -61,6 +63,7 @@ impl Failure {
             error,
             kind,
             later: None,
+            later_nets: None,
         }
     }
 }
@@ -319,10 +322,12 @@ impl Net {
             } else {
                 watch.ran_out_failure(transition, self.transition_name(transition), running)
             };
-            // What the function came to as it returned late or was stopped
-            // follows: the limit or the cancel leads, whichever call ends
-            // the firing. Its result is refused.
-            let mut later = watch.take_came_to().map(Box::new);
+            // What the function came to as it returned late or was stopped,
+            // a write refused to it first, follows: the limit or the cancel
+            // leads, whichever call ends the firing. Its result is refused.
+            let came_to = watch.take_came_to();
+            let later_nets = came_to.as_ref().and_then(|came_to| came_to.nets);
+            let mut later = came_to.map(|came_to| Box::new(came_to.later));
             // Why its function is abandoned, if it runs on, which a wait
             // that fails below does not change.
             let abandoned_as = kind;
@@ -385,7 +390,12 @@ impl Net {
             } else {
                 self.let_go_unless_held(id, watch, away, (flight.reading, flight.shares))
             };
-            let failure = Failure { error, kind, later };
+            let failure = Failure {
+                error,
+                kind,
+                later,
+                later_nets,
+            };
             let failed = self.fail_so(firing, failure, held_by, None);
             return Err(failed);
         }
@@ -472,6 +482,7 @@ impl Net {
                             error: Arc::from(error),
                         })
                     }),
+                    later_nets: None,
                 };
                 (None, Some(failure))
             }
@@ -480,7 +491,9 @@ impl Net {
             && failure
                 .as_ref()
                 .is_some_and(|failure| failure.kind != FailureKind::NetFunction)
-            && let Some(Failure { error, kind, later }) = failure.take()
+            && let Some(Failure {
+                error, kind, later, ..
+            }) = failure.take()
         {
             match self.next_try_due(transition, id, flight.try_number) {
                 Ok(next_try) => {
@@ -1603,7 +1616,12 @@ impl Net {
             end,
             ..
         } = firing;
-        let Failure { error, kind, later } = failure;
+        let Failure {
+            error,
+            kind,
+            later,
+            later_nets,
+        } = failure;
         let mut failed = FiringFailed {
             firing: id,
             transition,
@@ -1626,8 +1644,11 @@ impl Net {
             (kind, held_by),
             &failed,
             || {
-                Said::of_failure(&*failed.error, failed.later.as_deref(), refused_nets)
-                    .map(Box::new)
+                Said::of_failure(
+                    (&*failed.error, refused_nets),
+                    failed.later.as_deref().map(|later| (later, later_nets)),
+                )
+                .map(Box::new)
             },
         );
         self.tell_listeners(&failed);

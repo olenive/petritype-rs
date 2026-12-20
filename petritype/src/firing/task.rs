@@ -34,8 +34,8 @@ use crate::error::{LaterFailure, Panicked};
 use crate::event::FailureKind;
 use crate::place::ErasedToken;
 
-use super::hand_over::{Done, Job, Returned, Work, hand_on};
-use super::{BodyWatch, Holding, owned_loans, with_refusal};
+use super::hand_over::{CameTo, Done, Job, Returned, Work, hand_on};
+use super::{BodyWatch, Holding, owned_loans};
 
 /// What hands the task of an async function to the program's executor, or
 /// says why it cannot: the one thing a net needs to launch an async
@@ -238,10 +238,13 @@ impl Running {
             watch,
         } = self;
         if let Some(payload) = let_go_of(Some(Box::new(future))) {
-            watch.keep_came_to(LaterFailure::of(
-                FailureKind::TransitionFunction,
-                Box::new(Panicked::from_payload(payload)),
-            ));
+            watch.keep_came_to(CameTo {
+                later: LaterFailure::of(
+                    FailureKind::TransitionFunction,
+                    Box::new(Panicked::from_payload(payload)),
+                ),
+                nets: None,
+            });
         }
         let _ = let_go_of(Some(Box::new((hold, taken, reads, then))));
     }
@@ -503,9 +506,10 @@ fn begin(job: Job, cx: &mut Context<'_>) -> Progress {
             cx,
         ),
         Err(payload) => {
-            let outcome = watch.finish(ErasedOutcome::Err(Box::new(Panicked::from_payload(
-                payload,
-            ))));
+            let outcome = watch.finish(
+                ErasedOutcome::Err(Box::new(Panicked::from_payload(payload))),
+                hold.as_deref(),
+            );
             Progress::Done(finished(hold, taken, reads, Some(outcome), then, watch))
         }
     }
@@ -519,7 +523,7 @@ fn step(mut running: Box<Running>, cx: &mut Context<'_>) -> Progress {
         Ok(Poll::Ready(outcome)) => outcome,
         Err(payload) => ErasedOutcome::Err(Box::new(Panicked::from_payload(payload))),
     };
-    let outcome = running.watch.finish(outcome);
+    let outcome = running.watch.finish(outcome, running.hold.as_deref());
     let Running {
         future,
         hold,
@@ -543,9 +547,8 @@ fn step(mut running: Box<Running>, cx: &mut Context<'_>) -> Progress {
 }
 
 /// Hands a function's result to the net, and marks the task done with the
-/// firing, calling what the net's `wake_on_return` gave. A refusal its
-/// firing's hold kept is told with the function's own outcome, as for a
-/// function on a thread ([`with_refusal`]). Once its task is over, so that
+/// firing, calling what the net's `wake_on_return` gave. Once its task is
+/// over, so that
 /// the net can no longer stop it inside a step: what went wrong as an
 /// abandoned function ended is kept for its return, its outcome first,
 /// then a panic as its late result is let go of ([`hand_on`]).
@@ -559,7 +562,6 @@ fn deliver(finished: Finished) {
         watch,
     } = finished;
     let _done = Done(Arc::clone(&watch));
-    let outcome = outcome.map(|outcome| with_refusal(outcome, hold.as_deref()));
     if let Some(outcome) = &outcome {
         watch.keep_late_outcome(outcome);
     }

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::clock::SystemTime;
 use crate::deep::{Level, Way};
+use crate::encapsulated::Hold;
 use crate::error::{FiringFailed, FunctionStillRunning, NetError, NotReserved, PathStep};
 use crate::event::{Event, FailureKind};
 use crate::ids::{FiringId, PlaceId, TokenId, TransitionId};
@@ -17,7 +18,7 @@ use crate::place::ErasedToken;
 use crate::place::exclusive;
 use crate::transition::{Abandoned, AbandonedFunction, Flight, Stage, Unreleased};
 
-use super::hand_over::{Limit, Overdue, own_failure};
+use super::hand_over::{CameTo, Limit, Overdue, told_after};
 use super::{BodyWatch, Firing, Outcome, Reservation};
 
 /// A failure's error, erased.
@@ -243,7 +244,7 @@ impl Net {
         let tried = super::tries::Tried {
             kind,
             error,
-            later: watch.take_came_to().map(Box::new),
+            later: watch.take_came_to().map(|came_to| Box::new(came_to.later)),
             abandoned: running,
             watch,
             hold,
@@ -323,28 +324,34 @@ impl Net {
             FailureKind::NetFunction => watch.ran_out_kind(),
             kind => kind,
         };
-        // What the function came to follows what ended the firing: kept as
-        // it returned late or was stopped, or, for a cancel of a function
-        // that returned in time, in its result that waits here, which is
-        // let go of with the firing.
+        // What the function came to follows what ended the firing, a write
+        // refused to it first: kept as it was abandoned, returned late or
+        // was stopped, or, for a cancel of a function that returned in
+        // time, in its result that waits here, which is let go of with the
+        // firing.
         let waiting = end.take();
         let mut away = waiting.is_none() && !dropped;
-        let later = match kind {
+        let came_to = match kind {
             // A wait that failed between tries follows no function.
             FailureKind::NetFunction => None,
             _ => watch.take_came_to().or_else(|| {
-                waiting
-                    .and_then(|completed| completed.outcome)
-                    .and_then(|outcome| own_failure(outcome).0)
+                let waiting = waiting?;
+                let nets = waiting.hold.as_deref().and_then(Hold::refused_nets);
+                let (told, _) = told_after(waiting.outcome?);
+                told.map(|(later, refused)| CameTo {
+                    later,
+                    nets: if refused { nets } else { None },
+                })
             }),
         };
+        let later_nets = came_to.as_ref().and_then(|came_to| came_to.nets);
         let mut failed = FiringFailed {
             firing: id,
             transition,
             name: name.into_boxed_str(),
             kind,
             error: Arc::from(error),
-            later: later.map(Box::new),
+            later: came_to.map(|came_to| Box::new(came_to.later)),
             path: Vec::new(),
             nested_ids: Vec::new(),
             names: None,
@@ -376,8 +383,11 @@ impl Net {
             (kind, held_by),
             &failed,
             || {
-                crate::said::Said::of_failure(&*failed.error, failed.later.as_deref(), None)
-                    .map(Box::new)
+                crate::said::Said::of_failure(
+                    (&*failed.error, None),
+                    failed.later.as_deref().map(|later| (later, later_nets)),
+                )
+                .map(Box::new)
             },
         );
         // Its tokens are where they will stay: the loans still out keep
@@ -2109,6 +2119,73 @@ mod tests {
             assert_eq!(told, [words], "fails {fails}");
             assert_eq!(values(&net, inbox.id()), [7], "its token is back");
             assert_eq!(net.count(out.id()), 0, "nothing landed");
+        }
+    }
+
+    /// As [`a_cancel_that_finds_a_function_returned_in_time_tells_its_failure_after_it`],
+    /// for a function that went on from a write the net it holds refused
+    /// it: the cancel, then the refused write, whatever the function came
+    /// to after it.
+    #[test]
+    fn a_cancel_that_finds_a_function_returned_in_time_tells_its_refused_write_after_it() {
+        for fails in [true, false] {
+            let mut b = NetBuilder::new();
+            let orders = b.place::<String>("Orders In");
+            b.place::<String>("Notes");
+            b.port(orders);
+            let unit = b.build().expect("a unit");
+            let mut b = NetBuilder::new();
+            let field = b.place_nested::<Net>("Field");
+            b.seed(field, [unit]);
+            let file = b
+                .transition(
+                    "File",
+                    (TakeArc::new(field).reaching(["Orders In"]).named("field"),),
+                    (field.named("field").passing_on("field"),),
+                    move |unit: Lent<Net>| {
+                        let carried = unit.net();
+                        let notes = carried.place_ref::<String>("Notes").expect("Notes");
+                        let _refused = carried.put(notes, "Forged".to_owned());
+                        if fails {
+                            Err(std::fmt::Error)
+                        } else {
+                            Ok((unit.pass_on(),))
+                        }
+                    },
+                )
+                .id();
+            let mut net = b.build().expect("one transition");
+            net.record_events(true);
+            let (tell, returned) = mpsc::channel();
+            net.wake_on_return(move || {
+                let _ = tell.send(());
+            });
+
+            let firing = net.fire(file).expect("enabled").expect("named");
+            returned
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the function returns");
+            assert_eq!(net.cancel_own(), std::slice::from_ref(&firing));
+            let Some(Outcome::Failed(failed)) = firing.outcome() else {
+                panic!("cancelled, not {:?}", firing.outcome());
+            };
+            assert_eq!(failed.kind, FailureKind::Cancelled, "fails {fails}");
+            let later = failed.later.as_ref().expect("the refused write follows");
+            assert_eq!(later.kind, FailureKind::TransitionFunction);
+            assert!(
+                matches!(later.error.downcast_ref::<NetError>(), Some(NetError::EncapsulatedNet { place, .. }) if place.as_deref() == Some("Notes")),
+                "fails {fails}: {later}"
+            );
+            assert_eq!(
+                failed.error_text(),
+                format!(
+                    "{}; then its transition function failed: {}",
+                    super::CANCELLED,
+                    later.error
+                ),
+                "fails {fails}"
+            );
+            assert_eq!(net.count(field.id()), 1, "the unit is back");
         }
     }
 

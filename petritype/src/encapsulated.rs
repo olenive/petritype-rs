@@ -40,7 +40,9 @@
 //! by nothing, and its `Drop` may do what it likes with its nets. A
 //! refusal is recorded on the hold, and the firing fails with the first one
 //! after its body returns, even when the body dropped the `Err` that told
-//! it, what the body came to after it told after it; the ids of the nets it
+//! it, what the body came to after it told after it; a limit or a cancel
+//! that ends the firing is told before it, the refusal taken off the hold
+//! as the body returns or the engine abandons it. The ids of the nets it
 //! names go beside the firing's `Failed` event (`said.rs`).
 //!
 //! **The shield.** A scope opened on an encapsulated net, or on a shielded one,
@@ -348,6 +350,7 @@ impl Mark {
                 watch: Mutex::new(Arc::clone(watch)),
             })
         });
+        watch.hold_by(hold);
         Mark {
             hold: Arc::downgrade(hold),
             arc,

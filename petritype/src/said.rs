@@ -450,7 +450,7 @@ mod tests {
         let tried = LaterFailure::tried(
             (
                 FailureKind::TransitionFunction,
-                says("C: it was refused."),
+                says("C: it was refused.").into(),
                 None,
             ),
             Some(Box::new(later(FailureKind::Unplaced, "D: late."))),

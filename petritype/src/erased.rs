@@ -256,10 +256,12 @@ pub enum ErasedOutcome {
     /// to, in the order the result gave them.
     Ok(Produced),
     /// The transition function returned `Err`, or panicked: a caught panic
-    /// is a [`Panicked`](crate::Panicked) in this box, and nothing
-    /// downstream tells the two apart. The net is not written to, and the
-    /// tokens the firing took go back to their places.
-    Err(Box<dyn std::error::Error + Send + Sync>),
+    /// is a [`Panicked`](crate::Panicked) here, and nothing downstream
+    /// tells the two apart. The net is not written to, and the tokens the
+    /// firing took go back to their places. Shared, so that the function's
+    /// watch can keep it too as the function returns, for a cancel that
+    /// finds its result not yet with the net.
+    Err(Arc<dyn std::error::Error + Send + Sync>),
     /// The placement function composed after the transition function
     /// panicked, caught apart from the transition function's own panic so
     /// that the firing fails of its kind,
@@ -270,8 +272,27 @@ pub enum ErasedOutcome {
     /// function did not pass on: the firing fails with the refusal, and
     /// what came after it, never itself `Refused`, is a later failure to
     /// tell after it, or a result its landing checks for one
-    /// ([`FiringFailed::later`](crate::FiringFailed::later)).
-    Refused(Box<(crate::error::NetError, ErasedOutcome)>),
+    /// ([`FiringFailed::later`](crate::FiringFailed::later)). The refusal
+    /// shared, as `Err`'s error is.
+    Refused(Box<(Arc<crate::error::NetError>, ErasedOutcome)>),
+}
+
+impl ErasedOutcome {
+    /// What this fails with, sharing its errors, and no token of a result
+    /// it carries: `None` for a result alone.
+    pub(crate) fn failing(&self) -> Option<ErasedOutcome> {
+        match self {
+            ErasedOutcome::Ok(_) => None,
+            ErasedOutcome::Err(error) => Some(ErasedOutcome::Err(Arc::clone(error))),
+            ErasedOutcome::PlacementPanicked(panicked) => {
+                Some(ErasedOutcome::PlacementPanicked(panicked.clone()))
+            }
+            ErasedOutcome::Refused(refused) => Some(ErasedOutcome::Refused(Box::new((
+                Arc::clone(&refused.0),
+                refused.1.failing().unwrap_or(ErasedOutcome::Ok(Vec::new())),
+            )))),
+        }
+    }
 }
 
 impl fmt::Debug for ErasedOutcome {

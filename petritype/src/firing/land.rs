@@ -30,6 +30,9 @@ use super::{Completed, End, Firing, Outcome};
 /// A failure as a firing carries it.
 type BoxedError = Box<dyn std::error::Error + Send + Sync>;
 
+/// A failure as a firing carries it, shared.
+type SharedError = Arc<dyn std::error::Error + Send + Sync>;
+
 /// What landing works through: the firing, less what it produced.
 struct Landing {
     transition: TransitionId,
@@ -50,7 +53,7 @@ struct Landing {
 /// kind, and what failed after that in the same firing, with the nets a
 /// refused write that followed names, as the firing's hold recorded them.
 struct Failure {
-    error: BoxedError,
+    error: SharedError,
     kind: FailureKind,
     later: Option<Box<LaterFailure>>,
     later_nets: Option<RefusedNets>,
@@ -58,7 +61,7 @@ struct Failure {
 
 impl Failure {
     /// A failure that nothing followed.
-    fn alone(error: BoxedError, kind: FailureKind) -> Failure {
+    fn alone(error: SharedError, kind: FailureKind) -> Failure {
         Failure {
             error,
             kind,
@@ -307,6 +310,9 @@ impl Net {
             .expect("a firing lands in the transition it is in flight in");
         drop(mark);
         self.mark_transition(transition);
+        // What it came to is here: the copy its watch kept for a cancel that
+        // found it not yet here is let go of.
+        drop(watch.take_in_time());
         // The room it held is free again, whether it lands or fails: what
         // it produces lands in the same change. So is the room it reserved
         // in the nets it took, though a transition function abandoned below
@@ -331,14 +337,15 @@ impl Net {
         if let Some(running) = late {
             // A task its executor let go of, waited for here, came back with
             // nothing: cancelled, whatever tries remain.
-            let (mut kind, mut error) = if watch.let_go() {
-                (FailureKind::Cancelled, Box::new(super::LetGo) as BoxedError)
+            let (mut kind, mut error): (FailureKind, SharedError) = if watch.let_go() {
+                (FailureKind::Cancelled, Arc::new(super::LetGo))
             } else {
-                watch.ran_out_failure(
+                let (kind, error) = watch.ran_out_failure(
                     transition,
                     self.transition_name(transition),
                     (running, false),
-                )
+                );
+                (kind, error.into())
             };
             // What the function came to as it returned late or was stopped,
             // a write refused to it first, follows: the limit or the cancel
@@ -387,7 +394,7 @@ impl Net {
                             later_nets,
                         )));
                         kind = FailureKind::NetFunction;
-                        error = Box::new(failed);
+                        error = Arc::new(failed);
                     }
                 }
             }
@@ -456,7 +463,8 @@ impl Net {
                 };
                 (
                     Some(produced),
-                    refused.map(|error| Failure::alone(error, FailureKind::TransitionFunction)),
+                    refused
+                        .map(|error| Failure::alone(error.into(), FailureKind::TransitionFunction)),
                 )
             }
             ErasedOutcome::Err(error) => {
@@ -470,7 +478,7 @@ impl Net {
             ErasedOutcome::PlacementPanicked(panicked) => (
                 None,
                 Some(Failure::alone(
-                    Box::new(panicked),
+                    Arc::new(panicked),
                     FailureKind::PlacementFunction,
                 )),
             ),
@@ -494,10 +502,11 @@ impl Net {
                             end: Arc::clone(&flight.end),
                         };
                         self.would_fail(&landing, produced, &writes, limited)
+                            .map(|(error, kind)| (SharedError::from(error), kind))
                     }
                     ErasedOutcome::Err(error) => Some((error, FailureKind::TransitionFunction)),
                     ErasedOutcome::PlacementPanicked(panicked) => Some((
-                        Box::new(panicked) as BoxedError,
+                        Arc::new(panicked) as SharedError,
                         FailureKind::PlacementFunction,
                     )),
                     ErasedOutcome::Refused(_) => {
@@ -505,9 +514,9 @@ impl Net {
                     }
                 };
                 let failure = Failure {
-                    error: Box::new(refusal),
+                    error: refusal,
                     kind: FailureKind::TransitionFunction,
-                    later: later.map(|(error, kind)| Box::new(LaterFailure::of(kind, error))),
+                    later: later.map(|(error, kind)| Box::new(LaterFailure::shared(kind, error))),
                     later_nets: None,
                 };
                 (None, Some(failure))
@@ -565,7 +574,7 @@ impl Net {
                             later,
                             later_nets,
                         ))),
-                        ..Failure::alone(Box::new(failed), FailureKind::NetFunction)
+                        ..Failure::alone(Arc::new(failed), FailureKind::NetFunction)
                     });
                 }
             }
@@ -626,7 +635,7 @@ impl Net {
         let prepared = match self.prepare(&firing, produced, &writes, limited) {
             Ok(prepared) => prepared,
             Err(error) => {
-                let failure = Failure::alone(error, FailureKind::Unplaced);
+                let failure = Failure::alone(error.into(), FailureKind::Unplaced);
                 return Err(self.fail(firing, failure, refused_nets));
             }
         };
@@ -1679,7 +1688,7 @@ impl Net {
             transition,
             name: self.transitions[transition.0 as usize].name.as_str().into(),
             kind,
-            error: Arc::from(error),
+            error,
             later,
             path: Vec::new(),
             nested_ids: Vec::new(),

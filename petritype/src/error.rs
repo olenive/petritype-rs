@@ -4217,7 +4217,7 @@ impl LaterFailure {
     pub(crate) fn tried(
         (kind, error, nets): (
             crate::event::FailureKind,
-            Box<dyn std::error::Error + Send + Sync>,
+            std::sync::Arc<dyn std::error::Error + Send + Sync>,
             Option<crate::encapsulated::RefusedNets>,
         ),
         later: Option<Box<LaterFailure>>,
@@ -4229,7 +4229,7 @@ impl LaterFailure {
                 later
             }),
             nets,
-            ..LaterFailure::of(kind, error)
+            ..LaterFailure::shared(kind, error)
         }
     }
 

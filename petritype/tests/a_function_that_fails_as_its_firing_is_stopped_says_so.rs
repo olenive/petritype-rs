@@ -8,7 +8,9 @@
 //! an async function the engine stops between steps, or its executor lets
 //! go of, whose future panics as it is dropped. One that returns well past
 //! its limit, or whose future drops cleanly, is told by the limit or the
-//! cancel alone.
+//! cancel alone. A function a cancel reaches as it returns is told
+//! returned, its failure after the cancel, or abandoned, its failure on its
+//! return: never neither.
 //!
 //! A function on a thread waits at a gate while the test moves real time,
 //! held by hand, past its limit; an inline or async one moves it itself.
@@ -16,18 +18,20 @@
 
 use std::error::Error;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
 use petritype::{
     Clock, Event, FailureKind, Firing, FiringFailed, Lent, Loan, ManualTime, Net, NetBuilder,
-    Outcome, PlaceRef, Placement, PlacementFunction, TakeArc, Timing, TransitionBuilder,
+    Outcome, PassOn, PlaceRef, Placement, PlacementFunction, TakeArc, Timing, TransitionBuilder,
     TransitionId,
 };
 
 mod support;
 use support::executors::{ByHand, Signal};
-use support::gate::{Gate, Returns};
+use support::gate::{Gate, PATIENCE, Returns};
 
 fn start() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
@@ -610,5 +614,188 @@ fn an_async_function_whose_future_panics_as_it_is_stopped_is_told_after_the_stop
             signal.give();
             by_hand.run_until_stalled();
         }
+    }
+}
+
+/// What `File`'s function fails with: its words, read past `display` the
+/// first time only. The net first reads them as it asks whether the failure
+/// passes the function's refused write on, once the function is marked
+/// returned and before its result reaches the net: there the test holds the
+/// function's thread.
+struct HeldWords {
+    display: Gate,
+    read: AtomicBool,
+}
+
+impl fmt::Debug for HeldWords {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HeldWords")
+    }
+}
+
+impl fmt::Display for HeldWords {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.read.swap(true, Ordering::SeqCst) {
+            self.display.pass();
+        }
+        f.write_str(CRACKED)
+    }
+}
+
+impl Error for HeldWords {}
+
+/// `File` takes the unit from `Field`, reaching its port `Orders In`, and
+/// puts a note into its `Notes`, which is no port: the unit refuses it. The
+/// function tells the refusal on `refusals`, goes on, waits at `hold`, and
+/// fails with [`HeldWords`] read past `display`. Its returns are heard on
+/// `returns`, through `wake_on_return`.
+struct Filing {
+    net: Net,
+    file: TransitionId,
+    field: PlaceRef<Net>,
+    hold: Gate,
+    display: Gate,
+    refusals: Receiver<String>,
+    returns: Receiver<()>,
+}
+
+fn filing() -> Filing {
+    let (hold, display) = (Gate::new(), Gate::new());
+    let (tell, refusals) = mpsc::channel();
+    let mut b = NetBuilder::new();
+    let orders = b.place::<String>("Orders In");
+    b.place::<String>("Notes");
+    b.port(orders);
+    let unit = b.build().unwrap();
+    let mut b = NetBuilder::new();
+    let field = b.place_nested::<Net>("Field");
+    b.seed(field, [unit]);
+    let (held, words) = (hold.clone(), display.clone());
+    let file = b
+        .transition(
+            "File",
+            (TakeArc::new(field).reaching(["Orders In"]).named("unit"),),
+            (field.named("back").passing_on("unit"),),
+            move |unit: Lent<Net>| -> Result<(PassOn<Net>,), HeldWords> {
+                let carried = unit.net();
+                let notes = carried.place_ref::<String>("Notes").expect("Notes");
+                let refused = carried
+                    .put(notes, "Forged".to_owned())
+                    .expect_err("Notes is no port");
+                tell.send(refused.to_string()).expect("the test listens");
+                held.pass();
+                Err(HeldWords {
+                    display: words.clone(),
+                    read: AtomicBool::new(false),
+                })
+            },
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    let (tell, returns) = mpsc::channel();
+    net.wake_on_return(move || {
+        // A test that has stopped listening has gone.
+        let _ = tell.send(());
+    });
+    Filing {
+        net,
+        file,
+        field,
+        hold,
+        display,
+        refusals,
+        returns,
+    }
+}
+
+/// A cancel of what is in flight reaches a function on a thread that went
+/// on from a refused write and failed. Marked returned before the cancel
+/// looks, its result not yet with the net, it is not abandoned: the cancel
+/// is told, then the refused write, with the function's own failure the
+/// cancel's source, and nothing is told on its return. Still running as the
+/// cancel looks, and failing as the cancel tells the firing failed, it is
+/// abandoned: the cancel, then the refused write, and its own failure on
+/// its return. Nothing is lost either way.
+#[test]
+fn a_function_a_cancel_reaches_as_it_returns_is_returned_or_abandoned_and_loses_nothing() {
+    for returned in [true, false] {
+        let case = if returned { "returned" } else { "running" };
+        let mut f = filing();
+        if returned {
+            f.hold.open();
+        } else {
+            f.display.open();
+        }
+        let firing = f.net.fire(f.file).unwrap().expect("named");
+        let refusal = f
+            .refusals
+            .recv_timeout(PATIENCE)
+            .expect("the write is refused");
+        let returns = if returned {
+            // Marked returned, its thread held as the net reads its words.
+            f.display.arrivals(1);
+            Some(f.returns)
+        } else {
+            f.hold.arrivals(1);
+            // Abandoned as the cancel looks, it fails and returns while the
+            // cancel tells its firing failed.
+            let (hold, returns) = (f.hold.clone(), f.returns);
+            f.net.observe(move |event, _, _| {
+                if matches!(event, Event::Failed { .. }) {
+                    hold.open();
+                    returns
+                        .recv_timeout(PATIENCE)
+                        .expect("the function returns");
+                }
+            });
+            None
+        };
+        assert_eq!(
+            f.net.cancel_in_flight(),
+            std::slice::from_ref(&firing),
+            "{case}"
+        );
+        let failed = failure(&firing);
+        assert_eq!(failed.kind, FailureKind::Cancelled, "{case}");
+        let words = format!(
+            "the firing was cancelled in flight; then its transition function failed: {refusal}"
+        );
+        assert_eq!(
+            failed.error_text(),
+            words,
+            "{case}: the refused write follows"
+        );
+        assert_eq!(
+            Error::source(&*failed.error).map(ToString::to_string),
+            returned.then(|| CRACKED.to_owned()),
+            "{case}: a function that had returned failed before the cancel"
+        );
+        assert_eq!(f.net.abandoned().len(), usize::from(!returned), "{case}");
+        if let Some(returns) = returns {
+            f.display.open();
+            returns
+                .recv_timeout(PATIENCE)
+                .expect("the function returns");
+        }
+        f.net.catch_up();
+        let told: Vec<(&str, Option<String>, bool)> = f
+            .net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::Failed {
+                    error, abandoned, ..
+                } => Some(("Failed", Some(error), abandoned)),
+                Event::FunctionReturned { error, .. } => Some(("FunctionReturned", error, false)),
+                _ => None,
+            })
+            .collect();
+        let mut expected = vec![("Failed", Some(words), !returned)];
+        if !returned {
+            expected.push(("FunctionReturned", Some(CRACKED.to_owned()), false));
+        }
+        assert_eq!(told, expected, "{case}");
+        assert!(f.net.abandoned().is_empty(), "{case}");
+        assert_eq!(f.net.count(f.field.id()), 1, "{case}: the unit is back");
     }
 }

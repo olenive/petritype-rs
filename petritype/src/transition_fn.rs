@@ -690,7 +690,7 @@ where
             // Erased here, at the arc of the typed API, so that the engine
             // and the event log speak one error type whatever transition
             // functions return.
-            Err(error) => ErasedOutcome::Err(Box::new(error)),
+            Err(error) => ErasedOutcome::Err(Arc::new(error)),
         }
     }
 }
@@ -911,7 +911,7 @@ macro_rules! impl_transition_fn {
                         // A failure is a failure whatever would have placed
                         // it: the placement function is not called at all,
                         // because there is no result to place.
-                        Err(error) => ErasedOutcome::Err(Box::new(error)),
+                        Err(error) => ErasedOutcome::Err(Arc::new(error)),
                     }
                 });
                 (erased, gives_placement::<R>())
@@ -1122,7 +1122,7 @@ macro_rules! impl_async_transition_fn {
                         match future.await {
                             Ok(value) => placed(&*place, value),
                             // No result to place: the function is not called.
-                            Err(error) => ErasedOutcome::Err(Box::new(error)),
+                            Err(error) => ErasedOutcome::Err(Arc::new(error)),
                         }
                     });
                     erased

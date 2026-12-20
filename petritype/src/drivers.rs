@@ -3972,4 +3972,123 @@ mod tests {
         assert!(!net.is_switched_on(work));
         assert!(net.abandoned().is_empty());
     }
+
+    /// What `File`'s function fails with: its words, which the first read
+    /// says it reached on `reached` and waits for `display` to give. The
+    /// net first reads them as it asks whether the failure passes the
+    /// function's refused write on, once the function is marked returned
+    /// and before its result reaches the net.
+    struct HeldWords {
+        reached: Mutex<Option<Sender<()>>>,
+        display: crate::test_support::Gate,
+    }
+
+    impl std::fmt::Debug for HeldWords {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("HeldWords")
+        }
+    }
+
+    impl std::fmt::Display for HeldWords {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let reached = self.reached.lock().unwrap().take();
+            if let Some(reached) = reached {
+                reached.send(()).unwrap();
+                self.display.pass();
+            }
+            f.write_str("the pen broke")
+        }
+    }
+
+    impl std::error::Error for HeldWords {}
+
+    /// A cancel of what is in flight reaches a firing a run's worker runs,
+    /// its function, which went on from a refused write and failed, marked
+    /// returned and its result not yet with the net: the function is not
+    /// abandoned, and the cancel tells the refused write after itself, the
+    /// function's own failure its source, as it would had the result come.
+    #[test]
+    fn a_cancel_that_finds_a_worker_s_function_returned_tells_what_it_came_to() {
+        use crate::{Event, FailureKind, PassOn};
+
+        let mut b = NetBuilder::new();
+        let orders = b.place::<String>("Orders In");
+        b.place::<String>("Notes");
+        b.port(orders);
+        let unit = b.build().unwrap();
+        let mut b = NetBuilder::new();
+        let field = b.place_nested::<Net>("Field");
+        b.seed(field, [unit]);
+        let (reach, reached) = mpsc::channel();
+        let reach = Mutex::new(Some(reach));
+        let display = crate::test_support::Gate::default();
+        let words = display.clone();
+        let file = b
+            .transition(
+                "File",
+                (TakeArc::new(field).reaching(["Orders In"]).named("unit"),),
+                (field.named("back").passing_on("unit"),),
+                move |unit: Lent<Net>| -> Result<(PassOn<Net>,), HeldWords> {
+                    let carried = unit.net();
+                    let notes = carried.place_ref::<String>("Notes").unwrap();
+                    assert!(carried.put(notes, "Forged".to_owned()).is_err());
+                    Err(HeldWords {
+                        reached: Mutex::new(reach.lock().unwrap().take()),
+                        display: words.clone(),
+                    })
+                },
+            )
+            .id();
+        let mut net = b.build().unwrap();
+        net.record_events(true);
+        let (tell, returned) = mpsc::channel();
+        net.wake_on_return(move || {
+            let _ = tell.send(());
+        });
+        let mut crew = Crew::new(&mut net, None, Box::new(hire), None);
+        launch(&mut net, &mut crew, file);
+        reached
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the net reads its words");
+
+        let ended = net.cancel_in_flight();
+        assert_eq!(ended.len(), 1);
+        let Some(Outcome::Failed(failed)) = ended[0].outcome() else {
+            panic!("cancelled, not {:?}", ended[0].outcome());
+        };
+        assert_eq!(failed.kind, FailureKind::Cancelled);
+        let later = failed.later.as_ref().expect("the refused write follows");
+        assert!(
+            matches!(
+                later.error.downcast_ref::<NetError>(),
+                Some(NetError::EncapsulatedNet { .. })
+            ),
+            "{later}"
+        );
+        assert_eq!(
+            std::error::Error::source(&*failed.error).map(ToString::to_string),
+            Some("the pen broke".to_owned()),
+            "the function's own failure is the cancel's source"
+        );
+        assert!(net.abandoned().is_empty(), "nothing runs on");
+
+        display.open();
+        returned
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the worker hands its result on");
+        net.catch_up();
+        let told: Vec<(String, bool)> = net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::Failed {
+                    error, abandoned, ..
+                } => Some((error, abandoned)),
+                Event::FunctionReturned { .. } => panic!("nothing ran on: {event:?}"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told, [(failed.error_text(), false)]);
+        assert_eq!(net.count(field.id()), 1, "the unit is back");
+        drop(crew);
+    }
 }

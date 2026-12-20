@@ -131,6 +131,14 @@ pub(crate) struct FunctionWatch {
     /// future as the engine's stop, or its executor, drops it. The first
     /// kept stays.
     came_to: Mutex<Option<CameTo>>,
+    /// What the function failed with as it returned in time, or after a
+    /// write refused to it, kept as it was marked returned, under the lock
+    /// of the phase, sharing its errors with its result: what a cancel or a
+    /// drop that finds its result not yet with the net tells after itself
+    /// ([`take_in_time`](FunctionWatch::take_in_time)), so that a
+    /// function a cancel finds returned is told as one whose result had
+    /// come.
+    in_time: Mutex<Option<InTime>>,
     /// The firing's hold, once it lends its function a token's net: where
     /// a refused write is kept until the function returns or the engine
     /// abandons it, whichever comes first, under the lock of the phase.
@@ -144,6 +152,33 @@ pub(crate) struct FunctionWatch {
 pub(crate) struct CameTo {
     pub(crate) later: LaterFailure,
     pub(crate) nets: Option<RefusedNets>,
+}
+
+/// What a function that returned in time failed with, or a write refused
+/// to it before it returned, as it was marked returned
+/// ([`FunctionWatch::take_in_time`]): its own failure or its placement
+/// function's, the refusal, and the nets the refusal names.
+#[derive(Debug)]
+pub(crate) struct InTime {
+    failing: Option<ErasedOutcome>,
+    refusal: Option<Arc<NetError>>,
+    nets: Option<RefusedNets>,
+}
+
+impl InTime {
+    /// What the function's result carries of this, its failure told with
+    /// the refusal as [`with_refusal`](super::with_refusal) tells it, which
+    /// asks of the failure's words whether it passes the refusal on; with
+    /// the nets the refusal names.
+    pub(crate) fn outcome(self) -> (ErasedOutcome, Option<RefusedNets>) {
+        let InTime {
+            failing,
+            refusal,
+            nets,
+        } = self;
+        let failing = failing.unwrap_or(ErasedOutcome::Ok(Vec::new()));
+        (super::with_refusal(failing, refusal), nets)
+    }
 }
 
 /// What a net calls on a transition function's thread when the function of
@@ -185,6 +220,7 @@ impl std::fmt::Debug for FunctionWatch {
             .field("wakes", &self.has_wake())
             .field("late_error", &self.late_error.get())
             .field("came_to", &self.came_to)
+            .field("in_time", &self.in_time)
             .finish()
     }
 }
@@ -277,6 +313,7 @@ impl FunctionWatch {
             refused_before: OnceLock::new(),
             failed_late: OnceLock::new(),
             came_to: Mutex::default(),
+            in_time: Mutex::default(),
             hold: OnceLock::new(),
         }
     }
@@ -644,24 +681,36 @@ impl FunctionWatch {
     /// firing by the limit whatever it came to: the refusal, else its own
     /// failure or its placement function's, is kept here
     /// ([`take_came_to`](FunctionWatch::take_came_to)), and what goes on holds
-    /// no failure. A token it made is let go of with its result, outside
-    /// the lock.
+    /// no failure. One that returned in time with a failure, or after a
+    /// refusal, keeps that here too, sharing its errors with what goes on,
+    /// for a cancel or a drop of its firing that finds its result not yet
+    /// with the net ([`take_in_time`](FunctionWatch::take_in_time)).
+    /// A token it made is let go of with its result, outside the lock.
     pub(super) fn finish(&self, outcome: ErasedOutcome, hold: Option<&Hold>) -> ErasedOutcome {
         let late = self.ran_out();
         let (outcome, refusal) = {
             let mut phase = self.phase();
             phase.returned = Some(late);
+            let refusal = || hold.and_then(Hold::take_refusal).map(Arc::new);
             if phase.abandoned {
                 drop(phase);
                 // What it wrote once abandoned was refused, and is told, if
                 // at all, with its return.
-                return super::with_refusal(outcome, hold.and_then(Hold::take_refusal));
+                return super::with_refusal(outcome, refusal());
             }
-            let refusal = hold.and_then(Hold::take_refusal);
+            let refusal = refusal();
+            let nets = refusal.as_ref().and(hold.and_then(Hold::refused_nets));
             if late.is_none() {
+                let failing = outcome.failing();
+                if refusal.is_some() || failing.is_some() {
+                    *self.in_time.lock().unwrap_or_else(PoisonError::into_inner) = Some(InTime {
+                        failing,
+                        refusal: refusal.clone(),
+                        nets,
+                    });
+                }
                 (outcome, refusal)
             } else {
-                let nets = refusal.as_ref().and(hold.and_then(Hold::refused_nets));
                 let outcome = match refusal {
                     Some(refusal) => ErasedOutcome::Refused(Box::new((refusal, outcome))),
                     None => outcome,
@@ -727,6 +776,20 @@ impl FunctionWatch {
             .take()
     }
 
+    /// What the function failed with as it returned in time, or a write
+    /// refused to it before then, taken out: for a cancel or a drop of its
+    /// firing that finds the function returned and its result not yet with
+    /// the net, which tells it after itself as it would tell that result
+    /// ([`InTime::outcome`]), and let go of by one that finds the result.
+    /// `None` for a function that returned a result alone, late or not at
+    /// all.
+    pub(crate) fn take_in_time(&self) -> Option<InTime> {
+        self.in_time
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
     /// The firing's `hold`, which its function's refused writes are kept
     /// on. Once.
     pub(crate) fn hold_by(&self, hold: &Arc<Hold>) {
@@ -755,7 +818,7 @@ impl FunctionWatch {
                 let _ = self.refused_before.set((refusal.to_string(), said));
             }
             let (told, _) = told_after(ErasedOutcome::Refused(Box::new((
-                refusal,
+                Arc::new(refusal),
                 ErasedOutcome::Ok(Vec::new()),
             ))));
             if let Some((later, _)) = told {
@@ -937,11 +1000,13 @@ impl FunctionWatch {
     /// async function is stopped here ([`TaskCell::stop`]): its future
     /// dropped at once when its task is between steps, the task done with
     /// the firing, a panic of it kept as what it came to, and it runs on,
-    /// abandoned, only while the step it is in has not returned. `cancel`
-    /// says it is cancelled or dropped, which, where nothing abandoned it
-    /// before, its refused writes say.
+    /// abandoned, only while the step it is in has not returned; one that
+    /// had returned when the engine first abandoned it, its task not yet
+    /// done with the step, is not. `cancel` says it is cancelled or
+    /// dropped, which, where nothing abandoned it before, its refused
+    /// writes say.
     pub(crate) fn abandon(&self, cancel: bool) -> bool {
-        let (running, hold) = {
+        let (running, returned, hold) = {
             let mut phase = self.phase();
             if cancel && !phase.abandoned {
                 phase.cancelled = true;
@@ -950,14 +1015,16 @@ impl FunctionWatch {
             // As the engine first abandoned it: a function that has
             // returned since, before the call that abandoned it ends its
             // firing, is abandoned all the same, and told returned.
-            (phase.abandoned_running, hold)
+            (phase.abandoned_running, phase.returned.is_some(), hold)
         };
         drop(hold);
         let Some(task) = self.task.get() else {
             return running;
         };
         match task.stop() {
-            Stopped::InStep => true,
+            // Past the function's return its step only hands its result
+            // on: the function runs no more.
+            Stopped::InStep => running || !returned,
             Stopped::Dropped => {
                 self.release();
                 false
@@ -1154,15 +1221,15 @@ pub(crate) fn told_after(outcome: ErasedOutcome) -> (Option<(LaterFailure, bool)
     match outcome {
         ErasedOutcome::Refused(refused) => {
             let (refusal, then) = *refused;
-            if matches!(refusal, NetError::FiringAbandoned { .. }) {
+            if matches!(*refusal, NetError::FiringAbandoned { .. }) {
                 return told_after(then);
             }
-            let later = LaterFailure::of(FailureKind::TransitionFunction, Box::new(refusal));
+            let later = LaterFailure::shared(FailureKind::TransitionFunction, refusal);
             (Some((later, true)), then)
         }
         ErasedOutcome::Err(error) if !error.is::<DeadlineFailed>() => (
             Some((
-                LaterFailure::of(FailureKind::TransitionFunction, error),
+                LaterFailure::shared(FailureKind::TransitionFunction, error),
                 false,
             )),
             ErasedOutcome::Ok(Vec::new()),
@@ -1183,7 +1250,7 @@ pub(crate) fn told_after(outcome: ErasedOutcome) -> (Option<(LaterFailure, bool)
 /// ([`told_after`]): `None` for a result, which stays.
 pub(crate) fn own_failure(rest: &mut ErasedOutcome) -> Option<SharedError> {
     match std::mem::replace(rest, ErasedOutcome::Ok(Vec::new())) {
-        ErasedOutcome::Err(error) if !error.is::<DeadlineFailed>() => Some(Arc::from(error)),
+        ErasedOutcome::Err(error) if !error.is::<DeadlineFailed>() => Some(error),
         ErasedOutcome::PlacementPanicked(panicked) => Some(Arc::new(panicked)),
         other => {
             *rest = other;
@@ -1251,7 +1318,7 @@ impl Work {
         } = self;
         let outcome = if let Some(failed) = watch.deadline_failed() {
             watch.refuse_start();
-            Some(ErasedOutcome::Err(Box::new(failed)))
+            Some(ErasedOutcome::Err(Arc::new(failed)))
         } else {
             watch.begin().then(|| {
                 let Function::Called(function) = &function else {

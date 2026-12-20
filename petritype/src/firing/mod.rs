@@ -901,7 +901,7 @@ const PACKED: &str = "a firing packs one argument per token it took or reads, in
 fn call_function(function: &ErasedFn, args: Vec<ErasedInput<'_>>) -> ErasedOutcome {
     match catch_unwind(AssertUnwindSafe(move || function(ErasedInputs::new(args)))) {
         Ok(outcome) => outcome,
-        Err(payload) => ErasedOutcome::Err(Box::new(Panicked::from_payload(payload))),
+        Err(payload) => ErasedOutcome::Err(Arc::new(Panicked::from_payload(payload))),
     }
 }
 
@@ -912,14 +912,15 @@ fn call_function(function: &ErasedFn, args: Vec<ErasedInput<'_>>) -> ErasedOutco
 /// refusal; what a function that went on came to follows it
 /// ([`ErasedOutcome::Refused`]): its own failure or its placement
 /// function's, told after the refusal, or its result, which landing checks.
-pub(crate) fn with_refusal(outcome: ErasedOutcome, refusal: Option<NetError>) -> ErasedOutcome {
+pub(crate) fn with_refusal(
+    outcome: ErasedOutcome,
+    refusal: Option<Arc<NetError>>,
+) -> ErasedOutcome {
     let Some(refusal) = refusal else {
         return outcome;
     };
     match outcome {
-        ErasedOutcome::Err(error) if passes_on(&*error, &refusal) => {
-            ErasedOutcome::Err(Box::new(refusal))
-        }
+        ErasedOutcome::Err(error) if passes_on(&*error, &refusal) => ErasedOutcome::Err(refusal),
         then => ErasedOutcome::Refused(Box::new((refusal, then))),
     }
 }

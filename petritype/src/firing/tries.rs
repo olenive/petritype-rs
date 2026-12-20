@@ -19,7 +19,7 @@ use crate::net::Net;
 use crate::observe::resume;
 use crate::transition::{BetweenTries, Flight, FlightMark, Stage};
 
-use super::hand_over::BoxedError;
+use super::hand_over::SharedError;
 use super::{Arg, Firing, FunctionWatch, Holding, Launched, Seats};
 
 /// When a firing's next try is due: the instant its last try was found
@@ -37,7 +37,7 @@ pub(crate) struct NextTry {
 /// the nets it took, and when the next try is due.
 pub(crate) struct Tried {
     pub(crate) kind: FailureKind,
-    pub(crate) error: BoxedError,
+    pub(crate) error: SharedError,
     pub(crate) nets: Option<RefusedNets>,
     pub(crate) later: Option<Box<LaterFailure>>,
     pub(crate) later_nets: Option<RefusedNets>,

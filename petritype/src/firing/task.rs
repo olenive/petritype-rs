@@ -478,7 +478,7 @@ fn begin(job: Job, cx: &mut Context<'_>) -> Progress {
     };
     if let Some(failed) = watch.deadline_failed() {
         watch.refuse_start();
-        let outcome = Some(ErasedOutcome::Err(Box::new(failed)));
+        let outcome = Some(ErasedOutcome::Err(Arc::new(failed)));
         return Progress::Done(finished(hold, taken, reads, outcome, then, watch));
     }
     if !watch.begin() {
@@ -500,7 +500,7 @@ fn begin(job: Job, cx: &mut Context<'_>) -> Progress {
         ),
         Err(payload) => {
             let outcome = watch.finish(
-                ErasedOutcome::Err(Box::new(Panicked::from_payload(payload))),
+                ErasedOutcome::Err(Arc::new(Panicked::from_payload(payload))),
                 hold.as_deref(),
             );
             Progress::Done(finished(hold, taken, reads, Some(outcome), then, watch))
@@ -514,7 +514,7 @@ fn step(mut running: Box<Running>, cx: &mut Context<'_>) -> Progress {
     let outcome = match polled {
         Ok(Poll::Pending) => return Progress::Pending(running),
         Ok(Poll::Ready(outcome)) => outcome,
-        Err(payload) => ErasedOutcome::Err(Box::new(Panicked::from_payload(payload))),
+        Err(payload) => ErasedOutcome::Err(Arc::new(Panicked::from_payload(payload))),
     };
     let outcome = running.watch.finish(outcome, running.hold.as_deref());
     let Running {
@@ -813,6 +813,52 @@ impl crate::net::Net {
             name: self.transition_name(transition),
             path: Vec::new(),
             names: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use super::{TaskCell, TaskState};
+    use crate::erased::ErasedOutcome;
+    use crate::firing::FunctionWatch;
+    use crate::{FiringId, NetBuilder};
+
+    /// An async function the engine abandons while its task is in a step:
+    /// one that has begun and not returned runs on, abandoned, until the
+    /// step returns; one marked returned in that step, which only hands its
+    /// result on now, is not abandoned, and what it failed with is kept for
+    /// the cancel to tell. Either way the step lets go of what it holds as
+    /// it ends.
+    #[test]
+    fn a_function_returned_in_the_step_its_task_is_in_is_not_abandoned() {
+        let net = NetBuilder::new().build().unwrap();
+        for returned in [false, true] {
+            let watch =
+                FunctionWatch::new(FiringId::new(1), Duration::from_secs(5), net.clock.shared());
+            let cell = Arc::new(TaskCell {
+                state: Mutex::new(TaskState::Stepping { stop: false }),
+                calling_thread: false,
+            });
+            watch.handed_to(Arc::clone(&cell));
+            assert!(watch.begin(), "returned {returned}: it starts");
+            if returned {
+                let failed = ErasedOutcome::Err(Arc::new(std::fmt::Error));
+                assert!(matches!(watch.finish(failed, None), ErasedOutcome::Err(_)));
+            }
+            assert_eq!(watch.abandon(true), !returned, "returned {returned}");
+            assert!(
+                matches!(*cell.lock(), TaskState::Stepping { stop: true }),
+                "returned {returned}: the step's end drops what it holds"
+            );
+            assert_eq!(
+                watch.take_in_time().is_some(),
+                returned,
+                "returned {returned}"
+            );
         }
     }
 }

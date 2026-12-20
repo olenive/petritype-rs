@@ -302,7 +302,7 @@ impl Net {
         let came_to = watch.take_came_to();
         let tried = super::tries::Tried {
             kind,
-            error,
+            error: error.into(),
             nets: None,
             later_nets: came_to.as_ref().and_then(|came_to| came_to.nets),
             later: came_to.map(|came_to| Box::new(came_to.later)),
@@ -394,10 +394,12 @@ impl Net {
         };
         // What the function came to follows what ended the firing, a write
         // refused to it first: kept as it was abandoned, returned late or
-        // was stopped, or, for a cancel of a function that returned in
-        // time, in its result that waits here, which is let go of with the
-        // firing.
+        // was stopped, or, for a cancel or a drop of a function that
+        // returned in time, in its result that waits here, which is let go
+        // of with the firing, or as its watch kept it as it returned, its
+        // result not yet here.
         let waiting = end.take();
+        let in_time = watch.take_in_time();
         let mut away = waiting.is_none() && !dropped;
         let mut own = None;
         let came_to = match kind {
@@ -408,9 +410,17 @@ impl Net {
             // The result of a function abandoned as it ran, which returned
             // before this call ended its firing, is told with its return.
             _ => watch.take_came_to().or_else(|| {
-                let waiting = waiting.filter(|_| !running)?;
-                let nets = waiting.hold.as_deref().and_then(Hold::refused_nets);
-                let (told, mut rest) = told_after(waiting.outcome?);
+                if running {
+                    return None;
+                }
+                let (outcome, nets) = match waiting {
+                    Some(waiting) => (
+                        waiting.outcome?,
+                        waiting.hold.as_deref().and_then(Hold::refused_nets),
+                    ),
+                    None => in_time?.outcome(),
+                };
+                let (told, mut rest) = told_after(outcome);
                 let (later, refused) = told?;
                 // After a refusal, the function's own failure is the
                 // cancel's source.
@@ -448,7 +458,7 @@ impl Net {
         if after_try {
             let (tried, error) = watch.ran_out_failure(transition, name.clone(), (running, false));
             later = Some(Box::new(LaterFailure::tried(
-                (tried, error, None),
+                (tried, error.into(), None),
                 later,
                 later_nets,
             )));
@@ -2326,6 +2336,165 @@ mod tests {
             );
             assert_eq!(net.count(field.id()), 1, "the unit is back");
         }
+    }
+
+    /// What `Work`'s function fails with.
+    #[derive(Debug)]
+    struct PenBroke;
+
+    impl std::fmt::Display for PenBroke {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("the pen broke")
+        }
+    }
+
+    impl std::error::Error for PenBroke {}
+
+    /// `Inbox -(Work)-> Out`, one token, `Work`'s function failing with
+    /// [`PenBroke`]: on a thread, or async, its tasks kept in the list
+    /// handed back for the test to poll.
+    fn pen(async_: bool) -> (Net, TransitionId, PlaceRef<u32>, TaskList) {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.seed(inbox, [7]);
+        let inputs = (TakeArc::new(inbox).named("inbox"),);
+        let work = if async_ {
+            let outputs = (out.named("out"),);
+            b.transition_async("Work", inputs, outputs, |_: crate::Loan<u32>| async {
+                Err::<(u32,), PenBroke>(PenBroke)
+            })
+            .id()
+        } else {
+            let outputs = (out.named("out").passing_on("inbox"),);
+            b.transition("Work", inputs, outputs, |_: Lent<u32>| {
+                Err::<(crate::PassOn<u32>,), PenBroke>(PenBroke)
+            })
+            .id()
+        };
+        let mut net = b.build().expect("one transition");
+        let tasks = TaskList::default();
+        let keeps = std::sync::Arc::clone(&tasks);
+        net.set_spawner(crate::Spawner::on_own_threads(move |task| {
+            keeps.lock().unwrap().push(task);
+            Ok(())
+        }))
+        .unwrap();
+        net.record_events(true);
+        (net, work, inbox, tasks)
+    }
+
+    /// The tasks a spawner kept.
+    type TaskList = std::sync::Arc<std::sync::Mutex<Vec<crate::FiringTask>>>;
+
+    /// A cancel that finds a function marked returned in time, its result
+    /// on its way to the net and not yet there, tells what it failed with
+    /// after the cancel, as for a result that came, its own failure the
+    /// cancel's source; the function is not abandoned and no return of it
+    /// is told. So for a function on a thread, and for an async one whose
+    /// task had ended. The firing is launched as the net launches it, but
+    /// that its result waits at a gate on its way.
+    #[test]
+    fn a_cancel_that_finds_a_function_returned_and_its_result_on_its_way_tells_its_failure() {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::Arc;
+        use std::task::{Context, Waker};
+
+        for async_ in [false, true] {
+            let case = if async_ { "async" } else { "on a thread" };
+            let (mut net, work, inbox, tasks) = pen(async_);
+            let launched = net.launch_by_hand(work).expect("enabled");
+            let end = launched.end();
+            end.mind();
+            let firing = Firing::own(net.id(), launched.id(), work, Arc::clone(&end));
+            let held = Gate::default();
+            let on_its_way = held.clone();
+            let (tell, way) = mpsc::channel();
+            let (came, landed) = mpsc::channel();
+            launched.start(move |completed| {
+                tell.send(()).unwrap();
+                on_its_way.pass();
+                end.home(completed);
+                came.send(()).unwrap();
+            });
+            let poller = async_.then(|| {
+                let mut task = tasks.lock().unwrap().pop().expect("spawned");
+                std::thread::spawn(move || {
+                    let polled = Pin::new(&mut task).poll(&mut Context::from_waker(Waker::noop()));
+                    assert!(polled.is_ready(), "the task ends");
+                })
+            });
+            way.recv_timeout(Duration::from_secs(20))
+                .expect("the function returns");
+
+            assert_eq!(net.cancel_in_flight(), [firing.clone()], "{case}");
+            let Some(Outcome::Failed(failed)) = firing.outcome() else {
+                panic!("{case}: cancelled, not {:?}", firing.outcome());
+            };
+            assert_eq!(failed.kind, FailureKind::Cancelled, "{case}");
+            assert_eq!(
+                failed.error_text(),
+                format!(
+                    "{}; then its transition function failed: the pen broke",
+                    super::CANCELLED
+                ),
+                "{case}"
+            );
+            assert!(
+                std::error::Error::source(&*failed.error).is_some_and(|own| own.is::<PenBroke>()),
+                "{case}: the function's own failure is the cancel's source"
+            );
+            assert!(net.abandoned().is_empty(), "{case}: nothing runs on");
+            held.open();
+            landed
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the result comes");
+            if let Some(poller) = poller {
+                poller.join().unwrap();
+            }
+            net.catch_up();
+            let told: Vec<bool> = net
+                .drain_events()
+                .filter_map(|event| match event {
+                    Event::Failed { abandoned, .. } => Some(abandoned),
+                    Event::FunctionReturned { .. } => panic!("{case}: nothing ran on"),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(told, [false], "{case}: told once, as returned");
+            assert_eq!(values(&net, inbox.id()), [7], "{case}: its token is back");
+        }
+    }
+
+    /// A function's result dropped instead of landed, the function having
+    /// failed in time: the drop, then what the function failed with, its
+    /// own failure the drop's source.
+    #[test]
+    fn a_dropped_result_tells_its_function_s_failure_after_the_drop() {
+        let (mut net, work, inbox, _) = pen(false);
+        let (done, came) = mpsc::channel();
+        net.launch_by_hand(work)
+            .expect("enabled")
+            .start(move |completed| done.send(completed).expect("the test listens"));
+        drop(
+            came.recv_timeout(Duration::from_secs(20))
+                .expect("the function returns"),
+        );
+        let ended = net.catch_up();
+        let Some(Outcome::Failed(failed)) = ended[0].outcome() else {
+            panic!("dropped, not {:?}", ended[0].outcome());
+        };
+        assert_eq!(failed.kind, FailureKind::Cancelled);
+        assert_eq!(
+            failed.error_text(),
+            format!(
+                "{}; then its transition function failed: the pen broke",
+                super::DROPPED
+            )
+        );
+        assert!(std::error::Error::source(&*failed.error).is_some_and(|own| own.is::<PenBroke>()));
+        assert_eq!(values(&net, inbox.id()), [7], "its token is back");
     }
 
     /// A try that `run` gave up on at its real-time limit, a try left and

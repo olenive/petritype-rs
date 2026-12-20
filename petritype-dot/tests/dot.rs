@@ -809,8 +809,8 @@ fn parameters_are_a_last_label_line_of_their_names_in_angle_brackets() {
 
 /// Two parameters of one type are two names; a parameter that only the
 /// guard asks for is not on the line, which lists what the transition
-/// function is handed, and a function handed none has no line. The guard
-/// keeps the square brackets.
+/// function is handed, and a transition function handed none has no line.
+/// The guard keeps the square brackets.
 #[test]
 fn two_parameters_of_one_type_are_two_names_and_a_guard_s_alone_are_not_drawn() {
     let mut b = NetBuilder::new();

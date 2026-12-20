@@ -368,8 +368,10 @@ impl Net {
             // the try it was asked for, and a try whose parameter could not
             // be copied follows none.
             FailureKind::NetFunction | FailureKind::ParameterCopy if !after_try => None,
+            // The result of a function abandoned as it ran, which returned
+            // before this call ended its firing, is told with its return.
             _ => watch.take_came_to().or_else(|| {
-                let waiting = waiting?;
+                let waiting = waiting.filter(|_| !running)?;
                 let nets = waiting.hold.as_deref().and_then(Hold::refused_nets);
                 let (told, _) = told_after(waiting.outcome?);
                 told.map(|(later, refused)| CameTo {

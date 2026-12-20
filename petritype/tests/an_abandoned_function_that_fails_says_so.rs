@@ -624,3 +624,174 @@ fn an_async_function_abandoned_inside_a_step_is_told_with_what_went_wrong() {
         }
     }
 }
+
+/// What `Dry`'s function fails with for pot `B`: words read only once
+/// `display` lets them, so that the test holds the function's thread there,
+/// as it keeps the error of a function the engine abandoned, after the
+/// function was marked returned and before its result reaches the net.
+struct HeldWords {
+    display: Gate,
+}
+
+impl fmt::Debug for HeldWords {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HeldWords")
+    }
+}
+
+impl fmt::Display for HeldWords {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.display.pass();
+        f.write_str(CRACKED)
+    }
+}
+
+impl Error for HeldWords {}
+
+/// Pots `A` and `B` on `Rack`; `Dry`, two at once, with a real-time limit on
+/// a hand: `A`'s function waits at `hold_a` and returns well, `B`'s waits
+/// at `hold_b` and fails with [`HeldWords`] read past `display`. With the
+/// net, the hand and how to hear a return.
+struct TwoPots {
+    net: Net,
+    dry: TransitionId,
+    hand: ManualTime,
+    hold_a: Gate,
+    hold_b: Gate,
+    display: Gate,
+}
+
+fn two_pots() -> TwoPots {
+    let hand = ManualTime::new(start());
+    let (hold_a, hold_b, display) = (Gate::new(), Gate::new(), Gate::new());
+    let (a, b_, words) = (hold_a.clone(), hold_b.clone(), display.clone());
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    let rack = b.place::<String>("Rack");
+    let shelf = b.place::<String>("Shelf");
+    b.seed(rack, ["A".to_owned(), "B".to_owned()]);
+    let dry = b
+        .transition(
+            "Dry",
+            (TakeArc::new(rack).named("pot"),),
+            (shelf.named("pot"),),
+            move |pot: Lent<String>| -> Result<(String,), HeldWords> {
+                if *pot == "A" {
+                    a.pass();
+                    return Ok(((*pot).clone(),));
+                }
+                b_.pass();
+                Err(HeldWords {
+                    display: words.clone(),
+                })
+            },
+        )
+        .real_time_limit(LIMIT)
+        .auto_concurrency(2)
+        .id();
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    TwoPots {
+        net,
+        dry,
+        hand,
+        hold_a,
+        hold_b,
+        display,
+    }
+}
+
+/// A call finds two firings past their limit while their functions run,
+/// and abandons both as it looks. As it ends the first, its observer lets
+/// the second's function fail, and either holds that function's thread
+/// after it was marked returned, before its result reaches the net, as it
+/// keeps its error, or waits until it has returned whole: the call then
+/// ends the second. That function was abandoned at the look, and its error
+/// is told with its return, once, as an abandoned function's is, whatever
+/// it did between the look and the end.
+#[test]
+fn a_function_found_out_of_time_that_fails_before_the_call_ends_its_firing_is_told_with_its_return()
+{
+    for held in [true, false] {
+        let mut p = two_pots();
+        let (tell, heard) = std::sync::mpsc::channel::<()>();
+        p.net.wake_on_return(move || {
+            let _ = tell.send(());
+        });
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(heard));
+        let next = |heard: &std::sync::Mutex<Receiver<()>>| {
+            heard
+                .lock()
+                .unwrap()
+                .recv_timeout(PATIENCE)
+                .expect("a function returns");
+        };
+        let firings = [
+            p.net.fire(p.dry).unwrap().expect("named"),
+            p.net.fire(p.dry).unwrap().expect("named"),
+        ];
+        p.hold_a.arrivals(1);
+        p.hold_b.arrivals(1);
+        p.hand.move_on(LIMIT + secs(1));
+        let (first, second) = (firings[0].id(), firings[1].id());
+        let (hold_b, display, returned) = (
+            p.hold_b.clone(),
+            p.display.clone(),
+            std::sync::Arc::clone(&heard),
+        );
+        p.net.observe(move |event, _, _| {
+            if matches!(event, Event::Failed { firing, .. } if *firing == first) {
+                hold_b.open();
+                if held {
+                    display.arrivals(1);
+                } else {
+                    display.open();
+                    next(&returned);
+                }
+            }
+        });
+        let ended = p.net.catch_up();
+        assert_eq!(ended, firings, "held {held}: both ended in the one call");
+        let abandoned: Vec<_> = p.net.abandoned().iter().map(|each| each.firing).collect();
+        assert_eq!(
+            abandoned,
+            [first, second],
+            "held {held}: both abandoned as the call looked"
+        );
+        for firing in &firings {
+            let Some(Outcome::Failed(failed)) = firing.outcome() else {
+                panic!("failed, not {:?}", firing.outcome());
+            };
+            assert_eq!(failed.kind, FailureKind::TimedOut);
+            assert!(failed.later.is_none(), "held {held}: {failed}");
+            assert!(
+                failed.error_text().ends_with(
+                    ": its function still runs, abandoned, and no net launches beside it until \
+                     it returns"
+                ),
+                "held {held}: {failed}"
+            );
+        }
+        if held {
+            p.display.open();
+            next(&heard);
+        }
+        p.hold_a.open();
+        next(&heard);
+        p.net.catch_up();
+        let told: Vec<(petritype::FiringId, Option<String>)> = p
+            .net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::FunctionReturned { firing, error, .. } => Some((firing, error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [(first, None), (second, Some(CRACKED.to_owned()))],
+            "held {held}: the second's error is told with its return"
+        );
+        assert!(p.net.abandoned().is_empty(), "held {held}");
+    }
+}

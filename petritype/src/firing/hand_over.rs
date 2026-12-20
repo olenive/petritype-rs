@@ -215,6 +215,11 @@ struct Phase {
     /// The engine abandoned the firing first as it was cancelled or
     /// dropped, not at a limit: what a write it refuses says.
     cancelled: bool,
+    /// When the engine first abandoned the firing, its function had begun
+    /// and not returned: it is abandoned, listed until it returns and told
+    /// returned then, whenever after that it returns, also before the call
+    /// that abandoned it ends the firing.
+    abandoned_running: bool,
 }
 
 impl Phase {
@@ -601,7 +606,12 @@ impl BodyWatch {
         let ran_out = self.ran_out().is_some();
         let mut phase = self.phase();
         if phase.abandoned || ran_out {
-            phase.abandoned = true;
+            // Abandoned here first, a function its thread has begun is
+            // abandoned as it runs, and told returned as its thread lets
+            // go of it.
+            if !std::mem::replace(&mut phase.abandoned, true) {
+                phase.abandoned_running = phase.begun() && phase.returned.is_none();
+            }
             return false;
         }
         phase.started = true;
@@ -715,6 +725,7 @@ impl BodyWatch {
         {
             return None;
         }
+        phase.abandoned_running = true;
         let hold = self.hold.get().and_then(Weak::upgrade)?;
         if let Some(refusal) = hold.take_refusal() {
             let nets = hold.refused_nets();
@@ -897,7 +908,10 @@ impl BodyWatch {
     }
 
     /// The net abandons a firing whose result it was handed without one:
-    /// whether its function, begun, has not returned, and is abandoned. A
+    /// whether its function, begun, had not returned when the engine first
+    /// abandoned it, here or at a look before ([`overdue`](BodyWatch::overdue),
+    /// [`give_up`](BodyWatch::give_up)), and is abandoned, though it may
+    /// have returned since: it is told returned. A
     /// function on a thread has begun once handed to it, called or not; an
     /// async function is stopped here ([`TaskCell::stop`]): its future
     /// dropped at once when its task is between steps, the task done with
@@ -912,7 +926,10 @@ impl BodyWatch {
                 phase.cancelled = true;
             }
             let hold = self.abandon_in(&mut phase);
-            (phase.begun() && phase.returned.is_none(), hold)
+            // As the engine first abandoned it: a function that has
+            // returned since, before the call that abandoned it ends its
+            // firing, is abandoned all the same, and told returned.
+            (phase.abandoned_running, hold)
         };
         drop(hold);
         let Some(task) = self.task.get() else {
@@ -924,7 +941,9 @@ impl BodyWatch {
                 self.release();
                 false
             }
-            Stopped::Over => false,
+            // Ended since it was abandoned, it runs no more but is told
+            // returned; a task its executor let go of runs nothing on.
+            Stopped::Over => running && !self.let_go(),
         }
     }
 

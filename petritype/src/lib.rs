@@ -419,8 +419,9 @@
 //!   its transition's
 //!   [`real_time_limit`](TransitionBuilder::real_time_limit), five minutes
 //!   unless the net or the transition says otherwise. A firing past it
-//!   fails; a transition function still running is abandoned, and the net
-//!   and every net inside it launch nothing until it returns
+//!   fails; a transition function on a thread that has not returned is
+//!   abandoned, and the net and every net inside it launch nothing until it
+//!   returns
 //!   ([`Net::abandoned`]). A transition function may ask for its firing
 //!   with [`AskFiring`].
 //! - A function may be async ([`NetBuilder::transition_async`]): handed

@@ -327,8 +327,8 @@ impl Net {
         // A transition function that had not returned when it ran out of a
         // limit, or never started, or that returned late, fails as out of
         // time, by the limit it ran out of first, whatever it made: its
-        // result and its writes are refused. One still running is
-        // abandoned, and runs on.
+        // result and its writes are refused. One that has not returned is
+        // abandoned.
         let late = match &outcome {
             None => Some(watch.abandon(watch.let_go())),
             Some(_) if watch.returned_late() => Some(false),
@@ -353,7 +353,7 @@ impl Net {
             let came_to = watch.take_came_to();
             let later_nets = came_to.as_ref().and_then(|came_to| came_to.nets);
             let mut later = came_to.map(|came_to| Box::new(came_to.later));
-            // Why its function is abandoned, if it runs on, which a wait
+            // Why its function is abandoned, if it is, which a wait
             // that fails below does not change.
             let abandoned_as = kind;
             if kind == FailureKind::TimedOut
@@ -1660,8 +1660,8 @@ impl Net {
     }
 
     /// [`fail`](Net::fail), saying what still holds the tokens it held: its
-    /// function, which runs on, abandoned, or its transition function's
-    /// thread.
+    /// function, abandoned and not yet returned, or its transition
+    /// function's thread.
     fn fail_so(
         &mut self,
         firing: Landing,
@@ -1732,10 +1732,10 @@ impl Net {
         failed: &FiringFailed,
         said: impl FnOnce() -> Option<Box<Said>>,
     ) {
-        // The tokens go back first, held still by a function that runs on
-        // or a thread not done with the firing, and the failure is counted,
-        // so that the net is whole when an observer reads it at the
-        // `Failed`.
+        // The tokens go back first, held still by an abandoned function not
+        // yet returned or a thread not done with the firing, and the failure
+        // is counted, so that the net is whole when an observer reads it at
+        // the `Failed`.
         for &(place, token) in &consumed {
             let taken = self.release_taken(place, token);
             let keys = taken.keys.clone();

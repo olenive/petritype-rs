@@ -79,8 +79,8 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // finite or a key function that panics on it: the token brought
             // is refused, as one that does not decode is.
             NetError::KeyRefused(_) => ErrorCode::InvalidToken,
-            // A launch while a function the engine abandoned still runs
-            // (§6.3).
+            // A launch while a function the engine abandoned has not
+            // returned (§6.3).
             NetError::FunctionStillRunning(_) => ErrorCode::FunctionStillRunning,
             // A launch no thread can be had for: its transition is not
             // inline.

@@ -400,7 +400,7 @@ impl Owner {
     /// in flight is cancelled and told `failed`, kind `cancelled`, with its
     /// `put_back`, then the `enabled` that changed, the answers of the
     /// requests that waited for those firings, and the reads that waited
-    /// for a landing. A function of such a firing that still runs is
+    /// for a landing. A function of such a firing that has not returned is
     /// abandoned, and the new net launches nothing until it returns, which
     /// is told by `function_returned` with the old generation.
     ///
@@ -472,8 +472,8 @@ impl Owner {
                 net.continue_firing_ids(&before.net);
             }
             // Neither a reset nor a load lifts the refusal to launch while
-            // a function the engine abandoned still runs (§6.3). Each is
-            // listed, under its old transition's name and its generation,
+            // a function the engine abandoned has not returned (§6.3). Each
+            // is listed, under its old transition's name and its generation,
             // whether or not the new net has a transition of that name.
             net.continue_abandoned(&before.net);
             carried = before

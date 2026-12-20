@@ -114,8 +114,8 @@ pub(crate) struct Hold {
     room: Vec<(NetId, PlaceId, u32)>,
     /// Whether the firing has landed or failed: set by its net as it ends
     /// the firing, within that call, so that the room above is given back
-    /// then, also when a transition function abandoned runs on and keeps
-    /// the hold.
+    /// then, also when an abandoned transition function has not returned
+    /// and keeps the hold.
     ended: std::sync::atomic::AtomicBool,
     /// What the transition function wrote into the nets of the tokens it
     /// took, in the order it wrote, for the landing to check and apply.
@@ -399,8 +399,8 @@ pub(crate) struct Lending {
     /// The nearest encapsulated net around the nets lent.
     shield: Option<Arc<Shield>>,
     /// The functions abandoned in the net the scope is opened on, in the
-    /// nets inside it and around it, that still run: while one does, the
-    /// nets lent launch nothing either.
+    /// nets inside it and around it, that have not returned: until each
+    /// does, the nets lent launch nothing either.
     abandoned: Option<Arc<Vec<crate::firing::Elsewhere>>>,
     /// What holds the nets lent still, none when
     /// nothing does.

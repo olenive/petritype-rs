@@ -2419,7 +2419,7 @@ pub enum NetError {
     #[error("{0}")]
     FilterRefused(Box<FilterRefusal>),
     /// The net launches nothing while a function the engine abandoned
-    /// still runs: see [`FunctionStillRunning`]. Nothing
+    /// has not returned: see [`FunctionStillRunning`]. Nothing
     /// changed.
     #[error(transparent)]
     FunctionStillRunning(#[from] FunctionStillRunning),
@@ -2686,13 +2686,16 @@ pub struct NotDue {
 /// refused, in the net the program holds and in every net inside it,
 /// wherever the function's firing was.
 ///
-/// A transition function cannot be stopped. One whose firing ran past its
+/// A transition function on a thread cannot be stopped. One that has not
+/// returned when its firing runs past its
 /// [real-time limit](crate::TransitionBuilder::real_time_limit) or its
-/// [net-time deadline](crate::TransitionBuilder::net_time_deadline), or was
+/// [net-time deadline](crate::TransitionBuilder::net_time_deadline), or is
 /// [cancelled](crate::Net::cancel_in_flight), is abandoned: its firing
-/// fails, and the function runs on. So that runaway functions cannot pile
-/// up, and nothing in the net fires beside one still acting outside it, the
-/// net waits for it. Reads and saves work, and so does putting a token in.
+/// fails, and the function runs on, or, if its thread has not yet called
+/// it, never runs, abandoned until its thread lets go of it, which counts
+/// as its return. So that runaway functions cannot pile up, and nothing in
+/// the net fires beside one still acting outside it, the net waits for it.
+/// Reads and saves work, and so does putting a token in.
 /// [`Net::abandoned`](crate::Net::abandoned) lists the functions; each logs
 /// [`Event::FunctionReturned`](crate::Event::FunctionReturned) as it
 /// returns, at the net's next call that launches, lands, waits or cancels.
@@ -2718,7 +2721,7 @@ pub struct FunctionStillRunning {
     /// net's own and for one around.
     pub names: Option<Box<CarrierNames>>,
     /// The other functions named beside it, in order: where a run ends for
-    /// every function still running whose transition is not
+    /// every function not yet returned whose transition is not
     /// [switched off when its firing fails](crate::TransitionBuilder::switched_off_when_failed).
     /// Empty where one alone is named.
     pub also: Vec<FunctionStillRunning>,
@@ -3372,8 +3375,8 @@ fn function_after_its_time(
 /// function's panic, or a panic of an async function's future as the
 /// engine stopped it: also where the firing tells a write refused to the
 /// function after the limit, in its place ([`FiringFailed::later`]).
-/// `None` for a function that returned well, or runs on, abandoned. Equal
-/// where every field is and their sources say the same.
+/// `None` for a function that returned well, or has not returned,
+/// abandoned. Equal where every field is and their sources say the same.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct TimedOut {
@@ -4856,7 +4859,7 @@ pub enum StepError {
     #[error(transparent)]
     SelectionFailed(#[from] SelectionFailed),
     /// The net launches nothing while a function the engine abandoned
-    /// still runs, and the step fired nothing. See
+    /// has not returned, and the step fired nothing. See
     /// [`FunctionStillRunning`].
     #[error(transparent)]
     FunctionStillRunning(#[from] FunctionStillRunning),

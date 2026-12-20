@@ -1291,7 +1291,9 @@ impl TransitionBuilder<'_> {
     /// watch it: a late result is refused and the firing fails as
     /// [timed out](crate::FailureKind::TimedOut), and a function that never
     /// returns holds the program. In a browser, which has no threads, only
-    /// an inline transition can launch.
+    /// an inline transition can launch, or an async one, on an executor of
+    /// the calling thread
+    /// ([`Spawner::on_calling_thread`](crate::Spawner::on_calling_thread)).
     ///
     /// ```
     /// # use petritype::{Lent, NetBuilder, TakeArc};
@@ -1392,11 +1394,13 @@ impl TransitionBuilder<'_> {
     ///
     /// A firing that runs past it fails as
     /// [timed out](crate::FailureKind::TimedOut): its tokens go back with
-    /// their ids, and a run stops. A function cannot be stopped: it is
-    /// abandoned and runs on, its result and every write it tries into a
-    /// net refused, and until it returns the net and every net inside it
-    /// launch nothing ([`Net::abandoned`](crate::Net::abandoned)). A second
-    /// call replaces the first.
+    /// their ids, and a run stops. A function on a thread cannot be
+    /// stopped: one that has not returned is abandoned, its result and
+    /// every write it tries into a net refused, and until it returns the
+    /// net and every net inside it launch nothing
+    /// ([`Net::abandoned`](crate::Net::abandoned)); an async one is
+    /// stopped ([`transition_async`](crate::NetBuilder::transition_async)).
+    /// A second call replaces the first.
     ///
     /// # Errors
     ///
@@ -1586,8 +1590,8 @@ impl TransitionBuilder<'_> {
     /// [`DeadlinePassed`](crate::FailureKind::DeadlinePassed), as one that
     /// runs out of its [real-time
     /// limit](TransitionBuilder::real_time_limit) fails: its tokens put
-    /// back, and its transition function abandoned if it still runs. Both
-    /// apply, and the one the net first finds passed ends it; where one
+    /// back, and its transition function abandoned if it has not returned.
+    /// Both apply, and the one the net first finds passed ends it; where one
     /// look finds both passed, the real-time limit is told. A deadline that
     /// fails (answers nothing, panics, or answers an instant after the last
     /// a clock keeps) fails the firing at its launch, before its transition

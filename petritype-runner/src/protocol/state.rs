@@ -107,7 +107,7 @@ impl Serialize for Rate {
 }
 
 /// A firing that holds a net or a token, as a `held_by` names it:
-/// reserved, in flight, or its function, abandoned, still running.
+/// reserved, in flight, or its function, abandoned, not yet returned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Holder {
     /// The firing's id, in the net it is a firing of.
@@ -484,7 +484,7 @@ pub struct InnerNet {
     pub count: usize,
 }
 
-/// A firing whose function the engine abandoned, still running
+/// A firing whose function the engine abandoned, not yet returned
 /// (PROTOCOL.md §5, §6.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AbandonedFiring {

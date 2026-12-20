@@ -148,8 +148,8 @@ pub enum ErrorCode {
     /// a failed request.
     EncapsulatedNet,
     /// `fire`, `step`, `start` or a `press` that fires, while a function
-    /// the engine abandoned still runs, in the net or in any net inside it
-    /// (§6.3). A `reset` does not lift it.
+    /// the engine abandoned has not returned, in the net or in any net
+    /// inside it (§6.3). A `reset` does not lift it.
     FunctionStillRunning,
     /// A launch whose transition function's thread the system refused with
     /// nothing in flight. Nothing was taken.

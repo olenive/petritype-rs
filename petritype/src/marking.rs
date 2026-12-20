@@ -292,9 +292,10 @@ impl Net {
     /// ([`wait`](Net::wait)), or cancel it
     /// ([`cancel_in_flight`](Net::cancel_in_flight)), which a reservation
     /// needs; the words say a reservation "is reserved". A cancel leaves
-    /// standing what is reserved or in flight in a net whose token a
-    /// function that still runs keeps, so such an import waits until that
-    /// function has returned and a cancel has ended it. A firing of the net
+    /// standing what is reserved or in flight in a net whose token an
+    /// abandoned function that has not returned keeps, so such an import
+    /// waits until that function has returned and a cancel has ended it. A
+    /// firing of the net
     /// around a subnet, on one of the subnet's ports, keeps the subnet out
     /// of reach until it lands ([`subnet_scope`](Net::subnet_scope) refuses
     /// it), so no import into a subnet meets one. Then

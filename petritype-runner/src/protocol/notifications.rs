@@ -171,8 +171,8 @@ pub enum Notification {
         /// Each token the firing took, back where it was ([`PutBack`]). A
         /// token it read never left its place, and is not listed.
         put_back: Vec<PutBack>,
-        /// Whether its function still runs, abandoned: it holds the tokens
-        /// the firing read and those put back until its
+        /// Whether its function, abandoned, has not returned: it holds the
+        /// tokens the firing read and those put back until its
         /// `function_returned`. Written only when true.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         abandoned: bool,
@@ -204,8 +204,8 @@ pub enum Notification {
         error: String,
         /// When the next try is due, an instant on the net's clock.
         next_try_at: String,
-        /// Whether the try's function still runs, abandoned: the next try
-        /// waits for its return. Written only when true.
+        /// Whether the try's function, abandoned, has not returned: the
+        /// next try waits for its return. Written only when true.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         abandoned: bool,
         /// See the type's documentation.
@@ -494,9 +494,9 @@ pub enum Notification {
         running: bool,
     },
     /// Periodic while loaded: how many firings are reserved, how many are
-    /// in flight and how many abandoned functions still run in the loaded
-    /// net's whole tree, and the firing in flight launched earliest, absent
-    /// when none is (PROTOCOL.md §7.2). The three counts are always
+    /// in flight and how many abandoned functions have not returned in the
+    /// loaded net's whole tree, and the firing in flight launched earliest,
+    /// absent when none is (PROTOCOL.md §7.2). The three counts are always
     /// written, and a heartbeat that leaves one out is refused, naming it.
     Heartbeat {
         /// The firings reserved in the tree, waiting for their launch.
@@ -507,7 +507,7 @@ pub enum Notification {
         /// The firings between tries in the tree: a try failed, and the
         /// next is to come. Neither reserved nor in flight.
         between_tries: u64,
-        /// The abandoned functions still running that keep the tree from
+        /// The abandoned functions not yet returned that keep the tree from
         /// launching, those carried over a `reset` or `load` included.
         abandoned: u64,
         /// The firing in flight launched earliest ([`Longest`]); a

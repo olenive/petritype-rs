@@ -1320,7 +1320,7 @@ impl Net {
     fn step_deep_or_choose(&mut self, watch: &mut Watch) -> Result<Option<Staged>, StepError> {
         // Before the walk, so that the tokens a dropped firing took are
         // back and its transition free for every part; and nothing
-        // launches while a function the engine abandoned still runs.
+        // launches while a function the engine abandoned has not returned.
         self.sweep_firings();
         self.refuse_while_abandoned()?;
         // One walk for both parts: a turn that fires nothing changes

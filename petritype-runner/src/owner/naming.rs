@@ -139,7 +139,8 @@ impl Loaded {
     }
 
     /// One firing that holds a net, as a refusal names it, and whether it is
-    /// reserved or in flight, or else its function, abandoned, still runs:
+    /// reserved or in flight, or else its function, abandoned, has not
+    /// returned:
     /// `firing 3 of "Drive"`, `the abandoned function of firing 3 of
     /// "Drive"`, and either followed by its net when it is not the loaded
     /// net.

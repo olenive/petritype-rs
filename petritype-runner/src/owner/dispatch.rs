@@ -507,8 +507,8 @@ impl Owner {
                         Some(until)
                     }
                 };
-                // Nothing launches while a function the engine abandoned
-                // still runs, in the net or in any net inside it (§6.3): a
+                // Nothing launches while a function the engine abandoned has
+                // not returned, in the net or in any net inside it (§6.3): a
                 // run is refused for one whose transition is not switched
                 // off when its firing fails, and waits for the others.
                 if let Some(refused) = self.loaded_ref().net.function_ending_runs() {

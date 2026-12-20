@@ -562,10 +562,10 @@ pub enum FailureKind {
     Cancelled,
     /// The firing ran past its transition's real-time limit: its transition
     /// function had not returned when its time was up, or returned late.
-    /// The error is a [`TimedOut`](crate::TimedOut). A function still
-    /// running is abandoned and runs on, and the net launches nothing until
-    /// it returns ([`Event::FunctionReturned`]). `"timed_out"` with serde,
-    /// as on the wire.
+    /// The error is a [`TimedOut`](crate::TimedOut). A function on a
+    /// thread that has not returned is abandoned, and the net launches
+    /// nothing until it returns ([`Event::FunctionReturned`]); an async one
+    /// is stopped. `"timed_out"` with serde, as on the wire.
     TimedOut,
     /// The firing had not landed when its net's clock read its
     /// [net-time deadline](crate::TransitionBuilder::net_time_deadline):

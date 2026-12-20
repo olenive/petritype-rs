@@ -93,7 +93,7 @@ pub(crate) struct LetGo;
 pub(crate) enum HeldBy {
     /// Nothing: they are free.
     Nothing,
-    /// Its function, which runs on, abandoned
+    /// Its function, abandoned and not yet returned
     /// ([`AbandonedFunction`]).
     Function,
     /// Its transition function's thread, not yet done with the firing,
@@ -265,8 +265,8 @@ impl Net {
     }
 
     /// Keeps firing `id` of `transition`, whose try ran out of its
-    /// real-time limit, between tries: its function, if it runs on,
-    /// abandoned, and a result that came back late let go of.
+    /// real-time limit, between tries: its function, if it has not
+    /// returned, abandoned, and a result that came back late let go of.
     fn time_out_between_tries(
         &mut self,
         id: FiringId,
@@ -320,7 +320,7 @@ impl Net {
 
     /// Ends firing `id` of `transition`, in flight, as failed so: its tokens
     /// put back, its failure counted and told, its function abandoned if it
-    /// still runs, and its outcome set. Its handle, ended.
+    /// has not returned, and its outcome set. Its handle, ended.
     fn end_flight(&mut self, id: FiringId, transition: TransitionId, ending: Ending) -> Firing {
         let Flight {
             consumed,
@@ -388,7 +388,7 @@ impl Net {
             Ending::WaitFailed(_) | Ending::TryThenWait(_) => FailureKind::NetFunction,
             Ending::ParameterCopy(_) => FailureKind::ParameterCopy,
         };
-        // Why its function is abandoned, if it runs on: why its firing
+        // Why its function is abandoned, if it is: why its firing
         // failed, but for a try out of time whose wait then failed, which
         // fails the firing as a net function's failure: its function ran
         // out of time.
@@ -535,12 +535,12 @@ impl Net {
     /// each net, its own firings first, then the nets inside it, listed
     /// once those are cancelled, so that a carrier a cancelled firing held
     /// is looked into where it stands again, in walk order, each with
-    /// everything inside it before the next. A net whose token a function
-    /// that still runs keeps is not changed under it: what is reserved or
-    /// in flight there stands. Hands back every firing it ended, landed or
-    /// failed, in that order, each net's as `catch_up` gives them and then
-    /// those it cancelled, in the order of their ids, those of a net inside
-    /// with the way down to it ([`Firing::path`]).
+    /// everything inside it before the next. A net whose token an abandoned
+    /// function not yet returned keeps is not changed under it: what is
+    /// reserved or in flight there stands. Hands back every firing it
+    /// ended, landed or failed, in that order, each net's as `catch_up`
+    /// gives them and then those it cancelled, in the order of their ids,
+    /// those of a net inside with the way down to it ([`Firing::path`]).
     ///
     /// For a program that is about to replace its net, as a runner does at
     /// a reset: it cancels, then hands the old net to
@@ -883,7 +883,7 @@ impl Net {
     }
 
     /// Lists the function of the firing `firing` of `transition`, which
-    /// still runs, as abandoned, with the net's share of each token it
+    /// has not returned, as abandoned, with the net's share of each token it
     /// reads: the tokens stay in use until the net finds it returned
     /// ([`tell_returned`](Net::tell_returned)), and not as its thread lets go
     /// of its own shares.
@@ -1094,9 +1094,9 @@ impl Net {
     }
 
     /// Takes on the abandoned functions of the net this one replaces,
-    /// `before`, that still run, so that the net still launches nothing
-    /// until they return: for a program that replaces its net by one
-    /// rebuilt from the same recipe, as a runner does at a reset, which
+    /// `before`, that have not returned, so that the net still launches
+    /// nothing until they return: for a program that replaces its net by
+    /// one rebuilt from the same recipe, as a runner does at a reset, which
     /// does not lift the refusal. Call it beside
     /// [`continue_firing_ids`](Net::continue_firing_ids), after
     /// [`cancel_in_flight`](Net::cancel_in_flight) of `before`.
@@ -1192,22 +1192,18 @@ impl Net {
     }
 
     /// The first function the engine abandoned that keeps this net from
-    /// launching, if one still runs: one of this net's own, of a net
+    /// launching, if one has not returned: one of this net's own, of a net
     /// inside it at any depth, of a net around it that lent it by a
     /// scope, or of a net it replaced
-    /// ([`continue_abandoned`](Net::continue_abandoned)). While one does,
-    /// every launch here and in every net inside this one is refused with
-    /// it. A read: it changes nothing, so a function that has returned is
-    /// not listed here, though the net logs its return only at its next
-    /// call that launches, lands, waits or cancels.
+    /// ([`continue_abandoned`](Net::continue_abandoned)). Until each
+    /// returns, every launch here and in every net inside this one is
+    /// refused with it. A read: it changes nothing, so a function that has
+    /// returned is not listed here, though the net logs its return only at
+    /// its next call that launches, lands, waits or cancels.
     pub fn function_still_running(&self) -> Option<FunctionStillRunning> {
         self.refuse_while_abandoned().err()
     }
 
-    /// Refuses a launch, here or in any net inside this one, while a
-    /// function the engine abandoned still runs: one of this net's own, of a
-    /// net inside it, of a net around it that lent it, or of a net it
-    /// replaced. The first one found is named.
     /// The first function the engine abandoned that keeps this net from
     /// launching ([`function_still_running`](Net::function_still_running))
     /// and whose transition is not
@@ -1297,6 +1293,10 @@ impl Net {
             .collect()))
     }
 
+    /// Refuses a launch, here or in any net inside this one, while a
+    /// function the engine abandoned has not returned: one of a net around
+    /// this one that lent it or of a net it replaced, or one of this net's
+    /// own or of a net inside it. The first one found is named.
     pub(crate) fn refuse_while_abandoned(&self) -> Result<(), FunctionStillRunning> {
         let around = self.around.as_ref().and_then(std::sync::Weak::upgrade);
         let elsewhere = self
@@ -1326,13 +1326,13 @@ impl Net {
     }
 
     /// The first function abandoned in this net's own firings, or in a net
-    /// inside it at any depth, that still runs, named from here.
+    /// inside it at any depth, that has not returned, named from here.
     fn still_running_within(&self) -> Option<FunctionStillRunning> {
         self.summary().still_running()
     }
 
     /// Every function abandoned in a net inside this one, at any depth,
-    /// that still runs, appended to `out`, each named in its own net.
+    /// that has not returned, appended to `out`, each named in its own net.
     fn abandoned_within(&self, out: &mut Vec<Elsewhere>) {
         self.each_net_within(&mut |_, inner| {
             out.extend(

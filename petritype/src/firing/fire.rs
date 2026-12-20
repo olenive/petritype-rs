@@ -192,8 +192,9 @@ impl Net {
     /// the reason, the first of these that applies, and nothing else
     /// changes (what has returned lands all the same, below):
     /// [`NetError::UnknownTransition`]; [`NetError::FunctionStillRunning`],
-    /// while a function the engine abandoned still runs; [`NetError::NetHeld`],
-    /// while a net around holds this one still; [`NetError::NotEnabled`],
+    /// while a function the engine abandoned has not returned;
+    /// [`NetError::NetHeld`], while a net around holds this one still;
+    /// [`NetError::NotEnabled`],
     /// with why; [`NetError::NotDue`], for a [timed](crate::timing) one
     /// before its due instant; [`NetError::Outranked`], by a transition of higher
     /// [priority](crate::priority); [`NetError::TokensBeingRead`] or
@@ -213,9 +214,9 @@ impl Net {
     /// turn falls to a net inside, that firing is launched, run and landed
     /// within the call, and the [`Firing`] says where by its
     /// [`path`](Firing::path). `Ok(None)` when nothing could fire, which is
-    /// not an error. It is refused only for what stops the whole net, a
-    /// function still running or a hold, and for a choice that cannot be
-    /// made ([`NetError::SelectionFailed`]).
+    /// not an error. It is refused only for what stops the whole net, an
+    /// abandoned function not yet returned or a hold, and for a choice that
+    /// cannot be made ([`NetError::SelectionFailed`]).
     ///
     /// A transition that [waits for its launch](crate::TransitionBuilder::waits_for_launch)
     /// is reserved rather than launched, needing no thread, and the
@@ -1264,8 +1265,8 @@ impl Net {
 
     /// Whether `transition` may launch now, named, but for a thread: the
     /// priority its firing keeps, or the first refusal that applies. Unknown;
-    /// a function still running; held still; then not enabled, outranked,
-    /// or waiting for a free token.
+    /// an abandoned function not yet returned; held still; then not
+    /// enabled, outranked, or waiting for a free token.
     pub(crate) fn may_fire(&self, transition: TransitionId) -> Result<f64, NetError> {
         if !self.knows(transition) {
             return Err(NetError::UnknownTransition { transition });

@@ -60,7 +60,7 @@ pub type StatusCell = Arc<Mutex<InFlightNow>>;
 /// What is in flight in the loaded net's tree, as a heartbeat tells it
 /// (PROTOCOL.md §7.2), read from the library's
 /// [`Net::in_flight_summary`]: how many firings are reserved, how many are
-/// in flight, how many abandoned functions still run, and the firing
+/// in flight, how many abandoned functions have not returned, and the firing
 /// launched earliest. All nothing while no net is loaded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -73,7 +73,8 @@ pub struct InFlightNow {
     /// The firings between tries, in the loaded net and every net inside
     /// it.
     pub between_tries: usize,
-    /// The abandoned functions that still run and keep it from launching.
+    /// The abandoned functions that have not returned and keep it from
+    /// launching.
     pub abandoned: usize,
     /// The firing in flight launched earliest, if one is.
     pub longest: Option<LongestNow>,
@@ -457,7 +458,8 @@ struct Logged {
     chain: Vec<NetId>,
 }
 
-/// A function the loaded net took on from a net it replaced, still running:
+/// A function the loaded net took on from a net it replaced, not yet
+/// returned:
 /// that net, the firing's id there, its transition's name there, and the
 /// generation that net was (PROTOCOL.md §6.3).
 #[derive(Debug, Clone)]
@@ -749,9 +751,10 @@ impl Owner {
     }
 
     /// Whether a transition function of the loaded net, or a function the
-    /// engine abandoned in it or in a net inside it, still runs: what will
-    /// call the function given to [`wake_on_return`](Owner::wake_on_return)
-    /// when it returns. For a caller that waits for that, a test say.
+    /// engine abandoned in it or in a net inside it, has not returned: what
+    /// will call the function given to
+    /// [`wake_on_return`](Owner::wake_on_return) when it returns. For a
+    /// caller that waits for that, a test say.
     pub fn functions_running(&self) -> bool {
         self.loaded
             .as_ref()

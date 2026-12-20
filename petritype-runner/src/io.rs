@@ -93,9 +93,9 @@ const USAGE: &str = "usage: <binary> [--net <name>]              serve the net p
 /// neither a host that writes faster than it is served nor one that stops
 /// reading is buffered for without end. At exit the process waits 5 seconds
 /// at most for its last lines to be written, then ends with whatever the
-/// host has not read, abandoning the functions still running. It exits 1
-/// when it cannot start one of its threads. A function runs on the thread
-/// its launch started for it, unless its transition is inline.
+/// host has not read, abandoning the functions that have not returned. It
+/// exits 1 when it cannot start one of its threads. A function runs on the
+/// thread its launch started for it, unless its transition is inline.
 ///
 /// `nets` is any list of entries, for example an array:
 ///

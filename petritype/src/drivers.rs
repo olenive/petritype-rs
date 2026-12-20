@@ -291,8 +291,8 @@
 //! control's press that cancels, and the cancel an arc declares
 //! ([`TakeArc::cancels_reserved`](crate::TakeArc::cancels_reserved)). The
 //! firing is counted as failed and the run goes on, for a firing the run
-//! launched too. A function a cancel abandons, still running, refuses the
-//! run's next launch as below.
+//! launched too. A function a cancel abandons refuses the run's next launch
+//! until it returns, as below.
 //!
 //! A summary counts every reservation, launch, landing and failure made in
 //! the tree while the run goes on, whoever made it: a failure as it is
@@ -305,11 +305,11 @@
 //! was not offered ([`SelectionFailed`]), fires nothing, and the run stops with
 //! [`DriverError::SelectionFailed`]. Nor is a launch refused for want of a
 //! thread ([`DriverError::ThreadUnavailable`]), or because a function the
-//! engine abandoned still runs, in the net or in a net inside it, which ends
-//! a run that would launch there ([`DriverError::FunctionStillRunning`]),
-//! but for one whose transition is switched off when its firing fails,
-//! whose return the run waits for; nor a run of a net held still, refused
-//! as it starts ([`DriverError::NetHeld`]).
+//! engine abandoned has not returned, in the net or in a net inside it,
+//! which ends a run that would launch there
+//! ([`DriverError::FunctionStillRunning`]), but for one whose transition is
+//! switched off when its firing fails, whose return the run waits for; nor
+//! a run of a net held still, refused as it starts ([`DriverError::NetHeld`]).
 //!
 //! The driver emits no events of its own. Everything an observer sees comes
 //! from the net: one [`Failed`](crate::Event::Failed) per failed firing.
@@ -456,11 +456,14 @@ pub struct Limits {
     /// still, whenever the net is at rest and something is due at or before
     /// it ([`Net::next_due`]), the run advances the clock there and goes
     /// on; when nothing more is, it advances the clock to `until` and ends.
-    /// What is due in a net no step enters, a passive place's, it cannot
-    /// advance past ([`Net::advance`]): it ends there, and its summary says
-    /// it [waits for the clock](crate::WAITS_FOR_CLOCK). On a clock that
-    /// moves, the run ends once the clock reads `until` or later, and at
-    /// rest before then it sleeps until the next thing due, rechecks
+    /// It launches a try due in a passive place's net on the way, as any
+    /// other; but what it cannot bring about it cannot advance past
+    /// ([`Net::advance`]), and it ends there, its summary saying why
+    /// ([`RunSummary::waiting`]): a timed transition due in a net no step
+    /// enters, a passive place's, or a try that waits, as in a net held
+    /// still. On a clock that moves, the run ends once the clock reads
+    /// `until` or later, and at rest before then it sleeps until the next
+    /// thing due, rechecks and the tries in a passive place's nets
     /// included, or `until`, not ending sooner for want of anything to do.
     /// A run that ends for another reason leaves the clock where it got to.
     /// An instant before the clock's reading is refused
@@ -605,14 +608,14 @@ pub enum DriverError {
         error: SelectionFailed,
     },
     /// The net launches nothing while a function the engine abandoned
-    /// still runs: the run launched nothing more, and
+    /// has not returned: the run launched nothing more, and
     /// waited for the firings already in flight. See
     /// [`FunctionStillRunning`].
     #[error("the run stopped: {error}")]
     FunctionStillRunning {
         /// What the interrupted call had done by then.
         summary: Box<RunSummary>,
-        /// Which function still runs.
+        /// Which function has not returned.
         #[source]
         error: FunctionStillRunning,
     },
@@ -1648,7 +1651,7 @@ fn run_rounds(
 /// The functions that have come home free their share of the capacity first
 /// ([`Crew::collect`]). The phase launches nothing once a limit, the fuse,
 /// a failure or a choice that cannot be made has ended the launching, nor
-/// while a function the engine abandoned still runs ([`may_launch`]).
+/// while a function the engine abandoned has not returned ([`may_launch`]).
 fn launch_phase(
     net: &mut Net,
     crew: &mut Crew,
@@ -1712,8 +1715,8 @@ fn launch_phase(
 }
 
 /// Whether a round may launch, as far as the functions the engine abandoned
-/// go. Not while one still runs, in the net or in a net inside it, which
-/// stops the run ([`DriverError::FunctionStillRunning`]);
+/// go. Not while one has not returned, in the net or in a net inside it,
+/// which stops the run ([`DriverError::FunctionStillRunning`]);
 /// but while a firing of the run's own is out of time, its function
 /// abandoned or about to be, the round launches nothing and fails for
 /// nothing here: its land phase fails that firing, as timed out, and that
@@ -2393,8 +2396,8 @@ type Idle = Mutex<Vec<Sender<Job>>>;
 /// way down to that net.
 ///
 /// The workers are threads of their own, not of the call, because a
-/// function the engine abandons at its real-time limit runs on after the
-/// call: an idle one goes home once the crew is dropped, and one running a
+/// function the engine abandons at its real-time limit may run on after
+/// the call: an idle one goes home once the crew is dropped, and one running a
 /// function once that function returns. A worker the system refuses while a
 /// function is in flight is a wait, as if the cap were reached, tried again
 /// when a function comes home; with none in flight, the launch is refused
@@ -2935,7 +2938,7 @@ impl Crew {
     /// [`TimedOut`](crate::FailureKind::TimedOut) or
     /// [`DeadlinePassed`](crate::FailureKind::DeadlinePassed), by the limit
     /// it ran out of first, and the run stopped. A transition function
-    /// still running is abandoned and runs on. Returns how many it failed.
+    /// that has not returned is abandoned. Returns how many it failed.
     fn time_up(&mut self, net: &mut Net, tally: &mut Tally, ending: &mut Ending) -> u64 {
         let mut due: Vec<(NetId, FiringId)> = self
             .airborne

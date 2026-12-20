@@ -33,8 +33,8 @@ pub(crate) struct NextTry {
 
 /// A try that failed and is followed by another: how it failed and what
 /// failed after that in the try, each with the nets a refusal it is names,
-/// whether its function runs on, abandoned, its watch, the firing's hold on
-/// the nets it took, and when the next try is due.
+/// whether its function is abandoned, not yet returned, its watch, the
+/// firing's hold on the nets it took, and when the next try is due.
 pub(crate) struct Tried {
     pub(crate) kind: FailureKind,
     pub(crate) error: SharedError,
@@ -126,7 +126,7 @@ impl Net {
 
     /// Keeps `flight`, of `transition`, whose try failed as `tried` says,
     /// between tries: back among its transition's firings, its room held
-    /// again, its function listed as abandoned if it runs on, and the
+    /// again, its function listed as abandoned if it has not returned, and the
     /// firing as its next try takes it up kept, with its tokens as their
     /// places keep them, a mark of its own and a watch for the next try.
     /// Its [`TryFailed`](Event::TryFailed) is told, with what its error
@@ -159,8 +159,8 @@ impl Net {
         let launched_at = flight
             .launched_at()
             .expect("a firing whose try failed was launched");
-        // A function that runs on keeps what the firing read in use until
-        // it returns, beside the firing's own hold on it.
+        // An abandoned function keeps what the firing read in use until it
+        // returns, beside the firing's own hold on it.
         if abandoned {
             let shares = flight.shares.iter().map(Arc::clone).collect();
             self.abandon(
@@ -493,7 +493,7 @@ struct Walk {
 }
 
 impl Walk {
-    /// Whether a function abandoned in the tree still runs, which keeps
+    /// Whether a function abandoned in the tree has not returned, which keeps
     /// every try in it from launching (`firing.md` 19).
     fn abandoned_runs(&self) -> bool {
         self.abandoned.iter().any(|watch| !watch.released())

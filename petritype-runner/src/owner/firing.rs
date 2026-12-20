@@ -1169,7 +1169,7 @@ fn at_launch(
 /// beside `in_use`, the functions on threads anywhere in the loaded tree.
 /// `None` when it fits, when its function runs inline, or when the library
 /// refuses the launch for an earlier reason, in the library's order: a
-/// function abandoned that still runs, nothing so reserved, then its
+/// function abandoned that has not returned, nothing so reserved, then its
 /// transition switched off.
 fn waits_in_tree(
     inner: &Net,

@@ -3416,7 +3416,11 @@ pub struct TimedOut {
 /// returns`, `...: it ended late, and its result is refused`, `...: it
 /// failed late`, or `...: its transition function had not begun, and never
 /// runs`; for a firing between tries, `...: it was between tries, and its
-/// next try never runs`. Its [`source`](std::error::Error::source) is a
+/// next try never runs`. A firing whose deadline the clock read already at
+/// its launch says so in the Python library's words: `firing 3 of
+/// transition 'Glaze' had not landed by its net-time deadline,
+/// 2027-01-15T09:05:00.000Z: its deadline was its launch, so its transition
+/// function never started`. Its [`source`](std::error::Error::source) is a
 /// [`TimedOut`]'s.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -3441,6 +3445,9 @@ pub struct DeadlinePassed {
     /// Whether it was between tries, its earlier try ended and its next not
     /// launched: what the words say.
     pub(crate) between: bool,
+    /// Whether the clock read its deadline already at its launch, so that
+    /// its transition function never started: what the words say.
+    pub(crate) at_launch: bool,
     /// Whether it was an async function the engine stopped before it
     /// returned, between the steps of its task, so that nothing runs on:
     /// what the words say.
@@ -3495,6 +3502,17 @@ impl std::error::Error for TimedOut {
 
 impl std::fmt::Display for DeadlinePassed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Nothing ran past anything: in the Python library's words.
+        if self.at_launch {
+            return write!(
+                f,
+                "firing {} of transition {} had not landed by its net-time deadline, {}: its \
+                 deadline was its launch, so its transition function never started",
+                self.firing,
+                python_repr(&self.name),
+                crate::clock::written(self.deadline_at),
+            );
+        }
         write!(
             f,
             "firing {} of transition {} ran past its net_time_deadline of {}: {}",
@@ -3542,8 +3560,19 @@ impl PartialEq for DeadlinePassed {
                 &other.name,
                 other.deadline_at,
             )
-            && (self.begun, self.abandoned, self.between, self.stopped)
-                == (other.begun, other.abandoned, other.between, other.stopped)
+            && (
+                self.begun,
+                self.abandoned,
+                self.between,
+                self.at_launch,
+                self.stopped,
+            ) == (
+                other.begun,
+                other.abandoned,
+                other.between,
+                other.at_launch,
+                other.stopped,
+            )
             && same_failure(self.failure.as_ref(), other.failure.as_ref())
     }
 }
@@ -5832,6 +5861,7 @@ mod tests {
             begun: true,
             abandoned: false,
             between: false,
+            at_launch: false,
             stopped: false,
             failure,
         };
@@ -5857,6 +5887,7 @@ mod tests {
             begun: false,
             abandoned: false,
             between,
+            at_launch: false,
             stopped: false,
             failure: None,
         };
@@ -5873,6 +5904,33 @@ mod tests {
                 .ends_with(": its transition function had not begun, and never runs"),
             "{}",
             passed(false)
+        );
+        assert_ne!(passed(true), passed(false));
+    }
+
+    /// A firing whose deadline the clock read at its launch ran past
+    /// nothing: it says so in the Python library's words, and it is not
+    /// equal to one whose function had not begun when its deadline passed
+    /// later.
+    #[test]
+    fn a_deadline_at_the_launch_says_its_function_never_started() {
+        let passed = |at_launch| DeadlinePassed {
+            firing: FiringId(1),
+            transition: TransitionId::new(0),
+            name: "Dry".to_owned(),
+            deadline_at: crate::SystemTime::UNIX_EPOCH,
+            begun: false,
+            abandoned: false,
+            between: false,
+            at_launch,
+            stopped: false,
+            failure: None,
+        };
+        assert_eq!(
+            passed(true).to_string(),
+            "firing 1 of transition 'Dry' had not landed by its net-time deadline, \
+             1970-01-01T00:00:00.000Z: its deadline was its launch, so its transition function \
+             never started"
         );
         assert_ne!(passed(true), passed(false));
     }

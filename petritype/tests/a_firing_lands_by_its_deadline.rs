@@ -17,12 +17,13 @@ use std::time::{Duration, SystemTime};
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
 use petritype::{
     AskFiring, BuildError, Clock, DeadlineFailed, DeadlinePassed, Event, ExternalState,
-    FailureKind, FiringFailed, FiringInfo, Guard, Launch, Lent, ManualTime, Net, NetBuilder,
+    FailureKind, FiringFailed, FiringInfo, Guard, Launch, Lent, Loan, ManualTime, Net, NetBuilder,
     NetError, Outcome, Parameter, TakeArc, TimedOut, Timing, TimingRefusal, TransitionId,
     control::Value,
 };
 
 mod support;
+use support::executors::ByHand;
 use support::gate::{Deadline, Gate, PATIENCE, Returns, within_patience};
 
 const MODES: [Mode; 2] = [Mode::Sequential, Mode::Concurrent];
@@ -222,8 +223,9 @@ fn a_deadline_is_a_whole_millisecond_never_before_the_launch() {
     assert_eq!(failed.kind, FailureKind::DeadlinePassed);
     assert_eq!(
         failed.error.to_string(),
-        "firing 1 of transition 'Early' ran past its net_time_deadline of \
-         2027-01-15T09:00:00.000Z: its transition function had not begun, and never runs"
+        "firing 1 of transition 'Early' had not landed by its net-time deadline, \
+         2027-01-15T09:00:00.000Z: its deadline was its launch, so its transition function \
+         never started"
     );
     let between = net.fire(between).unwrap().unwrap();
     assert_eq!(
@@ -646,25 +648,50 @@ fn a_body_that_ends_at_its_deadline_fails_however_it_ends() {
     }
 }
 
+/// What a firing of `Glaze` whose deadline was its launch fails with,
+/// however it launched: nothing ran past anything, so in the Python
+/// library's words.
+const AT_THE_LAUNCH: &str = "firing 1 of transition 'Glaze' had not landed by its net-time \
+                             deadline, 2027-01-15T09:00:00.000Z: its deadline was its launch, so \
+                             its transition function never started";
+
 /// A deadline the clock reads already at the launch, an `after` of length
 /// 0 or an answer before the launch, makes the firing late at once: its
-/// body never starts, and within the call that launched it, the firing is
-/// told `Launched` with its deadline, then `Failed`, `deadline_passed`, its
-/// tokens put back and nothing abandoned, as a firing whose deadline
-/// function failed is. Inline and on a thread, by every launching call: a
-/// named and an unnamed `fire`, a `step`, and the `launch` of a reserved
-/// firing.
+/// transition function never starts, and within the call that launched it,
+/// the firing is told `Launched` with its deadline, then `Failed`,
+/// `deadline_passed`, its tokens put back and nothing abandoned, as a
+/// firing whose deadline function failed is, with tries left too, no try
+/// told. One sentence tells it, on its outcome, on its `Failed` and as the
+/// failure a run ends with. Inline, on a thread and async, by every
+/// launching call: a named and an unnamed `fire`, a `step`, the `launch` of
+/// a reserved firing, and a run in either mode.
 #[test]
 fn a_deadline_the_clock_reads_at_the_launch_fails_the_firing_at_once() {
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
     enum How {
         Named,
         Unnamed,
         Step,
         Reserved,
+        Async,
+        Tries,
+        Run(Mode),
     }
-    for how in [How::Named, How::Unnamed, How::Step, How::Reserved] {
+    let hows = [
+        How::Named,
+        How::Unnamed,
+        How::Step,
+        How::Reserved,
+        How::Async,
+        How::Tries,
+        How::Run(Mode::Sequential),
+        How::Run(Mode::Concurrent),
+    ];
+    for how in hows {
         for inline in [false, true] {
+            if inline && how == How::Async {
+                continue;
+            }
             for deadline in [
                 Timing::after(Duration::ZERO),
                 Timing::function("before", (), |launch: SystemTime| {
@@ -677,35 +704,65 @@ fn a_deadline_the_clock_reads_at_the_launch_fails_the_firing_at_once() {
                 let mut b = still();
                 let job = b.place::<u32>("Job");
                 b.seed(job, [7]);
-                let mut glaze = b.transition(
-                    "Glaze",
-                    (TakeArc::new(job).named("job"),),
-                    (),
-                    move |_: Lent<u32>| {
+                let inputs = (TakeArc::new(job).named("job"),);
+                let mut glaze = if how == How::Async {
+                    b.transition_async("Glaze", inputs, (), move |_: Loan<u32>| {
+                        let calls = Arc::clone(&calls);
+                        async move {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                        }
+                    })
+                } else {
+                    b.transition("Glaze", inputs, (), move |_: Lent<u32>| {
                         calls.fetch_add(1, Ordering::SeqCst);
-                    },
-                );
+                    })
+                };
                 glaze.net_time_deadline(deadline);
                 if inline {
                     glaze.inline();
                 }
-                if matches!(how, How::Reserved) {
+                if how == How::Reserved {
                     glaze.waits_for_launch();
+                }
+                if how == How::Tries {
+                    glaze.tries(2);
                 }
                 let glaze = glaze.id();
                 let mut net = b.build().unwrap();
+                let by_hand = ByHand::new();
+                if how == How::Async {
+                    net.set_spawner(by_hand.spawner()).unwrap();
+                }
                 net.record_events(true);
-                let firing = match how {
-                    How::Named => net.fire_with(glaze, ROOM).unwrap().unwrap(),
-                    How::Unnamed => net.fire_with(None, ROOM).unwrap().unwrap(),
-                    How::Step => net.step_with(ROOM).unwrap().remove(0),
+                let failed = match how {
+                    How::Named | How::Async | How::Tries => {
+                        failure(net.fire_with(glaze, ROOM).unwrap().unwrap().outcome())
+                    }
+                    How::Unnamed => failure(net.fire_with(None, ROOM).unwrap().unwrap().outcome()),
+                    How::Step => failure(net.step_with(ROOM).unwrap().remove(0).outcome()),
                     How::Reserved => {
                         net.step().unwrap();
-                        net.launch_with(glaze, Value::None, ROOM).unwrap()
+                        let firing = net.launch_with(glaze, Value::None, ROOM).unwrap();
+                        failure(firing.outcome())
                     }
+                    How::Run(mode) => match drivers::run(&mut net, mode, Limits::default()) {
+                        Err(DriverError::FiringFailed { error, .. }) => *error,
+                        other => panic!("{case}: the run ends with the failure, not {other:?}"),
+                    },
                 };
-                let failed = failure(firing.outcome());
+                by_hand.run_until_stalled();
                 assert_eq!(failed.kind, FailureKind::DeadlinePassed, "{case}");
+                assert_eq!(failed.error.to_string(), AT_THE_LAUNCH, "{case}");
+                assert_eq!(failed.error_text(), AT_THE_LAUNCH, "{case}");
+                let passed = failed
+                    .error
+                    .downcast_ref::<DeadlinePassed>()
+                    .expect("a DeadlinePassed");
+                assert_eq!(
+                    (passed.deadline_at, passed.begun, passed.abandoned),
+                    (nine(), false, false),
+                    "{case}"
+                );
                 assert_eq!(called.load(Ordering::SeqCst), 0, "{case}: never ran");
                 assert_eq!(count(&net, "Job"), 1, "{case}: its token is back");
                 assert!(net.abandoned().is_empty(), "{case}");
@@ -715,7 +772,13 @@ fn a_deadline_the_clock_reads_at_the_launch_fails_the_firing_at_once() {
                         Event::Launched { deadline_at, .. } => {
                             Some(format!("launched by {deadline_at:?}"))
                         }
-                        Event::Failed { kind, .. } => Some(format!("failed {kind:?}")),
+                        Event::Failed {
+                            kind,
+                            error,
+                            abandoned,
+                            ..
+                        } => Some(format!("failed {kind:?} ({error}) abandoned {abandoned}")),
+                        Event::TryFailed { .. } => Some("try_failed".to_owned()),
                         _ => None,
                     })
                     .collect();
@@ -723,7 +786,10 @@ fn a_deadline_the_clock_reads_at_the_launch_fails_the_firing_at_once() {
                     told,
                     [
                         format!("launched by {:?}", Some(nine())),
-                        format!("failed {:?}", FailureKind::DeadlinePassed),
+                        format!(
+                            "failed {:?} ({AT_THE_LAUNCH}) abandoned false",
+                            FailureKind::DeadlinePassed
+                        ),
                     ],
                     "{case}"
                 );

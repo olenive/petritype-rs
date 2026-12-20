@@ -127,6 +127,26 @@ fn ticker(_: &Params) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
+/// `In [1] -Work-> Out`: `Work`'s net-time deadline is its launch, and it
+/// waits for its launch where `waits`.
+fn at_the_launch(waits: bool) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    let inbox = b.place::<u32>("In");
+    let out = b.place::<u32>("Out");
+    b.seed(inbox, [1]);
+    let mut work = b.transition(
+        "Work",
+        (TakeArc::new(inbox).named("x"),),
+        (out.named("y").passing_on("x"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    work.net_time_deadline(Timing::after(Duration::ZERO));
+    if waits {
+        work.waits_for_launch();
+    }
+    Ok(b.build()?)
+}
+
 struct H {
     owner: Owner,
     wakes: Wakes,
@@ -573,6 +593,52 @@ fn a_firing_past_its_deadline_fails_deadline_passed() {
     let lines = h.raw(Input::Returned);
     assert_eq!(first(&lines, "function_returned")["firing"], 1);
     assert_eq!(h.state()["abandoned"], json!([]));
+}
+
+/// A firing whose deadline was its launch is told in one sentence however
+/// it launched, by `fire`, `step`, the `launch` of a reservation and the
+/// run a `start` began: on its `failed`, nothing abandoned, and as the run
+/// stops on it.
+#[test]
+fn a_deadline_at_the_launch_is_told_in_one_sentence_whatever_launched_it() {
+    let said = format!(
+        "firing 1 of transition 'Work' had not landed by its net-time deadline, {START}: its \
+         deadline was its launch, so its transition function never started"
+    );
+    for method in ["fire", "step", "launch", "start"] {
+        let waits = method == "launch";
+        let entry = NetEntry::new("at-the-launch", move |_: &Params| at_the_launch(waits));
+        let mut h = H::over(vec![entry]);
+        h.load("at-the-launch", still());
+        let lines = if waits {
+            let fired = h.send("fire", json!({}));
+            assert!(
+                methods(&fired).contains(&"reserved".to_owned()),
+                "reserved, not launched: {fired:#?}"
+            );
+            h.send("launch", json!({"transition": "Work"}))
+        } else {
+            h.send(method, json!({}))
+        };
+        let failed = first(&lines, "failed");
+        assert_eq!(
+            (&failed["kind"], failed.get("abandoned"), &failed["error"]),
+            (&json!("deadline_passed"), None, &json!(said)),
+            "{method}"
+        );
+        if method == "start" {
+            let stopped = first(&lines, "execution_stopped");
+            assert_eq!(
+                (
+                    &stopped["reason"],
+                    &stopped["error_type"],
+                    &stopped["message"]
+                ),
+                (&json!("transition_failed"), &json!("error"), &json!(said)),
+                "{method}"
+            );
+        }
+    }
 }
 
 // ----- C: requests -------------------------------------------------------------

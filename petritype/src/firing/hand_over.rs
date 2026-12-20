@@ -610,6 +610,9 @@ impl FunctionWatch {
                     begun,
                     abandoned,
                     between,
+                    // Its transition function never started, on whatever
+                    // seat: the launch ended the firing.
+                    at_launch: !begun && self.refused_at_launch(),
                     stopped,
                     failure,
                 }),

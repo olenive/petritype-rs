@@ -1094,9 +1094,11 @@ loop:
   `Net::step` is one sweep of the loop above, a maximal step of the net's
   own transitions at the priority level fixed as it begins, each launched
   as often as its auto-concurrency, its tokens and the cap allow,
-  returning at launch. A transition function on a thread uses
+  returning at launch. A call of a transition function on a thread uses
   `1 / per_thread` of it (`TransitionBuilder::per_thread`), summed exactly
-  in whole numbers (`capacity.rs`); an inline or async one uses none. A
+  in whole numbers (`capacity.rs`), from its launch until the net records
+  how it ended, an abandoned one until its return is told, so the count
+  changes only at a call on a net; an inline or async one uses none. A
   firing launches only when its function can start: one whose share does
   not fit is *waiting for a thread*, firable, holding lower ones back and
   not offered, its tokens in their places. A thread the system refuses
@@ -3768,7 +3770,7 @@ The decisions that shape it, all of 2026-10-03:
 | a request's `filter`, `places`, `prefix` (§13.2) | `translate::query`: the filter read by `protocol::Filter::parse`, the standard functions only, the place names resolved to the named net's ids, and the `Query` asked `Net::check_query` |
 | `query`, `distinct` (§13.3) | `Net::query_ids` (slice 20), rendering only the matches written; `Net::distinct_values` |
 | `set_filter`, `matching`, `hidden` (§13.4) | a `Projection` per net, the runner's (§19.3.12): `Net::query_ids` for reads, `Net::matches` for each token an event names, a set of what was shown for the tokens that are gone |
-| `transitions[name]` | `is_switched_on`, `Net::standing` (the priority, the enabling degree, waiting for a free token, firable, what outranks it), `firings_in_flight`, `firings_reserved`, `transition_counts`; `waiting_for_thread` from the runner's own count of the threads in use |
+| `transitions[name]` | `is_switched_on`, `Net::standing` (the priority, the enabling degree, waiting for a free token, firable, what outranks it), `firings_in_flight`, `firings_reserved`, `transition_counts`; `waiting_for_thread` from the library's count of the threads in use, `Net::threads_in_use` |
 | `marking` | `tokens(place)` ids; the wire `label` is `debug(place, token)` cut by the runner at the protocol's 1000 characters, whatever the net's own `label_limit` |
 | token id `"17"` | `TokenId` printed with its `Display` (the bare number) |
 | `progress.counts`, a transition's `counts` (§5.2, §5.4) | `Net::counts()` and `Net::transition_counts(t)` of the net read, per net |
@@ -3944,7 +3946,7 @@ The core dropped these on purpose (§2); the runner keeps them:
 | `topology: Topology` | the name tables, taken once per generation (§19.2); every id in an event is resolved through it |
 | `generation`, `marking_version`, `running` | §4 of the protocol; `marking_version` continues across `load` and `reset` and never decreases, which is our reading of a spec that says both "sets a new value" and "does not move it" (flagged upstream) |
 | `flights` | the loaded net's firings told launched and not yet ended, for the log, `duration_ms`, the heartbeat and the earliest limit |
-| `room` | the capacity in threads `load` stated, and the functions running on threads from each `launched` line to its end (§19.3.5) |
+| `threads` | the capacity in threads `load` stated; what is in use is the library's count (§19.3.5) |
 | `waits`, `ends`, `turn` | the `fire` and `step` requests whose answers wait, how each firing they name ended as its line told it, and the run's own firing |
 | `deferred: VecDeque<Request>` | reads addressed into a net a firing in flight holds, served after that landing |
 | `carried` | the abandoned functions taken on from the nets replaced, with their generation |
@@ -4011,9 +4013,10 @@ PROTOCOL.md §6.3 is the contract; this is how the runner keeps it.
   next also lands what has returned first, so a wake the loop's full
   channel drops loses nothing. `wake_in` asks for a `Tick` at the earliest
   limit, when `catch_up` fails the firing out of time. Nothing polls.
-- The capacity on the wire counts a call from its `launched` line to its
-  `landed` or `failed` line, so the lines are exact; `waiting_for_thread`
-  is judged against that count.
+- The capacity on the wire is the library's count, `Net::threads_in_use`,
+  which changes only at a line: a call counts from its `launched` to its
+  `landed`, `failed` or `try_failed`, an abandoned one to its
+  `function_returned`. `waiting_for_thread` is judged against it.
 - A running net takes one turn at a time, an unnamed `fire`, the next once
   its own firing has ended; a turn that ended within its call asks for a
   tick (`wants_tick`), which the loop holds back until no request waits,

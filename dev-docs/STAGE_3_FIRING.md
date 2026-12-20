@@ -1263,8 +1263,10 @@ is built.
   - A run whose firing timed out ends with that failure. Launching
     before landing would otherwise have met "function still running"
     first, so a round with such a firing launches nothing.
-  - A call's share of the capacity is free when the transition function
-    returns, not when its firing lands.
+  - A call's share of the capacity is free once the net records its end:
+    its firing landed or failed, its try's failure, an abandoned
+    function's return (2026-12-20; it was free at the return, which let a
+    launch exceed what the wire had told).
   - The stop is looked at when a round starts, and wakes a waiting
     run and a pace being waited out.
   - Python wakes a waiting run through its inbox and its stop; Rust
@@ -1343,9 +1345,9 @@ is built.
     more of its differences.
   - Every recording's `load` states `threads: 4`, because the default
     differs between machines. The default is covered in runner tests.
-  - On the wire a call's share is in use from its `launched` line to its
-    `landed` or `failed` line, so what a reader is told is exact. The
-    library frees the share when the transition function returns.
+  - On the wire a call's share is in use from its `launched` line to the
+    line that ends it, which since 2026-12-20 is the library's own count,
+    read by the runner.
   - `capacity` rides on the loaded net's `enabled` only. A launch in a
     net inside writes a loaded-net `enabled` for it.
   - To record a `step` of several firings exactly, roll-call's `Check

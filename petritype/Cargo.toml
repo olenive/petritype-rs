@@ -95,8 +95,8 @@ required-features = ["serde"]
 
 # Input arcs that accept an empty place (DESIGN §4.4), the survey, and
 # wiring by name (DESIGN §4.5): a shop pricing orders with whatever
-# promotions are running, its body a library function taking a struct of
-# inputs. The net itself is `examples/shop/net.rs`, the protocol's
+# promotions are running, its transition function a library function taking
+# a struct of inputs. The net itself is `examples/shop/net.rs`, the protocol's
 # conformance net `shop`, whose tokens go over the wire as JSON: hence the
 # feature.
 [[example]]

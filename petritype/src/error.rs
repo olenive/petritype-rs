@@ -3334,8 +3334,8 @@ fn not_reserved_words(refused: &NotReserved) -> String {
 /// transition function would take its tree past the thread limit: every
 /// launch is judged against the limit its caller states, the `threads` of
 /// [`Launch`](crate::Launch) or of a run's [`Mode`](crate::drivers::Mode),
-/// which is then in force in the tree ([`Net::threads`](crate::Net::threads)),
-/// and the calls of transition functions on threads anywhere in the net's
+/// which is then in force in the tree, else the one in force there
+/// ([`Net::threads`](crate::Net::threads)), and the calls of transition functions on threads anywhere in the net's
 /// tree, the nets around it included, each using `1 / per_thread` of one.
 /// Where the system refuses a thread below the limit while such a call is
 /// in use, that is the limit reached too, `refused` true. Nothing changed:

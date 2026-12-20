@@ -15,11 +15,12 @@ use crate::ids::{FiringId, NetId, TransitionId};
 use super::Completed;
 
 /// How a [`fire`](crate::Net::fire_with) or a [`step`](crate::Net::step_with)
-/// launches: the capacity in threads it is judged against, and whether it
-/// waits for what it launched.
+/// launches: the thread limit it states, if any, and whether it waits for
+/// what it launched.
 ///
 /// `Launch::default()` is what [`Net::fire`](crate::Net::fire) and
-/// [`Net::step`](crate::Net::step) use: the default capacity, and no wait.
+/// [`Net::step`](crate::Net::step) use: no limit stated, so the one in
+/// force in the net's tree, and no wait.
 ///
 /// ```
 /// use std::num::NonZeroUsize;
@@ -47,7 +48,9 @@ pub struct Launch {
     /// functions on threads than this many threads' worth, each transition
     /// function using `1 / per_thread` of one
     /// ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)).
-    /// `None` is the default: 16 threads, on every machine.
+    /// `None`, the default, states none: the launch is judged against the
+    /// limit in force, 16 threads on every machine where no call in the
+    /// tree has stated one.
     pub threads: Option<NonZeroUsize>,
     /// Whether the call returns only once every firing it launched has
     /// landed or failed, each with its [`Outcome`], as
@@ -57,7 +60,7 @@ pub struct Launch {
 }
 
 impl Launch {
-    /// The default capacity, and the call waits for what it launched.
+    /// No thread limit stated, and the call waits for what it launched.
     pub const WAIT: Launch = Launch {
         threads: None,
         wait: true,

@@ -1143,9 +1143,10 @@ fn a_launch_inside_is_refused_for_its_switch_before_a_thread() {
     net.wait(&[working]).unwrap();
 }
 
-/// `Work`, held at a gate, and `Other`, which runs at once, in the
-/// outermost net, and `Rest`, which runs at once, in the net in its place
-/// `Desk`: each on a thread, with one token of its own.
+/// `Work`, held at a gate, `Other`, which runs at once, and `Book`, which
+/// waits for its launch and then runs at once, in the outermost net, and
+/// `Rest`, which runs at once, in the net in its place `Desk`: each on a
+/// thread, with one token of its own.
 struct Home {
     net: Net,
     desk: PlaceRef<Net>,
@@ -1171,8 +1172,17 @@ fn home() -> Home {
     b.seed(desk, [inner.build().unwrap()]);
     b.seed(work_in, [1]);
     b.seed(other_in, [2]);
+    let forms = b.place::<u32>("Forms");
+    b.seed(forms, [3]);
     let work = gated(&mut b, "Work", work_in, out, &gate);
     let other = quick(&mut b, "Other", other_in, out);
+    b.transition(
+        "Book",
+        (TakeArc::new(forms).named("from"),),
+        (out.named("to").passing_on("from"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    )
+    .waits_for_launch();
     // So that the program may take the net at `Desk` out and put one in.
     b.exposed();
     Home {
@@ -1278,4 +1288,63 @@ fn a_net_carries_no_thread_limit_into_or_out_of_its_tree() {
     let (token, _) = net.tokens(desk.id()).next().expect("a net at the desk");
     let inner = net.nested(desk.id(), token).expect("a nested place")[0].1;
     assert_eq!(inner.threads().get(), 3, "it reads the tree's limit");
+}
+
+/// A call that states no thread limit judges by the one in force in its
+/// tree, wherever in the tree it is made, and leaves it in force. With one
+/// thread, stated by the calls that reserved `Book` and launched `Work`,
+/// `Work` holds it: a `fire` of `Other`, a launch of `Book`'s reservation,
+/// and a `fire` of `Rest` in the net inside, each stating none, are refused
+/// for want of a thread, judged by one; a `step` and an unnamed `fire`
+/// launch nothing; and a run in either mode in the net inside comes to rest
+/// with `Rest` not launched. The limit is one throughout, and once `Work`
+/// lands, `Other` launches on the thread it gave back.
+#[test]
+fn a_call_that_states_no_thread_limit_judges_by_the_one_in_force() {
+    let Home {
+        mut net,
+        desk,
+        work,
+        other,
+        rest,
+        sofa,
+        gate,
+    } = home();
+    let forms = net.place_ref::<u32>("Forms").expect("Forms");
+    let book = net.transition_named("Book").expect("Book");
+    let booked = net.fire_with(book, capped(1)).unwrap().expect("named");
+    assert!(booked.is_reserved());
+    let working = net.fire_with(work, capped(1)).unwrap().expect("named");
+    let one = |refused: Result<Firing, NetError>| match refused {
+        Err(NetError::WaitingForThread(waiting)) => (waiting.cap.get(), waiting.in_use),
+        other => panic!("refused for want of a thread, not {other:?}"),
+    };
+
+    let fired = net.fire(other).map(|fired| fired.expect("named"));
+    assert_eq!(one(fired), (1, one_at(1)), "a fire");
+    let launched = net.launch(booked.id(), petritype::control::Value::None);
+    assert_eq!(one(launched), (1, one_at(1)), "a launch");
+    assert!(booked.is_reserved());
+    let inside_fired = inside(&mut net, desk, |inner| {
+        inner.fire(rest).map(|fired| fired.expect("named"))
+    });
+    assert_eq!(one(inside_fired), (1, one_at(1)), "a fire inside");
+    assert_eq!(net.step().unwrap(), [], "a step");
+    assert_eq!(net.fire(None).unwrap(), None, "an unnamed fire");
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let ran = inside(&mut net, desk, |inner| {
+            drivers::run(inner, mode, drivers::Limits::default())
+        });
+        assert!(ran.unwrap().quiesced, "{mode:?}");
+        let left = inside(&mut net, desk, |inner| inner.count(sofa.id()));
+        assert_eq!(left, 1, "{mode:?}: the run launched nothing");
+    }
+    assert_eq!(net.threads(), NonZeroUsize::MIN);
+    assert_eq!(net.count(forms.id()), 0, "Book's form is reserved");
+
+    gate.open();
+    net.wait(&[working]).unwrap();
+    let launched = net.fire(other).unwrap().expect("named");
+    assert_eq!(net.threads(), NonZeroUsize::MIN);
+    net.wait(&[launched]).unwrap();
 }

@@ -1,7 +1,8 @@
-//! What a program reads of the capacity in threads between its calls:
-//! `Net::threads`, the capacity the last call that launched stated;
-//! `Net::threads_in_use`, the calls on threads whose end the net has not
-//! recorded, in the net and the nets inside it, by their `per_thread`; and
+//! What a program reads of the thread limit between its calls:
+//! `Net::threads`, the limit the last call that stated one stated, 16
+//! before any; `Net::threads_in_use`, the calls on threads whose end the
+//! net has not recorded, in the net and the nets inside it, by their
+//! `per_thread`; and
 //! `Net::is_waiting_for_thread`, a transition firable and able to launch
 //! but for a thread.
 
@@ -23,8 +24,7 @@ fn capped(threads: usize) -> Launch {
     }
 }
 
-/// The capacity a launch that states none is judged against: 16, on every
-/// machine.
+/// The thread limit before any call states one: 16, on every machine.
 const DEFAULT: NonZeroUsize = NonZeroUsize::new(16).expect("16 is not 0");
 
 /// A transition `name` taking a `u32` from `from` into `to`, its transition
@@ -54,7 +54,7 @@ fn per_thread(n: u32) -> NonZeroU32 {
 }
 
 #[test]
-fn threads_is_the_capacity_the_last_call_that_launched_stated() {
+fn threads_is_the_limit_the_last_call_that_stated_one_stated() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
@@ -86,14 +86,18 @@ fn threads_is_the_capacity_the_last_call_that_launched_stated() {
     assert_eq!(net.threads().get(), 2, "a step states one too");
     net.wait(&stepped).unwrap();
     net.fire(work).unwrap();
-    assert_eq!(net.threads(), DEFAULT, "a call that states none: 16");
+    assert_eq!(
+        net.threads().get(),
+        2,
+        "a call that states none keeps the limit in force"
+    );
 }
 
-/// Every call that launches and states no capacity takes 16 threads, on
-/// every machine: `fire`, `step`, `launch` and a run in either mode, each
-/// right after a call that stated another.
+/// Every call that launches and states no thread limit keeps the one in
+/// force: `fire`, `step`, `launch` and a run in either mode, each right
+/// after a call that stated three.
 #[test]
-fn every_call_that_states_no_capacity_takes_sixteen_threads() {
+fn every_call_that_states_no_thread_limit_keeps_the_one_in_force() {
     type Call = fn(&mut Net, TransitionId, TransitionId, PlaceRef<u32>);
     let calls: [(&str, Call); 6] = [
         ("fire", |net, work, _, _| {
@@ -157,7 +161,7 @@ fn every_call_that_states_no_capacity_takes_sixteen_threads() {
         assert_eq!(net.threads().get(), 3, "{call}: as stated");
 
         make(&mut net, work, approve, waiting);
-        assert_eq!(net.threads(), DEFAULT, "{call}: 16 again");
+        assert_eq!(net.threads().get(), 3, "{call}: still the one in force");
     }
 }
 

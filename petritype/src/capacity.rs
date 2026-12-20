@@ -1,10 +1,11 @@
 //! The thread limit, and the calls on threads counted against it.
 //!
 //! A tree of nets, the outermost net and every net inside it at any depth,
-//! has one thread limit and one count. Every launching call, a `fire`, a
-//! `step`, a press or a run, on any net of the tree, states the limit, a
-//! whole number of threads, or the default, 16, which is then in force in
-//! the whole tree. Each call of a transition function on a thread
+//! has one thread limit and one count. A launching call, a `fire`, a
+//! `step`, a press or a run, on any net of the tree, may state the limit,
+//! a whole number of threads, which is then in force in the whole tree
+//! until another call states one; a call that states none is judged by the
+//! one in force, 16 where none was ever stated. Each call of a transition function on a thread
 //! anywhere in the tree uses `1 / per_thread` of it, `per_thread` being its
 //! transition's
 //! ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)),
@@ -92,8 +93,9 @@ impl Capacity {
         }
     }
 
-    /// The cap unless the program states another: 16 threads on every
-    /// machine, so that a net launches the same wherever it runs.
+    /// The thread limit of a tree in which no call has stated one: 16
+    /// threads on every machine, so that a net launches the same wherever
+    /// it runs.
     pub(crate) const DEFAULT_CAP: NonZeroUsize = NonZeroUsize::new(16).expect("16 is not 0");
 
     /// The capacity in threads.

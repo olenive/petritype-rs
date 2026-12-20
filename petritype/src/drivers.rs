@@ -80,9 +80,9 @@
 //!   enabled.
 //! - **A run is judged by a thread limit**, one number for the whole call,
 //!   the nets inside the net included ([below](self#nets-inside-the-net)):
-//!   16 for [`Mode::Concurrent`], on every machine, and `threads` for
-//!   [`Mode::ConcurrentWith`], in force in the net's tree from then on
-//!   ([`Net::threads`]). It counts every call on a thread in the tree: the
+//!   `threads` for [`Mode::ConcurrentWith`], in force in the net's tree
+//!   from then on, and for the other modes the one in force there,
+//!   16 on every machine where no call stated one ([`Net::threads`]). It counts every call on a thread in the tree: the
 //!   functions in flight that the run takes over, and, on a net a scope
 //!   lends, those of the nets around it, which wait while the scope lasts.
 //!   Each call of a transition function on a thread uses
@@ -406,32 +406,33 @@ pub enum Mode {
     /// one of its inner nets, in the order the
     /// [`Stepping`](crate::Stepping) rules give; the net's own turn is its
     /// [selector](crate::NetBuilder::selector)'s choice, fired to completion before the
-    /// loop asks again. Deterministic given the selectors. It runs at the
-    /// default capacity, 16 threads, against which the firings in flight it
-    /// takes over count too.
+    /// loop asks again. Deterministic given the selectors. It states no
+    /// thread limit: it is judged by the one in force in the net's tree
+    /// ([`Net::threads`]), against which the firings in flight it takes over
+    /// count too.
     #[default]
     Sequential,
     /// Launch everything that can launch, one launch after another, each
     /// the net's own choice as a step would make it among what still can,
     /// and run each transition function on a thread of the run, unless its
-    /// transition is inline, within the run's capacity: 16 threads, on
-    /// every machine. A function that cannot start for want of a thread is
-    /// not launched. The run goes by [rounds](self#rounds), and which
+    /// transition is inline, within the thread limit in force in the net's
+    /// tree ([`Net::threads`]), which it states none of. A function that
+    /// cannot start for want of a thread is not launched. The run goes by [rounds](self#rounds), and which
     /// function comes home first is wall-clock order. The nets inside the
     /// net, at any depth, launch beside it in the same way, within the same
-    /// capacity, as the [`Stepping`](crate::Stepping) rules let them go;
+    /// limit, as the [`Stepping`](crate::Stepping) rules let them go;
     /// see [the module docs](self#nets-inside-the-net).
     Concurrent,
-    /// [`Concurrent`](Mode::Concurrent), with a capacity of `threads`
-    /// threads: the cap for a program that runs several nets side by side,
-    /// or that wants another number than 16. With
-    /// one thread the transition functions run one at a time, off the
-    /// driver's thread. The cap is for every transition function of the
-    /// call, the nets inside the net included, each function using `1 /
+    /// [`Concurrent`](Mode::Concurrent), stating a thread limit of
+    /// `threads` threads, in force in the net's tree from then on: for a
+    /// program that runs several nets side by side, or that wants another
+    /// number than the one in force. With one thread the transition
+    /// functions run one at a time, off the driver's thread. The limit is
+    /// for every transition function in the tree, each using `1 /
     /// per_thread` of it
     /// ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)).
     ConcurrentWith {
-        /// The run's capacity in threads.
+        /// The thread limit the run states.
         threads: NonZeroUsize,
     },
 }
@@ -2456,7 +2457,8 @@ type Idle = Mutex<Vec<Sender<Job>>>;
 /// its function can start now: its share of the run's [`Capacity`] fits,
 /// and a worker is had for it, an idle one or one spawned for it. So no
 /// function ever waits for a worker. The capacity is the cap of
-/// [`Mode::ConcurrentWith`], else 16, for every firing of the net's tree,
+/// [`Mode::ConcurrentWith`], else the tree's thread limit in force, for
+/// every firing of the net's tree,
 /// whoever launched it: each launch phase begins from what the tree has in
 /// use ([`recount`](Crew::recount)), and a function's
 /// share is free once its firing lands, or its try's failure is recorded,
@@ -2534,19 +2536,21 @@ fn hire(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
 }
 
 impl Crew {
-    /// A crew for a run of `net` of `threads` threads, else 16, that hears
-    /// `signal` if it has one, and that takes over
-    /// what is in flight in `net` and the nets inside it. The number is the
-    /// thread limit in force in the net's tree from now on, until the next
-    /// call that launches states another.
+    /// A crew for a run of `net` of `threads` threads, else of the thread
+    /// limit in force in the net's tree, that hears `signal` if it has one,
+    /// and that takes over what is in flight in `net` and the nets inside
+    /// it. A number stated is the limit in force in the tree from now on,
+    /// until a call states another.
     fn new(
         net: &mut Net,
         threads: Option<NonZeroUsize>,
         hire: Hire,
         signal: Option<&RunSignal>,
     ) -> Crew {
-        let cap = threads.unwrap_or(Capacity::DEFAULT_CAP);
-        net.state_threads(cap);
+        if let Some(threads) = threads {
+            net.state_threads(threads);
+        }
+        let cap = net.threads();
         let clock = net.clock.shared();
         let mut crew = Crew {
             idle: Arc::default(),

@@ -1090,10 +1090,11 @@ loop:
 
 - A tree has one thread limit and one count. The number a run, a `fire`,
   a `step` or a `launch` on any of its nets states, `threads` of
-  `Mode::ConcurrentWith` or of `Launch`, else 16 on every machine, is in
-  force in the whole tree, kept with the clock the tree shares
-  (`Net::threads`), and a net a scope lends counts the calls on threads
-  of the nets around it. `Net::step` is one sweep of the loop above, a maximal step of the net's
+  `Mode::ConcurrentWith` or of `Launch`, is in force in the whole tree
+  until another is stated, kept with the clock the tree shares
+  (`Net::threads`); a call that states none is judged by it, 16 on every
+  machine before any. A net a scope lends counts the calls on threads of
+  the nets around it. `Net::step` is one sweep of the loop above, a maximal step of the net's
   own transitions at the priority level fixed as it begins, each launched
   as often as its auto-concurrency, its tokens and the cap allow,
   returning at launch. A call of a transition function on a thread uses

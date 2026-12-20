@@ -1096,10 +1096,11 @@ impl Net {
 
     /// The thread limit in force in this net's tree, the outermost net and
     /// every net inside it: the number the last call on any net of the tree
-    /// that launches stated ([`Launch`], a run's
-    /// [`Mode`](crate::drivers::Mode)), 16 until one states another. What a
-    /// launch anywhere in the tree is judged against, and a transition
-    /// [waiting for a thread](Net::is_waiting_for_thread) between calls.
+    /// that stated one stated ([`Launch`], a run's
+    /// [`Mode`](crate::drivers::Mode)), 16 until one does. What a launch
+    /// anywhere in the tree that states none is judged against, and a
+    /// transition [waiting for a thread](Net::is_waiting_for_thread)
+    /// between calls.
     pub fn threads(&self) -> NonZeroUsize {
         self.clock.shared().threads()
     }
@@ -1274,16 +1275,17 @@ impl Net {
     // ----- what every launching call does first ---------------------------
 
     /// What every launching call does first: lands what has returned,
-    /// fails what is out of time or dropped, makes `threads` the tree's
-    /// thread limit in force, and hands back the account it is judged
-    /// against, begun from what is in use
-    /// ([`in_use_counted`](Net::in_use_counted)).
+    /// fails what is out of time or dropped, makes `threads`, where it
+    /// states a number, the tree's thread limit in force, and hands back
+    /// the account it is judged against, the limit in force and what is in
+    /// use ([`in_use_counted`](Net::in_use_counted)).
     pub(crate) fn begin_launching(&mut self, threads: Option<NonZeroUsize>) -> Capacity {
         self.land_returned();
         self.sweep_firings();
-        let threads = threads.unwrap_or(Capacity::DEFAULT_CAP);
-        self.state_threads(threads);
-        let capacity = self.account(threads);
+        if let Some(threads) = threads {
+            self.state_threads(threads);
+        }
+        let capacity = self.account(self.threads());
         // The tries due launch before anything new is chosen.
         self.launch_tries_within(capacity, None).0
     }

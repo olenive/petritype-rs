@@ -877,8 +877,8 @@ impl Net {
     }
 
     /// [`press`](Net::press), a [`Fire`](Command::Fire) or a
-    /// [`Launch`](Command::Launch) judged against the capacity in threads
-    /// `launch` states and, with `launch.wait`, waited for, as
+    /// [`Launch`](Command::Launch) judged against the thread limit `launch`
+    /// states, else the one in force, and, with `launch.wait`, waited for, as
     /// [`apply_with`](Net::apply_with) does. `press` is this with
     /// [`Launch::default()`](crate::Launch).
     ///

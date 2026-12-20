@@ -2782,7 +2782,11 @@ mod tests {
             way.recv_timeout(Duration::from_secs(20))
                 .expect("the function returns");
 
-            assert_eq!(net.cancel_in_flight(), [firing.clone()], "{case}");
+            assert_eq!(
+                net.cancel_in_flight(),
+                std::slice::from_ref(&firing),
+                "{case}"
+            );
             let Some(Outcome::Failed(failed)) = firing.outcome() else {
                 panic!("{case}: cancelled, not {:?}", firing.outcome());
             };

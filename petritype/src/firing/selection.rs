@@ -317,11 +317,11 @@ impl Net {
     /// A firing is in flight from its launch until a call of the net lands
     /// it or fails it ([`wait`](Net::wait), [`catch_up`](Net::catch_up),
     /// the next [`fire`](Net::fire) or [`step`](Net::step), or a run): this
-    /// read, like every read, still lists a firing whose body has returned
-    /// or whose time is up. A transition is in flight until its last firing
-    /// in flight lands or fails. The list is what a visualiser highlights,
-    /// and what a driver waits on before it decides that a net is
-    /// quiescent: nothing is enabled and nothing is airborne.
+    /// read, like every read, still lists a firing whose transition
+    /// function has returned or whose time is up. A transition is in flight
+    /// until its last firing in flight lands or fails. The list is what a
+    /// visualiser highlights, and what a driver waits on before it decides
+    /// that a net is quiescent: nothing is enabled and nothing is airborne.
     pub fn in_flight(&self) -> Vec<TransitionId> {
         self.transitions
             .iter()
@@ -1183,10 +1183,11 @@ impl Net {
     // ----- selection ------------------------------------------------------
 
     /// The net's own choice of one firing, taken to be fired: among the
-    /// firable transitions that can launch now and whose body `can_start`,
-    /// which share one priority, the selector's answer, or the tie-break's,
-    /// which moves the [round robin](TieBreak::RoundRobin)'s cursor. With
-    /// the choice, what was offered, in declaration order, for the hold
+    /// firable transitions that can launch now and whose transition
+    /// function `can_start`, which share one priority, the selector's
+    /// answer, or the tie-break's, which moves the [round
+    /// robin](TieBreak::RoundRobin)'s cursor. With the choice, what was
+    /// offered, in declaration order, for the hold
     /// ([`set_holds`](Net::set_holds)). `Ok(None)` when nothing is offered,
     /// with what was, none.
     ///
@@ -1308,8 +1309,8 @@ impl Net {
     }
 
     /// What the choice is offered now: the firable transitions that can
-    /// launch and whose body `can_start`, in declaration order, and the
-    /// priority they share.
+    /// launch and whose transition function `can_start`, in declaration
+    /// order, and the priority they share.
     fn offer(
         &self,
         can_start: &dyn Fn(&Net, TransitionId) -> bool,

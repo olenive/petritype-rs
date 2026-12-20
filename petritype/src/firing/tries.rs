@@ -545,9 +545,10 @@ impl Net {
 
     /// [`catch_up_deep`](Net::catch_up_deep) of this net, `way` the way
     /// down to it from the net asked, into `ended`, each try it launches
-    /// calling `wake`, the net asked's, when its body returns. Where `held`,
-    /// a net around holds it still ([`Net::holds_still`]), and it launches
-    /// no try, nor while a function `walk` knows abandoned runs.
+    /// calling `wake`, the net asked's, when its transition function
+    /// returns. Where `held`, a net around holds it still
+    /// ([`Net::holds_still`]), and it launches no try, nor while a function
+    /// `walk` knows abandoned runs.
     fn catch_up_from(
         &mut self,
         way: &[crate::deep::Level],

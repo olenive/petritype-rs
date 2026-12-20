@@ -1,8 +1,8 @@
-//! Where a firing's body runs, and how the net knows what became of it: on
-//! the caller's thread for an inline transition, on another thread for any
-//! other, and in either case watched against its transition's real-time
-//! limit, which counts from the launch, and its net-time deadline, if it
-//! has one.
+//! Where a firing's transition function runs, and how the net knows what
+//! became of it: on the caller's thread for an inline transition, on
+//! another thread for any other, and in either case watched against its
+//! transition's real-time limit, which counts from the launch, and its
+//! net-time deadline, if it has one.
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -26,8 +26,8 @@ use crate::said::Said;
 use super::task::{Stopped, TaskCell, TaskSeat};
 use super::{Arg, Holding, call_function, loans};
 
-/// The name of a thread started for one firing's body, which a panic
-/// message and a debugger show.
+/// The name of a thread started for one firing's transition function, which
+/// a panic message and a debugger show.
 const FUNCTION_THREAD: &str = "petritype call";
 
 /// A failure's error, erased.
@@ -36,20 +36,20 @@ pub(crate) type BoxedError = Box<dyn std::error::Error + Send + Sync>;
 /// A failure's error, erased and shared.
 pub(crate) type SharedError = Arc<dyn std::error::Error + Send + Sync>;
 
-/// What a firing's body has done, shared by the firing, the net, the
-/// thread the body runs on and the body itself, should it
-/// [ask for its firing](crate::AskFiring): whether it started and
-/// returned, whether in time, and whether the engine abandoned it.
+/// What a firing's transition function has done, shared by the firing, the
+/// net, the thread the function runs on and the function itself, should it
+/// [ask for its firing](crate::AskFiring): whether it started and returned,
+/// whether in time, and whether the engine abandoned it.
 ///
-/// One lock decides each race between them: a body that starts or returns,
-/// and an engine that abandons it, take the lock in turn, so a body never
-/// starts once abandoned, and a function the engine abandons is running,
-/// or has returned, as the lock found it. A function on a thread has begun
-/// once it is handed to its thread, at its firing's launch: abandoned before
-/// its thread calls it, it is never called, and its thread lets go of it as
-/// it reaches it, which counts as its return
-/// ([`release`](FunctionWatch::release)). So whether a firing's end abandons it
-/// never depends on how soon its thread ran.
+/// One lock decides each race between them: a function that starts or
+/// returns, and an engine that abandons it, take the lock in turn, so a
+/// function never starts once abandoned, and a function the engine abandons
+/// is running, or has returned, as the lock found it. A function on a
+/// thread has begun once it is handed to its thread, at its firing's
+/// launch: abandoned before its thread calls it, it is never called, and
+/// its thread lets go of it as it reaches it, which counts as its return
+/// ([`release`](FunctionWatch::release)). So whether a firing's end
+/// abandons it never depends on how soon its thread ran.
 pub(crate) struct FunctionWatch {
     /// The firing's id in its net.
     pub(crate) firing: FiringId,
@@ -79,19 +79,22 @@ pub(crate) struct FunctionWatch {
     deadline: OnceLock<Deadline>,
     /// The transition's real-time limit, for the failure's message.
     pub(crate) limit: Duration,
-    /// The value its launch handed the body, set once with `up_at`.
+    /// The value its launch handed the transition function, set once with
+    /// `up_at`.
     launch_value: OnceLock<Value>,
     phase: Mutex<Phase>,
-    /// The note the body set ([`FiringInfo::note`](crate::FiringInfo::note)),
-    /// told with the firing's landing. Set only under the lock of `phase`,
-    /// while the body runs.
+    /// The note the transition function set
+    /// ([`FiringInfo::note`](crate::FiringInfo::note)), told with the
+    /// firing's landing. Set only under the lock of `phase`, while the
+    /// function runs.
     note: Mutex<Option<String>>,
-    /// What to call on the body's thread once the body has returned and
-    /// its result is with the net ([`Net::wake_on_return`](crate::Net::wake_on_return)).
+    /// What to call on the transition function's thread once the function
+    /// has returned and its result is with the net
+    /// ([`Net::wake_on_return`](crate::Net::wake_on_return)).
     wake: Mutex<Option<Wake>>,
-    /// Who to tell once the body's thread is done with the firing: a run
-    /// or a wait that waits for a function the engine abandoned
-    /// ([`arm_return`](FunctionWatch::arm_return)).
+    /// Who to tell once the transition function's thread is done with the
+    /// firing: a run or a wait that waits for a function the engine
+    /// abandoned ([`arm_return`](FunctionWatch::arm_return)).
     waiter: Mutex<Option<std::sync::mpsc::Sender<super::Ping>>>,
     /// For an async function, the task its job was handed to: what the
     /// engine stops it through. Set once, as the job is handed.
@@ -143,8 +146,9 @@ pub(crate) struct CameTo {
     pub(crate) nets: Option<RefusedNets>,
 }
 
-/// What a net calls on a body's thread when the body of a firing it
-/// launched returns ([`Net::wake_on_return`](crate::Net::wake_on_return)).
+/// What a net calls on a transition function's thread when the function of
+/// a firing it launched returns
+/// ([`Net::wake_on_return`](crate::Net::wake_on_return)).
 pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// A firing's net-time deadline, worked out at its launch.
@@ -188,25 +192,27 @@ impl std::fmt::Debug for FunctionWatch {
 /// See [`FunctionWatch`].
 #[derive(Debug, Default, Clone, Copy)]
 struct Phase {
-    /// The body was called.
+    /// The transition function was called.
     started: bool,
-    /// The body returned: `Some(None)` in time, `Some(Some(limit))` once
-    /// it had run out of `limit`, or never started, its deadline having
-    /// failed at its launch, `Some(None)` too.
+    /// The transition function returned: `Some(None)` in time,
+    /// `Some(Some(limit))` once it had run out of `limit`, or never
+    /// started, its deadline having failed at its launch, `Some(None)` too.
     returned: Option<Option<Limit>>,
     /// The engine abandoned the firing: it failed as out of time, and the
-    /// body, if it runs, runs on with its result and writes refused.
+    /// transition function, if it runs, runs on with its result and writes
+    /// refused.
     abandoned: bool,
     /// The limit the firing ran out of first, once one is found reached.
     ran_out: Option<Limit>,
-    /// The body was handed to a thread or a task, which holds the firing's
-    /// shares of its tokens until it is done with the firing.
+    /// The transition function was handed to a thread or a task, which
+    /// holds the firing's shares of its tokens until it is done with the
+    /// firing.
     handed: bool,
-    /// The body was handed to a thread ([`Job::send`]): it has begun, and
-    /// the engine abandons it, until it returns, whether or not the thread
-    /// has called it.
+    /// The transition function was handed to a thread ([`Job::send`]): it
+    /// has begun, and the engine abandons it, until it returns, whether or
+    /// not the thread has called it.
     on_thread: bool,
-    /// The body's thread is done with the firing
+    /// The transition function's thread is done with the firing
     /// ([`release`](FunctionWatch::release)).
     released: bool,
     /// The executor of an async function let go of its task unfinished:
@@ -223,8 +229,9 @@ struct Phase {
 }
 
 impl Phase {
-    /// Whether the body has begun: called, or handed to a thread, which
-    /// counts as begun whether or not the thread has called it.
+    /// Whether the transition function has begun: called, or handed to a
+    /// thread, which counts as begun whether or not the thread has called
+    /// it.
     fn begun(&self) -> bool {
         self.started || self.on_thread
     }
@@ -233,8 +240,8 @@ impl Phase {
 /// What the net makes of a firing whose result it has not been handed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Overdue {
-    /// Its time is not up, or its body returned in time and the result
-    /// waits to be landed.
+    /// Its time is not up, or its transition function returned in time and
+    /// the result waits to be landed.
     No,
     /// It ran out of a limit: it fails, of the kind that limit gives.
     /// `running` says that its function has begun and not returned, and is
@@ -298,7 +305,8 @@ impl FunctionWatch {
 
     /// The firing's launch at `at`, on its net's clock, with its deadline,
     /// if its transition declares one: its time counts from now, and its
-    /// body is handed `value`. Once; a second call changes nothing.
+    /// transition function is handed `value`. Once; a second call changes
+    /// nothing.
     pub(crate) fn launch(&self, value: Value, at: SystemTime, deadline: Option<Deadline>) {
         let _ = self
             .up_at
@@ -340,10 +348,10 @@ impl FunctionWatch {
         }
     }
 
-    /// Whether the firing's body never starts, as its launch decides: its
-    /// deadline failed, or is the launch instant, which the clock reads
-    /// already. Such a firing ends in the call that launched it, on
-    /// whatever seat.
+    /// Whether the firing's transition function never starts, as its launch
+    /// decides: its deadline failed, or is the launch instant, which the
+    /// clock reads already. Such a firing ends in the call that launched
+    /// it, on whatever seat.
     pub(crate) fn refused_at_launch(&self) -> bool {
         match self.deadline.get() {
             Some(Deadline::Failed(_)) => true,
@@ -353,7 +361,7 @@ impl FunctionWatch {
     }
 
     /// Why the firing's deadline failed at its launch, if it did: what the
-    /// firing fails with, its body never called.
+    /// firing fails with, its transition function never called.
     pub(super) fn deadline_failed(&self) -> Option<DeadlineFailed> {
         match self.deadline.get() {
             Some(Deadline::Failed(failed)) => Some(failed.clone()),
@@ -372,18 +380,18 @@ impl FunctionWatch {
         self.launched_at.get().copied()
     }
 
-    /// The value its launch handed the body: [`Value::None`] for a launch
-    /// that handed none, and before the launch.
+    /// The value its launch handed the transition function: [`Value::None`]
+    /// for a launch that handed none, and before the launch.
     pub(crate) fn launch_value(&self) -> &Value {
         self.launch_value.get().unwrap_or(&Value::None)
     }
 
     /// Sets the firing's note to `text`, in place of any before it, and
-    /// clears it for an empty text, until the body returns: a note set
-    /// after that, by a copy of its firing it kept, is dropped. Under the
-    /// lock of the phase, so that the body's return decides the race. The
-    /// note of a firing that fails, an abandoned one among them, is never
-    /// taken.
+    /// clears it for an empty text, until the transition function returns:
+    /// a note set after that, by a copy of its firing it kept, is dropped.
+    /// Under the lock of the phase, so that the function's return decides
+    /// the race. The note of a firing that fails, an abandoned one among
+    /// them, is never taken.
     pub(crate) fn set_note(&self, text: &str) {
         let phase = self.phase();
         if phase.returned.is_some() {
@@ -393,7 +401,8 @@ impl FunctionWatch {
         *self.note.lock().unwrap_or_else(PoisonError::into_inner) = note;
     }
 
-    /// The note the body set, taken for the firing's landing.
+    /// The note the transition function set, taken for the firing's
+    /// landing.
     pub(crate) fn take_note(&self) -> Option<String> {
         self.note
             .lock()
@@ -401,12 +410,13 @@ impl FunctionWatch {
             .take()
     }
 
-    /// What the body's return calls from now on: `wake`, or nothing.
+    /// What the transition function's return calls from now on: `wake`, or
+    /// nothing.
     pub(crate) fn set_wake(&self, wake: Option<Wake>) {
         *self.wake.lock().unwrap_or_else(PoisonError::into_inner) = wake;
     }
 
-    /// Whether the body's return calls anything yet.
+    /// Whether the transition function's return calls anything yet.
     pub(crate) fn has_wake(&self) -> bool {
         self.wake
             .lock()
@@ -414,9 +424,9 @@ impl FunctionWatch {
             .is_some()
     }
 
-    /// Calls what the body's return calls, if anything: on the body's
-    /// thread, once its result is with the net. Taken out of the lock
-    /// first, so that the call holds nothing.
+    /// Calls what the transition function's return calls, if anything: on
+    /// the function's thread, once its result is with the net. Taken out of
+    /// the lock first, so that the call holds nothing.
     pub(crate) fn wake(&self) {
         let wake = self
             .wake
@@ -459,8 +469,8 @@ impl FunctionWatch {
     /// The limit the firing has run out of, if it has run out of one by
     /// now: the one found passed first, kept once found so that the answer
     /// never changes. Found by the net as it looks at the firing, by the
-    /// body's start, by a write refused to it and by its return. Never
-    /// before its launch.
+    /// transition function's start, by a write refused to it and by its
+    /// return. Never before its launch.
     pub(crate) fn ran_out(&self) -> Option<Limit> {
         if let Some(limit) = self.phase().ran_out {
             return Some(limit);
@@ -571,9 +581,10 @@ impl FunctionWatch {
     }
 
     /// Whether the engine has abandoned the firing, or it has run out of a
-    /// limit, which the clocks say before the engine notices: what a body
-    /// that asked for its firing reads. Asking finds no limit for the
-    /// engine: the net's own look decides which ended the firing.
+    /// limit, which the clocks say before the engine notices: what a
+    /// transition function that asked for its firing reads. Asking finds no
+    /// limit for the engine: the net's own look decides which ended the
+    /// firing.
     pub(crate) fn abandoned(&self) -> bool {
         // The lock let go of before `passed` is worked out.
         let phase = *self.phase();
@@ -600,11 +611,11 @@ impl FunctionWatch {
         })
     }
 
-    /// Marks the body started, and says whether it may start: not once the
-    /// engine has abandoned the firing, nor once it has run out of a
-    /// limit, when it could only be late and the engine abandons it here.
-    /// A thread that may not start it lets go of it, as it does of one
-    /// that returned.
+    /// Marks the transition function started, and says whether it may
+    /// start: not once the engine has abandoned the firing, nor once it has
+    /// run out of a limit, when it could only be late and the engine
+    /// abandons it here. A thread that may not start it lets go of it, as
+    /// it does of one that returned.
     pub(super) fn begin(&self) -> bool {
         let ran_out = self.ran_out().is_some();
         let mut phase = self.phase();
@@ -755,16 +766,16 @@ impl FunctionWatch {
     }
 
     /// Marks a firing whose deadline failed at its launch as returned in
-    /// time, its body never called: it fails as it lands, of kind
-    /// [`NetFunction`](crate::FailureKind::NetFunction).
+    /// time, its transition function never called: it fails as it lands, of
+    /// kind [`NetFunction`](crate::FailureKind::NetFunction).
     pub(super) fn refuse_start(&self) {
         self.phase().returned = Some(None);
     }
 
-    /// For a caller that waited for the body until it ran out of a limit
-    /// and got no result: true if the body has returned meanwhile, its
-    /// result on its way; otherwise the engine abandons the firing here,
-    /// and its function, called or not, is abandoned.
+    /// For a caller that waited for the transition function until it ran
+    /// out of a limit and got no result: true if the function has returned
+    /// meanwhile, its result on its way; otherwise the engine abandons the
+    /// firing here, and its function, called or not, is abandoned.
     pub(super) fn give_up(&self) -> bool {
         let mut phase = self.phase();
         if phase.returned.is_some() {
@@ -777,8 +788,8 @@ impl FunctionWatch {
     }
 
     /// Whether the engine has given the firing up: abandoned it at a
-    /// limit, or refused to start its body once it had run out of one.
-    /// The flag alone, not the clocks.
+    /// limit, or refused to start its transition function once it had run
+    /// out of one. The flag alone, not the clocks.
     pub(crate) fn given_up(&self) -> bool {
         self.phase().abandoned
     }
@@ -843,8 +854,8 @@ impl FunctionWatch {
         self.late_error.get().and_then(|(_, said)| said.clone())
     }
 
-    /// Whether the body returned after it had run out of a limit. False
-    /// for one that has not returned.
+    /// Whether the transition function returned after it had run out of a
+    /// limit. False for one that has not returned.
     pub(crate) fn returned_late(&self) -> bool {
         matches!(self.phase().returned, Some(Some(_)))
     }
@@ -854,9 +865,9 @@ impl FunctionWatch {
         self.phase().returned.is_some()
     }
 
-    /// Marks the body's thread done with the firing: the function has
-    /// returned, and every share of a token it held is let go of or handed
-    /// on.
+    /// Marks the transition function's thread done with the firing: the
+    /// function has returned, and every share of a token it held is let go
+    /// of or handed on.
     pub(crate) fn release(&self) {
         self.phase().released = true;
         let waiter = self
@@ -870,9 +881,9 @@ impl FunctionWatch {
         }
     }
 
-    /// Tells `tell` once the body's thread is done with the firing, in
-    /// place of whoever was told before: true when it is done already, and
-    /// nothing is sent.
+    /// Tells `tell` once the transition function's thread is done with the
+    /// firing, in place of whoever was told before: true when it is done
+    /// already, and nothing is sent.
     pub(crate) fn arm_return(&self, tell: &std::sync::mpsc::Sender<super::Ping>) -> bool {
         let mut waiter = self.waiter.lock().unwrap_or_else(PoisonError::into_inner);
         if self.released() {
@@ -882,23 +893,24 @@ impl FunctionWatch {
         false
     }
 
-    /// Whether the body's thread is done with the firing
-    /// ([`release`](FunctionWatch::release)): what lets a net count an abandoned
-    /// function returned and the tokens it held free.
+    /// Whether the transition function's thread is done with the firing
+    /// ([`release`](FunctionWatch::release)): what lets a net count an
+    /// abandoned function returned and the tokens it held free.
     pub(crate) fn released(&self) -> bool {
         self.phase().released
     }
 
-    /// Whether a thread the body was handed to may still hold a share of a
-    /// token the firing held: handed one, and not yet done with the firing.
+    /// Whether a thread the transition function was handed to may still
+    /// hold a share of a token the firing held: handed one, and not yet
+    /// done with the firing.
     pub(crate) fn held_by_thread(&self) -> bool {
         let phase = self.phase();
         phase.handed && !phase.released
     }
 
     /// The net's verdict on a firing in flight whose result it has not
-    /// been handed: a body that returned late, or one that has run out of
-    /// a limit, fails, and the engine abandons it here.
+    /// been handed: a transition function that returned late, or one that
+    /// has run out of a limit, fails, and the engine abandons it here.
     pub(crate) fn overdue(&self) -> Overdue {
         let ran_out = self.ran_out().is_some();
         let mut phase = self.phase();
@@ -1012,7 +1024,7 @@ pub(crate) fn countable(limit: Duration) -> bool {
     limit <= Duration::MAX / 2
 }
 
-/// Where a firing's body runs.
+/// Where a firing's transition function runs.
 pub(crate) enum Seat {
     /// On the thread that runs or starts the firing: an inline transition.
     Inline,
@@ -1024,10 +1036,10 @@ pub(crate) enum Seat {
     Task(TaskSeat),
 }
 
-/// What starts the thread a launch hands a body to: it runs the work it is
-/// handed on a new thread and returns, or says why no thread could be had.
-/// A net is built with [`start_thread`]; the library's own tests set
-/// another with `Net::set_thread_starter`.
+/// What starts the thread a launch hands a transition function to: it runs
+/// the work it is handed on a new thread and returns, or says why no thread
+/// could be had. A net is built with [`start_thread`]; the library's own
+/// tests set another with `Net::set_thread_starter`.
 pub(crate) type ThreadStarter = fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
 
 /// The library's own [`ThreadStarter`]: a thread named `petritype call`.
@@ -1044,9 +1056,9 @@ pub(crate) fn start_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()
 }
 
 impl Seat {
-    /// A thread of its own for one firing's body, started now by `start`
-    /// and waiting for its job, which ends once that job is done or once
-    /// the firing is dropped unstarted.
+    /// A thread of its own for one firing's transition function, started
+    /// now by `start` and waiting for its job, which ends once that job is
+    /// done or once the firing is dropped unstarted.
     ///
     /// # Errors
     ///
@@ -1062,18 +1074,19 @@ impl Seat {
     }
 }
 
-/// A body handed to a thread, with everything it is lent and what to do
-/// with what comes back.
+/// A transition function handed to a thread, with everything it is lent and
+/// what to do with what comes back.
 pub(crate) struct Job {
     pub(crate) work: Work,
-    /// Called with what came back, on the thread that ran the body.
+    /// Called with what came back, on the thread that ran the transition
+    /// function.
     pub(crate) then: Box<dyn FnOnce(Returned) + Send>,
 }
 
 impl Job {
     /// Hands this job to the thread waiting on `jobs`, which holds the
     /// firing's shares from here until it is done with the firing. Its
-    /// body has begun from here.
+    /// transition function has begun from here.
     pub(crate) fn send(self, jobs: &Sender<Job>) {
         {
             let mut phase = self.work.watch.phase();
@@ -1083,10 +1096,10 @@ impl Job {
         jobs.send(self).expect(WAITING);
     }
 
-    /// Runs the body, unless the engine has abandoned the firing or its
-    /// time is up, when the thread lets go of it uncalled, hands on what
-    /// came back, and then calls what the body's return calls
-    /// ([`FunctionWatch::wake`]).
+    /// Runs the transition function, unless the engine has abandoned the
+    /// firing or its time is up, when the thread lets go of it uncalled,
+    /// hands on what came back, and then calls what the function's return
+    /// calls ([`FunctionWatch::wake`]).
     pub(crate) fn run(self) {
         let Job { work, then } = self;
         let watch = Arc::clone(&work.watch);
@@ -1179,9 +1192,9 @@ pub(crate) fn own_failure(rest: &mut ErasedOutcome) -> Option<SharedError> {
     }
 }
 
-/// Marks a body's thread, a driver's worker among them, or an async
-/// function's task, done with its firing as it goes, and calls what the
-/// body's return calls.
+/// Marks a transition function's thread, a driver's worker among them, or
+/// an async function's task, done with its firing as it goes, and calls
+/// what the function's return calls.
 pub(crate) struct Done(pub(crate) Arc<FunctionWatch>);
 
 impl Drop for Done {
@@ -1194,8 +1207,8 @@ impl Drop for Done {
     }
 }
 
-/// A firing's body and what it is lent: what [`Launched::run`](super::Launched::run)
-/// runs here or hands to a thread.
+/// A firing's transition function and what it is lent: what
+/// [`Launched::run`](super::Launched::run) runs here or hands to a thread.
 pub(crate) struct Work {
     pub(crate) net: NetId,
     pub(crate) id: FiringId,
@@ -1208,8 +1221,9 @@ pub(crate) struct Work {
     pub(crate) watch: Arc<FunctionWatch>,
 }
 
-/// What a body's run gives back: the firing's shares, which go back to it,
-/// and the outcome, `None` for a body that was never called.
+/// What a transition function's run gives back: the firing's shares, which
+/// go back to it, and the outcome, `None` for a function that was never
+/// called.
 pub(crate) struct Returned {
     /// Declared before the tokens, as in [`Launched`](super::Launched).
     pub(crate) hold: Option<Arc<Hold>>,
@@ -1219,11 +1233,11 @@ pub(crate) struct Returned {
 }
 
 impl Work {
-    /// Calls the body here, unless the engine has abandoned the firing or
-    /// it has run out of a limit, and marks when it returned. A firing
-    /// whose deadline failed at its launch fails with that failure, of kind
-    /// [`NetFunction`](crate::FailureKind::NetFunction), and its body is
-    /// never called.
+    /// Calls the transition function here, unless the engine has abandoned
+    /// the firing or it has run out of a limit, and marks when it returned.
+    /// A firing whose deadline failed at its launch fails with that
+    /// failure, of kind [`NetFunction`](crate::FailureKind::NetFunction),
+    /// and its transition function is never called.
     pub(crate) fn run(self) -> Returned {
         let Work {
             net,
@@ -1261,9 +1275,9 @@ impl Work {
     }
 }
 
-/// Hands `work` to `jobs` and waits for the body until it runs out of a
-/// limit: what came back, or `None` once it has with the body not
-/// returned, the engine having abandoned it.
+/// Hands `work` to `jobs` and waits for the transition function until it
+/// runs out of a limit: what came back, or `None` once it has with the
+/// function not returned, the engine having abandoned it.
 pub(crate) fn run_on(jobs: &Sender<Job>, work: Work) -> Option<Returned> {
     let watch = Arc::clone(&work.watch);
     let (back, came) = mpsc::channel();
@@ -1280,15 +1294,15 @@ pub(crate) fn run_on(jobs: &Sender<Job>, work: Work) -> Option<Returned> {
             Ok(returned) => return Some(returned),
             // Woken before either limit is reached: waits on.
             Err(RecvTimeoutError::Timeout) if watch.ran_out().is_none() => {}
-            // The body returned as the time ran out: its result is on its
-            // way.
+            // The transition function returned as the time ran out: its
+            // result is on its way.
             Err(_) if watch.give_up() => return came.recv().ok(),
             Err(_) => return None,
         }
     }
 }
 
-/// Why a job can always be handed to its thread: a body's thread, and a
-/// driver's worker given to the firing, take jobs for as long as the
-/// sender lives, which the firing holds.
+/// Why a job can always be handed to its thread: a transition function's
+/// thread, and a driver's worker given to the firing, take jobs for as long
+/// as the sender lives, which the firing holds.
 pub(crate) const WAITING: &str = "a function's thread waits for its job while the firing holds it";

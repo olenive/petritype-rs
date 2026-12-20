@@ -96,8 +96,8 @@ pub(crate) enum HeldBy {
     /// Its function, which runs on, abandoned
     /// ([`AbandonedFunction`]).
     Function,
-    /// Its body's thread, not yet done with the firing, though its
-    /// function does not run on ([`Unreleased`]).
+    /// Its transition function's thread, not yet done with the firing,
+    /// though its function does not run on ([`Unreleased`]).
     Thread,
 }
 
@@ -126,19 +126,20 @@ impl Net {
     /// abandoned that has returned. Returns the firings ended, each with
     /// its outcome, in the order of their ids.
     ///
-    /// A firing is dropped when the firing launched with its body in hand,
-    /// or what its body returned, was dropped without landing, which its
-    /// lapsed mark says; out of time when it has run out of its real-time
-    /// limit or its net's clock reads its deadline and its body has not
-    /// returned, or returned late, or when it was given up at a limit and
-    /// then dropped. Each has the tokens it took put back where they were,
-    /// with their ids, as a failure puts them back; an [`Event::Failed`] of
-    /// kind [`FailureKind::Cancelled`], or [`FailureKind::TimedOut`] or
+    /// A firing is dropped when the firing launched with its transition
+    /// function in hand, or what that function returned, was
+    /// dropped without landing, which its lapsed mark says; out of time
+    /// when it has run out of its real-time limit or its net's clock reads
+    /// its deadline and its transition function has not returned, or
+    /// returned late, or when it was given up at a limit and then dropped.
+    /// Each has the tokens it took put back where they were, with their
+    /// ids, as a failure puts them back; an [`Event::Failed`] of kind
+    /// [`FailureKind::Cancelled`], or [`FailureKind::TimedOut`] or
     /// [`FailureKind::DeadlinePassed`] by the limit it ran out of first; a
-    /// failed count; and its transition free.
-    /// A function that has begun and not returned, one on a thread whether
-    /// or not its thread has called it, is abandoned and listed in
-    /// [`abandoned`](Net::abandoned) until it returns.
+    /// failed count; and its transition free. A function that has begun and
+    /// not returned, one on a thread whether or not its thread has called
+    /// it, is abandoned and listed in [`abandoned`](Net::abandoned) until
+    /// it returns.
     ///
     /// The one place this is noticed, called first by every call of the
     /// net's that launches, lands, waits or cancels: a fire, a step, a run, a
@@ -358,10 +359,10 @@ impl Net {
         };
         self.mark_transition(transition);
         // A dropped firing's function does not run on: `start` keeps the
-        // firing's mark with its body, and `run` returns only once the body
-        // returned or was given up at a limit, which is told as out of time.
-        // Asked all the same. A cancel or a drop is why, where nothing
-        // abandoned it before.
+        // firing's mark with its transition function, and `run` returns
+        // only once the function returned or was given up at a limit, which
+        // is told as out of time. Asked all the same. A cancel or a drop is
+        // why, where nothing abandoned it before.
         let running = watch.abandon(matches!(
             ending,
             Ending::Dropped | Ending::LetGo | Ending::Cancelled
@@ -467,8 +468,9 @@ impl Net {
         self.marks_switch(transition, &mut failed);
         // Ended before it is told, for an observer to read there; then a
         // result that came back meanwhile is let go of with the firing, and
-        // one that comes back later is let go of as it comes, on its body's
-        // thread, which keeps the firing's shares until then.
+        // one that comes back later is let go of as it comes, on its
+        // transition function's thread, which keeps the firing's shares
+        // until then.
         end.ended(Outcome::Failed(failed.clone()));
         away &= end.take().is_none();
         // Listed before the `Failed`, for an observer to read there.
@@ -515,13 +517,13 @@ impl Net {
     /// abandoned, listed in [`abandoned`](Net::abandoned), and the net
     /// launches nothing until it returns: it runs on, or, if its thread had
     /// not yet called it, never runs, its thread letting go of it; an async
-    /// body that had not begun never runs. Depth
-    /// first: in each net, its own firings first, then the nets inside it,
-    /// listed once those are cancelled, so that a carrier a cancelled firing
-    /// held is looked into where it stands again, in walk order, each with
+    /// transition function that had not begun never runs. Depth first: in
+    /// each net, its own firings first, then the nets inside it, listed
+    /// once those are cancelled, so that a carrier a cancelled firing held
+    /// is looked into where it stands again, in walk order, each with
     /// everything inside it before the next. A net whose token a function
-    /// that still runs keeps is not changed under it: what is reserved or in
-    /// flight there stands. Hands back every firing it ended, landed or
+    /// that still runs keeps is not changed under it: what is reserved or
+    /// in flight there stands. Hands back every firing it ended, landed or
     /// failed, in that order, each net's as `catch_up` gives them and then
     /// those it cancelled, in the order of their ids, those of a net inside
     /// with the way down to it ([`Firing::path`]).
@@ -533,7 +535,8 @@ impl Net {
     /// ```
     /// # use std::sync::{Arc, Barrier};
     /// # use petritype::{FailureKind, Lent, NetBuilder, TakeArc};
-    /// // The body says it has started, then waits until the test lets it go.
+    /// // The transition function says it has started, then waits until the
+    /// // test lets it go.
     /// let (started, gate) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
     /// let (starts, held) = (Arc::clone(&started), Arc::clone(&gate));
     /// let mut b = NetBuilder::new();
@@ -610,8 +613,8 @@ impl Net {
     /// failed, its [`Event::Failed`] told. Hands back the firing, its
     /// [`outcome`](Firing::outcome) set. It works whether the transition is
     /// switched on or off; a firing in flight is not cancelled this way.
-    /// Like a launch, it first lands every firing whose body has returned
-    /// and fails every one whose time is up.
+    /// Like a launch, it first lands every firing whose transition function
+    /// has returned and fails every one whose time is up.
     ///
     /// ```
     /// use petritype::{FailureKind, Lent, NetBuilder, NetError, TakeArc};
@@ -797,11 +800,11 @@ impl Net {
     }
 
     /// For a driver whose firing `firing` has run out of a limit: ends it
-    /// as out of time if it is in flight and its body has not returned in
-    /// time, with whatever else this net finds ended. `Some(Some(failure))`
-    /// when it ended now, `Some(None)` when it is in flight and not ended,
-    /// its body having returned in time, and `None` when it is not in
-    /// flight here.
+    /// as out of time if it is in flight and its transition function has
+    /// not returned in time, with whatever else this net finds ended.
+    /// `Some(Some(failure))` when it ended now, `Some(None)` when it is in
+    /// flight and not ended, its function having returned in time, and
+    /// `None` when it is not in flight here.
     pub(crate) fn end_if_timed_out(&mut self, firing: FiringId) -> Option<Option<FiringFailed>> {
         let in_flight = self
             .transitions
@@ -893,11 +896,12 @@ impl Net {
     /// What the net does with its own share of each token a failed firing
     /// held, `reading` and `shares`, when its function does not run on:
     /// lets go of them, unless the firing is `away`, its result not handed
-    /// back, and its body's thread may still hold shares of its own, out of
-    /// the net's sight. Then it keeps them, with the tokens the failure puts
-    /// back ([`keep_put_back`](Net::keep_put_back)), until it finds that
-    /// thread done with the firing: the tokens come free at a call on the
-    /// net, as an abandoned function's do, and never as that thread lets go.
+    /// back, and its transition function's thread may still hold shares of
+    /// its own, out of the net's sight. Then it keeps them, with the tokens
+    /// the failure puts back ([`keep_put_back`](Net::keep_put_back)), until
+    /// it finds that thread done with the firing: the tokens come free at a
+    /// call on the net, as an abandoned function's do, and never as that
+    /// thread lets go.
     pub(crate) fn let_go_unless_held(
         &mut self,
         firing: FiringId,
@@ -919,10 +923,10 @@ impl Net {
         HeldBy::Nothing
     }
 
-    /// Lets go of what the net kept for each failed firing whose body's
-    /// thread it finds done with it, in the order they failed: the tokens
-    /// it held are free from here, and no sooner. Nothing is told, as no
-    /// function ran on.
+    /// Lets go of what the net kept for each failed firing whose transition
+    /// function's thread it finds done with it, in the order they failed:
+    /// the tokens it held are free from here, and no sooner. Nothing is
+    /// told, as no function ran on.
     fn let_go_released(&mut self) {
         if self.unreleased.iter().all(|each| !each.watch.released()) {
             return;
@@ -1084,9 +1088,9 @@ impl Net {
     /// [`cancel_in_flight`](Net::cancel_in_flight) of `before`.
     ///
     /// The function of a firing still in flight in `before`, at any depth,
-    /// whose body has not returned is taken on as abandoned too, so that a
-    /// program that replaces its net without cancelling first still
-    /// launches nothing until it returns.
+    /// whose transition function has not returned is taken on as abandoned
+    /// too, so that a program that replaces its net without cancelling
+    /// first still launches nothing until it returns.
     ///
     /// Each of `before`'s own, and each it took on itself, is listed in
     /// [`abandoned`](Net::abandoned) here, under its firing's id and its
@@ -1148,8 +1152,8 @@ impl Net {
     }
 
     /// Every firing in flight in a net inside this one, at any depth, whose
-    /// body has not returned, appended to `out` as a function that would
-    /// be abandoned with it, each named in its own net.
+    /// transition function has not returned, appended to `out` as a
+    /// function that would be abandoned with it, each named in its own net.
     fn in_flight_within(&self, out: &mut Vec<Elsewhere>) {
         self.each_net_within(&mut |_, inner| {
             for (index, slot) in inner.transitions.iter().enumerate() {

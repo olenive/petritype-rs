@@ -22,32 +22,33 @@
 //!
 //! # One firing: launched, in flight, landed
 //!
-//! Every firing is launched, is in flight while its body runs, and then
-//! lands or fails. [`Net::fire`] launches one transition, named or the
-//! net's choice, and [`Net::step`] a maximal step: each returns at launch
-//! with the [`Firing`]s, each a small value with the firing's id, its
-//! transition and, once it has ended, its [`Outcome`].
+//! Every firing is launched, is in flight while its transition function
+//! runs, and then lands or fails. [`Net::fire`] launches one transition,
+//! named or the net's choice, and [`Net::step`] a maximal step: each
+//! returns at launch with the [`Firing`]s, each a small value with the
+//! firing's id, its transition and, once it has ended, its [`Outcome`].
 //!
 //! 1. The launch marks the transition in flight and takes the inputs out
 //!    of their places, one argument per input arc. The tokens taken are out
 //!    of their places the moment it returns, which is what resolves a
 //!    conflict between two transitions that wanted the same token. The
-//!    body starts at once, on a thread of its own unless its transition is
-//!    [inline](crate::TransitionBuilder::inline), when it runs within the
-//!    launch, or async, when a task of the program's executor runs it
-//!    ([`Spawner`]).
-//! 2. In flight, the body runs, and its result waits with the net once it
-//!    has returned. **The net changes only inside a call the program makes
-//!    on it**: there is no thread of the library's own that lands.
+//!    transition function starts at once, on a thread of its own unless its
+//!    transition is [inline](crate::TransitionBuilder::inline), when it
+//!    runs within the launch, or async, when a task of the program's
+//!    executor runs it ([`Spawner`]).
+//! 2. In flight, the transition function runs, and its result waits with
+//!    the net once it has returned. **The net changes only inside a call
+//!    the program makes on it**: there is no thread of the library's own
+//!    that lands.
 //! 3. The landing clears the in-flight mark, resolves where every token the
-//!    body returned belongs, mints an id for each, pushes them into their
-//!    output places, and logs what happened. It is made by the next
-//!    [`Net::wait`], [`Net::catch_up`], [`Net::fire`] or [`Net::step`] of
-//!    the net, each of which lands what has returned before it does anything
-//!    else, or by a [run](crate::drivers). Resolution happens before any
-//!    write, so a [`Placement`](crate::Placement) that names an arc that is
-//!    not one of this transition's fails the firing without leaving half of
-//!    it behind.
+//!    transition function returned belongs, mints an id for each, pushes
+//!    them into their output places, and logs what happened. It is made by
+//!    the next [`Net::wait`], [`Net::catch_up`], [`Net::fire`] or
+//!    [`Net::step`] of the net, each of which lands what has returned
+//!    before it does anything else, or by a [run](crate::drivers).
+//!    Resolution happens before any write, so a
+//!    [`Placement`](crate::Placement) that names an arc that is not one of
+//!    this transition's fails the firing without leaving half of it behind.
 //!
 //! The net is the only writer throughout: launching and landing take
 //! `&mut Net`. Every firing logs both of its moments: an
@@ -59,28 +60,29 @@
 //! # Readers
 //!
 //! A read or a survey arc leaves its tokens in their places and lends the
-//! body each one from a share the firing holds, as a take lends from
-//! the share of a token it took, so every firing leaves the net at
-//! launch and its body runs while it is in flight. Any number of firings may
-//! read one token at once. While one does, the token is in its place, and an
-//! arc that takes passes over it for the oldest free token: a transition that
-//! fits only tokens being read stays [enabled](Net::enabled) and cannot launch
-//! until one is free, and nothing holds the readers back for it. The shares go
-//! back as the firing lands or fails.
+//! transition function each one from a share the firing holds, as a take
+//! lends from the share of a token it took, so every firing leaves the net
+//! at launch and its function runs while it is in flight. Any
+//! number of firings may read one token at once. While one does, the token
+//! is in its place, and an arc that takes passes over it for the oldest
+//! free token: a transition that fits only tokens being read stays
+//! [enabled](Net::enabled) and cannot launch until one is free, and nothing
+//! holds the readers back for it. The shares go back as the firing lands or
+//! fails.
 //!
 //! # When a firing fails
 //!
-//! A body fails by returning `Err` or by panicking, and the two arrive the
-//! same way (DESIGN §7). The body is called in one place, in flight, and
-//! the call is wrapped in
+//! A transition function fails by returning `Err` or by panicking, and the
+//! two arrive the same way (DESIGN §7). The transition function is called
+//! in one place, in flight, and the call is wrapped in
 //! [`catch_unwind`](std::panic::catch_unwind), so a panic becomes a
-//! [`Panicked`](crate::Panicked) failure instead of unwinding out
-//! through a worker thread with the firing in its hand. Landing then
-//! reports it: the in-flight mark is cleared first of all, nothing is
-//! landed, and [`Event::Failed`] says which tokens the firing had taken.
+//! [`Panicked`](crate::Panicked) failure instead of unwinding out through a
+//! worker thread with the firing in its hand. Landing then reports it: the
+//! in-flight mark is cleared first of all, nothing is landed, and
+//! [`Event::Failed`] says which tokens the firing had taken.
 //!
 //! Those tokens are back in their places by then, each where it was among
-//! the others, with its id: the body was only lent them
+//! the others, with its id: the transition function was only lent them
 //! ([`Lent`](crate::Lent)), and the engine kept them. A firing that fails
 //! at landing, on an output its place refuses, puts them back the same way.
 //!
@@ -88,13 +90,15 @@
 //!
 //! Every transition has a real-time limit
 //! ([`TransitionBuilder::real_time_limit`](crate::TransitionBuilder::real_time_limit)),
-//! counted from the launch until the body returns. A firing past it fails as
-//! [timed out](crate::FailureKind::TimedOut), its tokens back. A body on a
-//! thread cannot be stopped: one still running is abandoned and runs on, its
-//! result and writes refused, and until it returns the net and every net inside
-//! it launch nothing ([`Net::abandoned`], [`FunctionStillRunning`](crate::FunctionStillRunning)).
-//! It has begun once its firing launches: one whose thread has not yet called
-//! it is abandoned all the same, and never runs, until its thread lets go of it.
+//! counted from the launch until the transition function returns. A firing
+//! past it fails as [timed out](crate::FailureKind::TimedOut), its tokens
+//! back. A transition function on a thread cannot be stopped: one still
+//! running is abandoned and runs on, its result and writes refused, and
+//! until it returns the net and every net inside it launch nothing
+//! ([`Net::abandoned`],
+//! [`FunctionStillRunning`](crate::FunctionStillRunning)). It has begun
+//! once its firing launches: one whose thread has not yet called it is
+//! abandoned all the same, and never runs, until its thread lets go of it.
 //! An async function is stopped, its future dropped, and is abandoned only
 //! while the step it was in has not returned.
 
@@ -331,17 +335,17 @@ impl Net {
     }
 }
 
-/// A firing that has left the net: launched, the body in hand, which the
-/// net starts itself ([`Net::fire`]), a run's worker runs, or this crate's
-/// tests run and land.
+/// A firing that has left the net: launched, the transition function in
+/// hand, which the net starts itself ([`Net::fire`]), a run's worker runs,
+/// or this crate's tests run and land.
 ///
-/// It holds shares of the tokens its transition took, which its body is
-/// lent while the net keeps them, a share of the body, and, unless its
-/// transition is inline, the thread its launch started for the body. It
+/// It holds shares of the tokens its transition took, which its function is
+/// lent while the net keeps them, a share of the function, and, unless its
+/// transition is inline, the thread its launch started for the function. It
 /// borrows nothing of the net, so it is `Send`. `run` turns it into a
-/// [`Completed`], and `start` hands one over when the body returns, which
-/// the net lands. The net starts the body of every firing a program
-/// launches itself ([`Net::fire`]), so none is ever dropped.
+/// [`Completed`], and `start` hands one over when the function returns,
+/// which the net lands. The net starts the function of every firing a
+/// program launches itself ([`Net::fire`]), so none is ever dropped.
 ///
 /// # A dropped firing
 ///
@@ -368,36 +372,38 @@ pub(crate) struct Launched {
     /// its tokens names it by. The net keeps what the launch took, by place
     /// and id ([`Flight`](crate::transition::Flight)).
     id: FiringId,
-    /// This firing's mark, when it handed or lent its body a token's net:
-    /// every such net holds a `Weak` to it, which lapses when this is
-    /// dropped, as landing begins (DESIGN §6.9). Declared before the
-    /// tokens, so that a firing dropped after its net ends its hold before
-    /// it drops the last share of a token, whose `Drop` then finds its nets
-    /// held by nothing.
+    /// This firing's mark, when it handed or lent its transition function a
+    /// token's net: every such net holds a `Weak` to it, which lapses when
+    /// this is dropped, as landing begins (DESIGN §6.9). Declared before
+    /// the tokens, so that a firing dropped after its net ends its hold
+    /// before it drops the last share of a token, whose `Drop` then finds
+    /// its nets held by nothing.
     hold: Option<Arc<Hold>>,
     /// Beside `consumed`, the firing's hold on each token it took: what its
-    /// body is lent, and what landing passes on or puts back.
+    /// transition function is lent, and what landing passes on or puts
+    /// back.
     taken: Vec<Holding>,
     /// A share of each token its read and survey arcs chose, in arc order,
-    /// which stay in their places: what its body is lent to look at, and
-    /// what holds each token from takers until the firing ends.
+    /// which stay in their places: what its transition function is lent to
+    /// look at, and what holds each token from takers until the firing
+    /// ends.
     reads: Vec<ErasedToken>,
     /// A share of the function, called by [`run`](Launched::run), or by a
     /// task for an async one.
     function: Function,
-    /// The body's arguments, which own what they hold or name the firing's
-    /// own shares, never a borrow into a place, which is what makes a
-    /// `Launched` `Send`.
+    /// The transition function's arguments, which own what they hold or
+    /// name the firing's own shares, never a borrow into a place, which is
+    /// what makes a `Launched` `Send`.
     args: Vec<Arg>,
-    /// Where the body runs: here, for an inline transition, or on the
-    /// thread the launch started for it. `None` while the firing is
-    /// reserved: its launch gives it one.
+    /// Where the transition function runs: here, for an inline transition,
+    /// or on the thread the launch started for it. `None` while the firing
+    /// is reserved: its launch gives it one.
     seat: Option<Seat>,
-    /// What the body has done, against the real-time limit, which the net
-    /// watches too.
+    /// What the transition function has done, against the real-time limit,
+    /// which the net watches too.
     watch: Arc<FunctionWatch>,
-    /// Where the body's result waits for the net, when the net starts the
-    /// body itself, and the firing's outcome.
+    /// Where the transition function's result waits for the net, when the
+    /// net starts the function itself, and the firing's outcome.
     end: Arc<End>,
     /// The mark the net keeps a `Weak` to
     /// ([`Flight::mark`](crate::transition::Flight::mark)), which lapses
@@ -416,14 +422,14 @@ pub(crate) struct Holding {
     pub(crate) carried: bool,
 }
 
-/// One argument of a firing's body, as the launch packs it: an argument in
-/// hand, or the next of the tokens the firing took or reads, lent when the
-/// body is called.
+/// One argument of a firing's transition function, as the launch packs it:
+/// an argument in hand, or the next of the tokens the firing took or reads,
+/// lent when the function is called.
 pub(crate) enum Arg {
     /// A parameter's clone.
     Ready(ErasedInput<'static>),
     /// A parameter of a reserved firing, which its launch reads
-    /// ([`Net::launch_reserved`]): never seen by a body.
+    /// ([`Net::launch_reserved`]): never seen by a transition function.
     Param,
     /// The next token taken, for a take arc of one token.
     Take,
@@ -435,7 +441,8 @@ pub(crate) enum Arg {
     /// The next this many tokens read, oldest first, for a survey arc or a
     /// read that declares a list, a list of 1 included.
     ReadMany(usize),
-    /// The body's own firing, for [`AskFiring`](crate::AskFiring).
+    /// The transition function's own firing, for
+    /// [`AskFiring`](crate::AskFiring).
     Firing,
 }
 
@@ -470,30 +477,31 @@ impl Launched {
         self.id
     }
 
-    /// Runs the body and waits for it, while the firing is in flight: on
-    /// the thread the launch started for it, or here for an
+    /// Runs the transition function and waits for it, while the firing is
+    /// in flight: on the thread the launch started for it, or here for an
     /// [inline](crate::TransitionBuilder::inline) transition. The program
     /// chooses when, the library where.
     ///
-    /// The wait ends when the body returns, or when the firing's time is
-    /// up, counted from its launch, whichever comes first. A body still
-    /// running then is abandoned: it runs on, its result going nowhere, and
-    /// the [`Completed`] that comes back fails as
-    /// [timed out](crate::FailureKind::TimedOut) when it lands. A body
-    /// whose time is up before its thread calls it is never called, and is
-    /// abandoned all the same. An inline body is waited for however long it
-    /// takes, and its result refused if late.
+    /// The wait ends when the function returns, or when the firing's time
+    /// is up, counted from its launch, whichever comes first. A function
+    /// still running then is abandoned: it runs on, its result going
+    /// nowhere, and the [`Completed`] that comes back fails as [timed
+    /// out](crate::FailureKind::TimedOut) when it lands. A function whose
+    /// time is up before its thread calls it is never called, and is
+    /// abandoned all the same. An inline function is waited for however
+    /// long it takes, and its result refused if late.
     ///
-    /// A panicking body does not panic this call: the body runs inside
-    /// [`catch_unwind`](std::panic::catch_unwind), and a panic becomes a
-    /// [`Panicked`](crate::Panicked) failure carried home like any
-    /// other. The panic message still reaches stderr through the panic hook,
-    /// which this crate does not touch.
+    /// A panicking function does not panic this call: the function runs
+    /// inside [`catch_unwind`](std::panic::catch_unwind), and a panic
+    /// becomes a [`Panicked`](crate::Panicked) failure carried home like
+    /// any other. The panic message still reaches stderr through the panic
+    /// hook, which this crate does not touch.
     ///
     /// # Panics
     ///
-    /// Not for a panicking body, as above. Under `panic = "abort"` there is
-    /// nothing to catch and the process dies, as that profile asked.
+    /// Not for a panicking function, as above. Under `panic = "abort"`
+    /// there is nothing to catch and the process dies, as that profile
+    /// asked.
     pub(crate) fn run(self) -> Completed {
         let (work, seat, head) = self.into_parts();
         let returned = match seat {
@@ -504,31 +512,32 @@ impl Launched {
         head.completed(returned)
     }
 
-    /// Starts the body and returns at once: on the thread the launch
-    /// started for it, where `deliver` is called with the [`Completed`]
-    /// when the body returns, or, for an
+    /// Starts the transition function and returns at once: on the thread
+    /// the launch started for it, where `deliver` is called with the
+    /// [`Completed`] when the function returns, or, for an
     /// [inline](crate::TransitionBuilder::inline) transition, here, before
     /// this returns.
     ///
     /// Nothing watches the time meanwhile: the net notices a firing whose
     /// time is up at its next call that launches, lands, waits or cancels,
     /// and fails it there, its tokens back ([`Net::catch_up`]). `deliver` is called all the same
-    /// when the body returns, late or not, and the net refuses a late
+    /// when the function returns, late or not, and the net refuses a late
     /// result.
     ///
     /// # Panics
     ///
-    /// Not for a panicking body, which fails the firing as for
-    /// [`run`](Launched::run). A `deliver` that panics does so on the body's
-    /// thread, and the `Completed` it held is dropped: the firing fails as
-    /// [cancelled](crate::FailureKind::Cancelled) at the net's next call.
+    /// Not for a panicking function, which fails the firing as for
+    /// [`run`](Launched::run). A `deliver` that panics does so on the
+    /// function's thread, and the `Completed` it held is dropped: the
+    /// firing fails as [cancelled](crate::FailureKind::Cancelled) at the
+    /// net's next call.
     pub(crate) fn start<F>(self, deliver: F)
     where
         F: FnOnce(Completed) + Send + 'static,
     {
         let (work, seat, head) = self.into_parts();
-        // A body that never starts is handed to no thread: its work is done
-        // here, in the call that launched it.
+        // A transition function that never starts is handed to no thread:
+        // its work is done here, in the call that launched it.
         let seat = if work.watch.refused_at_launch() {
             Seat::Inline
         } else {
@@ -550,8 +559,8 @@ impl Launched {
         }
     }
 
-    /// The firing's body and what it is lent, where it runs, and what the
-    /// [`Completed`] is made of beside what comes back.
+    /// The firing's transition function and what it is lent, where it runs,
+    /// and what the [`Completed`] is made of beside what comes back.
     fn into_parts(self) -> (Work, Seat, Head) {
         let Launched {
             net,
@@ -589,14 +598,16 @@ impl Launched {
         (work, seat, head)
     }
 
-    /// Where its body's result waits for the net, and its outcome.
+    /// Where its transition function's result waits for the net, and its
+    /// outcome.
     pub(crate) fn end(&self) -> Arc<End> {
         Arc::clone(&self.end)
     }
 
-    /// Has its body's return call `wake`, unless the net that launched it
-    /// gave it something to call already: a firing a net launched inside
-    /// another wakes the program of the net it was asked of.
+    /// Has its transition function's return call `wake`, unless the net
+    /// that launched it gave it something to call already: a firing a net
+    /// launched inside another wakes the program of the net it was asked
+    /// of.
     pub(crate) fn wake_if_none(&self, wake: Option<&Wake>) {
         if let Some(wake) = wake
             && !self.watch.has_wake()
@@ -606,7 +617,7 @@ impl Launched {
     }
 }
 
-/// What a body started elsewhere calls with what came back
+/// What a transition function started elsewhere calls with what came back
 /// ([`Launched::start`]): the firing's head, and what delivers its result.
 ///
 /// Dropped uncalled, with the job of a task its executor let go of, the
@@ -634,9 +645,9 @@ where
     }
 }
 
-/// What a [`Completed`] is made of beside what its body's run gives back:
-/// the firing's name and mark, which stay with the caller while the body
-/// runs elsewhere.
+/// What a [`Completed`] is made of beside what its transition function's
+/// run gives back: the firing's name and mark, which stay with the caller
+/// while the function runs elsewhere.
 struct Head {
     net: NetId,
     transition: TransitionId,
@@ -646,8 +657,8 @@ struct Head {
 }
 
 impl Head {
-    /// The firing come home: with what its body's run gave back, or with
-    /// nothing when it was given up at the end of its time.
+    /// The firing come home: with what its transition function's run gave
+    /// back, or with nothing when it was given up at the end of its time.
     fn completed(self, returned: Option<Returned>) -> Completed {
         let Head {
             net,
@@ -681,8 +692,8 @@ impl Head {
     }
 }
 
-/// A firing whose body has run: still in flight, the outputs waiting to
-/// land.
+/// A firing whose transition function has run: still in flight, the outputs
+/// waiting to land.
 ///
 /// `Send`, like the [`Launched`] it came from, so it can be posted back to
 /// the thread that holds the net. Hand it to [`Net::land`], which is the
@@ -692,17 +703,16 @@ impl Head {
 ///
 /// Dropping one fails its firing, as dropping a [`Launched`] does: the net
 /// puts its tokens back at its next call that launches, lands, waits or
-/// cancels ([a dropped firing](Launched#a-dropped-firing)), and the body's
-/// result is lost. A
-/// `land` that refuses one, handed to a net that did not launch it say,
-/// gives it back in its [`LandError`](crate::LandError), to be
-/// handed to the net that did.
+/// cancels ([a dropped firing](Launched#a-dropped-firing)), and the
+/// function's result is lost. A `land` that refuses one, handed to a net
+/// that did not launch it say, gives it back in its
+/// [`LandError`](crate::LandError), to be handed to the net that did.
 #[must_use = "a Completed that is dropped instead of landed fails: the net puts its tokens \
               back at its next call that launches, lands, waits or cancels"]
 pub(crate) struct Completed {
     /// The net that launched this firing.
     net: NetId,
-    /// The transition whose body ran.
+    /// The transition whose function ran.
     transition: TransitionId,
     /// The firing's id in its net. See [`Launched`](Launched#structfield.id).
     id: FiringId,
@@ -712,18 +722,21 @@ pub(crate) struct Completed {
     hold: Option<Arc<Hold>>,
     /// Beside `consumed`, the firing's hold on each token it took. See
     /// [`Launched`](Launched#structfield.taken). Empty for a firing given up
-    /// at the end of its time, whose abandoned body keeps them.
+    /// at the end of its time, whose abandoned transition function keeps
+    /// them.
     taken: Vec<Holding>,
     /// The firing's share of each token it reads, held until it lands. See
     /// [`Launched`](Launched#structfield.reads).
     reads: Vec<ErasedToken>,
-    /// What the body produced, or how it failed; `None` for a body that
-    /// had not returned when its time was up, or was never called.
+    /// What the transition function produced, or how it failed; `None` for
+    /// a function that had not returned when its time was up, or was never
+    /// called.
     outcome: Option<ErasedOutcome>,
-    /// Whether the firing was given up at the end of its time, its body's
-    /// thread keeping the firing's shares, rather than handed back.
+    /// Whether the firing was given up at the end of its time, its
+    /// transition function's thread keeping the firing's shares, rather
+    /// than handed back.
     away: bool,
-    /// What the body did, against the real-time limit.
+    /// What the transition function did, against the real-time limit.
     watch: Arc<FunctionWatch>,
     /// The mark the net keeps a `Weak` to, declared last. See
     /// [`Launched`](Launched#structfield.mark).
@@ -731,21 +744,23 @@ pub(crate) struct Completed {
 }
 
 impl Completed {
-    /// Whether the body produced outputs in time, rather than a failure (a
-    /// returned `Err` or a caught panic, which are the same thing by the
-    /// time they get here), a result after its time was up, or none.
+    /// Whether the transition function produced outputs in time, rather
+    /// than a failure (a returned `Err` or a caught panic, which are the
+    /// same thing by the time they get here), a result after its time was
+    /// up, or none.
     ///
     /// A driver may look before it lands, to decide what to do about a
     /// failure. It still has to land: that is what clears the in-flight
     /// mark, puts the tokens the firing took back, and logs the
     /// [`Failed`](crate::Event::Failed) event, and it is where the failure
-    /// is reported as [`FiringFailed`](crate::FiringFailed). A firing whose body succeeded may
-    /// still fail there, on an output its place refuses.
+    /// is reported as [`FiringFailed`](crate::FiringFailed). A firing whose
+    /// function succeeded may still fail there, on an output its place
+    /// refuses.
     pub(crate) fn succeeded(&self) -> bool {
         matches!(self.outcome, Some(ErasedOutcome::Ok(_))) && !self.watch.returned_late()
     }
 
-    /// The number of the try whose body ran.
+    /// The number of the try whose transition function ran.
     pub(crate) fn try_number(&self) -> u32 {
         self.watch.try_number
     }
@@ -757,7 +772,8 @@ impl fmt::Debug for Launched {
             .field("id", &self.id)
             .field("transition", &self.transition)
             .field("net", &self.net)
-            // The body is a closure, and the tokens may be of any type.
+            // The transition function is a closure, and the tokens may be
+            // of any type.
             .field("taken", &self.taken.len())
             .field("reads", &self.reads.len())
             .finish_non_exhaustive()
@@ -776,9 +792,9 @@ impl fmt::Debug for Completed {
     }
 }
 
-/// A body's arguments, the tokens its firing took or reads lent from the
-/// firing's own shares of them, in the order the launch packed them, each
-/// token taken with the ticket that names it.
+/// A transition function's arguments, the tokens its firing took or reads
+/// lent from the firing's own shares of them, in the order the launch
+/// packed them, each token taken with the ticket that names it.
 pub(crate) fn loans<'a>(
     args: Vec<Arg>,
     taken: &'a [Holding],
@@ -862,23 +878,23 @@ pub(crate) fn owned_loans(
 /// same order.
 const PACKED: &str = "a firing packs one argument per token it took or reads, in arc order";
 
-/// A firing in flight, wherever it runs: call the body, and turn a panic
-/// into a failure instead of letting it out.
+/// A firing in flight, wherever it runs: call the transition function, and
+/// turn a panic into a failure instead of letting it out.
 ///
-/// The one place a body is ever called, so the one place the catch belongs;
-/// a placement function composed after it has a catch of its own inside
-/// this one, so that its panic fails the firing of its own kind. A panic
-/// becomes [`Panicked`](crate::Panicked) and travels on as an
+/// The one place a transition function is ever called, so the one place the
+/// catch belongs; a placement function composed after it has a catch of its
+/// own inside this one, so that its panic fails the firing of its own kind.
+/// A panic becomes [`Panicked`](crate::Panicked) and travels on as an
 /// ordinary failure: the firing lands, the net stays consistent, and a
 /// worker thread running this survives to report it (DESIGN §7).
 ///
 /// [`AssertUnwindSafe`] is the honest answer rather than a dodge. What the
-/// call touches is the body, which is `Fn` and keeps no state between
-/// firings (what it holds that is not the net's, a cache behind a lock say,
-/// is documented on `Panicked` as the author's to reason about), and
-/// this firing's arguments, which are owned here and dropped with the
-/// unwind. The net is not in scope at all: the body is lent the firing's
-/// own shares, which it cannot change.
+/// call touches is the transition function, which is `Fn` and keeps no
+/// state between firings (what it holds that is not the net's, a cache
+/// behind a lock say, is documented on `Panicked` as the author's to reason
+/// about), and this firing's arguments, which are owned here and dropped
+/// with the unwind. The net is not in scope at all: the transition function
+/// is lent the firing's own shares, which it cannot change.
 ///
 /// What the function came to is told with a write a net it was lent
 /// refused it as it is marked returned ([`FunctionWatch::finish`]).

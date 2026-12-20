@@ -1,6 +1,6 @@
 //! The landing of a firing, [`land`](Net::land): the in-flight mark
-//! cleared first of all, then what the body produced landed in its output
-//! places, or its failure accounted for.
+//! cleared first of all, then what the transition function produced landed
+//! in its output places, or its failure accounted for.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -83,7 +83,7 @@ fn tried_again(kind: FailureKind) -> bool {
 /// What a landing has checked and settled before it writes
 /// ([`prepare`](Net::prepare)): each output resolved, beside the output arc
 /// it goes by, the outputs whose nets were swapped in, and the keys of each
-/// output and of each token the body's writes put or move.
+/// output and of each token the transition function's writes put or move.
 struct Prepared {
     resolved: Vec<(PlaceId, Checked)>,
     out_arcs: Vec<usize>,
@@ -115,21 +115,21 @@ const KEPT: &str = "a place keeps the tokens a firing in flight took";
 impl Net {
     // ----- landing --------------------------------------------------------
 
-    /// Lands a firing whose body the caller ran itself, for this crate's
-    /// unit tests ([`land_handed`](Net::land_handed) for the library's own
-    /// callers). It clears the in-flight mark and writes what the body
-    /// produced.
+    /// Lands a firing whose transition function the caller ran itself, for
+    /// this crate's unit tests ([`land_handed`](Net::land_handed) for the
+    /// library's own callers). It clears the in-flight mark and writes what
+    /// the transition function produced.
     ///
-    /// All or nothing: every output, and every write the body made into a
-    /// net it reaches, is checked before any token lands, its place, a
-    /// token passed on, and the keys its place reads, so a firing that
-    /// cannot be applied writes nothing at all and fails, its tokens back
-    /// where they were and the nets it reaches as they were. The mark is
-    /// cleared first of all, on the failing path too, so that a failure
-    /// never strands the transition in flight. The firing's hold on the
-    /// nets it lent its body ends then too: a token it used up is dropped
-    /// held by nothing, and its `Drop` may work its nets as the program
-    /// does.
+    /// All or nothing: every output, and every write the transition
+    /// function made into a net it reaches, is checked before any token
+    /// lands, its place, a token passed on, and the keys its place reads,
+    /// so a firing that cannot be applied writes nothing at all and fails,
+    /// its tokens back where they were and the nets it reaches as they
+    /// were. The mark is cleared first of all, on the failing path too, so
+    /// that a failure never strands the transition in flight. The firing's
+    /// hold on the nets it lent its transition function ends then too: a
+    /// token it used up is dropped held by nothing, and its `Drop` may work
+    /// its nets as the program does.
     ///
     /// Emits [`Event::Landed`] naming the firing and the tokens that landed
     /// (or [`Event::Failed`] if the firing failed), and adds one to the
@@ -146,31 +146,31 @@ impl Net {
     /// another net, [`NetError::NotInFlight`] if this net has not that
     /// firing in flight (its transition has none, or another), and
     /// [`NetError::FiringFailed`] if the
-    /// body returned `Err` or panicked, named a place it may not write
-    /// to, here or in a net it reaches, passed on or carried on a token it
-    /// may not ([`PassOnRefused`]), or produced or wrote a token whose keys
-    /// its place refuses ([`KeyRefused`](crate::KeyRefused),
-    /// a key function's panic included). The net is untouched in the first
+    /// transition function returned `Err` or panicked, named a place it may
+    /// not write to, here or in a net it reaches, passed on or carried on a
+    /// token it may not ([`PassOnRefused`]), or produced or wrote a token
+    /// whose keys its place refuses ([`KeyRefused`](crate::KeyRefused), a
+    /// key function's panic included). The net is untouched in the first
     /// two cases (the firings it finds dropped are not ended either), and
     /// the `Completed` comes back in the error
-    /// ([`into_completed`](LandError::into_completed)), so that it can still
-    /// land in the net that launched it. In the third the net is consistent,
-    /// with the firing's tokens back in their places, and the transition no
-    /// longer in flight: nothing comes back.
+    /// ([`into_completed`](LandError::into_completed)), so that it can
+    /// still land in the net that launched it. In the third the net is
+    /// consistent, with the firing's tokens back in their places, and the
+    /// transition no longer in flight: nothing comes back.
     ///
     /// `?` turns the error into a [`NetError`], dropping a `Completed` it
     /// carries.
     ///
     /// # Panics
     ///
-    /// Not for a panicking body, whose panic arrives as a failure, nor for a
-    /// key function's, which fails the firing, nor for a
+    /// Not for a panicking transition function, whose panic arrives as a
+    /// failure, nor for a key function's, which fails the firing, nor for a
     /// [`Nested::nets_mut`](crate::Nested::nets_mut) that panics as a token
     /// is carried on ([`Lent::carry_on`](crate::Lent::carry_on)). One that
-    /// answered then and panics later, as the body's writes into the nets
-    /// it reaches are applied, goes on to the caller. The mark is cleared
-    /// by then, so the transition is not left in flight; what had been
-    /// written stays, and the rest is lost.
+    /// answered then and panics later, as the transition function's writes
+    /// into the nets it reaches are applied, goes on to the caller. The
+    /// mark is cleared by then, so the transition is not left in flight;
+    /// what had been written stays, and the rest is lost.
     #[cfg(test)]
     pub(crate) fn land(&mut self, completed: Completed) -> Result<(), LandError> {
         self.land_handed(completed)
@@ -215,11 +215,11 @@ impl Net {
         self.land_completed(completed).map_err(LandError::failed)
     }
 
-    /// Lands every firing of this net whose body has returned and whose
-    /// result waits here, in the order the firings were launched: what
-    /// every call that lands does first. Hands back what it landed or
-    /// failed, each with its outcome, together with any other firing swept
-    /// while doing so.
+    /// Lands every firing of this net whose transition function has
+    /// returned and whose result waits here, in the order the firings were
+    /// launched: what every call that lands does first. Hands back what it
+    /// landed or failed, each with its outcome, together with any other
+    /// firing swept while doing so.
     pub(crate) fn land_returned(&mut self) -> Vec<Firing> {
         let mut ready: Vec<FiringId> = self
             .transitions
@@ -241,9 +241,10 @@ impl Net {
         ended
     }
 
-    /// Lands firing `firing` of this net, if its body has returned and its
-    /// result waits here: its handle, with its outcome. `None` when it is
-    /// not in flight here, or its result does not wait here.
+    /// Lands firing `firing` of this net, if its transition function has
+    /// returned and its result waits here: its handle, with its outcome.
+    /// `None` when it is not in flight here, or its result does not wait
+    /// here.
     pub(crate) fn land_firing(&mut self, firing: FiringId) -> Option<Firing> {
         self.land_firing_into(firing, &mut Vec::new())
     }
@@ -308,8 +309,8 @@ impl Net {
         self.mark_transition(transition);
         // The room it held is free again, whether it lands or fails: what
         // it produces lands in the same change. So is the room it reserved
-        // in the nets it took, though a body abandoned below keeps its hold.
-        // A firing that tries again holds both again.
+        // in the nets it took, though a transition function abandoned below
+        // keeps its hold. A firing that tries again holds both again.
         self.release_room(&flight.room);
         let kept_hold = flight.hold.upgrade();
         if let Some(hold) = &kept_hold {
@@ -317,10 +318,11 @@ impl Net {
         }
         // Whether a failure of a kind that is tried again tries again.
         let tries_left = flight.try_number < self.transitions[transition.0 as usize].tries();
-        // A body that had not returned when it ran out of a limit, or never
-        // started, or that returned late, fails as out of time, by the limit
-        // it ran out of first, whatever it made: its result and its writes
-        // are refused. One still running is abandoned, and runs on.
+        // A transition function that had not returned when it ran out of a
+        // limit, or never started, or that returned late, fails as out of
+        // time, by the limit it ran out of first, whatever it made: its
+        // result and its writes are refused. One still running is
+        // abandoned, and runs on.
         let late = match &outcome {
             None => Some(watch.abandon(watch.let_go())),
             Some(_) if watch.returned_late() => Some(false),
@@ -429,22 +431,22 @@ impl Net {
         let outcome = outcome.expect("a function that returned in time has an outcome");
         // Told only if the firing lands: `land_outcome` drops it otherwise.
         let note = watch.take_note();
-        // The body has returned, so the firing's hold on the nets it lent
-        // ends here, its writes and its refusal taken out first: a token
-        // used up below is held by nothing, and its `Drop` may do what it
-        // likes with its nets.
+        // The transition function has returned, so the firing's hold on the
+        // nets it lent ends here, its writes and its refusal taken out
+        // first: a token used up below is held by nothing, and its `Drop`
+        // may do what it likes with its nets.
         let writes = hold.as_deref().map(Hold::take_writes).unwrap_or_default();
         let refused_nets = hold.as_deref().and_then(Hold::refused_nets);
         let limited = hold.as_deref().is_some_and(Hold::wrote_limited);
         let carried: Vec<bool> = taken.iter().map(|holding| holding.carried).collect();
         // The firing's own failure, decided before anything is let go of,
-        // with its kind: the body returned `Err`, panicked or wrote where it
-        // may not, or its writes take a place over its capacity as they land
-        // together, each as it was asked as it was made; its placement
-        // function panicked; or its deadline failed at the launch, which is
-        // no failure of either. A firing with tries left tries again, but
-        // for a failure of a function the net is given, and one a result
-        // that cannot be placed follows.
+        // with its kind: the transition function returned `Err`, panicked
+        // or wrote where it may not, or its writes take a place over its
+        // capacity as they land together, each as it was asked as it was
+        // made; its placement function panicked; or its deadline failed at
+        // the launch, which is no failure of either. A firing with tries
+        // left tries again, but for a failure of a function the net is
+        // given, and one a result that cannot be placed follows.
         let (produced, mut failure): (_, Option<Failure>) = match outcome {
             ErasedOutcome::Ok(produced) => {
                 let refused = if limited {
@@ -472,8 +474,9 @@ impl Net {
                     FailureKind::PlacementFunction,
                 )),
             ),
-            // A write refused that the body did not pass on fails the
-            // firing, and what the body came to after it is told after it.
+            // A write refused that the transition function did not pass on
+            // fails the firing, and what the function came to after it is
+            // told after it.
             ErasedOutcome::Refused(refused) => {
                 let (refusal, then) = *refused;
                 let later = match then {
@@ -596,22 +599,22 @@ impl Net {
         }
     }
 
-    /// Places what the body produced and applies what it wrote into the
-    /// nets it reaches, or accounts for its failure.
+    /// Places what the transition function produced and applies what it
+    /// wrote into the nets it reaches, or accounts for its failure.
     ///
     /// All or nothing, in four passes. The first checks every output, as
     /// DESIGN §6.2 asks, and every token passed on or moved into a port:
     /// one this firing took, once. The second puts the real nets into each
     /// token carried on, in place of its stand-ins, so that its keys read
     /// them. The third reads the keys of every token that would land, in a
-    /// place here or in a port of a net the body reaches. Until here a
+    /// place here or in a port of a net the function reaches. Until here a
     /// failure undoes the swaps and puts every token back. The fourth
-    /// writes: the body's writes into each net, then the outputs.
+    /// writes: the function's writes into each net, then the outputs.
     ///
-    /// The body's own failure was found before: anything that goes wrong
-    /// here fails the firing as [`FailureKind::Unplaced`], which is never
-    /// tried again. The body's `note` is told with the landing, and dropped
-    /// with a failure.
+    /// The function's own failure was found before: anything that goes
+    /// wrong here fails the firing as [`FailureKind::Unplaced`], which is
+    /// never tried again. The function's `note` is told with the landing,
+    /// and dropped with a failure.
     fn land_outcome(
         &mut self,
         firing: Landing,
@@ -657,7 +660,8 @@ impl Net {
         }
         // What is reserved in the nets of the tokens an arc that cancels it
         // took is cancelled now, the firing standing and nothing landed yet,
-        // the body's writes after it; told before the `Landed`.
+        // the transition function's writes after it; told before the
+        // `Landed`.
         let (cancelled, cancelling) =
             self.cancel_reserved_taken(transition, (&consumed, &arcs), &mut kept, &mut resolved);
         let (mut written, panicked) =
@@ -721,9 +725,9 @@ impl Net {
         // carried on with the stand-ins it was left with.
         drop(kept);
 
-        // Rule 2 of DESIGN §6.6: what the body wrote into a nested token that
-        // landed is logged before the event that ends the firing, under the
-        // place and the id that event announces for it.
+        // Rule 2 of DESIGN §6.6: what the transition function wrote into a
+        // nested token that landed is logged before the event that ends the
+        // firing, under the place and the id that event announces for it.
         // An observer that panics as they are told does so once the firing
         // has landed whole.
         let ((), lifting) = self.keeping_panics(|net| {
@@ -769,13 +773,13 @@ impl Net {
         writes: &[Write],
         limited: bool,
     ) -> Result<Prepared, BoxedError> {
-        // A positional element's or a field's index came from the body's
-        // return type, which was matched against the output arcs at compile
-        // time, and a routed payload's from the table resolved when the
-        // transition was declared, so their target is an index and the bound
-        // stays a `debug_assert!`. A [`Placement`](crate::Placement) names
-        // its arcs itself, from data, so its targets are checked here, in
-        // the order of its list.
+        // A positional element's or a field's index came from the
+        // transition function's return type, which was matched against the
+        // output arcs at compile time, and a routed payload's from the
+        // table resolved when the transition was declared, so their target
+        // is an index and the bound stays a `debug_assert!`. A
+        // [`Placement`](crate::Placement) names its arcs itself, from data,
+        // so its targets are checked here, in the order of its list.
         //
         // A placement's tokens land in the order of its list, so two arcs
         // into one place may be interleaved; every other result lands arc by
@@ -811,8 +815,8 @@ impl Net {
         }
         self.check_arcs(firing, &out_arcs, &resolved)?;
         self.check_reaches(firing, writes)?;
-        // A body's removals meet the minimum here alone, on the whole of its
-        // writes into each place, before anything lands.
+        // A transition function's removals meet the minimum here alone, on
+        // the whole of its writes into each place, before anything lands.
         if limited {
             self.check_written_minimum(&firing.consumed, writes)?;
         }
@@ -825,8 +829,8 @@ impl Net {
         // Every token's keys are read for its place, once: a number with a
         // fraction that is not finite, or a key function that panics, fails
         // the firing, and the values read are the ones the token is indexed
-        // by when it lands. A token that carries nets the body wrote into is
-        // read again once they are written.
+        // by when it lands. A token that carries nets the transition
+        // function wrote into is read again once they are written.
         match self.read_landing_keys(firing, &resolved, writes) {
             Ok((out_keys, write_keys)) => Ok(Prepared {
                 resolved,
@@ -842,11 +846,11 @@ impl Net {
         }
     }
 
-    /// What landing `produced`, the result of a body whose write was
-    /// refused, with the writes it made, would have failed with, nothing
-    /// written: what it fails with alone, to be told after the refusal
-    /// ([`FiringFailed::later`]). Its writes are checked as a landing checks
-    /// them before it tries again, and then its result as
+    /// What landing `produced`, the result of a transition function whose
+    /// write was refused, with the writes it made, would have failed with,
+    /// nothing written: what it fails with alone, to be told after the
+    /// refusal ([`FiringFailed::later`]). Its writes are checked as a
+    /// landing checks them before it tries again, and then its result as
     /// [`prepare`](Net::prepare) does, every net swapped back.
     fn would_fail(
         &mut self,
@@ -952,7 +956,8 @@ impl Net {
                 match carried_on {
                     None => Checked::PassedOn(ticket.token),
                     // Only a loan of a token that carries nets is carried
-                    // on, which `carry_on` makes sure of in the body.
+                    // on, which `carry_on` makes sure of in the transition
+                    // function.
                     Some(_) if !firing.carried[ticket.token] => {
                         return Err(self.refused(transition, PassOnFault::NotThisFiring));
                     }
@@ -1079,15 +1084,15 @@ impl Net {
         Ok(())
     }
 
-    /// Refuses what the body put into the nets of the tokens it took, should
-    /// it not keep to the reaches of the arcs that took them: a token the
-    /// firing took moved into a place whose reach does not pass on that
-    /// token's arc, or a new token put where it passes on; or, in a net a
-    /// token taken carries that has a place of its arc's reach, a number
-    /// put there that the entry does not allow, none included, or a number
-    /// removed there below the least the entry states, or other than its
-    /// exact number. A [`ReachRefused`]; read before the nets are swapped,
-    /// in the tokens taken.
+    /// Refuses what the transition function put into the nets of the tokens
+    /// it took, should it not keep to the reaches of the arcs that took
+    /// them: a token the firing took moved into a place whose reach does
+    /// not pass on that token's arc, or a new token put where it passes on;
+    /// or, in a net a token taken carries that has a place of its arc's
+    /// reach, a number put there that the entry does not allow, none
+    /// included, or a number removed there below the least the entry
+    /// states, or other than its exact number. A [`ReachRefused`]; read
+    /// before the nets are swapped, in the tokens taken.
     fn check_reaches(&self, firing: &Landing, writes: &[Write]) -> Result<(), BoxedError> {
         let slot = &self.transitions[firing.transition.0 as usize];
         let refused = |arc: usize, place: &str, why: OutputFault| -> BoxedError {
@@ -1341,10 +1346,10 @@ impl Net {
         }
     }
 
-    /// The body's writes into the nets it reaches into a place with a
-    /// limit, by net and place in the order of the first write to each:
-    /// how many go in, and how many leave. Read before the nets are
-    /// swapped, in the tokens taken.
+    /// The transition function's writes into the nets it reaches into a
+    /// place with a limit, by net and place in the order of the first write
+    /// to each: how many go in, and how many leave. Read before the nets
+    /// are swapped, in the tokens taken.
     fn written_tally(
         &self,
         consumed: &[(PlaceId, TokenId)],
@@ -1376,9 +1381,9 @@ impl Net {
         tally
     }
 
-    /// Refuses the body's writes into the nets it reaches, should they,
-    /// landing together, take a place with a capacity over it, as each
-    /// write was asked as it was made
+    /// Refuses the transition function's writes into the nets it reaches,
+    /// should they, landing together, take a place with a capacity over it,
+    /// as each write was asked as it was made
     /// ([`CarriedNet::put`](crate::CarriedNet::put)).
     fn check_written_room(
         &self,
@@ -1392,14 +1397,14 @@ impl Net {
         Ok(())
     }
 
-    /// Refuses the body's writes into the nets it reaches, should they,
-    /// judged on the whole for each place, leave it with fewer tokens
-    /// present than before and fewer than its minimum: a
+    /// Refuses the transition function's writes into the nets it reaches,
+    /// should they, judged on the whole for each place, leave it with fewer
+    /// tokens present than before and fewer than its minimum: a
     /// [`NetError::BelowMinimum`] naming the net, for the first such place
-    /// in the order of the body's first write to each. Tokens out with a
-    /// firing reserved or in flight are not present, and neither are those
-    /// a cancel of what is reserved would put back, since this comes before
-    /// it.
+    /// in the order of the function's first write to each. Tokens out with
+    /// a firing reserved or in flight are not present, and neither are
+    /// those a cancel of what is reserved would put back, since this comes
+    /// before it.
     fn check_written_minimum(
         &self,
         consumed: &[(PlaceId, TokenId)],
@@ -1513,11 +1518,12 @@ impl Net {
         Ok((out, written))
     }
 
-    /// Applies what the body wrote into the nets it reaches, each net's
-    /// writes in the order the body made them, those into a token moved
-    /// into a port before it moves. Gives, per token taken, whether its
-    /// nets were written, and the first panic of an observer told of a
-    /// write, kept to go on once the firing has landed.
+    /// Applies what the transition function wrote into the nets it reaches,
+    /// each net's writes in the order it made them,
+    /// those into a token moved into a port before it moves. Gives, per
+    /// token taken, whether its nets were written, and the first panic of
+    /// an observer told of a write, kept to go on once the firing has
+    /// landed.
     ///
     /// A net written here is lent, if this one is observed, a deferral:
     /// its events wait to be told until the token that carries it has its
@@ -1544,7 +1550,8 @@ impl Net {
             by_carrier[write.at.0].push((write, keys));
         }
         // A token moved into a port has its own writes applied first: the
-        // moves of one body make a forest, since each loan is spent once.
+        // moves of one transition function make a forest, since each loan
+        // is spent once.
         let mut order = Vec::with_capacity(consumed.len());
         let mut seen = vec![false; consumed.len()];
         for carrier in 0..consumed.len() {
@@ -1644,7 +1651,8 @@ impl Net {
     }
 
     /// [`fail`](Net::fail), saying what still holds the tokens it held: its
-    /// function, which runs on, abandoned, or its body's thread.
+    /// function, which runs on, abandoned, or its transition function's
+    /// thread.
     fn fail_so(
         &mut self,
         firing: Landing,

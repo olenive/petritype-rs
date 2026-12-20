@@ -45,9 +45,9 @@ impl Drop for Delivers {
     }
 }
 
-/// What the launch hands [`Net::launch_now`]: the body's arguments, what
-/// the firing took and read, its hold on the nets it handed its body, and
-/// what [`take`] gathered.
+/// What the launch hands [`Net::launch_now`]: the transition function's
+/// arguments, what the firing took and read, its hold on the nets it handed
+/// its function, and what [`take`] gathered.
 struct Launch {
     args: Vec<Arg>,
     took: Took,
@@ -55,8 +55,8 @@ struct Launch {
     /// The room it reserves, by place with a capacity.
     room: Vec<(PlaceId, u32)>,
     /// Every room it reserves, as it is told: [`room`](Launch::room)'s,
-    /// then that for its body's puts in the nets it takes, which its hold
-    /// keeps.
+    /// then that for its transition function's puts in the nets it takes,
+    /// which its hold keeps.
     room_reserved: Vec<RoomReserved>,
     /// Each arc of every token a limit held to fewer than it accepted.
     left_behind: Vec<crate::limits::LeftBehind>,
@@ -90,10 +90,11 @@ struct Took {
 impl Net {
     // ----- launching ------------------------------------------------------
 
-    /// Launches a firing and hands back the firing with its body in hand,
-    /// for this crate's unit tests, which run the body and land it
-    /// themselves. It refuses as a named [`fire`](Net::fire) does, but for
-    /// the capacity in threads, which it does not count.
+    /// Launches a firing and hands back the firing with its transition
+    /// function in hand, for this crate's unit tests, which run the
+    /// function and land it themselves. It refuses as a named
+    /// [`fire`](Net::fire) does, but for the capacity in threads, which it
+    /// does not count.
     #[cfg(test)]
     #[must_use = "a Launched that is dropped instead of landed fails: the net puts its tokens \
                   back at its next call that launches, lands, waits or cancels"]
@@ -106,12 +107,12 @@ impl Net {
         Ok(self.launch_now(transition, priority)?)
     }
 
-    /// `launch_by_hand` for a driver's step, the body's seat found:
-    /// its worker, or the driver's thread for an inline transition, and the
-    /// priority the step launches at. The driver refuses a run while a
-    /// function the engine abandoned runs before it launches, so this does
-    /// not ask again, and the step chose among what was firable when it
-    /// started, so this does not ask whether it is outranked.
+    /// `launch_by_hand` for a driver's step, the transition function's seat
+    /// found: its worker, or the driver's thread for an inline transition,
+    /// and the priority the step launches at. The driver refuses a run
+    /// while a function the engine abandoned runs before it launches, so
+    /// this does not ask again, and the step chose among what was firable
+    /// when it started, so this does not ask whether it is outranked.
     pub(crate) fn launch_on(
         &mut self,
         transition: TransitionId,
@@ -185,13 +186,14 @@ impl Net {
         Ok(self.launch_seated(transition, seat, priority))
     }
 
-    /// Sets what starts the thread each launch of this net hands a body to
-    /// that is not [inline](crate::TransitionBuilder::inline): `start`
-    /// runs the work it is handed on a new thread and returns, or returns
-    /// the error that says why no thread could be had, and the launch is
-    /// then refused, [`NetError::ThreadUnavailable`], before it takes
-    /// anything. A net is built with the library's own, which names its
-    /// threads `petritype call`.
+    /// Sets what starts the thread each launch of this net hands a
+    /// transition function to that is not
+    /// [inline](crate::TransitionBuilder::inline): `start` runs the work it
+    /// is handed on a new thread and returns, or returns the error that
+    /// says why no thread could be had, and the launch is then refused,
+    /// [`NetError::ThreadUnavailable`], before it takes anything. A net is
+    /// built with the library's own, which names its threads `petritype
+    /// call`.
     ///
     /// It holds for this net's own launches, in `fire`, `step`, a press,
     /// the deep steps and the sequential driver, and not for a net inside
@@ -216,11 +218,11 @@ impl Net {
         self.thread_starter = start;
     }
 
-    /// Where the body of a firing of `transition` will run: here, for an
-    /// inline transition; in a task the tree's spawner takes now, for an
-    /// async function; else on a thread the net's thread starter
-    /// (`Net::set_thread_starter`, for the tests) starts now for it. Each
-    /// waits for its job. Asked before anything moves.
+    /// Where the transition function of a firing of `transition` will run:
+    /// here, for an inline transition; in a task the tree's spawner takes
+    /// now, for an async function; else on a thread the net's thread
+    /// starter (`Net::set_thread_starter`, for the tests) starts now for
+    /// it. Each waits for its job. Asked before anything moves.
     ///
     /// # Errors
     ///
@@ -277,9 +279,10 @@ impl Net {
         })
     }
 
-    /// [`launch_now`](Net::launch_now), the body's seat found: its own
-    /// thread, the caller's, or a driver's worker. A transition that waits
-    /// for its launch is reserved instead ([`reserve_now`](Net::reserve_now)).
+    /// [`launch_now`](Net::launch_now), the transition function's seat
+    /// found: its own thread, the caller's, or a driver's worker. A
+    /// transition that waits for its launch is reserved instead
+    /// ([`reserve_now`](Net::reserve_now)).
     pub(crate) fn launch_seated(
         &mut self,
         transition: TransitionId,
@@ -499,9 +502,9 @@ impl Net {
         launched
     }
 
-    /// The launch of firing `id` of `transition`, reserved: its body is
-    /// handed `value` and the net's parameters as they are now, its time
-    /// counts from here, it is counted as launched and its
+    /// The launch of firing `id` of `transition`, reserved: its transition
+    /// function is handed `value` and the net's parameters as they are now,
+    /// its time counts from here, it is counted as launched and its
     /// [`Launched`](Event::Launched), with no tokens, is logged. Handed
     /// back on `seat`, for its caller to start; its priority holds lower
     /// transitions back from here. A parameter's `Clone` runs first, and
@@ -563,10 +566,10 @@ impl Net {
         launched
     }
 
-    /// The parameters the body of a firing of the transition at `index`
-    /// names, as they are now, each a clone at its place among the body's
-    /// arguments: what a launch of a reserved firing, and each try after
-    /// the first, reads. A parameter's `Clone` runs here.
+    /// The parameters the transition function of a firing of the transition
+    /// at `index` names, as they are now, each a clone at its place among
+    /// the function's arguments: what a launch of a reserved firing, and
+    /// each try after the first, reads. A parameter's `Clone` runs here.
     fn params_now(&self, index: usize) -> Vec<(usize, Arg)> {
         self.transitions[index]
             .args
@@ -598,8 +601,8 @@ impl Net {
     }
 
     /// The launch of the next try of firing `id` of `transition`, between
-    /// tries: its body handed the firing's tokens, its launch value and
-    /// `params`, the net's parameters as they are now
+    /// tries: its transition function handed the firing's tokens, its
+    /// launch value and `params`, the net's parameters as they are now
     /// ([`try_params`](Net::try_params)), its real-time limit counting from
     /// here, its deadline the one worked out at its first launch, and its
     /// [`TryLaunched`](Event::TryLaunched) logged. Handed back on `seat`,
@@ -641,8 +644,8 @@ impl Net {
         launched.seat = Some(seat);
         launched.watch.set_wake(wake);
         // Its real time counts from here; its deadline is the firing's, and
-        // the launch its body is told is the firing's first, as every list
-        // of the firing gives it.
+        // the launch its transition function is told is the firing's first,
+        // as every list of the firing gives it.
         launched.watch.launch(launch_value, first, None);
         if let Some(hold) = &launched.hold {
             hold.next_try(&launched.watch);
@@ -661,11 +664,12 @@ impl Net {
         launched
     }
 
-    /// Launches `transition`, known able to launch, its body on `seat`, and
-    /// starts the body at once: on its thread, or here for an inline
-    /// transition. Its result waits with the net once it has returned, for
-    /// a call to land ([`land_returned`](Net::land_returned)). The firing
-    /// as the program is handed it.
+    /// Launches `transition`, known able to launch, its transition function
+    /// on `seat`, and starts the function at once: on its thread, or here
+    /// for an inline transition. Its result waits with the net once it has
+    /// returned, for a call to land
+    /// ([`land_returned`](Net::land_returned)). The firing as the program
+    /// is handed it.
     pub(crate) fn launch_started(
         &mut self,
         transition: TransitionId,
@@ -677,8 +681,9 @@ impl Net {
     }
 
     /// Whether firing `firing` of `transition`, just launched, lands in the
-    /// call that launched it: an inline transition's, and one whose body
-    /// never starts ([`refused_at_launch`](crate::firing::FunctionWatch::refused_at_launch)).
+    /// call that launched it: an inline transition's, and one whose
+    /// transition function never starts
+    /// ([`refused_at_launch`](crate::firing::FunctionWatch::refused_at_launch)).
     pub(crate) fn lands_at_launch(&self, transition: TransitionId, firing: FiringId) -> bool {
         let slot = &self.transitions[transition.0 as usize];
         slot.inline
@@ -687,8 +692,8 @@ impl Net {
                 .is_some_and(|flight| flight.watch.refused_at_launch())
     }
 
-    /// Starts the body of `launched`, which this net launched: its result
-    /// waits with the net once it has returned.
+    /// Starts the transition function of `launched`, which this net
+    /// launched: its result waits with the net once it has returned.
     pub(crate) fn start(&self, launched: Launched) -> Firing {
         let end = Arc::clone(&launched.end);
         let firing = Firing::own(
@@ -722,10 +727,10 @@ impl Net {
             observed: self.observed(),
             ..Took::default()
         };
-        // The mark of this firing, made when it first lends its body a
-        // token's net, and held until the firing ends (DESIGN §6.9).
-        // A panic before the firing is packed drops it, and every net it
-        // marked is held by nothing again.
+        // The mark of this firing, made when it first lends its transition
+        // function a token's net, and held until the firing ends (DESIGN
+        // §6.9). A panic before the firing is packed drops it, and every
+        // net it marked is held by nothing again.
         let mut hold = None;
         // Field by field, so that the input places can be emptied while the
         // arc list and the parameter values are read out of the net beside
@@ -880,7 +885,8 @@ enum Bound {
     Ready(ErasedInput<'static>),
     /// A parameter of a reserved firing, read at its launch.
     Param,
-    /// The body's own firing, made when the body is called.
+    /// The transition function's own firing, made when the function is
+    /// called.
     Firing,
     /// A take: the token `token`, at `at` in `place`, with its keys.
     Take {
@@ -901,7 +907,8 @@ enum Bound {
     },
     /// A read or a survey arc: a share of each token it chose, oldest
     /// first, with its id, which stays in `place`. `one` for an arc of one
-    /// token, which hands its body that token rather than a list.
+    /// token, which hands its transition function that token rather than a
+    /// list.
     Read {
         arc: usize,
         place: PlaceId,
@@ -943,10 +950,10 @@ enum Bound {
 /// since its transition could launch only with none of them so held.
 ///
 /// A [`Param<T>`](crate::Param) argument is a clone of the net's current
-/// value, taken here (DESIGN §10): the body may run for a long time
-/// somewhere else, and a [`set_param`](Net::set_param) meanwhile must not
-/// change what it is working with. A parameter takes nothing, so it is not
-/// in `consumed` and puts nothing in an event.
+/// value, taken here (DESIGN §10): the transition function may run for a
+/// long time somewhere else, and a [`set_param`](Net::set_param) meanwhile
+/// must not change what it is working with. A parameter takes nothing, so
+/// it is not in `consumed` and puts nothing in an event.
 ///
 /// The transition's `args` are the tuple order (one entry per argument,
 /// saying which input arc or which parameter fills it), because its
@@ -1161,8 +1168,8 @@ fn mark_taken(
         };
         for at in at {
             let (_, value) = slot.tokens.get_mut(at).expect(NON_EMPTY);
-            // The body reaches the token's nets by this arc once it is
-            // taken, until the firing ends.
+            // The transition function reaches the token's nets by this arc
+            // once it is taken, until the firing ends.
             let make = || reaching.take().expect("the hold is made once")();
             mark(nested, value, &Mark::by_arc(hold, make, arc, watch));
         }
@@ -1292,8 +1299,9 @@ impl Took {
 
 /// One token out of its place's queue and into the place's keeping, out of
 /// the key index: the firing's hold on it, a share of what the place keeps.
-/// A token that carries nets is kept so too: its body reads the nets and
-/// its writes into them land with the firing, so nothing moves before.
+/// A token that carries nets is kept so too: its transition function reads
+/// the nets and its writes into them land with the firing, so nothing moves
+/// before.
 fn keep(
     slot: &mut PlaceSlot,
     index: &mut KeyIndex,
@@ -1350,9 +1358,9 @@ fn resolve_port(
     )
 }
 
-/// A firing launched with its body in hand, for this crate's tests: what
-/// `launch`, [`Launched::run`] and [`Launched::start`] do that `fire`
-/// does within one call.
+/// A firing launched with its transition function in hand, for this crate's
+/// tests: what `launch`, [`Launched::run`] and [`Launched::start`] do that
+/// `fire` does within one call.
 #[cfg(test)]
 mod tests {
     use std::io;

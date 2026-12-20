@@ -42,10 +42,10 @@ pub struct FiringInFlight {
     pub tokens: Vec<InputToken>,
     /// The room it holds in each place with a capacity it may produce
     /// into, beyond the tokens it took from there ([`Net::holding`]), in
-    /// the order of its output arcs; then, for its body's puts in the nets
-    /// of the tokens it took, in the order of its input arcs, of each
-    /// arc's tokens, of the entries of its reach and of the nets each token
-    /// carries. Given back as it lands or fails.
+    /// the order of its output arcs; then, for its transition function's
+    /// puts in the nets of the tokens it took, in the order of its input
+    /// arcs, of each arc's tokens, of the entries of its reach and of the
+    /// nets each token carries. Given back as it lands or fails.
     pub room_reserved: Vec<RoomReserved>,
     /// Each arc of every token that took fewer than its filter accepted,
     /// held to them by a place's limit, as its
@@ -64,7 +64,7 @@ pub struct FiringInFlight {
 }
 
 /// A firing reserved, as [`Net::firings_reserved`] lists it: its tokens
-/// taken and held for it, its body waiting for its launch.
+/// taken and held for it, its transition function waiting for its launch.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct FiringReserved {
@@ -142,9 +142,9 @@ impl<'a> TakenToken<'a> {
     }
 
     /// The nets it carries, as [`Net::nested`] gives them for a token in
-    /// its place: as they were at the launch, since what the firing's body
-    /// writes into them lands with the firing. `None` for a token of a
-    /// place that is not nested.
+    /// its place: as they were at the launch, since what the firing's
+    /// transition function writes into them lands with the firing. `None`
+    /// for a token of a place that is not nested.
     pub fn nested(&self) -> Option<Vec<(&'a str, &'a Net)>> {
         let nested = self.meta.nested?;
         let value: &'a (dyn Any + Send + Sync) = &*self.taken.value;
@@ -215,7 +215,8 @@ impl Net {
     ///
     /// A firing is in flight from its launch until a call of the net lands
     /// it or fails it, as [`in_flight`](Net::in_flight) says: one whose
-    /// body has returned, or whose time is up, is listed until then.
+    /// transition function has returned, or whose time is up, is listed
+    /// until then.
     ///
     /// ```
     /// use petritype::{Does, Lent, NetBuilder, ReadArc, TakeArc};
@@ -461,9 +462,9 @@ impl Net {
     /// a function the engine abandoned holds every net a token it keeps
     /// carries ([`token_held_by`](Net::token_held_by)) until the net finds
     /// it returned: the firings of this net, and those of the nets inside
-    /// it. A net is held until then; what a body writes into it lands with
-    /// its firing, so it reads as it was at the launch meanwhile. A subnet
-    /// whose port a firing reaches is not held by it.
+    /// it. A net is held until then; what a transition function writes into
+    /// it lands with its firing, so it reads as it was at the launch
+    /// meanwhile. A subnet whose port a firing reaches is not held by it.
     pub fn net_held_by(&self, net: NetId) -> Vec<Holder> {
         let mut found = Vec::new();
         self.holders_of(net, &mut 0, &mut found);

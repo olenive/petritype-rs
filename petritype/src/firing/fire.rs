@@ -20,10 +20,10 @@ use crate::observe::resume;
 
 use super::{Firing, Launch, Ping, Reservation, Seat, Unseated, Waited, Wake};
 
-/// Why a body has no seat for now.
+/// Why a transition function has no seat for now.
 pub(crate) enum NoSeat {
     /// The capacity is reached, or the system refused a thread while a
-    /// body was in flight on one: a wait.
+    /// transition function was in flight on one: a wait.
     Waiting(WaitingForThread),
     /// The system refused a thread with none in flight: an error.
     Unavailable(ThreadUnavailable),
@@ -45,13 +45,13 @@ impl NoSeat {
 /// Where the firings of a maximal step get their seats and go: a `step`'s
 /// threads of their own, or a run's crew.
 pub(crate) trait Seats {
-    /// Whether a body of `transition` of `net` can start now as far as the
-    /// capacity goes: an inline one always.
+    /// Whether a transition function of `transition` of `net` can start now
+    /// as far as the capacity goes: an inline one always.
     fn can_start(&self, net: &Net, transition: TransitionId) -> bool;
-    /// Where the body of a firing of `transition` of `net` runs, a
-    /// transition [`can_start`](Seats::can_start) says can: `Ok(None)` when
-    /// the system refused a thread while a body was in flight, which is a
-    /// wait from now on.
+    /// Where the transition function of a firing of `transition` of `net`
+    /// runs, a transition [`can_start`](Seats::can_start) says can:
+    /// `Ok(None)` when the system refused a thread while a transition
+    /// function was in flight, which is a wait from now on.
     ///
     /// # Errors
     ///
@@ -87,20 +87,21 @@ pub(crate) trait Seats {
     fn timed_launched_earlier(&self, _net: &Net, _transition: TransitionId) -> bool {
         false
     }
-    /// The firing `net` launched, its body started.
+    /// The firing `net` launched, its transition function started.
     fn launched(&mut self, net: &Net, firing: Firing);
     /// The firing `net` reserved, of a transition that waits for its
-    /// launch: it took no seat, and its body has not started.
+    /// launch: it took no seat, and its transition function has not
+    /// started.
     fn reserved(&mut self, net: &Net, firing: Firing);
-    /// The next try of a firing between tries that `net` launched, its body
-    /// started: no new firing.
+    /// The next try of a firing between tries that `net` launched, its
+    /// transition function started: no new firing.
     fn tried(&mut self, net: &Net, firing: Firing);
     /// A firing between tries that `net` failed as its next try was to
     /// launch, a parameter's copy having panicked: ended, nothing launched.
     /// Its failure is told as any is, a run's listener hearing it.
     fn ended(&mut self, _net: &Net, _firing: Firing) {}
-    /// What a body launched in a net inside calls when it returns: that of
-    /// the net the run or step was asked of.
+    /// What a transition function launched in a net inside calls when it
+    /// returns: that of the net the run or step was asked of.
     fn wake(&self) -> Option<&Wake> {
         None
     }
@@ -117,8 +118,8 @@ enum TryWait {
     Refused(crate::error::FunctionStillRunning),
 }
 
-/// A `step`'s seats: each body on a thread of its own, within the
-/// capacity, and every firing kept in launch order.
+/// A `step`'s seats: each transition function on a thread of its own,
+/// within the capacity, and every firing kept in launch order.
 struct OwnSeats {
     capacity: Capacity,
     launched: Vec<Firing>,
@@ -126,8 +127,9 @@ struct OwnSeats {
     tried: Vec<Firing>,
     /// The firings between tries it failed as their next try was to launch.
     ended: Vec<Firing>,
-    /// What a try it launches calls when its body returns, where its own
-    /// net gives it nothing: that of the net a deep catch-up was asked of.
+    /// What a try it launches calls when its transition function returns,
+    /// where its own net gives it nothing: that of the net a deep catch-up
+    /// was asked of.
     wake: Option<Wake>,
     /// Whether the step waits for what it launches.
     wait: bool,
@@ -196,22 +198,24 @@ impl Net {
     /// before its due instant; [`NetError::Outranked`], by a transition of higher
     /// [priority](crate::priority); [`NetError::TokensBeingRead`] or
     /// [`NetError::CarrierBusy`], while it waits for a free token; and
-    /// [`NetError::WaitingForThread`], while its body would take the net
-    /// past its capacity in threads ([`Launch`]). The caller may ask again.
+    /// [`NetError::WaitingForThread`], while its transition function would
+    /// take the net past its capacity in threads ([`Launch`]). The caller
+    /// may ask again.
     ///
     /// **Unnamed**, it fires one transition chosen as the stepping rules
     /// take turns across this net and the nets inside it
     /// ([`Stepping`](crate::Stepping)): this net's own choice is its
     /// [selector](crate::NetBuilder::selector)'s, or its [`TieBreak`](crate::TieBreak)'s,
-    /// among the firable transitions that can launch now and whose body
-    /// fits the capacity, and it moves the round robin's cursor. A
-    /// transition whose body does not fit is firable all the same, holds
-    /// lower ones back and is not offered. Where the turn falls to a net
-    /// inside, that firing is launched, run and landed within the call, and
-    /// the [`Firing`] says where by its [`path`](Firing::path). `Ok(None)`
-    /// when nothing could fire, which is not an error. It is refused only
-    /// for what stops the whole net, a function still running or a hold,
-    /// and for a choice that cannot be made ([`NetError::SelectionFailed`]).
+    /// among the firable transitions that can launch now and whose
+    /// transition function fits the capacity, and it moves the round
+    /// robin's cursor. A transition whose function does not fit is firable
+    /// all the same, holds lower ones back and is not offered. Where the
+    /// turn falls to a net inside, that firing is launched, run and landed
+    /// within the call, and the [`Firing`] says where by its
+    /// [`path`](Firing::path). `Ok(None)` when nothing could fire, which is
+    /// not an error. It is refused only for what stops the whole net, a
+    /// function still running or a hold, and for a choice that cannot be
+    /// made ([`NetError::SelectionFailed`]).
     ///
     /// A transition that [waits for its launch](crate::TransitionBuilder::waits_for_launch)
     /// is reserved rather than launched, needing no thread, and the
@@ -219,15 +223,17 @@ impl Net {
     /// [`launch`](Net::launch); `launch.wait` does not wait for it.
     ///
     /// Either way, before anything else it lands every firing of this net
-    /// whose body has returned, and fails every one whose time is up. The
-    /// body of the firing it launches runs on a thread of its own, unless
-    /// its transition is [inline](crate::TransitionBuilder::inline), when it
-    /// runs within the launch and lands before this returns. Otherwise its
-    /// result waits with the net once the body has returned, for
+    /// whose transition function has returned, and fails every one whose
+    /// time is up. The transition function of the firing it launches runs
+    /// on a thread of its own, unless its transition is
+    /// [inline](crate::TransitionBuilder::inline), when it runs within the
+    /// launch and lands before this returns. Otherwise its result waits
+    /// with the net once the transition function has returned, for
     /// [`wait`](Net::wait), [`catch_up`](Net::catch_up), the next `fire` or
     /// [`step`](Net::step), or a run, to land. Where the system refuses a
-    /// thread while a body of the net is in flight on one, the capacity is
-    /// reached; with none in flight it is [`NetError::ThreadUnavailable`].
+    /// thread while a transition function of the net is in flight on one,
+    /// the capacity is reached; with none in flight it is
+    /// [`NetError::ThreadUnavailable`].
     ///
     /// ```
     /// # use petritype::{Event, Lent, NetBuilder, Outcome, TakeArc, Waited};
@@ -259,19 +265,20 @@ impl Net {
     /// Either way [`NetError::NoSpawner`] for an async function no executor
     /// takes, and [`NetError::WaitWouldBlock`] for a firing inside, run
     /// within the call, or a fire that waits, whose async function's
-    /// executor runs on the calling thread. A body that fails is not an
-    /// error of the call: it is its firing's [`Outcome`](super::Outcome).
+    /// executor runs on the calling thread. A transition function that
+    /// fails is not an error of the call: it is its firing's
+    /// [`Outcome`](super::Outcome).
     ///
     /// # Panics
     ///
-    /// Not for a panicking body, which fails its firing. A panic of the
-    /// net's own code, a filter, a guard, a priority or the selector while
-    /// the choice is made, or what the launch runs (a token's or a
-    /// parameter's `Clone`, [`Nested::nets_mut`](crate::Nested::nets_mut)),
-    /// goes on to the caller, and a panic before the firing takes its
-    /// tokens moves nothing. A panic of an observer attached to stop goes on
-    /// once the launch is whole, its firing in flight, and an inline one
-    /// landed.
+    /// Not for a panicking transition function, which fails its firing. A
+    /// panic of the net's own code, a filter, a guard, a priority or the
+    /// selector while the choice is made, or what the launch runs (a
+    /// token's or a parameter's `Clone`,
+    /// [`Nested::nets_mut`](crate::Nested::nets_mut)), goes on to the
+    /// caller, and a panic before the firing takes its tokens moves
+    /// nothing. A panic of an observer attached to stop goes on once the
+    /// launch is whole, its firing in flight, and an inline one landed.
     pub fn fire(
         &mut self,
         transition: impl Into<Option<TransitionId>>,
@@ -307,11 +314,11 @@ impl Net {
     /// An unnamed [`fire`](Net::fire), judged against `launch` as
     /// [`fire_with`](Net::fire_with) is, that calls `at_inner_launch` when
     /// the turn falls to a net inside: once that firing has launched and
-    /// before its body runs, with the firing, whose [`path`](Firing::path)
-    /// says where it is, and this net as the launch left it, to read. It
-    /// is called at most once, and not at all for a firing of this net's
-    /// own. Should it panic, the firing still runs and lands, and the
-    /// panic then goes on.
+    /// before its transition function runs, with the firing, whose
+    /// [`path`](Firing::path) says where it is, and this net as the launch
+    /// left it, to read. It is called at most once, and not at all for a
+    /// firing of this net's own. Should it panic, the firing still runs and
+    /// lands, and the panic then goes on.
     ///
     /// For a program that tells what happens as it happens, as the
     /// protocol runner does: an unnamed `fire` runs a firing inside within
@@ -377,23 +384,25 @@ impl Net {
     /// that may launch in it are those [firable](Net::is_firable) when it
     /// starts, which share one priority, and a launch never lets another
     /// in. Each launch is the net's own choice among those of them that can
-    /// launch now, within their auto-concurrency, whose body fits the
-    /// capacity in threads: its selector's, or its tie-break's, the round
-    /// robin's cursor moving with each, asked afresh after each launch until
-    /// none is offered. A timed transition launches once in a step, and in a
-    /// run once a round. Nothing in the nets inside this one launches: they
-    /// are reached by an unnamed [`fire`](Net::fire), or a run. A net whose
-    /// own transitions wait for a net inside answers with nothing launched.
+    /// launch now, within their auto-concurrency, whose transition function
+    /// fits the capacity in threads: its selector's, or its tie-break's,
+    /// the round robin's cursor moving with each, asked afresh after each
+    /// launch until none is offered. A timed transition launches once in a
+    /// step, and in a run once a round. Nothing in the nets inside this one
+    /// launches: they are reached by an unnamed [`fire`](Net::fire), or a
+    /// run. A net whose own transitions wait for a net inside answers with
+    /// nothing launched.
     ///
-    /// Before anything else it lands every firing of this net whose body
-    /// has returned, and fails every one whose time is up. Each body runs
-    /// on a thread of its own unless its transition is
-    /// [inline](crate::TransitionBuilder::inline); nothing lands while the
-    /// step launches, and the inline ones land in launch order after its
-    /// last launch, before this returns. The rest land as for
-    /// [`fire`](Net::fire). Where the system refuses a thread while a body
-    /// is in flight on one, the step launches what needs none, and with
-    /// none in flight it ends there, keeping what it launched.
+    /// Before anything else it lands every firing of this net whose
+    /// transition function has returned, and fails every one whose time is
+    /// up. Each transition function runs on a thread of its own unless its
+    /// transition is [inline](crate::TransitionBuilder::inline); nothing
+    /// lands while the step launches, and the inline ones land in launch
+    /// order after its last launch, before this returns. The rest land as
+    /// for [`fire`](Net::fire). Where the system refuses a thread while a
+    /// transition function is in flight on one, the step launches what
+    /// needs none, and with none in flight it ends there, keeping what it
+    /// launched.
     ///
     /// A transition that waits for its launch is reserved, needing no
     /// thread, and handed back among the rest, reserved.
@@ -433,8 +442,8 @@ impl Net {
     /// first choice, where the tree's executor runs on the calling thread
     /// and any of this net's firable transitions is async, one the step
     /// would not have launched included: which of them it launches is
-    /// known only as it launches. A body that fails is its firing's
-    /// [`Outcome`](super::Outcome).
+    /// known only as it launches. A transition function that fails is its
+    /// firing's [`Outcome`](super::Outcome).
     ///
     /// # Panics
     ///
@@ -486,20 +495,23 @@ impl Net {
         Ok(launched)
     }
 
-    /// Launches a reserved firing now and returns at once with it, its body
-    /// handed `value`: the oldest reservation of the transition named, or
-    /// the firing named by its id ([`Reservation`]). Its transition
-    /// [waits for its launch](crate::TransitionBuilder::waits_for_launch),
-    /// and a [`fire`](Net::fire), a [`step`](Net::step), a run or a control
+    /// Launches a reserved firing now and returns at once with it, its
+    /// transition function handed `value`: the oldest reservation of the
+    /// transition named, or the firing named by its id ([`Reservation`]).
+    /// Its transition [waits for its
+    /// launch](crate::TransitionBuilder::waits_for_launch), and a
+    /// [`fire`](Net::fire), a [`step`](Net::step), a run or a control
     /// reserved it.
     ///
-    /// At the launch, and only then, a thread is taken for the body, the
-    /// net's parameters are read for it, its real-time limit starts and its
-    /// [`Launched`](crate::Event::Launched) is logged, with `value` and no
-    /// tokens, which its [`Reserved`](crate::Event::Reserved) told. The
-    /// body reads `value` as [`FiringInfo::launch_value`](crate::FiringInfo::launch_value).
-    /// From here the firing is in flight like any other, and the
-    /// [`Firing`] handed back is the one its reservation handed back.
+    /// At the launch, and only then, a thread is taken for the transition
+    /// function, the net's parameters are read for it, its real-time limit
+    /// starts and its [`Launched`](crate::Event::Launched) is logged, with
+    /// `value` and no tokens, which its
+    /// [`Reserved`](crate::Event::Reserved) told. The transition function
+    /// reads `value` as
+    /// [`FiringInfo::launch_value`](crate::FiringInfo::launch_value). From
+    /// here the firing is in flight like any other, and the [`Firing`]
+    /// handed back is the one its reservation handed back.
     ///
     /// It is refused with the reason, the first of these that applies, the
     /// reservation left standing: [`NetError::LaunchValueNotFinite`] for a
@@ -512,8 +524,8 @@ impl Net {
     /// [`NetError::WaitingForThread`] or [`NetError::ThreadUnavailable`], as
     /// for a named `fire`. Switched on again, it launches as if nothing had
     /// happened; [`cancel`](Net::cancel) ends it either way. Like any
-    /// launching call, it first lands every firing whose body has returned
-    /// and fails every one whose time is up.
+    /// launching call, it first lands every firing whose transition
+    /// function has returned and fails every one whose time is up.
     ///
     /// ```
     /// use petritype::control::Value;
@@ -550,9 +562,9 @@ impl Net {
     ///
     /// # Panics
     ///
-    /// Not for a panicking body, which fails its firing. A panic of a
-    /// parameter's `Clone` goes on to the caller, the firing still reserved;
-    /// one of an observer goes on once the launch is whole.
+    /// Not for a panicking transition function, which fails its firing. A
+    /// panic of a parameter's `Clone` goes on to the caller, the firing
+    /// still reserved; one of an observer goes on once the launch is whole.
     pub fn launch(
         &mut self,
         reserved: impl Into<Reservation>,
@@ -587,11 +599,11 @@ impl Net {
         Ok(firing)
     }
 
-    /// A launch of `reserved`, the net caught up: launched with its body
-    /// started, an inline one landed, or refused with the first reason that
-    /// applies, the reservation standing. One the caller would `wait` for,
-    /// of an async function whose executor runs on the calling thread, is
-    /// refused last of all.
+    /// A launch of `reserved`, the net caught up: launched with its
+    /// transition function started, an inline one landed, or refused with
+    /// the first reason that applies, the reservation standing. One the
+    /// caller would `wait` for, of an async function whose executor runs on
+    /// the calling thread, is refused last of all.
     pub(crate) fn launch_named(
         &mut self,
         reserved: Reservation,
@@ -693,12 +705,13 @@ impl Net {
     /// still reserved, in its place ([`Waited::Reserved`]): what comes back
     /// lines up, one for one, with what was handed.
     ///
-    /// Meanwhile it lands every firing of this net whose body returns, in
-    /// the order the firings were launched, and fails every one whose time
-    /// is up, as it comes. A firing that has ended already, here or
-    /// anywhere, answers at once. It waits on the bodies' return and the
-    /// firings' limits, never polling: a firing's limit bounds the wait,
-    /// unless its transition is inline, whose body never waits.
+    /// Meanwhile it lands every firing of this net whose transition
+    /// function returns, in the order the firings were launched, and fails
+    /// every one whose time is up, as it comes. A firing that has ended
+    /// already, here or anywhere, answers at once. It waits on the
+    /// functions' return and the firings' limits, never polling: a firing's
+    /// limit bounds the wait, unless its transition is inline, whose
+    /// function never waits.
     ///
     /// # Errors
     ///
@@ -769,12 +782,13 @@ impl Net {
             if !waits {
                 break;
             }
-            // Told when any body of this net returns, to land it as it
-            // comes; woken at the first limit, a real-time limit or a
-            // deadline on a clock that moves, and at the first try due. A
-            // firing whose task its executor let go of is looked at after
-            // arming too: the task tells whoever was armed when it let go,
-            // which may have been after the sweep and before this armed.
+            // Told when any transition function of this net returns, to
+            // land it as it comes; woken at the first limit, a real-time
+            // limit or a deadline on a clock that moves, and at the first
+            // try due. A firing whose task its executor let go of is looked
+            // at after arming too: the task tells whoever was armed when it
+            // let go, which may have been after the sweep and before this
+            // armed.
             let mut returned = false;
             let mut left: Option<Duration> = None;
             let mut sooner = |time_left: Duration| {
@@ -817,8 +831,9 @@ impl Net {
             if let Some(refused) = self.would_block(&awaited, &functions) {
                 return Err(NetError::WaitWouldBlock(refused));
             }
-            // A body that has returned and not yet handed its result over
-            // tells the wait when it does; one still out has a limit.
+            // A transition function that has returned and not yet handed
+            // its result over tells the wait when it does; one still out
+            // has a limit.
             assert!(
                 source.hear(&heard, left).is_ok(),
                 "the wait keeps a sender of its own channel"
@@ -962,7 +977,8 @@ impl Net {
     }
 
     /// [`launch_tries_here`](Net::launch_tries_here), each try whose net
-    /// gives it nothing to call when its body returns calling `wake`.
+    /// gives it nothing to call when its transition function returns
+    /// calling `wake`.
     pub(crate) fn launch_tries_waking(&mut self, wake: Option<&Wake>) -> Vec<Firing> {
         let capacity = Capacity::with(self.threads, self.in_use_deep());
         let (capacity, tried) = self.launch_tries_within(capacity, wake);
@@ -1014,10 +1030,11 @@ impl Net {
         }
     }
 
-    /// Lands every firing of this net whose body has returned, in the order
-    /// the firings were launched, and fails every one whose time is up,
-    /// without blocking, and hands back what it ended, in the order of the
-    /// firings' ids, each with its [`Outcome`](super::Outcome).
+    /// Lands every firing of this net whose transition function has
+    /// returned, in the order the firings were launched, and fails every
+    /// one whose time is up, without blocking, and hands back what it
+    /// ended, in the order of the firings' ids, each with its
+    /// [`Outcome`](super::Outcome).
     ///
     /// For a program that draws frames and must not stop to wait. It also
     /// logs [`Event::FunctionReturned`](crate::Event::FunctionReturned) for
@@ -1082,18 +1099,19 @@ impl Net {
         self.threads
     }
 
-    /// What of the capacity in threads is in use: how many bodies of this
-    /// net and of every net inside it, at any depth, are in flight on a
-    /// thread and have not returned, at each `per_thread`, in increasing
-    /// order of it, none at 0. An inline body uses none. A read: a body
-    /// that returns frees its share here before a call lands it.
+    /// What of the capacity in threads is in use: how many functions of
+    /// this net and of every net inside it, at any depth, are in flight on
+    /// a thread and have not returned, at each `per_thread`, in increasing
+    /// order of it, none at 0. An inline transition function uses none. A
+    /// read: a function that returns frees its share here before a call
+    /// lands it.
     pub fn threads_in_use(&self) -> BTreeMap<NonZeroU32, u64> {
         self.in_use_deep()
     }
 
     /// Whether `transition` is waiting for a thread: firable, able to
-    /// launch as far as its tokens go, and its body would take the net past
-    /// the capacity of the last call that launched here,
+    /// launch as far as its tokens go, and its transition function would
+    /// take the net past the capacity of the last call that launched here,
     /// [`threads`](Net::threads), with what is [in
     /// use](Net::threads_in_use). A named [`fire`](Net::fire) of it is
     /// refused [`NetError::WaitingForThread`], and a `step` passes over it.
@@ -1103,26 +1121,27 @@ impl Net {
         self.waits_for_thread(transition, &capacity)
     }
 
-    /// Has the net call `wake`, on the body's thread, each time the body
-    /// of a firing it launched returns on a thread of its own: a firing of
-    /// this net, or one it launched in a net inside it, a function the
-    /// engine abandoned among them. It is called once the body's result is
-    /// with the net, so a [`catch_up`](Net::catch_up) that follows finds
-    /// it. An inline body, which lands within the call that launched it,
-    /// calls nothing.
+    /// Has the net call `wake`, on the transition function's thread, each
+    /// time the function of a firing it launched returns on a thread of its
+    /// own: a firing of this net, or one it launched in a net inside it, a
+    /// function the engine abandoned among them. It is called once the
+    /// function's result is with the net, so a [`catch_up`](Net::catch_up)
+    /// that follows finds it. An inline function, which lands within the
+    /// call that launched it, calls nothing.
     ///
     /// For a program that waits on other things as well, requests from
-    /// outside say, and must wake when a body returns, with no poll: the
-    /// function only tells, and nothing lands outside the program's own
+    /// outside say, and must wake when a function returns, with no poll:
+    /// the function only tells, and nothing lands outside the program's own
     /// calls (`catch_up`, `wait`, `fire`, `step`, a run). It must be quick
-    /// and must not call the net: it runs on the body's thread, while the
-    /// program may be inside a call of the net. Sending on a channel the
-    /// program listens to is the usual use.
+    /// and must not call the net: it runs on the function's thread, while
+    /// the program may be inside a call of the net. Sending on a channel
+    /// the program listens to is the usual use.
     ///
-    /// One function per net: a later call replaces it, for the bodies in
-    /// flight too, and [`clear_wake_on_return`](Net::clear_wake_on_return)
-    /// takes it off. In memory only: a net rebuilt, restored or duplicated
-    /// has none, and a net with none pays one check per body.
+    /// One function per net: a later call replaces it, for the transition
+    /// functions in flight too, and
+    /// [`clear_wake_on_return`](Net::clear_wake_on_return) takes it off. In
+    /// memory only: a net rebuilt, restored or duplicated has none, and a
+    /// net with none pays one check per function.
     ///
     /// ```
     /// use std::sync::mpsc;
@@ -1152,22 +1171,24 @@ impl Net {
     }
 
     /// Takes off what [`wake_on_return`](Net::wake_on_return) gave: no
-    /// body's return calls anything from now on, those in flight included.
+    /// transition function's return calls anything from now on, those in
+    /// flight included.
     pub fn clear_wake_on_return(&mut self) {
         self.wake = None;
         self.spread_wake();
     }
 
-    /// Gives this net's wake to every body it has in flight or abandoned,
-    /// and those of the nets inside it, at any depth.
+    /// Gives this net's wake to every transition function it has in flight
+    /// or abandoned, and those of the nets inside it, at any depth.
     pub(crate) fn spread_wake(&self) {
         let wake = self.wake.clone();
         self.each_watch(&mut |watch| watch.set_wake(wake.clone()));
     }
 
-    /// Calls `visit` with the watch of every body in flight or abandoned in
-    /// this net and in the nets inside it, at any depth, and of every
-    /// function abandoned elsewhere that keeps it from launching.
+    /// Calls `visit` with the watch of every transition function in flight
+    /// or abandoned in this net and in the nets inside it, at any depth,
+    /// and of every function abandoned elsewhere that keeps it from
+    /// launching.
     fn each_watch(&self, visit: &mut dyn FnMut(&super::FunctionWatch)) {
         for slot in &self.transitions {
             for flight in &slot.flights {
@@ -1198,10 +1219,11 @@ impl Net {
         self.launch_tries_within(capacity, None).0
     }
 
-    /// A named fire, the net caught up: launched with its body started, an
-    /// inline one landed, or refused with the first reason that applies. One
-    /// the caller would `wait` for, of an async function whose executor runs
-    /// on the calling thread, is refused last of all, before it launches.
+    /// A named fire, the net caught up: launched with its transition
+    /// function started, an inline one landed, or refused with the first
+    /// reason that applies. One the caller would `wait` for, of an async
+    /// function whose executor runs on the calling thread, is refused last
+    /// of all, before it launches.
     pub(crate) fn fire_named(
         &mut self,
         transition: TransitionId,
@@ -1218,7 +1240,8 @@ impl Net {
             ));
         }
         if self.transitions[transition.0 as usize].waits_for_launch {
-            // Reserved: no thread is taken, and its body waits.
+            // Reserved: no thread is taken, and its transition function
+            // waits.
             let (firing, told) = self.keeping_panics(|net| net.reserve_now(transition, priority));
             resume(told);
             return Ok(firing);
@@ -1292,10 +1315,11 @@ impl Net {
             .collect()
     }
 
-    /// Where the body of a firing of `transition` runs, judged against
-    /// `capacity`: here for an inline transition; in a task of the tree's
-    /// executor for an async function, which takes no thread; else on a
-    /// thread of its own, started now, when its share fits, counted in.
+    /// Where the transition function of a firing of `transition` runs,
+    /// judged against `capacity`: here for an inline transition; in a task
+    /// of the tree's executor for an async function, which takes no thread;
+    /// else on a thread of its own, started now, when its share fits,
+    /// counted in.
     pub(crate) fn seat_within(
         &self,
         transition: TransitionId,
@@ -1333,8 +1357,9 @@ impl Net {
     }
 
     /// Whether `transition` waits for a thread against `capacity`: firable,
-    /// able to launch as far as its tokens go, its body needs a thread and
-    /// its share does not fit, or the system refused a thread.
+    /// able to launch as far as its tokens go, its transition function
+    /// needs a thread and its share does not fit, or the system refused a
+    /// thread.
     pub(crate) fn waits_for_thread(&self, transition: TransitionId, capacity: &Capacity) -> bool {
         let index = transition.0 as usize;
         let Some(slot) = self.transitions.get(index) else {
@@ -1351,8 +1376,8 @@ impl Net {
     }
 
     /// What is in use of the capacity in threads, in this net and every net
-    /// inside it at any depth: the bodies in flight on a thread that have
-    /// not returned, by their `per_thread`.
+    /// inside it at any depth: the functions in flight on a thread that
+    /// have not returned, by their `per_thread`.
     pub(crate) fn in_use_deep(&self) -> BTreeMap<NonZeroU32, u64> {
         let mut in_use = BTreeMap::new();
         self.add_in_use(&mut in_use);
@@ -1377,11 +1402,11 @@ impl Net {
     /// starts, which share one priority, the step's level, and a launch
     /// never lets another in. Each launch is the net's own choice among
     /// those of them that can launch now at the step's level
-    /// ([`step_offer`](Net::step_offer)), whose body `seats` can start, that
-    /// this step has not found unable to launch, in declaration order,
-    /// made afresh after each launch, guards and priorities asked again,
-    /// until none is offered or `seats` cuts it short. A selector that
-    /// declines is a choice that cannot be made.
+    /// ([`step_offer`](Net::step_offer)), whose transition function `seats`
+    /// can start, that this step has not found unable to launch, in
+    /// declaration order, made afresh after each launch, guards and
+    /// priorities asked again, until none is offered or `seats` cuts it
+    /// short. A selector that declines is a choice that cannot be made.
     ///
     /// Once the step is over, and not cut short, the net sets what it holds
     /// still ([`set_holds`](Net::set_holds)).
@@ -1391,11 +1416,11 @@ impl Net {
     /// [`StepError::SelectionFailed`](crate::StepError::SelectionFailed)
     /// for a choice that cannot be made, and
     /// [`StepError::ThreadUnavailable`](crate::error::StepError::ThreadUnavailable)
-    /// when the system refuses a thread with no body in flight on one; the
-    /// firings launched before either are handed on all the same, and no
-    /// hold is set. A refusal of `seats` before the first choice
-    /// ([`before_choices`](Seats::before_choices)) ends it with nothing
-    /// launched.
+    /// when the system refuses a thread with no transition function in
+    /// flight on one; the firings launched before either are handed on all
+    /// the same, and no hold is set. A refusal of `seats` before the first
+    /// choice ([`before_choices`](Seats::before_choices)) ends it with
+    /// nothing launched.
     pub(crate) fn maximal_step(
         &mut self,
         seats: &mut dyn Seats,
@@ -1424,8 +1449,8 @@ impl Net {
             if !seats.more() {
                 return Ok(());
             }
-            // A transition whose body cannot start now, for want of a
-            // thread, is not offered: it waits, firable still.
+            // A transition whose function cannot start now, for
+            // want of a thread, is not offered: it waits, firable still.
             let offered: Vec<TransitionId> = self
                 .step_offer(&members, level)?
                 .into_iter()
@@ -1463,9 +1488,10 @@ impl Net {
                 resume(told);
                 continue;
             }
-            // Where its body will run, before anything moves. A thread the
-            // system refuses while a body is in flight is a wait, as if the
-            // cap were reached: what needs a thread is no longer offered.
+            // Where its transition function will run, before anything
+            // moves. A thread the system refuses while a function is in
+            // flight is a wait, as if the cap were reached: what needs a
+            // thread is no longer offered.
             let Some(seat) = seats.seat(self, chosen)? else {
                 continue;
             };
@@ -1536,8 +1562,8 @@ impl Net {
         self.summary().in_flight_within
     }
 
-    /// The firing of this net with this id in flight, its body started by
-    /// the net: its handle, to hand on.
+    /// The firing of this net with this id in flight, its transition
+    /// function started by the net: its handle, to hand on.
     pub(crate) fn firing_in_flight(&self, firing: FiringId) -> Option<Firing> {
         self.transitions
             .iter()

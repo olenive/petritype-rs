@@ -1,5 +1,6 @@
 //! What a program is handed for a firing it launched, and how the result of
-//! a body that has returned waits with the net until a call lands it.
+//! a transition function that has returned waits with the net until a call
+//! lands it.
 
 use std::fmt;
 use std::num::NonZeroUsize;
@@ -41,8 +42,9 @@ use super::Completed;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Launch {
     /// The capacity in threads the launch is judged against: the net and
-    /// every net inside it never have more bodies on threads than this
-    /// many threads' worth, each body using `1 / per_thread` of one
+    /// every net inside it never have more functions on threads than this
+    /// many threads' worth, each transition function using `1 / per_thread`
+    /// of one
     /// ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)).
     /// `None` is the default: 16 threads, on every machine.
     pub threads: Option<NonZeroUsize>,
@@ -94,17 +96,18 @@ impl From<FiringId> for Reservation {
 /// behind; the firing itself goes on and lands all the same. Clones are
 /// the same firing.
 ///
-/// Between its launch and its end the body runs on a thread of its own,
-/// unless its transition is [inline](crate::TransitionBuilder::inline), and
-/// its result waits with the net once it has returned: the net changes only
-/// inside a call the program makes on it, and the next call of that net
-/// that launches, lands, waits or cancels lands it: a
-/// [`wait`](crate::Net::wait), [`catch_up`](crate::Net::catch_up),
-/// [`fire`](crate::Net::fire), [`step`](crate::Net::step), a launch of a
-/// reservation, a run, or a cancel. The same call fails it once it is past
-/// its real-time limit or its deadline on the net's clock. Any other call, a
-/// write, a load or a setting, notices nothing: until such a call, the
-/// firing is in flight, its tokens taken.
+/// Between its launch and its end the transition function runs on a thread
+/// of its own, unless its transition is
+/// [inline](crate::TransitionBuilder::inline), and its result waits with
+/// the net once it has returned: the net changes only inside a call the
+/// program makes on it, and the next call of that net that launches, lands,
+/// waits or cancels lands it: a [`wait`](crate::Net::wait),
+/// [`catch_up`](crate::Net::catch_up), [`fire`](crate::Net::fire),
+/// [`step`](crate::Net::step), a launch of a reservation, a run, or a
+/// cancel. The same call fails it once it is past its real-time limit or
+/// its deadline on the net's clock. Any other call, a write, a load or a
+/// setting, notices nothing: until such a call, the firing is in flight,
+/// its tokens taken.
 #[derive(Clone)]
 pub struct Firing {
     pub(crate) net: NetId,
@@ -243,9 +246,10 @@ pub enum Outcome {
     Landed {
         /// The tokens it produced.
         produced: Vec<PlacedToken>,
-        /// The note its body set ([`FiringInfo::note`](crate::FiringInfo::note)),
-        /// as its [`Landed`](crate::Event::Landed) carries it: `None` when
-        /// it set none.
+        /// The note its transition function set
+        /// ([`FiringInfo::note`](crate::FiringInfo::note)), as its
+        /// [`Landed`](crate::Event::Landed) carries it: `None` when it set
+        /// none.
         note: Option<String>,
     },
     /// It failed, its tokens back in their places: of what
@@ -370,7 +374,7 @@ impl Waited {
 /// What a run or a [`wait`](crate::Net::wait) hears on its channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ping {
-    /// A body has returned.
+    /// A transition function has returned.
     Home,
     /// The program woke the run: input has been sent.
     Wake,
@@ -382,13 +386,14 @@ pub(crate) enum Ping {
     Time,
 }
 
-/// What a firing in flight shares between the net, the thread its body
-/// runs on and the [`Firing`]s a program holds: the body's result once it
-/// has returned, until the net lands it, and the outcome once it has ended.
+/// What a firing in flight shares between the net, the thread its
+/// transition function runs on and the [`Firing`]s a program holds: the
+/// function's result once it has returned, until the net lands it, and the
+/// outcome once it has ended.
 ///
-/// The one lock decides the race between a body that returns and a call
+/// The one lock decides the race between a function that returns and a call
 /// that is about to wait: the call arms its channel and finds the result
-/// there, or the body finds the channel armed and tells it.
+/// there, or the function finds the channel armed and tells it.
 #[derive(Default)]
 pub(crate) struct End {
     came: Mutex<Came>,
@@ -406,16 +411,16 @@ pub(crate) struct End {
 }
 
 struct Came {
-    /// The net started the body, and its result comes here: false for a
-    /// firing this crate's tests run themselves, whose result they hand to
-    /// the net.
+    /// The net started the transition function, and its result comes here:
+    /// false for a firing this crate's tests run themselves, whose result
+    /// they hand to the net.
     minded: bool,
     /// The number of the try whose result comes here: a result of an
     /// earlier try, which the engine abandoned, is let go of as it comes.
     try_number: u32,
     /// The firing is between tries.
     between: bool,
-    /// The body has returned.
+    /// The transition function has returned.
     returned: bool,
     /// What it handed back, until the net takes it to land.
     completed: Option<Completed>,
@@ -441,12 +446,12 @@ impl End {
         self.came.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The body has returned with `completed`: it waits here to be landed,
-    /// and whoever armed this is told. A firing that has ended already, out
-    /// of time or cancelled, keeps nothing of a late result: it is let go
-    /// of, and the shares of the tokens it holds with it, so that a
-    /// [`Firing`] kept by the program holds no token.
-    /// The result of an earlier try of a firing that tries again, whose
+    /// The transition function has returned with `completed`: it waits here
+    /// to be landed, and whoever armed this is told. A firing that has
+    /// ended already, out of time or cancelled, keeps nothing of a late
+    /// result: it is let go of, and the shares of the tokens it holds with
+    /// it, so that a [`Firing`] kept by the program holds no token. The
+    /// result of an earlier try of a firing that tries again, whose
     /// function the engine abandoned, is let go of too, and nobody is told.
     pub(crate) fn home(&self, completed: Completed) {
         let (tell, late) = {
@@ -474,8 +479,9 @@ impl End {
         }
     }
 
-    /// Tells `tell` when the body returns, in place of whoever was told
-    /// before: true when it has returned already, and nothing is sent.
+    /// Tells `tell` when the transition function returns, in place of
+    /// whoever was told before: true when it has returned already, and
+    /// nothing is sent.
     pub(crate) fn arm(&self, tell: &Sender<Ping>) -> bool {
         let mut came = self.came();
         if came.returned {
@@ -502,22 +508,23 @@ impl End {
         }
     }
 
-    /// The net started the body: its result comes here.
+    /// The net started the transition function: its result comes here.
     pub(crate) fn mind(&self) {
         self.came().minded = true;
     }
 
-    /// Whether the net started the body, so that its result comes here.
+    /// Whether the net started the transition function, so that its result
+    /// comes here.
     pub(crate) fn is_minded(&self) -> bool {
         self.came().minded
     }
 
-    /// Whether the body has returned.
+    /// Whether the transition function has returned.
     pub(crate) fn has_returned(&self) -> bool {
         self.came().returned
     }
 
-    /// What the body handed back, taken to be landed.
+    /// What the transition function handed back, taken to be landed.
     pub(crate) fn take(&self) -> Option<Completed> {
         self.came().completed.take()
     }

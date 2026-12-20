@@ -470,6 +470,164 @@ fn a_transition_whose_function_does_not_fit_waits_for_a_thread_and_its_named_fir
     );
 }
 
+/// What `Slow`'s function fails with: words the net first reads once the
+/// function is marked returned, before its result reaches the net, as it
+/// asks whether the failure passes the function's refused write on. The
+/// first reading waits at `held`, which holds the result on its way.
+struct HeldWords {
+    held: Held,
+    read: std::sync::atomic::AtomicBool,
+}
+
+impl std::fmt::Debug for HeldWords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HeldWords")
+    }
+}
+
+impl std::fmt::Display for HeldWords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if !self.read.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            self.held.hold();
+        }
+        f.write_str("the kiln cracked")
+    }
+}
+
+impl std::error::Error for HeldWords {}
+
+/// `Slow` takes the unit from `Field`, reaching its port `Orders In`, puts
+/// a note into its `Notes`, which is no port and refuses it, and fails with
+/// [`HeldWords`]; `Own` takes from `OwnIn`, empty at first, into `Out`. Both
+/// run on threads.
+fn filing(held: Held) -> impl Fn(&Params) -> Result<Net, LoadError> + Send + Sync + 'static {
+    move |_: &Params| {
+        let held = held.clone();
+        let mut b = NetBuilder::new();
+        let orders = b.place::<String>("Orders In");
+        b.place::<String>("Notes");
+        b.port(orders);
+        let unit = b.build()?;
+        let mut b = NetBuilder::new();
+        let field = b.place_nested::<Net>("Field");
+        let own_in = b.place::<u32>("OwnIn");
+        let out = b.place::<u32>("Out");
+        b.serializable(own_in);
+        b.port(own_in);
+        b.seed(field, [unit]);
+        b.transition(
+            "Slow",
+            (TakeArc::new(field).reaching(["Orders In"]).named("unit"),),
+            (field.named("back").passing_on("unit"),),
+            move |unit: Lent<Net>| -> Result<(petritype::PassOn<Net>,), HeldWords> {
+                let carried = unit.net();
+                let notes = carried.place_ref::<String>("Notes").expect("Notes");
+                carried
+                    .put(notes, "Forged".to_owned())
+                    .expect_err("Notes is no port");
+                Err(HeldWords {
+                    held: held.clone(),
+                    read: std::sync::atomic::AtomicBool::new(false),
+                })
+            },
+        );
+        b.transition(
+            "Own",
+            (TakeArc::new(own_in).named("from"),),
+            (out.named("to").passing_on("from"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
+        Ok(b.build()?)
+    }
+}
+
+/// Whether every capacity among `lines` is within its cap: the calls at
+/// each `per_thread` over it, summed, no more than `threads`.
+fn within_the_cap(lines: &[Value]) -> bool {
+    lines
+        .iter()
+        .filter_map(|line| line["params"].get("capacity"))
+        .all(|capacity| {
+            let threads = capacity["threads"].as_f64().unwrap();
+            let used: f64 = capacity["in_use"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|pair| pair[1].as_f64().unwrap() / pair[0].as_f64().unwrap())
+                .sum();
+            used <= threads
+        })
+}
+
+/// With one thread, a function marked returned whose result is still on
+/// its way to the net keeps the thread: `inject` tells `Own` waiting for a
+/// thread, and the `fire` of `Own` that follows is refused so, landing
+/// nothing, where it launched `Own` and told two calls in use. Once the
+/// result has come, `Slow`'s failure is told, the thread is free, and `Own`
+/// launches. No capacity told is above the cap.
+#[test]
+fn a_result_on_its_way_keeps_its_thread_and_what_the_wire_tells_holds() {
+    let (gate, held) = gate();
+    let mut runner = Runner::over(NetEntry::new("filing", filing(held))).load("filing", 1);
+    let mut told = runner.send("fire", json!({"transition": "Slow"}));
+    assert_eq!(told[0]["method"], "launched", "{told:#?}");
+    assert_eq!(
+        capacities(&told),
+        [json!({"threads": 1, "in_use": [[1, 1]]})],
+        "{told:#?}"
+    );
+    // The function has returned, and its result is held on its way.
+    gate.reached();
+
+    let injected = runner.send("inject", json!({"place": "OwnIn", "token": 1}));
+    let entry = injected
+        .iter()
+        .find(|line| line["method"] == "enabled")
+        .unwrap_or_else(|| panic!("an enabled: {injected:#?}"));
+    assert_eq!(
+        entry["params"]["transitions"]["Own"],
+        json!({"enabling_degree": 1, "waiting_for_free_token": false, "firable": true,
+               "waiting_for_thread": true}),
+        "{injected:#?}"
+    );
+    let refused = runner.send("fire", json!({"transition": "Own"}));
+    assert_eq!(tags(&refused), ["#4"], "{refused:#?}");
+    assert_eq!(refused[0]["error"]["code"], "waiting_for_thread");
+    let state = runner.state();
+    assert_eq!(state["capacity"], json!({"threads": 1, "in_use": [[1, 1]]}));
+    assert_eq!(state["transitions"]["Own"]["waiting_for_thread"], true);
+
+    gate.open();
+    let returned = runner.returned();
+    assert_eq!(returned[0]["method"], "failed", "{returned:#?}");
+    assert_eq!(returned[0]["params"]["transition"], "Slow");
+    let entry = returned
+        .iter()
+        .find(|line| line["method"] == "enabled")
+        .unwrap_or_else(|| panic!("an enabled: {returned:#?}"));
+    assert_eq!(
+        entry["params"]["transitions"]["Own"]["waiting_for_thread"],
+        false
+    );
+    assert_eq!(
+        entry["params"]["capacity"],
+        json!({"threads": 1, "in_use": []})
+    );
+    let fired = runner.send("fire", json!({"transition": "Own"}));
+    assert_eq!(fired[0]["method"], "launched", "{fired:#?}");
+    assert_eq!(
+        capacities(&fired),
+        [json!({"threads": 1, "in_use": [[1, 1]]})],
+        "{fired:#?}"
+    );
+    let landed = runner.returned();
+    assert_eq!(landed[0]["method"], "landed", "{landed:#?}");
+    for lines in [injected, refused, returned, fired, landed] {
+        told.extend(lines);
+    }
+    assert!(within_the_cap(&told), "{told:#?}");
+}
+
 // ----- reset and load ------------------------------------------------------------------
 
 /// What a `reset` or a `load` with a firing in flight writes, and what the
@@ -481,11 +639,13 @@ fn a_firing_in_flight_is_cancelled_by(method: &str, params: Value) {
     assert_eq!(tags(&waiting), ["launched", "enabled"]);
     gate.reached();
 
+    // The abandoned function keeps its thread until its return is told:
+    // nothing told is changed by the cancel but the firing's end.
     let replaced = runner.send(method, params);
     let expected: &[&str] = if method == "load" {
-        &["load_progress", "failed", "enabled", "#2", "reloaded", "#3"]
+        &["load_progress", "failed", "#2", "reloaded", "#3"]
     } else {
-        &["failed", "enabled", "#2", "reloaded", "#3"]
+        &["failed", "#2", "reloaded", "#3"]
     };
     assert_eq!(tags(&replaced), expected, "{replaced:#?}");
     let failed = replaced
@@ -498,7 +658,6 @@ fn a_firing_in_flight_is_cancelled_by(method: &str, params: Value) {
         failed["params"]["put_back"],
         json!([{"arc": "inbox", "place": "Inbox", "id": "0"}])
     );
-    assert_eq!(capacities(&replaced), [json!({"threads": 4, "in_use": []})]);
     let ended = &answer_to(&replaced, 2)["result"];
     assert_eq!(
         ended["firings"][0]["status"], "failed",
@@ -510,6 +669,11 @@ fn a_firing_in_flight_is_cancelled_by(method: &str, params: Value) {
     // launches nothing while it runs.
     let state = runner.state();
     assert_eq!(state["generation"], 2);
+    assert_eq!(
+        state["capacity"],
+        json!({"threads": 4, "in_use": [[1, 1]]}),
+        "its call counts in the new net until its return is told"
+    );
     let mut abandoned = state["abandoned"].clone();
     let entry = &mut abandoned[0];
     assert!(
@@ -536,6 +700,11 @@ fn a_firing_in_flight_is_cancelled_by(method: &str, params: Value) {
         returned[0]["params"],
         json!({"firing": 1, "transition": "Slow", "generation": 1,
                "marking_version": returned[0]["params"]["marking_version"], "running": false})
+    );
+    assert_eq!(
+        capacities(&returned),
+        [json!({"threads": 4, "in_use": []})],
+        "{returned:#?}"
     );
     assert_eq!(runner.state()["abandoned"], json!([]));
     let fired = runner.send("fire", json!({"transition": "Quick", "wait": true}));

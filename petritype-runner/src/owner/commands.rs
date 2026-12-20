@@ -376,8 +376,7 @@ impl Owner {
     pub(super) fn reset(&mut self, id: &str, out: &mut Vec<Outgoing>) {
         let loaded = self.loaded_ref();
         let (entry, params) = (loaded.entry, loaded.params.clone());
-        let threads =
-            NonZeroUsize::new(loaded.room.threads() as usize).unwrap_or(NonZeroUsize::MIN);
+        let threads = NonZeroUsize::new(loaded.threads as usize).unwrap_or(NonZeroUsize::MIN);
         // The clock made again as it was loaded: a simulated one back at
         // its start, at the rate it was loaded with.
         let clock = loaded.clock.clone();
@@ -567,7 +566,9 @@ impl Owner {
         }
         let topology = net.topology();
         let names = Names::new(&topology);
-        let room = Room::new(threads.get() as u64);
+        // What the net has in use from the start: a function abandoned in
+        // the net it replaces, taken on, until its return is told.
+        let room = Room::of(threads.get() as u64, &net);
         let last_enabled = enablings(&net, &names, &room);
         let seats = seats_of(&net);
         self.generation += 1;
@@ -582,8 +583,8 @@ impl Owner {
             topology,
             names,
             running: false,
-            room,
-            last_in_use: Vec::new(),
+            threads: threads.get() as u64,
+            last_in_use: room.in_use(),
             flights: Vec::new(),
             reserved: Vec::new(),
             inner_flights: HashMap::new(),

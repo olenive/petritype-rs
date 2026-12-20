@@ -18,6 +18,7 @@ use super::address::{Level, Target, descend};
 use super::args::{Args, filter_error, optional, page_limit};
 use super::clock::{clock_of, next_due_of};
 use super::events::{enabling, is_enabled};
+use super::room::Room;
 use super::{Inner, Outgoing, Owner, ProgressKept, RpcError, Seat, path_text, respond};
 
 /// One net as a read sees it: the outer net, or an inner net with its
@@ -537,6 +538,11 @@ impl Owner {
         let in_flight = net.firings_in_flight();
         let reserved = net.firings_reserved();
         let between = net.firings_between_tries();
+        // The loaded tree's capacity, as the library counts it now.
+        let room = {
+            let loaded = self.loaded_ref();
+            Room::of(loaded.threads, &loaded.net)
+        };
         let transitions = view
             .topology
             .transitions
@@ -544,7 +550,6 @@ impl Owner {
             .map(|t| {
                 let standing = standing[t.id.index() as usize];
                 let enabling = enabling(net, view.names, t.id, standing);
-                let room = &self.loaded_ref().room;
                 // A firing that waits for its launch is reserved, which
                 // takes no thread (PROTOCOL.md §6.3).
                 let waiting_for_thread = room.waits(
@@ -739,7 +744,7 @@ impl Owner {
                     }
                 })
                 .collect(),
-            capacity: loaded.room.wire(),
+            capacity: room.wire(),
             path,
             template: view.inner.as_ref().and_then(|inner| inner.template.clone()),
             held_by: match &nested_id {

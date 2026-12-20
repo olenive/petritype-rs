@@ -1667,8 +1667,9 @@ fn the_status_names_each_inner_transition_function_of_a_run_and_is_clear_after_a
 
 /// A `load` of a net that has no transition of the name lists the function
 /// the old net abandoned all the same, under its old transition's name and
-/// its generation, refuses to launch while it runs, and tells its return
-/// with that generation.
+/// its generation, refuses to launch while it runs, counts it in the
+/// capacity in threads, and tells its return with that generation, which
+/// frees its share.
 #[test]
 fn a_load_of_another_net_lists_the_old_function_and_tells_its_return() {
     let gate = Gate::new();
@@ -1696,10 +1697,15 @@ fn a_load_of_another_net_lists_the_old_function_and_tells_its_return() {
         json!([{"firing": 1, "transition": "Double", "generation": 1, "kind": "cancelled",
                 "launched_at": "<time>"}])
     );
+    assert_eq!(state["capacity"], json!({"threads": 4, "in_use": [[1, 1]]}));
     assert_eq!(h.error("fire", json!({})), "function_still_running");
 
     let lines = h.let_one(&gate);
-    assert_eq!(tags(&lines), ["function_returned"], "{lines:#?}");
+    assert_eq!(tags(&lines), ["function_returned", "enabled"], "{lines:#?}");
+    assert_eq!(
+        lines[1]["params"]["capacity"],
+        json!({"threads": 4, "in_use": []})
+    );
     assert_eq!(
         (
             &lines[0]["params"]["firing"],
@@ -1800,15 +1806,21 @@ fn reset_and_load_cancel_a_firing_in_flight_and_build_anew() {
         json!([{"firing": 1, "transition": "Double", "generation": 1, "kind": "cancelled",
                 "launched_at": "<time>"}])
     );
+    assert_eq!(state["capacity"], json!({"threads": 4, "in_use": [[1, 1]]}));
     assert_eq!(h.error("fire", json!({})), "function_still_running");
 
     let lines = h.let_one(&gate);
     assert_eq!(
         lines,
-        [json!({"method": "function_returned", "params": {
-            "firing": 1, "transition": "Double", "generation": 1,
-            "marking_version": 3, "running": false}})],
-        "of the first generation, and freeing nothing in the third"
+        [
+            json!({"method": "function_returned", "params": {
+                "firing": 1, "transition": "Double", "generation": 1,
+                "marking_version": 3, "running": false}}),
+            json!({"method": "enabled", "params": {
+                "transitions": {}, "capacity": {"threads": 4, "in_use": []},
+                "marking_version": 3, "running": false}})
+        ],
+        "of the first generation, its share free once its return is told"
     );
     let lines = h.send("fire", json!({}));
     assert_eq!(tags(&lines), ["launched", "enabled", "#7"]);

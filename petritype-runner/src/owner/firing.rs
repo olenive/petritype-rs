@@ -44,7 +44,7 @@ impl Owner {
     /// capacity in threads `load` stated, and never waited for here.
     pub(super) fn launch(&self) -> Launch {
         Launch {
-            threads: NonZeroUsize::new(self.loaded_ref().room.threads() as usize),
+            threads: NonZeroUsize::new(self.loaded_ref().threads as usize),
             wait: false,
         }
     }
@@ -246,7 +246,7 @@ impl Owner {
         self.mirror_running();
         let loaded = self.loaded_ref();
         let began = loaded.net.real_time().elapsed();
-        let (threads, in_use) = (loaded.room.threads(), loaded.net.threads_in_use());
+        let (threads, in_use) = (loaded.threads, loaded.net.threads_in_use());
         let net = &mut self.loaded_mut().net;
         let called = catch_unwind(AssertUnwindSafe(|| {
             descend_mut(net, &found.levels, |inner| {
@@ -291,12 +291,10 @@ impl Owner {
                 names,
                 inner,
                 seats,
-                room,
+                threads,
                 ..
             } = self.loaded.as_ref().expect("a launch needs a net");
-            let per_thread = super::address::find(net, |each| each.id() == firing.net())
-                .and_then(|(_, inner)| share(inner, firing.transition()));
-            let room = at_launch(room, net, key, per_thread);
+            let room = Room::of(*threads, net);
             *lock(&self.status) = in_flight_now(net, names, inner);
             AfterLaunch::take(
                 net,
@@ -463,7 +461,7 @@ impl Owner {
             names,
             inner,
             seats,
-            room,
+            threads,
             ..
         } = self.loaded.as_mut().expect("a firing needs a net");
         let mut after = None;
@@ -471,9 +469,9 @@ impl Owner {
         let called = catch_unwind(AssertUnwindSafe(|| {
             net.fire_choice_with(launch, |firing, outer| {
                 let key = (firing.net(), firing.id());
-                let per_thread = super::address::find(outer, |net| net.id() == firing.net())
-                    .and_then(|(_, inner)| share(inner, firing.transition()));
-                let room = at_launch(room, outer, key, per_thread);
+                // The library's count as the launch left it, before the
+                // function runs within the call.
+                let room = Room::of(*threads, outer);
                 after = Some(AfterLaunch::take(
                     outer,
                     names,
@@ -1159,25 +1157,6 @@ fn panicked(act: &str, payload: &(dyn std::any::Any + Send)) -> Refusal {
         ),
         error_type: "panic",
     }
-}
-
-/// The room as an inner launch left it, read at that launch: the functions
-/// of the loaded net `outer` still in flight, as the lines have told them,
-/// and the inner firing `key`, on a thread unless its transition is inline
-/// (`per_thread` is `None` then).
-fn at_launch(
-    room: &Room,
-    outer: &Net,
-    key: (NetId, FiringId),
-    per_thread: Option<NonZeroU32>,
-) -> Room {
-    let in_flight: Vec<FiringId> = outer
-        .firings_in_flight()
-        .into_iter()
-        .map(|each| each.firing)
-        .collect();
-    room.keeping(outer.id(), &in_flight)
-        .with(key.0, key.1, per_thread)
 }
 
 /// The name of the transition whose firing `reservation` names in `inner`,

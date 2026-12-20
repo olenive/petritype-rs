@@ -116,7 +116,7 @@ impl Owner {
         let live = loaded.know_new();
         // The capacity in threads is the program's last call that launched,
         // whether anyone listens or not.
-        loaded.room.set_threads(loaded.net.threads().get() as u64);
+        loaded.threads = loaded.net.threads().get() as u64;
         // Each firing is counted in the progress of the net it was in alone
         // (PROTOCOL.md §5.4), as the events are told or noted.
         if self.listening {
@@ -166,26 +166,17 @@ impl Owner {
                 loaded.cross(None, &changed, marking_version);
                 loaded.note_held(&moment);
             }
-            match *event {
-                Event::Launched {
-                    firing, transition, ..
-                } => loaded.room.launched(&loaded.net, firing, transition),
-                Event::Landed { firing, .. } | Event::Failed { firing, .. } => {
-                    loaded.room.ended(loaded.net.id(), firing);
-                }
-                _ => {}
-            }
             loaded.record_firing(event, now, None);
         }
-        reconcile(&mut loaded.flights, &mut loaded.room, &loaded.net);
+        reconcile(&mut loaded.flights, &loaded.net);
     }
 }
 
 /// Forgets every firing among `flights` that `net`, a hosted net, no
-/// longer has in flight, matched by its id, and its transition function in
-/// `room` with it: its landing never reached the owner as events, because
-/// the program drained the net's events itself inside a change.
-pub(super) fn reconcile(flights: &mut Vec<Flight>, room: &mut Room, net: &Net) {
+/// longer has in flight, matched by its id: its landing never reached the
+/// owner as events, because the program drained the net's events itself
+/// inside a change.
+pub(super) fn reconcile(flights: &mut Vec<Flight>, net: &Net) {
     if flights.is_empty() {
         return;
     }
@@ -200,7 +191,6 @@ pub(super) fn reconcile(flights: &mut Vec<Flight>, room: &mut Room, net: &Net) {
         .map(|each| each.firing)
         .collect();
     flights.retain(|flight| in_flight.contains(&flight.firing) || between.contains(&flight.firing));
-    *room = room.keeping(net.id(), &in_flight);
 }
 
 impl Loaded {
@@ -402,15 +392,16 @@ impl Loaded {
     /// net whose token a transition function holds is read as it was at the
     /// launch, as a reader reads it (PROTOCOL.md §12.3).
     fn refresh_enabled(&mut self) {
-        self.last_enabled = enablings(&self.net, &self.names, &self.room);
-        self.last_in_use = self.room.in_use();
+        let room = Room::of(self.threads, &self.net);
+        self.last_enabled = enablings(&self.net, &self.names, &room);
+        self.last_in_use = room.in_use();
         let records = &mut self.inner;
         let mut refreshed = HashSet::new();
         walk_all_held(&self.net, &mut |_, way, _, net| {
             if let Some(record) = records.get_mut(&net.id()) {
                 record.see(net);
                 record.last_path = path_of(way);
-                record.last_enabled = enablings(net, &record.names, &self.room);
+                record.last_enabled = enablings(net, &record.names, &room);
                 refreshed.insert(net.id());
             }
             None::<()>
@@ -472,23 +463,20 @@ mod tests {
             between: false,
         };
         let mut flights = vec![flight(first.id()), flight(second.id())];
-        let mut room = Room::new(2);
-        room.launched(&net, first.id(), cook);
-        room.launched(&net, second.id(), cook);
         let kept = second.id();
         assert!(net.wait(&[first]).unwrap()[0].landed());
-        reconcile(&mut flights, &mut room, &net);
+        reconcile(&mut flights, &net);
         let left: Vec<FiringId> = flights.iter().map(|flight| flight.firing).collect();
         assert_eq!(left, [kept]);
         assert_eq!(
-            room.in_use(),
+            Room::of(2, &net).in_use(),
             [(1, 1)],
             "its function is counted out with it"
         );
         release.send(()).unwrap();
         assert!(net.wait(&[second]).unwrap()[0].landed());
-        reconcile(&mut flights, &mut room, &net);
+        reconcile(&mut flights, &net);
         assert!(flights.is_empty());
-        assert!(room.in_use().is_empty());
+        assert!(Room::of(2, &net).in_use().is_empty());
     }
 }

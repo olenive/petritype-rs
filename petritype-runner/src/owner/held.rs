@@ -18,6 +18,7 @@ use crate::translate::{self, Names};
 
 use super::address::{Found, Level, descend, locate};
 use super::placed::Placed;
+use super::room::Room;
 use super::{Inner, Loaded, Outgoing, Seat, push};
 
 /// What the lines have told of the nets firings hold directly: each such
@@ -607,7 +608,8 @@ impl Loaded {
         if !self.inner.contains_key(&id) {
             let record = {
                 let net = self.find_inner(id).map(|(_, net)| net);
-                Inner::new(net, path.to_vec(), Some(&self.room), None)
+                let room = Room::of(self.threads, &self.net);
+                Inner::new(net, path.to_vec(), Some(&room), None)
             };
             self.inner.insert(id, record);
         }

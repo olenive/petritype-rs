@@ -14,6 +14,7 @@ use crate::translate::{self, Names};
 
 use super::args::{Args, optional};
 use super::lifted::Lifted;
+use super::room::Room;
 use super::{Around, Inner, InnerAddress, Loaded, RpcError};
 
 /// One step down from a net to one of its inner nets.
@@ -504,7 +505,7 @@ impl Loaded {
     /// taken silently: what `load` and `reset` start from.
     pub(super) fn know_all(&mut self) {
         let mut seen = Vec::new();
-        let (outer, room) = (&self.net, &self.room);
+        let (outer, room) = (&self.net, &Room::of(self.threads, &self.net));
         walk_all(outer, &mut |levels, way, _, net| {
             let around = around_of(outer, levels);
             seen.push((
@@ -533,7 +534,7 @@ impl Loaded {
         if self.holding.is_empty() {
             return live;
         }
-        let (outer, room) = (&self.net, &self.room);
+        let (outer, room) = (&self.net, &Room::of(self.threads, &self.net));
         let records = &self.inner;
         walk_all(outer, &mut |levels, way, _, net| {
             live.insert(net.id());
@@ -636,9 +637,10 @@ impl Loaded {
             }
             None => {
                 let around = around_of(&self.net, &found.levels);
+                let room = Room::of(self.threads, &self.net);
                 self.inner.insert(
                     found.nested_id,
-                    Inner::new(net, found.path.clone(), Some(&self.room), around),
+                    Inner::new(net, found.path.clone(), Some(&room), around),
                 );
             }
         }

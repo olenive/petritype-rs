@@ -3,7 +3,6 @@
 //! raise.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::num::NonZeroU32;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
@@ -23,7 +22,7 @@ use super::held::token_nets;
 use super::hosted::reconcile;
 use super::lifted::Lifted;
 use super::placed::Placed;
-use super::room::{Room, share};
+use super::room::Room;
 use super::{Around, End, Inner, Loaded, Outgoing, Owner, Seat, millis, push};
 
 /// The places a state notification made of `event` changed, as its own net
@@ -74,6 +73,8 @@ pub(super) fn taken(tokens: &[InputToken]) -> Vec<InputToken> {
 /// `launched` tell, ahead of the landing the same call made
 /// ([`Owner::tell_events`]).
 pub(super) struct AfterLaunch {
+    /// The capacity in threads as the launch left it.
+    room: Room,
     /// The loaded net's.
     outer: Vec<(String, Enabling)>,
     /// By nested id, the entries of each inner net the launch's events may
@@ -157,6 +158,7 @@ impl AfterLaunch {
             }
         }
         AfterLaunch {
+            room: room.clone(),
             outer: enablings(outer, names, room),
             inner,
         }
@@ -203,7 +205,7 @@ pub(super) fn is_state_event(event: &Event) -> bool {
 
 /// Every transition of a net by name, in declaration order, with its
 /// entry ([`enabling`]), whether it waits for a thread judged against
-/// `room`, the loaded net's capacity in threads as the lines have told it.
+/// `room`, the loaded net's capacity in threads as the library counts it.
 pub(super) fn enablings(net: &Net, names: &Names, room: &Room) -> Vec<(String, Enabling)> {
     let standing = net.standing();
     net.transitions()
@@ -1105,14 +1107,18 @@ impl Loaded {
         after: Option<&AfterLaunch>,
         out: &mut Vec<Outgoing>,
     ) {
+        let room = match after {
+            Some(after) => after.room.clone(),
+            None => Room::of(self.threads, &self.net),
+        };
         let now = match after {
             Some(after) => after.outer.clone(),
-            None => enablings(&self.net, &self.names, &self.room),
+            None => enablings(&self.net, &self.names, &room),
         };
         let changed = changed_since(&self.last_enabled, &now);
         self.last_enabled = now;
-        let in_use = self.room.in_use();
-        let capacity = (in_use != self.last_in_use).then(|| self.room.wire());
+        let in_use = room.in_use();
+        let capacity = (in_use != self.last_in_use).then(|| room.wire());
         self.last_in_use = in_use;
         if !changed.is_empty() || capacity.is_some() {
             push(
@@ -1175,6 +1181,7 @@ impl Loaded {
             self.touched = later.into_iter().map(|(id, _)| id).collect();
         }
         found.sort_by_key(|(_, at)| at.path.len());
+        let room = Room::of(self.threads, &self.net);
         for (id, at) in found {
             let Some(net) = descend(&self.net, &at.levels) else {
                 continue;
@@ -1186,7 +1193,7 @@ impl Loaded {
             inner.last_path.clone_from(&at.path);
             let now = match after.and_then(|after| after.inner_of(id)) {
                 Some(enabled) => enabled.to_vec(),
-                None => enablings(net, &inner.names, &self.room),
+                None => enablings(net, &inner.names, &room),
             };
             let changed = changed_since(&inner.last_enabled, &now);
             inner.last_enabled = now;
@@ -1288,8 +1295,7 @@ impl Owner {
     /// anything happened, the outer `enabled` if an entry or the capacity
     /// changed, and each touched inner net's after it.
     ///
-    /// Each firing is counted in the capacity from its `launched` to its
-    /// `landed` or `failed`, kept from its `launched` for its log entry and
+    /// Each firing is kept from its `launched` for its log entry and
     /// `duration_ms`, and its end kept for an answer that names it. A
     /// firing of the loaded net lands with the time since its `launched`;
     /// the inner firing `started` names, with the time since it began; any
@@ -1358,7 +1364,7 @@ impl Owner {
                     _ => None,
                 };
                 let (line, moment) = loaded.lift(event, &mut placed, marking_version, now, took);
-                loaded.count_inside(&lifted, &line);
+                loaded.keep_end_inside(&lifted, &line);
                 push(out, line);
                 loaded.tell_held(&moment, *marking_version, out, &mut unsettled);
                 if after.is_some() {
@@ -1428,7 +1434,7 @@ impl Owner {
                 let (subnets, _) = loaded.cross(None, &changed, marking_version);
                 notification.across(subnets, None);
             }
-            loaded.count_own(event, &notification);
+            loaded.keep_own_end(event, &notification);
             push(out, notification);
             loaded.tell_held(&moment, *marking_version, out, &mut unsettled);
             // Every firing of the loaded net is logged at its end, in order
@@ -1441,7 +1447,7 @@ impl Owner {
         loaded.settle_held(unsettled, out);
         loaded.reproject(marking_version, &params_changed, &lifted_through, out);
         if hosted {
-            reconcile(&mut loaded.flights, &mut loaded.room, &loaded.net);
+            reconcile(&mut loaded.flights, &loaded.net);
         }
         if !events.is_empty() {
             loaded.compare_enabled(*marking_version, None, out);
@@ -1451,77 +1457,30 @@ impl Owner {
 }
 
 impl Loaded {
-    /// Counts a firing of the loaded net in the capacity from its
-    /// `launched` to its end, and keeps its end, as `told` told it, for an
-    /// answer that names it.
-    fn count_own(&mut self, event: &Event, told: &Notification) {
-        match *event {
-            Event::Launched {
-                firing, transition, ..
-            }
-            | Event::TryLaunched {
-                firing, transition, ..
-            } => self.room.launched(&self.net, firing, transition),
-            // Between tries, a firing holds no thread.
-            Event::TryFailed { firing, .. } => self.room.ended(self.net.id(), firing),
-            Event::Landed { firing, .. } | Event::Failed { firing, .. } => {
-                self.room.ended(self.net.id(), firing);
-                if let Some(end) = end_of(told, None, None) {
-                    self.ends.insert((self.net.id(), firing), end);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// [`count_own`](Loaded::count_own) for a firing inside the inner net
-    /// `lifted` happened in, `line` being its `nested` line.
-    fn count_inside(&mut self, lifted: &Lifted<'_>, line: &Notification) {
-        let id = lifted.nested_id();
-        match *lifted.event {
-            Event::Launched {
-                firing, transition, ..
-            }
-            | Event::TryLaunched {
-                firing, transition, ..
-            } => {
-                let per_thread = self.inner_share(lifted, transition);
-                self.room.launched_as(id, firing, per_thread);
-            }
-            Event::TryFailed { firing, .. } => self.room.ended(id, firing),
-            Event::Landed { firing, .. } | Event::Failed { firing, .. } => {
-                self.room.ended(id, firing);
-                if let Notification::Nested {
-                    path,
-                    nested_id,
-                    event,
-                    ..
-                } = line
-                    && let Some(end) = end_of(event, Some(path.clone()), Some(nested_id.clone()))
-                {
-                    self.ends.insert((id, firing), end);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// The `per_thread` of `transition` of the inner net `lifted` happened
-    /// in, or `None` for an inline or async one: by its record, or the net itself.
-    fn inner_share(&self, lifted: &Lifted<'_>, transition: TransitionId) -> Option<NonZeroU32> {
-        let topology = self
-            .inner
-            .get(&lifted.nested_id())
-            .and_then(|record| record.topology.as_ref());
-        if let Some(each) =
-            topology.and_then(|topology| topology.transitions.get(transition.index() as usize))
+    /// Keeps the end of a firing of the loaded net, as `told` told it, for
+    /// an answer that names it.
+    fn keep_own_end(&mut self, event: &Event, told: &Notification) {
+        if let Event::Landed { firing, .. } | Event::Failed { firing, .. } = *event
+            && let Some(end) = end_of(told, None, None)
         {
-            return (each.runs == petritype::Runs::Thread)
-                .then(|| NonZeroU32::new(each.per_thread).unwrap_or(NonZeroU32::MIN));
+            self.ends.insert((self.net.id(), firing), end);
         }
-        match lifted.live(&self.net) {
-            Some(net) => share(net, transition),
-            None => Some(NonZeroU32::MIN),
+    }
+
+    /// [`keep_own_end`](Loaded::keep_own_end) for a firing inside the inner net
+    /// `lifted` happened in, `line` being its `nested` line.
+    fn keep_end_inside(&mut self, lifted: &Lifted<'_>, line: &Notification) {
+        let id = lifted.nested_id();
+        if let Event::Landed { firing, .. } | Event::Failed { firing, .. } = *lifted.event
+            && let Notification::Nested {
+                path,
+                nested_id,
+                event,
+                ..
+            } = line
+            && let Some(end) = end_of(event, Some(path.clone()), Some(nested_id.clone()))
+        {
+            self.ends.insert((id, firing), end);
         }
     }
 

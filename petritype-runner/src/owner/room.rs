@@ -1,75 +1,42 @@
 //! The loaded net's capacity in threads as the wire tells it (PROTOCOL.md
-//! §5, §6.3): the cap `load` stated, and the functions on threads, each
-//! counted from its `launched` line to its `landed` or `failed` line, so
-//! that the lines are exact whatever the threads do between them.
+//! §5, §6.3): the cap `load` stated, and what the library has in use in the
+//! loaded net and every net inside it (`Net::threads_in_use`). The library
+//! counts a call from its launch to the moment it tells how the call ended,
+//! so what it has in use follows from the lines told before it, and the
+//! runner keeps no count of its own.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
-use petritype::{FiringId, Net, NetId, TransitionId};
+use petritype::{Net, TransitionId};
 
 use crate::protocol;
 
-/// The capacity in threads and the functions on threads told launched and
-/// not yet ended, in the loaded net and every net inside it.
-#[derive(Debug, Clone)]
+/// The capacity in threads, and what the library had in use when it was
+/// read: of the loaded net and every net inside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Room {
     threads: u64,
-    /// Each firing told launched whose transition function runs on a
-    /// thread, by its net and its id there, with its transition's
-    /// `per_thread`.
-    on_threads: HashMap<(NetId, FiringId), NonZeroU32>,
+    in_use: BTreeMap<NonZeroU32, u64>,
 }
 
 impl Room {
-    /// A room of `threads` threads with nothing in use.
-    pub(super) fn new(threads: u64) -> Room {
+    /// A cap of `threads` threads beside what `net`, the loaded net, has in
+    /// use now.
+    pub(super) fn of(threads: u64, net: &Net) -> Room {
         Room {
             threads,
-            on_threads: HashMap::new(),
+            in_use: net.threads_in_use(),
         }
-    }
-
-    /// The cap.
-    pub(super) fn threads(&self) -> u64 {
-        self.threads
-    }
-
-    /// A firing of `transition` of `net` told launched: counted in when its
-    /// transition function runs on a thread.
-    pub(super) fn launched(&mut self, net: &Net, firing: FiringId, transition: TransitionId) {
-        if let Some(per_thread) = share(net, transition) {
-            self.on_threads.insert((net.id(), firing), per_thread);
-        }
-    }
-
-    /// A firing told launched in the net `net` whose transition runs that
-    /// many calls of its transition function to a thread, or none for an
-    /// inline one: for a net that cannot be read as its event is told.
-    pub(super) fn launched_as(
-        &mut self,
-        net: NetId,
-        firing: FiringId,
-        per_thread: Option<NonZeroU32>,
-    ) {
-        if let Some(per_thread) = per_thread {
-            self.on_threads.insert((net, firing), per_thread);
-        }
-    }
-
-    /// A firing told landed or failed: counted out.
-    pub(super) fn ended(&mut self, net: NetId, firing: FiringId) {
-        self.on_threads.remove(&(net, firing));
     }
 
     /// What is in use, as `[per_thread, count]` pairs in ascending
     /// `per_thread`, none at 0.
     pub(super) fn in_use(&self) -> Vec<(u32, u64)> {
-        let mut counts: BTreeMap<u32, u64> = BTreeMap::new();
-        for per_thread in self.on_threads.values() {
-            *counts.entry(per_thread.get()).or_default() += 1;
-        }
-        counts.into_iter().collect()
+        self.in_use
+            .iter()
+            .map(|(per_thread, count)| (per_thread.get(), *count))
+            .collect()
     }
 
     /// As the wire writes it.
@@ -78,34 +45,6 @@ impl Room {
             threads: self.threads,
             in_use: self.in_use(),
         }
-    }
-
-    /// This room with the functions of the net `net` kept only for the
-    /// firings `in_flight`: what it was when those of the others had ended.
-    pub(super) fn keeping(&self, net: NetId, in_flight: &[FiringId]) -> Room {
-        let mut room = self.clone();
-        room.on_threads
-            .retain(|&(of, firing), _| of != net || in_flight.contains(&firing));
-        room
-    }
-
-    /// Sets the cap: a hosted net's is that of the program's last call
-    /// that launched.
-    pub(super) fn set_threads(&mut self, threads: u64) {
-        self.threads = threads;
-    }
-
-    /// This room with one more transition function counted in: what a
-    /// launch just made left, for the sets told right after it.
-    pub(super) fn with(
-        &self,
-        net: NetId,
-        firing: FiringId,
-        per_thread: Option<NonZeroU32>,
-    ) -> Room {
-        let mut room = self.clone();
-        room.launched_as(net, firing, per_thread);
-        room
     }
 
     /// Whether a transition waits for a thread: `firable`, its tokens free
@@ -123,18 +62,8 @@ impl Room {
         if no_thread || !firable || degree == 0 {
             return false;
         }
-        !self.fits(NonZeroU32::new(per_thread).unwrap_or(NonZeroU32::MIN))
-    }
-
-    /// Whether one more call of a transition function counted `per_thread`
-    /// to a thread fits: `Σ n / p + 1 / per_thread ≤
-    /// threads`, exactly.
-    fn fits(&self, per_thread: NonZeroU32) -> bool {
-        let mut in_use = BTreeMap::new();
-        for each in self.on_threads.values() {
-            *in_use.entry(*each).or_default() += 1;
-        }
-        fits_beside(self.threads, &in_use, per_thread)
+        let per_thread = NonZeroU32::new(per_thread).unwrap_or(NonZeroU32::MIN);
+        !fits_beside(self.threads, &self.in_use, per_thread)
     }
 }
 

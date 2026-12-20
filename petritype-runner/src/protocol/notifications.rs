@@ -818,18 +818,17 @@ pub struct Enabling {
 }
 
 /// The loaded net's capacity in threads, as the state and an `enabled`
-/// tell it (PROTOCOL.md §5, §7.2): the cap `load` set, and what the
-/// functions of the firings in flight on threads use, in the loaded net and
-/// every net inside it, each counted from its `launched` to its `landed` or
-/// `failed`.
+/// tell it (PROTOCOL.md §5, §7.2): the cap `load` set, and what the calls
+/// of transition functions on threads use, in the loaded net and every net
+/// inside it, each counted from its `launched` to its `landed`, `failed` or
+/// `try_failed`, and an abandoned function's to its `function_returned`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capacity {
     /// The cap, a whole number of threads.
     pub threads: u64,
     /// `[per_thread, count]` pairs in ascending `per_thread`, each with
-    /// `count` above 0: so many functions on threads of transitions that
-    /// count that many calls to a thread. Empty when no transition function
-    /// is on a thread.
+    /// `count` above 0: so many calls on threads of transitions that count
+    /// that many calls to a thread. Empty when no call counts.
     pub in_use: Vec<(u32, u64)>,
 }
 

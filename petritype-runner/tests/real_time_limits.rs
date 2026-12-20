@@ -320,6 +320,11 @@ fn a_firing_out_of_time_fails_and_its_function_keeps_the_net_until_it_returns() 
         json!({"Dry": degree(0, true)}),
         "the teapot is back, and still in the hands of the function abandoned"
     );
+    assert_eq!(
+        lines[1]["params"].get("capacity"),
+        None,
+        "the function abandoned keeps its thread until its return is told"
+    );
     let fired = &lines[2]["result"]["firings"][0];
     assert_eq!(
         (&fired["transition"], &fired["status"], &fired["kind"]),
@@ -332,6 +337,7 @@ fn a_firing_out_of_time_fails_and_its_function_keeps_the_net_until_it_returns() 
     );
 
     let state = h.state();
+    assert_ne!(state["capacity"]["in_use"], json!([]), "{state:#}");
     let mut abandoned = state["abandoned"].clone();
     assert!(abandoned[0]["launched_at"].is_string(), "{abandoned}");
     abandoned[0]["launched_at"] = json!("<time>");
@@ -379,9 +385,15 @@ fn a_firing_out_of_time_fails_and_its_function_keeps_the_net_until_it_returns() 
                 "launched_at": "<time>"}])
     );
 
-    // The function comes home: its result goes nowhere, its return is told.
+    // The function comes home: its result goes nowhere, its return is
+    // told, and its share of a thread is free.
     let lines = h.let_go();
-    assert_eq!(H::methods(&lines), ["function_returned"], "{lines:#?}");
+    assert_eq!(
+        H::methods(&lines),
+        ["function_returned", "enabled"],
+        "{lines:#?}"
+    );
+    assert_eq!(lines[1]["params"]["capacity"]["in_use"], json!([]));
     assert_eq!(
         (
             &lines[0]["params"]["firing"],

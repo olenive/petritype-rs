@@ -303,6 +303,7 @@ mod core_form {
         TransitionFunction,
         PlacementFunction,
         NetFunction,
+        TokenCopy,
         ParameterCopy,
         #[serde(rename = "result")]
         Unplaced,
@@ -356,6 +357,7 @@ mod core_form {
             FailureKindData::TransitionFunction => FailureKind::TransitionFunction,
             FailureKindData::PlacementFunction => FailureKind::PlacementFunction,
             FailureKindData::NetFunction => FailureKind::NetFunction,
+            FailureKindData::TokenCopy => FailureKind::TokenCopy,
             FailureKindData::ParameterCopy => FailureKind::ParameterCopy,
             FailureKindData::Unplaced => FailureKind::Unplaced,
             FailureKindData::Cancelled => FailureKind::Cancelled,
@@ -2920,6 +2922,13 @@ mod tests {
             Entry::Failed {
                 firing,
                 transition,
+                kind: FailureKind::TokenCopy,
+                error: "RuntimeError: the coat would not copy".to_owned(),
+                put_back: Vec::new(),
+            },
+            Entry::Failed {
+                firing,
+                transition,
                 kind: FailureKind::ParameterCopy,
                 error: "panicked: the recipe would not copy".to_owned(),
                 put_back: Vec::new(),
@@ -2960,6 +2969,18 @@ mod tests {
             let value = serde_json::to_value(&entry).unwrap();
             assert_eq!(serde_json::from_value::<Entry>(value).unwrap(), entry);
         }
+        // A Python net's copy of a token that failed is saved by its own
+        // word, not as its transition function's.
+        let copied = Entry::Failed {
+            firing,
+            transition,
+            kind: FailureKind::TokenCopy,
+            error: "RuntimeError: the coat would not copy".to_owned(),
+            put_back: Vec::new(),
+        };
+        let text = serde_json::to_string(&copied).unwrap();
+        assert!(text.contains(r#""kind":"token_copy""#), "{text}");
+        assert_eq!(serde_json::from_str::<Entry>(&text).unwrap(), copied);
         // A log saved while a failure's kind could be `"body"` does not load.
         let failed = Entry::Failed {
             firing,

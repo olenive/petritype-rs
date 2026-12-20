@@ -804,6 +804,7 @@ fn wire_kind(kind: FailureKind) -> protocol::FailureKind {
         FailureKind::TransitionFunction => protocol::FailureKind::TransitionFunction,
         FailureKind::PlacementFunction => protocol::FailureKind::PlacementFunction,
         FailureKind::NetFunction => protocol::FailureKind::NetFunction,
+        FailureKind::TokenCopy => protocol::FailureKind::TokenCopy,
         FailureKind::ParameterCopy => protocol::FailureKind::ParameterCopy,
         FailureKind::Unplaced => protocol::FailureKind::Unplaced,
         FailureKind::Cancelled => protocol::FailureKind::Cancelled,
@@ -1608,6 +1609,43 @@ fn switches_off(outer: &Net, id: NetId, transition: petritype::TransitionId) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every kind the core knows is told by the wire's own word for it,
+    /// `token_copy`, which only a Python net tells, among them, and never as
+    /// a word this runner does not know.
+    #[test]
+    fn every_failure_kind_of_the_core_is_told_by_its_wire_kind() {
+        for (kind, told) in [
+            (
+                FailureKind::TransitionFunction,
+                protocol::FailureKind::TransitionFunction,
+            ),
+            (
+                FailureKind::PlacementFunction,
+                protocol::FailureKind::PlacementFunction,
+            ),
+            (FailureKind::NetFunction, protocol::FailureKind::NetFunction),
+            (FailureKind::TokenCopy, protocol::FailureKind::TokenCopy),
+            (
+                FailureKind::ParameterCopy,
+                protocol::FailureKind::ParameterCopy,
+            ),
+            (FailureKind::Unplaced, protocol::FailureKind::Unplaced),
+            (FailureKind::Cancelled, protocol::FailureKind::Cancelled),
+            (FailureKind::TimedOut, protocol::FailureKind::TimedOut),
+            (
+                FailureKind::DeadlinePassed,
+                protocol::FailureKind::DeadlinePassed,
+            ),
+        ] {
+            assert_eq!(wire_kind(kind), told, "{kind:?}");
+            assert_eq!(
+                serde_json::to_value(&told).unwrap(),
+                serde_json::to_value(kind).unwrap(),
+                "{kind:?}: the same word"
+            );
+        }
+    }
 
     fn at(enabling_degree: u32, waiting_for_free_token: bool, firable: bool) -> Enabling {
         Enabling {

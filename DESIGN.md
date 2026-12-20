@@ -2290,7 +2290,7 @@ pub enum Event {
 }
 pub struct InputToken  { arc: usize, place: PlaceId, id: TokenId, does: Does }  // arc: position among the input arcs
 pub struct PlacedToken { arc: usize, place: PlaceId, id: TokenId }              // output arc, or the input arc for put_back
-pub enum FailureKind { TransitionFunction, PlacementFunction, NetFunction, ParameterCopy, Unplaced, Cancelled, TimedOut, DeadlinePassed } // transition function: Err, panic, a write a lent net refused; placement function: its panic; net function: a deadline at the launch or a wait between tries that failed; parameter copy: a parameter's Clone panicked as a later try launched; unplaced ("result"): the result could not be placed; cancelled: cancelled or dropped before it landed (§7); timed out: past its real-time limit; deadline passed: past its net-time deadline (§6.5)
+pub enum FailureKind { TransitionFunction, PlacementFunction, NetFunction, TokenCopy, ParameterCopy, Unplaced, Cancelled, TimedOut, DeadlinePassed } // transition function: Err, panic, a write a lent net refused; placement function: its panic; net function: a deadline at the launch or a wait between tries that failed; token copy: a token's copy failed as a later try launched, told only by a Python net; parameter copy: a parameter's Clone panicked as a later try launched, told only by a Rust net; unplaced ("result"): the result could not be placed; cancelled: cancelled or dropped before it landed (§7); timed out: past its real-time limit; deadline passed: past its net-time deadline (§6.5)
 ```
 
 Every firing, however it is made (`fire`, `step`, `launch`, a deep step's

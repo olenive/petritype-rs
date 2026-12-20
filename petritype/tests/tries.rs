@@ -3095,3 +3095,15 @@ fn a_parameter_copy_failure_is_written_parameter_copy() {
         serde_json::json!("parameter_copy")
     );
 }
+
+/// A Python net's later try whose copy of a token fails is of the core's
+/// own kind, written `token_copy`, as on the wire, which a Rust net never
+/// tells: a reader of a Python net keeps it as it was told.
+#[cfg(feature = "serde")]
+#[test]
+fn a_token_copy_failure_is_written_token_copy() {
+    assert_eq!(
+        serde_json::to_value(FailureKind::TokenCopy).unwrap(),
+        serde_json::json!("token_copy")
+    );
+}

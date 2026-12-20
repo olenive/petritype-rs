@@ -528,13 +528,19 @@ pub enum FailureKind {
     /// ([`WaitFailed`](crate::WaitFailed)). Never tried again.
     /// `"net_function"` with serde.
     NetFunction,
+    /// A copy of a token the firing took failed as a later try launched:
+    /// told only by a Python net, whose tries are handed copies, where a
+    /// Rust net's are handed the tokens themselves; a reader of a Python
+    /// net's events, over the runner's protocol, meets it.
+    /// `"token_copy"` with serde.
+    TokenCopy,
     /// The `Clone` of a net parameter the transition's function reads
     /// panicked as a later try launched: the firing fails there, whatever
     /// tries remain, its tokens back, and the try never launches. The
     /// error is a [`Panicked`](crate::Panicked). At a firing's first launch
     /// such a panic goes on out of the call that launches it: nothing is
-    /// taken, and a reserved firing stays reserved. `"parameter_copy"` with
-    /// serde.
+    /// taken, and a reserved firing stays reserved. Told only by a Rust
+    /// net. `"parameter_copy"` with serde.
     ParameterCopy,
     /// The transition function returned, and what it returned could not be
     /// placed: a [`PlacementError`](crate::PlacementError) (an arc that is

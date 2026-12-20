@@ -168,14 +168,14 @@ impl Hold {
     }
 
     /// The refusal of every write by a body the engine has abandoned, its
-    /// time up: kept, and given back.
+    /// time up or its firing cancelled, saying which: kept, and given back.
     pub(crate) fn refuse_if_abandoned(&self, net: NetId) -> Result<(), NetError> {
         let watch = Arc::clone(&self.watch.lock().unwrap_or_else(PoisonError::into_inner));
-        if !watch.abandoned() {
+        let Some(kind) = watch.abandoned_as() else {
             return Ok(());
-        }
+        };
         let firing = watch.firing;
-        Err(self.refuse_write(net, || NetError::FiringAbandoned { firing }))
+        Err(self.refuse_write(net, || NetError::FiringAbandoned { firing, kind }))
     }
 
     /// Keeps a write the body made, for the landing.

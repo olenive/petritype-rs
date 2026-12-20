@@ -2431,12 +2431,22 @@ pub enum NetError {
     #[error(transparent)]
     WaitWouldBlock(#[from] WaitWouldBlock),
     /// A write into a net a body was lent, by the body of a firing the
-    /// engine abandoned once its time was up: refused,
-    /// as its result is. The body runs on, but nothing it does lands.
-    #[error("firing {firing} ran out of time and was abandoned: a write by its body is refused")]
+    /// engine abandoned: refused, as its result is. The body runs on, but
+    /// nothing it does lands. The message says why, as `kind` does: `firing
+    /// 3 ran out of time and was abandoned: ...`, `... passed its deadline
+    /// and was abandoned: ...`, or `... was cancelled and abandoned: ...`.
+    #[error("{}", abandoned_words(*.firing, *.kind))]
     FiringAbandoned {
         /// The abandoned firing.
         firing: FiringId,
+        /// Why it was abandoned, as
+        /// [`Abandoned::kind`](crate::Abandoned::kind) says:
+        /// [`TimedOut`](crate::FailureKind::TimedOut) past its real-time
+        /// limit, also before a call has noticed,
+        /// [`DeadlinePassed`](crate::FailureKind::DeadlinePassed) past its
+        /// net-time deadline, and [`Cancelled`](crate::FailureKind::Cancelled)
+        /// cancelled.
+        kind: crate::event::FailureKind,
     },
     /// A [`launch`](crate::Net::launch) named nothing that is reserved:
     /// see [`NotReserved`]. Nothing changed.
@@ -2519,6 +2529,18 @@ pub enum NetError {
         /// `advance_by` past every instant there is.
         to: crate::SystemTime,
     },
+}
+
+/// The words of a [`NetError::FiringAbandoned`]: the firing, and why the
+/// engine abandoned it, as `kind` says.
+fn abandoned_words(firing: FiringId, kind: crate::event::FailureKind) -> String {
+    use crate::event::FailureKind;
+    let why = match kind {
+        FailureKind::TimedOut => "ran out of time and was abandoned",
+        FailureKind::DeadlinePassed => "passed its deadline and was abandoned",
+        _ => "was cancelled and abandoned",
+    };
+    format!("firing {firing} {why}: a write by its body is refused")
 }
 
 /// The bound of the instants a clock keeps that `instant` is past: `starts

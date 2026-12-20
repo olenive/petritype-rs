@@ -427,34 +427,37 @@ fn a_placement_function_that_panics_once_abandoned_is_told_by_its_own_panic() {
     w.as_before();
 }
 
-/// Every write of an abandoned function is refused. One it goes on from is
-/// left out: a return after it went well, and a panic after it is told
-/// alone. One it passes on is its error, told in the refusal's words.
+/// Every write of an abandoned function is refused, saying why it was
+/// abandoned. One it goes on from is left out: a return after it went well,
+/// and a panic after it is told alone. One it passes on is its error, told
+/// in the refusal's words.
 #[test]
 fn a_refused_write_is_told_only_where_the_function_passes_it_on() {
-    for (ends, expected) in [
-        (Ends::WritesThenReturns, None),
-        (Ends::WritesThenPanics, Some(format!("panicked: {CRACKED}"))),
-        (Ends::PassesOn, Some(String::new())),
+    for (ending, why) in [
+        (Ending::TimedOut, "ran out of time and was abandoned"),
+        (Ending::Cancelled, "was cancelled and abandoned"),
     ] {
-        let mut w = on_a_thread(ends);
-        let returns = Returns::of(&mut w.net);
-        let failed = w.abandon(Ending::TimedOut);
-        let told = w.returned(&returns);
-        let refused = w
-            .refusals
-            .recv_timeout(PATIENCE)
-            .expect("its write was refused");
-        assert!(
-            refused.contains(&format!(
-                "firing {} ran out of time and was abandoned",
-                failed.firing
-            )),
-            "{refused}"
-        );
-        let expected = expected.map(|text| if text.is_empty() { refused } else { text });
-        assert_eq!(told, expected, "{ends:?}");
-        w.as_before();
+        for (ends, expected) in [
+            (Ends::WritesThenReturns, None),
+            (Ends::WritesThenPanics, Some(format!("panicked: {CRACKED}"))),
+            (Ends::PassesOn, Some(String::new())),
+        ] {
+            let mut w = on_a_thread(ends);
+            let returns = Returns::of(&mut w.net);
+            let failed = w.abandon(ending);
+            let told = w.returned(&returns);
+            let refused = w
+                .refusals
+                .recv_timeout(PATIENCE)
+                .expect("its write was refused");
+            assert!(
+                refused.contains(&format!("firing {} {why}", failed.firing)),
+                "{ending:?}: {refused}"
+            );
+            let expected = expected.map(|text| if text.is_empty() { refused } else { text });
+            assert_eq!(told, expected, "{ending:?}, {ends:?}");
+            w.as_before();
+        }
     }
 }
 

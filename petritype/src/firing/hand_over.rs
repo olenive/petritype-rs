@@ -196,6 +196,9 @@ struct Phase {
     /// The executor of an async function let go of its task unfinished:
     /// the firing fails as cancelled, whatever tries remain.
     let_go: bool,
+    /// The engine abandoned the firing first as it was cancelled or
+    /// dropped, not at a limit: what a write it refuses says.
+    cancelled: bool,
 }
 
 impl Phase {
@@ -433,7 +436,8 @@ impl BodyWatch {
     /// The limit the firing has run out of, if it has run out of one by
     /// now: the one found passed first, kept once found so that the answer
     /// never changes. Found by the net as it looks at the firing, by the
-    /// body's start and by its return. Never before its launch.
+    /// body's start, by a write refused to it and by its return. Never
+    /// before its launch.
     pub(crate) fn ran_out(&self) -> Option<Limit> {
         if let Some(limit) = self.phase().ran_out {
             return Some(limit);
@@ -539,6 +543,26 @@ impl BodyWatch {
         // The lock let go of before `passed` is worked out.
         let phase = *self.phase();
         phase.abandoned || phase.ran_out.is_some() || self.passed().is_some()
+    }
+
+    /// Why the firing is [`abandoned`](BodyWatch::abandoned), as its
+    /// function's refused write says it: cancelled, where a cancel or a
+    /// drop abandoned it first, else by the limit it ran out of, found and
+    /// kept here if the engine has not noticed it yet, so that the firing
+    /// ends by the same one. `None` while it is not.
+    pub(crate) fn abandoned_as(&self) -> Option<FailureKind> {
+        let phase = *self.phase();
+        if phase.cancelled {
+            return Some(FailureKind::Cancelled);
+        }
+        if !phase.abandoned && phase.ran_out.is_none() && self.passed().is_none() {
+            return None;
+        }
+        Some(match self.ran_out() {
+            Some(Limit::RealTime) => FailureKind::TimedOut,
+            Some(Limit::Deadline) => FailureKind::DeadlinePassed,
+            None => FailureKind::Cancelled,
+        })
     }
 
     /// Marks the body started, and says whether it may start: not once the
@@ -802,10 +826,15 @@ impl BodyWatch {
     /// async function is stopped here ([`TaskCell::stop`]): its future
     /// dropped at once when its task is between steps, the task done with
     /// the firing, a panic of it kept as what it came to, and it runs on,
-    /// abandoned, only while the step it is in has not returned.
-    pub(crate) fn abandon(&self) -> bool {
+    /// abandoned, only while the step it is in has not returned. `cancel`
+    /// says it is cancelled or dropped, which, where nothing abandoned it
+    /// before, its refused writes say.
+    pub(crate) fn abandon(&self, cancel: bool) -> bool {
         let (running, hold) = {
             let mut phase = self.phase();
+            if cancel && !phase.abandoned {
+                phase.cancelled = true;
+            }
             let hold = self.abandon_in(&mut phase);
             (phase.begun() && phase.returned.is_none(), hold)
         };

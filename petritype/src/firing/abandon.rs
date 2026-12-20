@@ -245,7 +245,7 @@ impl Net {
         }
         self.mark_transition(transition);
         let watch = Arc::clone(&flight.watch);
-        let running = watch.abandon();
+        let running = watch.abandon(false);
         if watch.loans_out() > 0 {
             let held: Vec<(PlaceId, TokenId)> = flight.held().collect();
             self.watch_loans(&watch, held);
@@ -318,8 +318,12 @@ impl Net {
         // A dropped firing's function does not run on: `start` keeps the
         // firing's mark with its body, and `run` returns only once the body
         // returned or was given up at a limit, which is told as out of time.
-        // Asked all the same.
-        let running = watch.abandon();
+        // Asked all the same. A cancel or a drop is why, where nothing
+        // abandoned it before.
+        let running = watch.abandon(matches!(
+            ending,
+            Ending::Dropped | Ending::LetGo | Ending::Cancelled
+        ));
         let loan_watch = Arc::clone(&watch);
         let loaned: Vec<(PlaceId, TokenId)> = if watch.loans_out() > 0 {
             consumed.iter().chain(&reading).copied().collect()

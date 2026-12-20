@@ -9,13 +9,14 @@
 //! opens it, so that it runs on for as long as the test needs.
 
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use petritype::control::{Control, Value};
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
-    Abandoned, Event, FunctionStillRunning, Launch, Lent, Net, NetBuilder, NetError, PassOn,
-    PathStep, PlaceRef, PressError, Reach, TakeArc, TransitionId,
+    Abandoned, Clock, Event, FailureKind, FunctionStillRunning, Launch, Lent, ManualTime, Net,
+    NetBuilder, NetError, Outcome, PassOn, PathStep, PlaceRef, PressError, Reach, TakeArc, Timing,
+    TransitionId,
 };
 
 mod support;
@@ -382,7 +383,11 @@ fn a_write_by_an_abandoned_body_is_refused() {
     gate.open();
     let refused = heard.recv_timeout(PATIENCE).unwrap();
     assert!(
-        matches!(refused, Err(NetError::FiringAbandoned { firing: refused }) if refused == firing),
+        matches!(
+            refused,
+            Err(NetError::FiringAbandoned { firing: refused, kind: FailureKind::TimedOut })
+                if refused == firing
+        ),
         "{refused:?}"
     );
     until_returned(&mut net, &returns);
@@ -393,6 +398,106 @@ fn a_write_by_an_abandoned_body_is_refused() {
         0,
         "nothing landed"
     );
+}
+
+/// A write by an abandoned body says why its firing was abandoned, as the
+/// firing's failure does: past its real-time limit, past its deadline, or
+/// cancelled; and past its real-time limit before any call has noticed,
+/// the firing then failing by that limit.
+#[test]
+fn a_write_by_an_abandoned_body_says_why_it_was_abandoned() {
+    for (how, kind, why) in [
+        (
+            "limit",
+            FailureKind::TimedOut,
+            "ran out of time and was abandoned",
+        ),
+        (
+            "deadline",
+            FailureKind::DeadlinePassed,
+            "passed its deadline and was abandoned",
+        ),
+        (
+            "cancel",
+            FailureKind::Cancelled,
+            "was cancelled and abandoned",
+        ),
+        (
+            "unnoticed",
+            FailureKind::TimedOut,
+            "ran out of time and was abandoned",
+        ),
+    ] {
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let hand = ManualTime::new(start);
+        let (told, heard) = mpsc::channel();
+        let gate = Gate::new();
+        let held = gate.clone();
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(start).source(hand.clone()));
+        let garages = b.place_nested::<Net>("Garages");
+        b.seed(garages, [garage()]);
+        let park = b
+            .transition(
+                "Park",
+                (TakeArc::new(garages).reaching(["Bay"]).named("garage"),),
+                (garages.named("back").passing_on("garage"),),
+                move |garage: Lent<Net>| -> (PassOn<Net>,) {
+                    let bay = garage.place_ref::<String>("Bay").unwrap();
+                    held.pass();
+                    told.send(garage.net().put(bay, "car".to_owned())).unwrap();
+                    (garage.pass_on(),)
+                },
+            )
+            .real_time_limit(Duration::from_secs(5))
+            .net_time_deadline(Timing::after(Duration::from_secs(60)))
+            .id();
+        let mut net = b.build().unwrap();
+        let returns = Returns::of(&mut net);
+        let firing = net.fire(park).unwrap().expect("named");
+        gate.arrivals(1);
+        match how {
+            "limit" | "unnoticed" => hand.move_on(Duration::from_secs(5)),
+            "deadline" => drop(net.advance().unwrap()),
+            _ => {}
+        }
+        if how != "unnoticed" {
+            let ended = if how == "cancel" {
+                net.cancel_in_flight()
+            } else {
+                net.catch_up()
+            };
+            assert_eq!(ended, std::slice::from_ref(&firing), "{how}");
+        }
+        if how == "cancel" {
+            // Its limit passing once it was cancelled changes nothing.
+            hand.move_on(Duration::from_secs(5));
+        }
+        gate.open();
+        let refused = heard.recv_timeout(PATIENCE).unwrap().unwrap_err();
+        assert!(
+            matches!(refused, NetError::FiringAbandoned { firing: refused, kind: told } if refused == firing.id() && told == kind),
+            "{how}: {refused:?}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "firing {} {why}: a write by its body is refused",
+                firing.id()
+            ),
+            "{how}"
+        );
+        returns.next();
+        net.catch_up();
+        assert_eq!(
+            firing
+                .outcome()
+                .and_then(Outcome::failure)
+                .map(|failed| failed.kind),
+            Some(kind),
+            "{how}: the firing failed as its write says"
+        );
+    }
 }
 
 /// The room a firing reserved in a net it took is given back as the firing

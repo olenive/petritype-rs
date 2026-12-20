@@ -322,7 +322,7 @@ impl Net {
         // it ran out of first, whatever it made: its result and its writes
         // are refused. One still running is abandoned, and runs on.
         let late = match &outcome {
-            None => Some(watch.abandon()),
+            None => Some(watch.abandon(watch.let_go())),
             Some(_) if watch.returned_late() => Some(false),
             Some(_) => None,
         };

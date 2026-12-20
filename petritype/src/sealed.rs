@@ -1,6 +1,6 @@
 //! The engine half of the public traits.
 //!
-//! Each public trait in [`crate::arc`], [`crate::body`] and [`crate::guard`]
+//! Each public trait in [`crate::arc`], [`crate::transition_fn`] and [`crate::guard`]
 //! (`InputArc`, `InputArcs`, `OutputPlaces`, `PositionalOutputs`,
 //! `IntoOutcome`, `TransitionFn`, `AsyncTransitionFn`, `GuardFn`) has a
 //! supertrait here, named
@@ -26,12 +26,12 @@ use std::any::{Any, TypeId};
 use std::sync::Arc;
 
 use crate::arc::{InputSpec, OutputArcRef, OutputSpec};
-use crate::body::Shape;
 use crate::erased::{
-    ErasedAsyncBody, ErasedBody, ErasedCursor, ErasedOutcome, OwnedCursor, Produced, RouteTable,
+    ErasedAsyncFn, ErasedCursor, ErasedFn, ErasedOutcome, OwnedCursor, Produced, RouteTable,
     RoutingProblem,
 };
 use crate::ids::{NetId, PlaceId};
+use crate::transition_fn::Shape;
 
 /// The engine half of [`InputArc`](crate::InputArc): what the body
 /// parameter for this input position is, how to take it out of the erased
@@ -268,7 +268,7 @@ pub trait TransitionFnSealed<E, O, M> {
     /// is why no table is stored beside the transition. A table that cannot
     /// be resolved comes back as the second half of the pair, for
     /// [`build`](crate::NetBuilder::build) to refuse the net with.
-    fn into_erased(self) -> (ErasedBody, Option<RoutingProblem>);
+    fn into_erased(self) -> (ErasedFn, Option<RoutingProblem>);
 
     /// What the type of the outcome tells of each output arc's tokens:
     /// [`OutcomeSealed::shapes`] of the form the outputs are read from.
@@ -303,7 +303,7 @@ pub trait AsyncArcSealed {
 pub trait AsyncTransitionFnSealed<E, O, M> {
     /// Wraps this function, once, at declaration time, its routing
     /// resolved as [`TransitionFnSealed::into_erased`] resolves it.
-    fn into_erased_async(self) -> (ErasedAsyncBody, Option<RoutingProblem>);
+    fn into_erased_async(self) -> (ErasedAsyncFn, Option<RoutingProblem>);
 
     /// What the type of the outcome tells of each output arc's tokens.
     fn shapes() -> Vec<Shape>;

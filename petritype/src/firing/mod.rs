@@ -115,7 +115,7 @@ use std::sync::Arc;
 
 use crate::encapsulated::Hold;
 use crate::erased::{
-    ErasedBody, ErasedInput, ErasedInputs, ErasedOutcome, Function, OwnedInput, OwnedRead,
+    ErasedFn, ErasedInput, ErasedInputs, ErasedOutcome, Function, OwnedInput, OwnedRead,
     OwnedTaken, TakenToken as ErasedTaken,
 };
 use crate::error::PathStep;
@@ -882,7 +882,7 @@ const PACKED: &str = "a firing packs one argument per token it took or reads, in
 ///
 /// What the function came to is told with a write a net it was lent
 /// refused it as it is marked returned ([`BodyWatch::finish`]).
-fn call_body(body: &ErasedBody, args: Vec<ErasedInput<'_>>) -> ErasedOutcome {
+fn call_body(body: &ErasedFn, args: Vec<ErasedInput<'_>>) -> ErasedOutcome {
     match catch_unwind(AssertUnwindSafe(move || body(ErasedInputs::new(args)))) {
         Ok(outcome) => outcome,
         Err(payload) => ErasedOutcome::Err(Box::new(Panicked::from_payload(payload))),

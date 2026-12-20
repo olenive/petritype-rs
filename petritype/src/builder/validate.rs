@@ -958,7 +958,7 @@ impl NetBuilder {
                         .name
                         .clone(),
                 },
-                RoutingProblem::BodyGivesPlacement => {
+                RoutingProblem::TransitionFunctionGivesPlacement => {
                     BuildError::TransitionFunctionGivesPlacement { transition }
                 }
             });

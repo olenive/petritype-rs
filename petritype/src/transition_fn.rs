@@ -22,7 +22,7 @@
 //! body too, and the impls for it are written by the same arity macro.
 //!
 //! The answers are wrapped, once, into an
-//! [`ErasedBody`](crate::erased::ErasedBody) at declaration time, so firing
+//! [`ErasedFn`](crate::erased::ErasedFn) at declaration time, so firing
 //! costs no type juggling at all.
 
 use std::any::{TypeId, type_name};
@@ -32,8 +32,8 @@ use std::sync::Arc;
 use crate::arc::{InputArc, OutputArc, OutputArcRef, OutputSpec};
 use crate::arity::for_each_arity;
 use crate::erased::{
-    ErasedAsyncBody, ErasedBody, ErasedFuture, ErasedInputs, ErasedOutcome, ErasedOutput,
-    OutputTarget, OwnedInputs, Produced, RouteTable, RoutingProblem,
+    ErasedAsyncFn, ErasedFn, ErasedFuture, ErasedInputs, ErasedOutcome, ErasedOutput, OutputTarget,
+    OwnedInputs, Produced, RouteTable, RoutingProblem,
 };
 use crate::error::Panicked;
 use crate::ids::PlaceRef;
@@ -726,12 +726,13 @@ where
 )]
 pub trait TransitionFn<Arcs, Outputs, Marker>: TransitionFnSealed<Arcs, Outputs, Marker> {}
 
-/// [`RoutingProblem::BodyGivesPlacement`] where `R`, what a body with a
+/// [`RoutingProblem::TransitionFunctionGivesPlacement`] where `R`, what a body with a
 /// placement function returns, is a [`Placement`]: only a placement function
 /// gives one. A bound cannot refuse one type and accept every other, so the
 /// type is compared here and the net refused when it is built.
 fn gives_placement<R: 'static>() -> Option<RoutingProblem> {
-    (TypeId::of::<R>() == TypeId::of::<Placement>()).then_some(RoutingProblem::BodyGivesPlacement)
+    (TypeId::of::<R>() == TypeId::of::<Placement>())
+        .then_some(RoutingProblem::TransitionFunctionGivesPlacement)
 }
 
 /// What the placement function `place` answers for `value`, what the body
@@ -773,7 +774,7 @@ fn placed<R, G: Fn(R) -> Placement>(place: &G, value: R) -> ErasedOutcome {
 /// returning `Result<Ball, E>` rules out the plain one. That is also why the
 /// crate asks for annotated closure parameters: an unannotated `|ball|`
 /// leaves nothing to choose by.
-macro_rules! impl_body {
+macro_rules! impl_transition_fn {
     ($(($t:ident, $r:ident, $i:tt)),*) => {
         impl<F, R, M, Outputs, $($t,)*> TransitionFnSealed<($($t,)*), Outputs, (M, R)> for F
         where
@@ -782,7 +783,7 @@ macro_rules! impl_body {
             R: IntoOutcome<Outputs, M>,
         {
             #[allow(unused_mut, unused_variables)]
-            fn into_erased(self) -> (ErasedBody, Option<RoutingProblem>) {
+            fn into_erased(self) -> (ErasedFn, Option<RoutingProblem>) {
                 // Resolved here, the one place where the return type and the
                 // output places are both known, and then captured: firing
                 // looks an index up and no more. An unresolvable table is
@@ -792,7 +793,7 @@ macro_rules! impl_body {
                     Ok(routes) => (routes, None),
                     Err(problem) => (RouteTable::empty(), Some(problem)),
                 };
-                let body: ErasedBody = Arc::new(move |mut inputs: ErasedInputs<'_>| {
+                let erased: ErasedFn = Arc::new(move |mut inputs: ErasedInputs<'_>| {
                     // One argument per position, each taking from the one
                     // cursor as many inputs as it described arcs, in
                     // declaration order. The items borrow the inputs rather
@@ -803,7 +804,7 @@ macro_rules! impl_body {
                     cursor.finish();
                     OutcomeSealed::into_outcome(returned, &routes)
                 });
-                (body, problem)
+                (erased, problem)
             }
 
             fn shapes() -> Vec<Shape> {
@@ -831,18 +832,18 @@ macro_rules! impl_body {
             R: 'static,
         {
             #[allow(unused_mut, unused_variables)]
-            fn into_erased(self) -> (ErasedBody, Option<RoutingProblem>) {
+            fn into_erased(self) -> (ErasedFn, Option<RoutingProblem>) {
                 // Nothing to resolve: a placement names its arcs from data,
                 // and is checked when the firing lands.
-                let body: ErasedBody = Arc::new(move |mut inputs: ErasedInputs<'_>| {
+                let erased: ErasedFn = Arc::new(move |mut inputs: ErasedInputs<'_>| {
                     let mut cursor = inputs.cursor();
-                    let returned = (self.body)($(<$t as ArcSealed>::extract(&mut cursor),)*);
+                    let returned = (self.function)($(<$t as ArcSealed>::extract(&mut cursor),)*);
                     cursor.finish();
                     // Both halves run in flight, so the placement runs
                     // wherever the body ran (off-thread in concurrent mode).
                     placed(&self.place, returned)
                 });
-                (body, gives_placement::<R>())
+                (erased, gives_placement::<R>())
             }
 
             /// Nothing told: a firing names its arcs from data.
@@ -879,10 +880,10 @@ macro_rules! impl_body {
             E: Error + Send + Sync + 'static,
         {
             #[allow(unused_mut, unused_variables)]
-            fn into_erased(self) -> (ErasedBody, Option<RoutingProblem>) {
-                let body: ErasedBody = Arc::new(move |mut inputs: ErasedInputs<'_>| {
+            fn into_erased(self) -> (ErasedFn, Option<RoutingProblem>) {
+                let erased: ErasedFn = Arc::new(move |mut inputs: ErasedInputs<'_>| {
                     let mut cursor = inputs.cursor();
-                    let returned = (self.body)($(<$t as ArcSealed>::extract(&mut cursor),)*);
+                    let returned = (self.function)($(<$t as ArcSealed>::extract(&mut cursor),)*);
                     cursor.finish();
                     match returned {
                         Ok(value) => placed(&self.place, value),
@@ -892,7 +893,7 @@ macro_rules! impl_body {
                         Err(error) => ErasedOutcome::Err(Box::new(error)),
                     }
                 });
-                (body, gives_placement::<R>())
+                (erased, gives_placement::<R>())
             }
 
             fn shapes() -> Vec<Shape> {
@@ -920,7 +921,7 @@ macro_rules! impl_body {
     };
 }
 
-for_each_arity!(impl_body);
+for_each_arity!(impl_transition_fn);
 
 /// A closure that can be a transition's async function, given those input
 /// arcs and those output places: what
@@ -958,11 +959,11 @@ pub trait AsyncTransitionFn<Arcs, Outputs, Marker>:
 {
 }
 
-/// The async twin of [`impl_body`]: three impls per input arity, a bare
+/// The async twin of [`impl_transition_fn`]: three impls per input arity, a bare
 /// closure and a closure with a placement function after it, plain or
 /// fallible. The future's type and its output are in the marker,
-/// as the body's return type is in [`impl_body`]'s.
-macro_rules! impl_async_body {
+/// as the body's return type is in [`impl_transition_fn`]'s.
+macro_rules! impl_async_transition_fn {
     ($(($t:ident, $r:ident, $i:tt)),*) => {
         impl<F, Fut, R, M, Outputs, $($t,)*>
             crate::sealed::AsyncTransitionFnSealed<($($t,)*), Outputs, (M, R, Fut)> for F
@@ -974,13 +975,13 @@ macro_rules! impl_async_body {
             R: IntoOutcome<Outputs, M>,
         {
             #[allow(unused_mut, unused_variables)]
-            fn into_erased_async(self) -> (ErasedAsyncBody, Option<RoutingProblem>) {
+            fn into_erased_async(self) -> (ErasedAsyncFn, Option<RoutingProblem>) {
                 let (routes, problem) = match <R as OutcomeSealed<Outputs, M>>::routing() {
                     Ok(routes) => (routes, None),
                     Err(problem) => (RouteTable::empty(), Some(problem)),
                 };
                 let routes = Arc::new(routes);
-                let body: ErasedAsyncBody = Arc::new(move |mut inputs: OwnedInputs| {
+                let erased: ErasedAsyncFn = Arc::new(move |mut inputs: OwnedInputs| {
                     let mut cursor = inputs.cursor();
                     let future = (self)(
                         $(<$t as crate::sealed::AsyncArcSealed>::extract_owned(&mut cursor),)*
@@ -992,7 +993,7 @@ macro_rules! impl_async_body {
                     });
                     erased
                 });
-                (body, problem)
+                (erased, problem)
             }
 
             fn shapes() -> Vec<Shape> {
@@ -1027,12 +1028,12 @@ macro_rules! impl_async_body {
             R: 'static,
         {
             #[allow(unused_mut, unused_variables)]
-            fn into_erased_async(self) -> (ErasedAsyncBody, Option<RoutingProblem>) {
-                let WithPlacementFunction { body, place, .. } = self;
+            fn into_erased_async(self) -> (ErasedAsyncFn, Option<RoutingProblem>) {
+                let WithPlacementFunction { function, place, .. } = self;
                 let place = Arc::new(place);
-                let erased: ErasedAsyncBody = Arc::new(move |mut inputs: OwnedInputs| {
+                let erased: ErasedAsyncFn = Arc::new(move |mut inputs: OwnedInputs| {
                     let mut cursor = inputs.cursor();
-                    let future = (body)(
+                    let future = (function)(
                         $(<$t as crate::sealed::AsyncArcSealed>::extract_owned(&mut cursor),)*
                     );
                     cursor.finish();
@@ -1086,12 +1087,12 @@ macro_rules! impl_async_body {
             E: Error + Send + Sync + 'static,
         {
             #[allow(unused_mut, unused_variables)]
-            fn into_erased_async(self) -> (ErasedAsyncBody, Option<RoutingProblem>) {
-                let WithPlacementFunction { body, place, .. } = self;
+            fn into_erased_async(self) -> (ErasedAsyncFn, Option<RoutingProblem>) {
+                let WithPlacementFunction { function, place, .. } = self;
                 let place = Arc::new(place);
-                let erased: ErasedAsyncBody = Arc::new(move |mut inputs: OwnedInputs| {
+                let erased: ErasedAsyncFn = Arc::new(move |mut inputs: OwnedInputs| {
                     let mut cursor = inputs.cursor();
-                    let future = (body)(
+                    let future = (function)(
                         $(<$t as crate::sealed::AsyncArcSealed>::extract_owned(&mut cursor),)*
                     );
                     cursor.finish();
@@ -1138,7 +1139,7 @@ macro_rules! impl_async_body {
     };
 }
 
-for_each_arity!(impl_async_body);
+for_each_arity!(impl_async_transition_fn);
 
 /// One impl per output arity, for both the place tuple and the value tuple
 /// that fills it.
@@ -1249,7 +1250,7 @@ mod tests {
     /// a net: the tuples are only there to pin the type parameters. Panics
     /// on a routing problem, which the tests that expect one ask for with
     /// [`routing_of`] instead.
-    fn erase<Arcs, Outputs, M, F>(_inputs: Arcs, _outputs: Outputs, body: F) -> ErasedBody
+    fn erase<Arcs, Outputs, M, F>(_inputs: Arcs, _outputs: Outputs, body: F) -> ErasedFn
     where
         Arcs: InputArcs,
         Outputs: OutputPlaces,
@@ -1545,7 +1546,7 @@ mod several_arcs_per_position {
     struct Scale(u32);
 
     /// As `tests::erase`: wraps a body as `NetBuilder::transition` does.
-    fn erase<Arcs, Outputs, M, F>(_inputs: Arcs, _outputs: Outputs, body: F) -> ErasedBody
+    fn erase<Arcs, Outputs, M, F>(_inputs: Arcs, _outputs: Outputs, body: F) -> ErasedFn
     where
         Arcs: InputArcs,
         Outputs: OutputPlaces,

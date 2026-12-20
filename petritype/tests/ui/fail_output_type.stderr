@@ -11,7 +11,7 @@ error[E0277]: a transition function must return its outputs, or a `Result` of th
    = note: any of these may be wrapped in `Result<_, E>` where `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, never routing
    = note: a `Placement` is answered by a placement function, never by a transition function: return the value and declare `f.placement_function("name", |value| Placement::new().along(&arc, token))`, with each arc's handle from `arc_ref()`
 help: the trait `IntoOutcome<Outputs, Failing<M>>` is implemented for `Result<O, E>`
-  --> src/body.rs
+  --> src/transition_fn.rs
    |
    | / impl<Outputs, O, E, M> IntoOutcome<Outputs, marker::Failing<M>> for Result<O, E>
    | | where

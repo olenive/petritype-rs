@@ -7,10 +7,10 @@
 //! words, checked on its own.
 
 use crate::arc::{AtMost, Declared, Does, Exact, OutputCount};
-use crate::body::{Holds, Kind, Shape};
 use crate::error::BuildError;
 use crate::reach::{DeclaredRemoval, Reach};
 use crate::transition::{Amount, OutputRule, TransitionSlot};
+use crate::transition_fn::{Holds, Kind, Shape};
 
 /// One output arc as the net keeps it: what it declares, and what landing
 /// checks of it.

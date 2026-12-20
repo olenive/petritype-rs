@@ -19,9 +19,9 @@ pub use crate::erased::ErasedCursor as Cursor;
 pub use crate::sealed::{AcceptsSealed, ArcSealed, PlaceTupleSealed};
 
 use crate::arc::{InputSpec, OutputArcRef, OutputSpec, Reads};
-use crate::body::Accepts;
-pub use crate::body::Shape;
 use crate::erased::Produced;
+use crate::transition_fn::Accepts;
+pub use crate::transition_fn::Shape;
 
 /// What [`ArcSealed::describe`] appends to: one spec per arc, in order.
 ///

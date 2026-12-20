@@ -289,7 +289,7 @@ pub trait PlacementFunction: Sized {
         f: G,
     ) -> WithPlacementFunction<Self, G> {
         WithPlacementFunction {
-            body: self,
+            function: self,
             name: name.into(),
             place: f,
         }
@@ -309,10 +309,10 @@ impl<F> PlacementFunction for F {}
 /// live beside the plain ones, so that one arity macro writes both.
 pub struct WithPlacementFunction<F, G> {
     /// The domain function, called with one argument per input arc.
-    pub(crate) body: F,
+    pub(crate) function: F,
     /// The placement function's name, as the wire and a drawing show it.
     pub(crate) name: String,
-    /// The placement function, called with what `body` returned.
+    /// The placement function, called with what `function` returned.
     pub(crate) place: G,
 }
 

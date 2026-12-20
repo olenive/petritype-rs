@@ -54,7 +54,6 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::arc::{InputArcs, InputSpec, OutputSpec};
-use crate::body::{AsyncTransitionFn, OutputPlaces, TransitionFn};
 use crate::control::Control;
 use crate::erased::Function;
 use crate::erased::RoutingProblem;
@@ -76,6 +75,7 @@ use crate::sealed::{
 };
 use crate::style::{PlaceStyle, Style, TokenStyle, style_fn};
 use crate::transition::{ArgSource, TransitionBuilder, TransitionSlot};
+use crate::transition_fn::{AsyncTransitionFn, OutputPlaces, TransitionFn};
 
 use cycles::Node;
 
@@ -158,7 +158,7 @@ pub struct NetBuilder {
     /// One entry per transition, beside `routing`: what the body's type
     /// tells of each output arc's tokens, empty where it tells nothing per
     /// arc.
-    shapes: Vec<Vec<crate::body::Shape>>,
+    shapes: Vec<Vec<crate::transition_fn::Shape>>,
     /// One entry per call of [`param`](NetBuilder::param) or
     /// [`serializable_param`](NetBuilder::serializable_param), in the order
     /// of the calls, a name given twice included, which
@@ -1516,7 +1516,10 @@ impl NetBuilder {
         name: String,
         inputs: &Arcs,
         outputs: &Outputs,
-        (shapes, placement_function): (Vec<crate::body::Shape>, Option<(String, std::any::TypeId)>),
+        (shapes, placement_function): (
+            Vec<crate::transition_fn::Shape>,
+            Option<(String, std::any::TypeId)>,
+        ),
         (body, problem): (Function, Option<crate::erased::RoutingProblem>),
     ) -> TransitionBuilder<'_> {
         let mut described = Vec::new();

@@ -510,7 +510,6 @@
 
 mod arc;
 mod arity;
-mod body;
 mod builder;
 mod capacity;
 mod carried;
@@ -561,6 +560,7 @@ pub mod timing;
 pub mod tokio;
 mod topology;
 mod transition;
+mod transition_fn;
 mod waits;
 #[doc(hidden)]
 pub mod wiring;
@@ -568,10 +568,6 @@ pub mod wiring;
 pub use arc::{
     ArcInfo, ArcKind, AtMost, Count, Does, InhibitorArc, InputArc, InputArcs, ListOf, NamedArc,
     OutputArc, OutputArcRef, OutputCount, ReadArc, Reads, ResetArc, SurveyArc, TakeArc,
-};
-pub use body::{
-    Accepts, AsyncTransitionFn, IntoOutcome, IntoTokens, OutputPlaces, PositionalOutputs,
-    TransitionFn, marker,
 };
 pub use builder::NetBuilder;
 pub use carried::CarriedNet;
@@ -631,6 +627,10 @@ pub use timing::{
 pub use topology::{Topology, TopologyPlace, TopologyTransition};
 pub use transition::{
     Abandoned, Batch, Counts, ExternalState, Runs, TransitionBuilder, TransitionInfo,
+};
+pub use transition_fn::{
+    Accepts, AsyncTransitionFn, IntoOutcome, IntoTokens, OutputPlaces, PositionalOutputs,
+    TransitionFn, marker,
 };
 
 /// The real-time limit of a transition that gives none of its own in a net

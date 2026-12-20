@@ -350,7 +350,9 @@ use crate::error::{
     FiringFailed, FunctionStillRunning, NetError, NetHeld, NoSpawner, SelectionFailed, StepError,
     ThreadUnavailable, WaitWouldBlock,
 };
-use crate::firing::{BodyWatch, Done, Firing, Job, Launch, Outcome, Ping, Seat, Seats, Unseated};
+use crate::firing::{
+    Done, Firing, FunctionWatch, Job, Launch, Outcome, Ping, Seat, Seats, Unseated,
+};
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::nested::Member;
 use crate::net::Net;
@@ -1196,7 +1198,7 @@ enum Fired {
     /// Nothing may launch while functions the engine abandoned run, each
     /// of a transition switched off when its firing fails: the run waits
     /// for the return of one that these watch.
-    WaitsFor(Vec<Arc<BodyWatch>>),
+    WaitsFor(Vec<Arc<FunctionWatch>>),
     /// The round launched the tries due, or its fire fired.
     Moved,
     /// A firing of the net run is in flight: nothing new is chosen until it
@@ -2339,7 +2341,7 @@ struct Airborne {
     /// The firing, which says how it ended once it has.
     firing: Firing,
     /// Its body's watch, which says when its time is up.
-    watch: Arc<BodyWatch>,
+    watch: Arc<FunctionWatch>,
     /// The mark of the try it watches, which lapses once nothing holds the
     /// firing ([`Flight::mark`](crate::transition::Flight::mark)).
     mark: Weak<FlightMark>,
@@ -2537,7 +2539,7 @@ impl Crew {
         if slot.inline {
             return Ok(Some(Seat::Inline));
         }
-        if slot.body.is_async() {
+        if slot.function.is_async() {
             return net
                 .task_seat(transition)
                 .map(Some)
@@ -2627,7 +2629,7 @@ impl Crew {
     fn wait_for_returns(
         &mut self,
         net: &Net,
-        watches: &[Arc<BodyWatch>],
+        watches: &[Arc<FunctionWatch>],
         signal: Option<&RunSignal>,
     ) {
         if signal.is_some_and(RunSignal::is_stopped) {
@@ -3053,7 +3055,7 @@ fn ended_in(net: &mut Net, way: &[Level], firing: FiringId) -> Option<Option<Fir
 /// here: the crew may have handed the idle worker its next body already, so
 /// the panic is let go, its message still reaching stderr through the panic
 /// hook, and kept for the return of a function the engine abandoned
-/// ([`BodyWatch::keep_late_panic`]).
+/// ([`FunctionWatch::keep_late_panic`]).
 fn work(first: Receiver<Job>, idle: &Weak<Idle>) {
     let mut jobs = first;
     while let Ok(Job { work, then }) = jobs.recv() {

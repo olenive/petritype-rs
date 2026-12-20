@@ -9,7 +9,7 @@ use crate::arc::{InputArc, InputSpec, Reads, owned_token};
 use crate::clock::SystemTime;
 use crate::control::Value;
 use crate::erased::ErasedCursor;
-use crate::firing::BodyWatch;
+use crate::firing::FunctionWatch;
 use crate::ids::FiringId;
 use crate::sealed::ArcSealed;
 use crate::wiring::Extract;
@@ -59,7 +59,7 @@ pub struct AskFiring;
 /// and [`abandoned`](FiringInfo::abandoned) answer as of the call.
 #[derive(Clone)]
 pub struct FiringInfo {
-    pub(crate) watch: Arc<BodyWatch>,
+    pub(crate) watch: Arc<FunctionWatch>,
 }
 
 impl FiringInfo {

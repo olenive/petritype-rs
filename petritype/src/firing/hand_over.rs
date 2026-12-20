@@ -24,11 +24,11 @@ use crate::place::ErasedToken;
 use crate::said::Said;
 
 use super::task::{Stopped, TaskCell, TaskSeat};
-use super::{Arg, Holding, call_body, loans};
+use super::{Arg, Holding, call_function, loans};
 
 /// The name of a thread started for one firing's body, which a panic
 /// message and a debugger show.
-const BODY_THREAD: &str = "petritype call";
+const FUNCTION_THREAD: &str = "petritype call";
 
 /// A failure's error, erased.
 pub(crate) type BoxedError = Box<dyn std::error::Error + Send + Sync>;
@@ -48,18 +48,18 @@ pub(crate) type SharedError = Arc<dyn std::error::Error + Send + Sync>;
 /// once it is handed to its thread, at its firing's launch: abandoned before
 /// its thread calls it, it is never called, and its thread lets go of it as
 /// it reaches it, which counts as its return
-/// ([`release`](BodyWatch::release)). So whether a firing's end abandons it
+/// ([`release`](FunctionWatch::release)). So whether a firing's end abandons it
 /// never depends on how soon its thread ran.
-pub(crate) struct BodyWatch {
+pub(crate) struct FunctionWatch {
     /// The firing's id in its net.
     pub(crate) firing: FiringId,
     /// The number of the try it watches: 1 for a firing's first, the next
-    /// for each try after it ([`for_try`](BodyWatch::for_try)).
+    /// for each try after it ([`for_try`](FunctionWatch::for_try)).
     pub(crate) try_number: u32,
     /// The launch, and the transition's real-time limit after it, as the
     /// real time `source` has passed: when the firing's real time is up.
     /// Unset while the firing is reserved, which has no limit; set once,
-    /// at its launch ([`launch`](BodyWatch::launch)).
+    /// at its launch ([`launch`](FunctionWatch::launch)).
     up_at: OnceLock<Duration>,
     /// The source of real time of the clock the firing's net went by at
     /// its start, which its limit is counted on.
@@ -91,7 +91,7 @@ pub(crate) struct BodyWatch {
     wake: Mutex<Option<Wake>>,
     /// Who to tell once the body's thread is done with the firing: a run
     /// or a wait that waits for a function the engine abandoned
-    /// ([`arm_return`](BodyWatch::arm_return)).
+    /// ([`arm_return`](FunctionWatch::arm_return)).
     waiter: Mutex<Option<std::sync::mpsc::Sender<super::Ping>>>,
     /// For an async function, the task its job was handed to: what the
     /// engine stops it through. Set once, as the job is handed.
@@ -102,8 +102,8 @@ pub(crate) struct BodyWatch {
     /// What first went wrong as the function ended once the engine had
     /// abandoned it, for its
     /// [`FunctionReturned`](crate::Event::FunctionReturned)
-    /// ([`keep_late_outcome`](BodyWatch::keep_late_outcome),
-    /// [`keep_late_panic`](BodyWatch::keep_late_panic)). Set before its
+    /// ([`keep_late_outcome`](FunctionWatch::keep_late_outcome),
+    /// [`keep_late_panic`](FunctionWatch::keep_late_panic)). Set before its
     /// thread or task is done with the firing, so that a net that finds it
     /// returned finds this too; with what it says, for a caller that names
     /// nets its own way, where it quotes the write refused to the function
@@ -124,7 +124,7 @@ pub(crate) struct BodyWatch {
     /// ([`FiringFailed::later`](crate::FiringFailed::later)): a write
     /// refused to it that it went on from, taken off its hold where the
     /// engine abandoned it or it returned late; else its own failure as it
-    /// returned late ([`finish`](BodyWatch::finish)), or a panic of its
+    /// returned late ([`finish`](FunctionWatch::finish)), or a panic of its
     /// future as the engine's stop, or its executor, drops it. The first
     /// kept stays.
     came_to: Mutex<Option<CameTo>>,
@@ -135,7 +135,7 @@ pub(crate) struct BodyWatch {
 }
 
 /// What a function came to that its firing, ended by its limit or a
-/// cancel, tells after that ([`BodyWatch::take_came_to`]): the later
+/// cancel, tells after that ([`FunctionWatch::take_came_to`]): the later
 /// failure, and the nets a refused write names, as its hold recorded them.
 #[derive(Debug)]
 pub(crate) struct CameTo {
@@ -166,9 +166,9 @@ pub(crate) enum Limit {
     Deadline,
 }
 
-impl std::fmt::Debug for BodyWatch {
+impl std::fmt::Debug for FunctionWatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BodyWatch")
+        f.debug_struct("FunctionWatch")
             .field("firing", &self.firing)
             .field("try_number", &self.try_number)
             .field("up_at", &self.up_at.get())
@@ -185,7 +185,7 @@ impl std::fmt::Debug for BodyWatch {
     }
 }
 
-/// See [`BodyWatch`].
+/// See [`FunctionWatch`].
 #[derive(Debug, Default, Clone, Copy)]
 struct Phase {
     /// The body was called.
@@ -207,7 +207,7 @@ struct Phase {
     /// has called it.
     on_thread: bool,
     /// The body's thread is done with the firing
-    /// ([`release`](BodyWatch::release)).
+    /// ([`release`](FunctionWatch::release)).
     released: bool,
     /// The executor of an async function let go of its task unfinished:
     /// the firing fails as cancelled, whatever tries remain.
@@ -242,13 +242,13 @@ pub(crate) enum Overdue {
     Yes { running: bool },
 }
 
-impl BodyWatch {
+impl FunctionWatch {
     /// The watch of firing `firing`, whose transition's limit is `limit`,
     /// counted on the source of real time of `clock`, the clock of its
     /// net's tree: its time does not count until its
-    /// [`launch`](BodyWatch::launch).
-    pub(crate) fn new(firing: FiringId, limit: Duration, clock: Arc<SharedClock>) -> BodyWatch {
-        BodyWatch {
+    /// [`launch`](FunctionWatch::launch).
+    pub(crate) fn new(firing: FiringId, limit: Duration, clock: Arc<SharedClock>) -> FunctionWatch {
+        FunctionWatch {
             firing,
             try_number: 1,
             up_at: OnceLock::new(),
@@ -278,11 +278,11 @@ impl BodyWatch {
     /// earlier try of: the same limit, clock, due instant and deadline,
     /// worked out at the firing's first launch, which it keeps to between
     /// tries too; its time does not count until the try's
-    /// [`launch`](BodyWatch::launch).
-    pub(crate) fn for_try(before: &BodyWatch, try_number: u32) -> BodyWatch {
-        let watch = BodyWatch {
+    /// [`launch`](FunctionWatch::launch).
+    pub(crate) fn for_try(before: &FunctionWatch, try_number: u32) -> FunctionWatch {
+        let watch = FunctionWatch {
             try_number,
-            ..BodyWatch::new(before.firing, before.limit, Arc::clone(&before.clock))
+            ..FunctionWatch::new(before.firing, before.limit, Arc::clone(&before.clock))
         };
         if let Some(due_at) = before.due_at() {
             watch.set_due_at(due_at);
@@ -497,7 +497,7 @@ impl BodyWatch {
     }
 
     /// The kind of failure of a firing that ran out of a limit, as
-    /// [`ran_out_failure`](BodyWatch::ran_out_failure) gives it.
+    /// [`ran_out_failure`](FunctionWatch::ran_out_failure) gives it.
     pub(crate) fn ran_out_kind(&self) -> FailureKind {
         match self.limit_reached() {
             Limit::RealTime => FailureKind::TimedOut,
@@ -511,7 +511,7 @@ impl BodyWatch {
     /// engine abandoned its function, begun and not returned, and
     /// `between` that the firing was between tries; otherwise whether its
     /// function had begun is read here, the engine having given the firing
-    /// up ([`given_up`](BodyWatch::given_up)) or its function having
+    /// up ([`given_up`](FunctionWatch::given_up)) or its function having
     /// returned, so that the answer is final.
     pub(crate) fn ran_out_failure(
         &self,
@@ -580,7 +580,7 @@ impl BodyWatch {
         phase.abandoned || phase.ran_out.is_some() || self.passed().is_some()
     }
 
-    /// Why the firing is [`abandoned`](BodyWatch::abandoned), as its
+    /// Why the firing is [`abandoned`](FunctionWatch::abandoned), as its
     /// function's refused write says it: cancelled, where a cancel or a
     /// drop abandoned it first, else by the limit it ran out of, found and
     /// kept here if the engine has not noticed it yet, so that the firing
@@ -632,7 +632,7 @@ impl BodyWatch {
     /// that returned late, and that the engine has not abandoned, fails its
     /// firing by the limit whatever it came to: the refusal, else its own
     /// failure or its placement function's, is kept here
-    /// ([`take_came_to`](BodyWatch::take_came_to)), and what goes on holds
+    /// ([`take_came_to`](FunctionWatch::take_came_to)), and what goes on holds
     /// no failure. A token it made is let go of with its result, outside
     /// the lock.
     pub(super) fn finish(&self, outcome: ErasedOutcome, hold: Option<&Hold>) -> ErasedOutcome {
@@ -680,7 +680,7 @@ impl BodyWatch {
     }
 
     /// What the function failed with of its own as it returned late, or as
-    /// the engine stopped it ([`failed_late`](BodyWatch#structfield.failed_late)).
+    /// the engine stopped it ([`failed_late`](FunctionWatch#structfield.failed_late)).
     pub(crate) fn failed_late(&self) -> Option<SharedError> {
         self.failed_late.get().cloned()
     }
@@ -698,7 +698,7 @@ impl BodyWatch {
     }
 
     /// Keeps `came_to` as what the function came to, unless something is
-    /// kept already ([`came_to`](BodyWatch#structfield.came_to)).
+    /// kept already ([`came_to`](FunctionWatch#structfield.came_to)).
     pub(crate) fn keep_came_to(&self, came_to: CameTo) {
         self.came_to
             .lock()
@@ -801,7 +801,7 @@ impl BodyWatch {
 
     /// Keeps `text` as what first went wrong as the function ended once
     /// abandoned, with what it says where it quotes the write refused to
-    /// the function before then ([`late_said`](BodyWatch::late_said)).
+    /// the function before then ([`late_said`](FunctionWatch::late_said)).
     fn keep_late_error(&self, text: String) {
         let said = self
             .refused_before
@@ -813,7 +813,7 @@ impl BodyWatch {
 
     /// Keeps the panic `payload`, caught as what the function came to was
     /// let go of, for its return to tell, when the engine has given the
-    /// firing up, as [`keep_late_outcome`](BodyWatch::keep_late_outcome)
+    /// firing up, as [`keep_late_outcome`](FunctionWatch::keep_late_outcome)
     /// does: a late result's token whose `Drop` panics, or an abandoned
     /// async function's future whose `Drop` panics as the engine stops it.
     /// Handed back for any other firing, whose panic is no late error.
@@ -836,7 +836,7 @@ impl BodyWatch {
         self.late_error.get().map(|(text, _)| text.clone())
     }
 
-    /// What [`late_error`](BodyWatch::late_error) says, for a caller that
+    /// What [`late_error`](FunctionWatch::late_error) says, for a caller that
     /// names nets its own way, where it quotes a write refused to the
     /// function before the engine abandoned it: `None` otherwise.
     pub(crate) fn late_said(&self) -> Option<Box<Said>> {
@@ -883,7 +883,7 @@ impl BodyWatch {
     }
 
     /// Whether the body's thread is done with the firing
-    /// ([`release`](BodyWatch::release)): what lets a net count an abandoned
+    /// ([`release`](FunctionWatch::release)): what lets a net count an abandoned
     /// function returned and the tokens it held free.
     pub(crate) fn released(&self) -> bool {
         self.phase().released
@@ -918,8 +918,8 @@ impl BodyWatch {
 
     /// The net abandons a firing whose result it was handed without one:
     /// whether its function, begun, had not returned when the engine first
-    /// abandoned it, here or at a look before ([`overdue`](BodyWatch::overdue),
-    /// [`give_up`](BodyWatch::give_up)), and is abandoned, though it may
+    /// abandoned it, here or at a look before ([`overdue`](FunctionWatch::overdue),
+    /// [`give_up`](FunctionWatch::give_up)), and is abandoned, though it may
     /// have returned since: it is told returned. A
     /// function on a thread has begun once handed to it, called or not; an
     /// async function is stopped here ([`TaskCell::stop`]): its future
@@ -1038,7 +1038,7 @@ pub(crate) type ThreadStarter = fn(Box<dyn FnOnce() + Send>) -> std::io::Result<
 /// threads, always.
 pub(crate) fn start_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
     thread::Builder::new()
-        .name(String::from(BODY_THREAD))
+        .name(String::from(FUNCTION_THREAD))
         .spawn(work)
         .map(drop)
 }
@@ -1086,7 +1086,7 @@ impl Job {
     /// Runs the body, unless the engine has abandoned the firing or its
     /// time is up, when the thread lets go of it uncalled, hands on what
     /// came back, and then calls what the body's return calls
-    /// ([`BodyWatch::wake`]).
+    /// ([`FunctionWatch::wake`]).
     pub(crate) fn run(self) {
         let Job { work, then } = self;
         let watch = Arc::clone(&work.watch);
@@ -1101,10 +1101,10 @@ impl Job {
 /// Hands on what came back, `returned`, by `then`, on the thread or the
 /// task that ran the function. A panic there is a late result let go of,
 /// a token's `Drop` panicking in it: kept for the return of a function the
-/// engine abandoned ([`BodyWatch::keep_late_panic`]), and the thread or
+/// engine abandoned ([`FunctionWatch::keep_late_panic`]), and the thread or
 /// task goes on; any other goes on unwinding, as it did uncaught.
 pub(crate) fn hand_on(
-    watch: &BodyWatch,
+    watch: &FunctionWatch,
     then: Box<dyn FnOnce(Returned) + Send>,
     returned: Returned,
 ) {
@@ -1182,7 +1182,7 @@ pub(crate) fn own_failure(rest: &mut ErasedOutcome) -> Option<SharedError> {
 /// Marks a body's thread, a driver's worker among them, or an async
 /// function's task, done with its firing as it goes, and calls what the
 /// body's return calls.
-pub(crate) struct Done(pub(crate) Arc<BodyWatch>);
+pub(crate) struct Done(pub(crate) Arc<FunctionWatch>);
 
 impl Drop for Done {
     fn drop(&mut self) {
@@ -1203,9 +1203,9 @@ pub(crate) struct Work {
     pub(crate) hold: Option<Arc<Hold>>,
     pub(crate) taken: Vec<Holding>,
     pub(crate) reads: Vec<ErasedToken>,
-    pub(crate) body: Function,
+    pub(crate) function: Function,
     pub(crate) args: Vec<Arg>,
-    pub(crate) watch: Arc<BodyWatch>,
+    pub(crate) watch: Arc<FunctionWatch>,
 }
 
 /// What a body's run gives back: the firing's shares, which go back to it,
@@ -1231,7 +1231,7 @@ impl Work {
             hold,
             taken,
             reads,
-            body,
+            function,
             args,
             watch,
         } = self;
@@ -1240,14 +1240,14 @@ impl Work {
             Some(ErasedOutcome::Err(Box::new(failed)))
         } else {
             watch.begin().then(|| {
-                let Function::Called(body) = &body else {
+                let Function::Called(function) = &function else {
                     unreachable!(
                         "an async function runs in a task, and its firing ends without it \
                          where it starts in place"
                     )
                 };
                 let args = loans(args, &taken, &reads, net, id, &watch);
-                let outcome = watch.finish(call_body(body, args), hold.as_deref());
+                let outcome = watch.finish(call_function(function, args), hold.as_deref());
                 watch.keep_late_outcome(&outcome);
                 outcome
             })

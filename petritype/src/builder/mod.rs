@@ -1520,7 +1520,7 @@ impl NetBuilder {
             Vec<crate::transition_fn::Shape>,
             Option<(String, std::any::TypeId)>,
         ),
-        (body, problem): (Function, Option<crate::erased::RoutingProblem>),
+        (function, problem): (Function, Option<crate::erased::RoutingProblem>),
     ) -> TransitionBuilder<'_> {
         let mut described = Vec::new();
         ArcTupleSealed::describe(inputs, &mut described);
@@ -1614,9 +1614,9 @@ impl NetBuilder {
             output_rules: vec![crate::transition::OutputRule::ONE; outputs],
             limited: false,
             frees_room: false,
-            // The one place where both the typed body and the erased engine
-            // are in scope, so the one place the wrapper can be built.
-            body,
+            // The one place where both the typed function and the erased
+            // engine are in scope, so the one place the wrapper can be built.
+            function,
             flights: Vec::new(),
             auto_concurrency: 1,
             batch: None,

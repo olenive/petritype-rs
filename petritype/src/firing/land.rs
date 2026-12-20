@@ -1922,7 +1922,7 @@ mod tests {
             outcome: Some(ErasedOutcome::Ok(Vec::new())),
             away: false,
             hold: None,
-            watch: Arc::new(crate::firing::BodyWatch::new(
+            watch: Arc::new(crate::firing::FunctionWatch::new(
                 FiringId(u64::MAX),
                 std::time::Duration::from_secs(1),
                 net.clock.shared(),
@@ -1996,7 +1996,7 @@ mod tests {
             outcome: Some(ErasedOutcome::Ok(Vec::new())),
             away: false,
             hold: None,
-            watch: Arc::new(crate::firing::BodyWatch::new(
+            watch: Arc::new(crate::firing::FunctionWatch::new(
                 dropped_id,
                 std::time::Duration::from_secs(1),
                 net.clock.shared(),

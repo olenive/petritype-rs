@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use crate::clock::{Due, DueKind, SystemTime};
 use crate::error::{FunctionStillRunning, NetError, PathStep};
-use crate::firing::BodyWatch;
+use crate::firing::FunctionWatch;
 use crate::ids::{FiringId, NetId, PlaceId, TransitionId};
 use crate::nested::Stepping;
 use crate::net::Net;
@@ -43,7 +43,7 @@ pub(crate) struct Summary {
     pub(crate) in_flight_within: bool,
     /// The body of each firing in flight on a thread here or inside, at
     /// rest or taken, with its transition's share of a thread.
-    pub(crate) on_threads: Vec<(NonZeroU32, Arc<BodyWatch>)>,
+    pub(crate) on_threads: Vec<(NonZeroU32, Arc<FunctionWatch>)>,
     /// How many firings are in flight here and inside, at rest or taken, at
     /// any depth: launched, a reserved firing not among them.
     pub(crate) flights: usize,
@@ -149,7 +149,7 @@ pub(crate) struct StillRunning {
     pub(crate) firing: FiringId,
     pub(crate) transition: TransitionId,
     pub(crate) name: String,
-    pub(crate) watch: Arc<BodyWatch>,
+    pub(crate) watch: Arc<FunctionWatch>,
     /// Whether its transition resolves to `switched_off_when_failed`: a
     /// run waits for its return rather than end.
     pub(crate) waited_for: bool,
@@ -194,7 +194,7 @@ impl Summary {
     /// The same summary as `other` in everything that is kept rather than
     /// read when asked: what the check compares.
     fn agrees_with(&self, other: &Summary) -> Result<(), String> {
-        let watches = |summary: &Summary| -> Vec<*const BodyWatch> {
+        let watches = |summary: &Summary| -> Vec<*const FunctionWatch> {
             summary
                 .on_threads
                 .iter()
@@ -310,7 +310,7 @@ impl Net {
     pub fn in_flight_summary(&self) -> InFlightSummary {
         self.begin_need();
         let summary = self.summary();
-        let running = |watch: &BodyWatch| !watch.released();
+        let running = |watch: &FunctionWatch| !watch.released();
         let around = self.around.as_ref().and_then(std::sync::Weak::upgrade);
         let elsewhere = self
             .elsewhere

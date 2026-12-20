@@ -1823,7 +1823,7 @@ fn starts_without_most(place: &str, refusal: NetError) -> BuildError {
 /// function does not do yet. The first such arc in declaration order is
 /// named.
 fn async_refused(slot: &crate::transition::TransitionSlot) -> Result<(), BuildError> {
-    if !slot.body.is_async() {
+    if !slot.function.is_async() {
         return Ok(());
     }
     let refused = |arc: Option<&String>, why: &str| BuildError::AsyncRefused {

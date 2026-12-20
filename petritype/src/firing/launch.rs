@@ -21,7 +21,7 @@ use crate::transition::{ArgSource, Flight, FlightMark, Stage, TransitionSlot};
 
 use super::hand_over::Deadline;
 use super::task::Unseated;
-use super::{Arg, BodyWatch, End, Firing, Holding, Launched, Seat};
+use super::{Arg, End, Firing, FunctionWatch, Holding, Launched, Seat};
 
 /// Why an input place is never empty once the launch starts, for an arc
 /// that [requires presence](crate::ArcKind::requires_presence): being
@@ -232,7 +232,7 @@ impl Net {
         if slot.inline {
             return Ok(Seat::Inline);
         }
-        if slot.body.is_async() {
+        if slot.function.is_async() {
             return self.task_seat(transition).map_err(Unseated::Spawner);
         }
         Seat::own_thread(self.thread_starter).map_err(|error| {
@@ -350,7 +350,7 @@ impl Net {
         // net's tree: what the net keeps of it, and what its event tells.
         let clock = self.clock.shared();
         let at = clock.now();
-        let watch = Arc::new(BodyWatch::new(
+        let watch = Arc::new(FunctionWatch::new(
             self.next_firing,
             self.transitions[index].limit(),
             clock,
@@ -421,7 +421,7 @@ impl Net {
             id,
             taken,
             reads,
-            body: slot.body.clone(),
+            function: slot.function.clone(),
             args,
             hold,
             seat: None,
@@ -678,7 +678,7 @@ impl Net {
 
     /// Whether firing `firing` of `transition`, just launched, lands in the
     /// call that launched it: an inline transition's, and one whose body
-    /// never starts ([`refused_at_launch`](crate::firing::BodyWatch::refused_at_launch)).
+    /// never starts ([`refused_at_launch`](crate::firing::FunctionWatch::refused_at_launch)).
     pub(crate) fn lands_at_launch(&self, transition: TransitionId, firing: FiringId) -> bool {
         let slot = &self.transitions[transition.0 as usize];
         slot.inline
@@ -715,7 +715,7 @@ impl Net {
     /// reads; [`mark_taken`] runs `nets_mut` on the tokens to be taken
     /// where they lie, which moves none of them; and [`take`] moves the
     /// tokens, running none of the net's own code.
-    fn launch_inputs(&mut self, index: usize, watch: &Arc<BodyWatch>, reserve: bool) -> Launch {
+    fn launch_inputs(&mut self, index: usize, watch: &Arc<FunctionWatch>, reserve: bool) -> Launch {
         // Every arc's tokens, as the net keeps them chosen for a launch.
         let found = self.kept_launch(index).expect(MATCHING);
         let mut took = Took {
@@ -1071,7 +1071,7 @@ fn mark_taken(
     transition: &TransitionSlot,
     bound: &[Bound],
     hold: &mut Option<Arc<Hold>>,
-    watch: &Arc<BodyWatch>,
+    watch: &Arc<FunctionWatch>,
 ) -> Vec<RoomReserved> {
     let taken = |step: &Bound| match step {
         Bound::Take { arc, place, at, .. } => Some((*arc, *place, vec![*at])),

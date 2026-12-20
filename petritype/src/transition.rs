@@ -11,7 +11,7 @@ use crate::clock::SystemTime;
 use crate::erased::Function;
 use crate::event::FailureKind;
 use crate::filter::Filter;
-use crate::firing::BodyWatch;
+use crate::firing::FunctionWatch;
 use crate::guard::{Asked, AskedInput, Guard, GuardInfo};
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::priority::{Priority, PriorityInfo};
@@ -151,7 +151,7 @@ pub(crate) struct TransitionSlot {
     /// The erased function, called on a thread or inline, or async. It
     /// stays here while a firing runs: the launch carries a share of it to
     /// wherever it is called.
-    pub(crate) body: Function,
+    pub(crate) function: Function,
     /// The firings of this transition reserved or in flight, oldest first:
     /// each pushed when its tokens are taken and taken out, by its id, as it
     /// lands or fails, or as the net finds it dropped. The transition is
@@ -321,7 +321,7 @@ impl TransitionSlot {
 
     /// How its function runs.
     pub(crate) fn runs(&self) -> Runs {
-        if self.body.is_async() {
+        if self.function.is_async() {
             Runs::Async
         } else if self.inline {
             Runs::Inline
@@ -456,7 +456,7 @@ pub(crate) struct Flight {
     /// its own.
     pub(crate) shares: Vec<crate::place::ErasedToken>,
     /// What its body has done, against its real-time limit.
-    pub(crate) watch: Arc<BodyWatch>,
+    pub(crate) watch: Arc<FunctionWatch>,
     /// The priority worked out from its binding when it was reserved, which
     /// holds lower transitions back from its launch to its end.
     pub(crate) priority: f64,
@@ -622,7 +622,7 @@ pub(crate) struct AbandonedFunction {
     /// When its firing was launched.
     pub(crate) launched_at: SystemTime,
     /// Its watch, which says when it returns.
-    pub(crate) watch: Arc<BodyWatch>,
+    pub(crate) watch: Arc<FunctionWatch>,
     /// The tokens of this net its firing held, read, or taken and put
     /// back, and the net's own share of each: what keeps them in use until
     /// the net finds the function returned.
@@ -641,7 +641,7 @@ pub(crate) struct Unreleased {
     /// The firing, in this net.
     pub(crate) firing: FiringId,
     /// Its watch, which says when the thread is done with it.
-    pub(crate) watch: Arc<BodyWatch>,
+    pub(crate) watch: Arc<FunctionWatch>,
     /// The tokens of this net its firing held, read, or taken and put
     /// back, and the net's own share of each.
     pub(crate) held: Vec<(PlaceId, TokenId)>,
@@ -654,7 +654,7 @@ pub(crate) struct Unreleased {
 /// dropped, and come free at a call on the net.
 pub(crate) struct Loaned {
     /// The try's watch, which counts its loans out.
-    pub(crate) watch: Arc<BodyWatch>,
+    pub(crate) watch: Arc<FunctionWatch>,
     /// The tokens of this net the try took or read, and the net's own share
     /// of each still in it, kept until its loans are all back.
     pub(crate) held: Vec<(PlaceId, TokenId)>,

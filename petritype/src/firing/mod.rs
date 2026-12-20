@@ -130,7 +130,7 @@ use crate::transition::FlightMark;
 pub(crate) use abandon::{Elsewhere, LetGo};
 pub(crate) use fire::{NoSeat, Seats};
 pub(crate) use hand_over::{
-    BodyWatch, Done, Job, Seat, ThreadStarter, Wake, Work, countable, start_thread,
+    Done, FunctionWatch, Job, Seat, ThreadStarter, Wake, Work, countable, start_thread,
 };
 pub use in_flight::{FiringInFlight, FiringReserved, Holder, Outranker, TakenToken};
 pub(crate) use outcome::{End, Ping};
@@ -384,7 +384,7 @@ pub(crate) struct Launched {
     reads: Vec<ErasedToken>,
     /// A share of the function, called by [`run`](Launched::run), or by a
     /// task for an async one.
-    body: Function,
+    function: Function,
     /// The body's arguments, which own what they hold or name the firing's
     /// own shares, never a borrow into a place, which is what makes a
     /// `Launched` `Send`.
@@ -395,7 +395,7 @@ pub(crate) struct Launched {
     seat: Option<Seat>,
     /// What the body has done, against the real-time limit, which the net
     /// watches too.
-    watch: Arc<BodyWatch>,
+    watch: Arc<FunctionWatch>,
     /// Where the body's result waits for the net, when the net starts the
     /// body itself, and the firing's outcome.
     end: Arc<End>,
@@ -560,7 +560,7 @@ impl Launched {
             hold,
             taken,
             reads,
-            body,
+            function,
             args,
             seat,
             watch,
@@ -580,7 +580,7 @@ impl Launched {
             hold,
             taken,
             reads,
-            body,
+            function,
             args,
             watch,
         };
@@ -641,7 +641,7 @@ struct Head {
     net: NetId,
     transition: TransitionId,
     id: FiringId,
-    watch: Arc<BodyWatch>,
+    watch: Arc<FunctionWatch>,
     mark: Arc<FlightMark>,
 }
 
@@ -724,7 +724,7 @@ pub(crate) struct Completed {
     /// thread keeping the firing's shares, rather than handed back.
     away: bool,
     /// What the body did, against the real-time limit.
-    watch: Arc<BodyWatch>,
+    watch: Arc<FunctionWatch>,
     /// The mark the net keeps a `Weak` to, declared last. See
     /// [`Launched`](Launched#structfield.mark).
     mark: Arc<FlightMark>,
@@ -785,7 +785,7 @@ pub(crate) fn loans<'a>(
     reads: &'a [ErasedToken],
     net: NetId,
     firing: FiringId,
-    watch: &Arc<BodyWatch>,
+    watch: &Arc<FunctionWatch>,
 ) -> Vec<ErasedInput<'a>> {
     let mut held = taken
         .iter()
@@ -825,7 +825,7 @@ pub(crate) fn owned_loans(
     reads: &[ErasedToken],
     net: NetId,
     firing: FiringId,
-    watch: &Arc<BodyWatch>,
+    watch: &Arc<FunctionWatch>,
 ) -> Vec<OwnedInput> {
     let mut held = taken.iter().enumerate().map(|(token, holding)| OwnedTaken {
         value: Arc::clone(&holding.value),
@@ -881,9 +881,9 @@ const PACKED: &str = "a firing packs one argument per token it took or reads, in
 /// own shares, which it cannot change.
 ///
 /// What the function came to is told with a write a net it was lent
-/// refused it as it is marked returned ([`BodyWatch::finish`]).
-fn call_body(body: &ErasedFn, args: Vec<ErasedInput<'_>>) -> ErasedOutcome {
-    match catch_unwind(AssertUnwindSafe(move || body(ErasedInputs::new(args)))) {
+/// refused it as it is marked returned ([`FunctionWatch::finish`]).
+fn call_function(function: &ErasedFn, args: Vec<ErasedInput<'_>>) -> ErasedOutcome {
+    match catch_unwind(AssertUnwindSafe(move || function(ErasedInputs::new(args)))) {
         Ok(outcome) => outcome,
         Err(payload) => ErasedOutcome::Err(Box::new(Panicked::from_payload(payload))),
     }

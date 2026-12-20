@@ -111,7 +111,7 @@ enum TryWait {
     No,
     Yes,
     /// For the returns of these functions, which the engine abandoned.
-    ForReturns(Vec<Arc<super::BodyWatch>>),
+    ForReturns(Vec<Arc<super::FunctionWatch>>),
     /// A function the engine abandoned keeps its try from launching, and
     /// its transition is not switched off when its firing fails.
     Refused(crate::error::FunctionStillRunning),
@@ -876,7 +876,7 @@ impl Net {
     fn would_block(
         &self,
         awaited: &[&Firing],
-        functions: &[Arc<super::BodyWatch>],
+        functions: &[Arc<super::FunctionWatch>],
     ) -> Option<WaitWouldBlock> {
         for firing in awaited.iter().filter(|firing| firing.net == self.id) {
             let Some((slot, flight)) = self
@@ -889,7 +889,7 @@ impl Net {
             let blocks = if flight.is_between_tries() {
                 self.waits_on_calling_thread(firing.transition)
             } else {
-                slot.body.is_async() && !flight.watch.let_go() && flight.watch.would_block()
+                slot.function.is_async() && !flight.watch.let_go() && flight.watch.would_block()
             };
             if blocks {
                 return Some(self.wait_would_block(firing.transition, Some(firing.id)));
@@ -1168,7 +1168,7 @@ impl Net {
     /// Calls `visit` with the watch of every body in flight or abandoned in
     /// this net and in the nets inside it, at any depth, and of every
     /// function abandoned elsewhere that keeps it from launching.
-    fn each_watch(&self, visit: &mut dyn FnMut(&super::BodyWatch)) {
+    fn each_watch(&self, visit: &mut dyn FnMut(&super::FunctionWatch)) {
         for slot in &self.transitions {
             for flight in &slot.flights {
                 visit(&flight.watch);
@@ -1305,7 +1305,7 @@ impl Net {
         if slot.inline {
             return Ok(Seat::Inline);
         }
-        if slot.body.is_async() {
+        if slot.function.is_async() {
             return self.task_seat(transition).map_err(NoSeat::NoSpawner);
         }
         let waiting = |capacity: &Capacity| WaitingForThread {

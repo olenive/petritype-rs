@@ -34,7 +34,7 @@ use crate::error::Panicked;
 use crate::place::ErasedToken;
 
 use super::hand_over::{Done, Job, Returned, Work, hand_on};
-use super::{BodyWatch, Holding, owned_loans};
+use super::{FunctionWatch, Holding, owned_loans};
 
 /// What hands the task of an async function to the program's executor, or
 /// says why it cannot: the one thing a net needs to launch an async
@@ -218,13 +218,13 @@ struct Running {
     taken: Vec<Holding>,
     reads: Vec<ErasedToken>,
     then: Box<dyn FnOnce(Returned) + Send>,
-    watch: Arc<BodyWatch>,
+    watch: Arc<FunctionWatch>,
 }
 
 impl Running {
     /// Lets go of a function stopped between steps, by the engine or by its
     /// executor: its future dropped first, a panic of it kept as what the
-    /// function came to ([`BodyWatch::keep_came_to`]) before the firing's
+    /// function came to ([`FunctionWatch::keep_came_to`]) before the firing's
     /// mark lapses with what its job held, which is dropped after it, a
     /// panic of that let go.
     fn let_go(self) {
@@ -361,7 +361,7 @@ struct Finished {
     reads: Vec<ErasedToken>,
     outcome: Option<ErasedOutcome>,
     then: Box<dyn FnOnce(Returned) + Send>,
-    watch: Arc<BodyWatch>,
+    watch: Arc<FunctionWatch>,
 }
 
 impl Future for FiringTask {
@@ -461,7 +461,7 @@ fn begin(job: Job, cx: &mut Context<'_>) -> Progress {
         hold,
         taken,
         reads,
-        body,
+        function,
         args,
         watch,
     } = work;
@@ -473,7 +473,7 @@ fn begin(job: Job, cx: &mut Context<'_>) -> Progress {
         then,
         watch,
     };
-    let Function::Awaited(function) = body else {
+    let Function::Awaited(function) = function else {
         unreachable!("a task runs an async function")
     };
     if let Some(failed) = watch.deadline_failed() {
@@ -570,7 +570,7 @@ fn deliver(finished: Finished) {
 /// What a task its executor let go of does with what it held: marks the
 /// firing let go of, before its mark lapses with the job, drops it, and is
 /// done with the firing.
-fn let_go_by_executor(watch: &Arc<BodyWatch>, held: Box<dyn Send>) {
+fn let_go_by_executor(watch: &Arc<FunctionWatch>, held: Box<dyn Send>) {
     watch.let_go_by_executor();
     let _done = Done(Arc::clone(watch));
     // A task its executor lets go of holds no abandoned function: let go.
@@ -794,7 +794,7 @@ impl crate::net::Net {
     /// next try, would block the only thread able to run it: its function is
     /// async, and the tree's spawner runs tasks only on the calling thread.
     pub(crate) fn waits_on_calling_thread(&self, transition: crate::ids::TransitionId) -> bool {
-        self.transitions[transition.0 as usize].body.is_async()
+        self.transitions[transition.0 as usize].function.is_async()
             && self
                 .spawner()
                 .is_some_and(|spawner| spawner.on_the_calling_thread())

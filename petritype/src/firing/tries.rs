@@ -20,7 +20,7 @@ use crate::observe::resume;
 use crate::transition::{BetweenTries, Flight, FlightMark, Stage};
 
 use super::hand_over::BoxedError;
-use super::{Arg, BodyWatch, Firing, Holding, Launched, Seats};
+use super::{Arg, Firing, FunctionWatch, Holding, Launched, Seats};
 
 /// When a firing's next try is due: the instant its last try was found
 /// failed, the start its wait counts from, and the instant its wait
@@ -42,7 +42,7 @@ pub(crate) struct Tried {
     pub(crate) later: Option<Box<LaterFailure>>,
     pub(crate) later_nets: Option<RefusedNets>,
     pub(crate) abandoned: bool,
-    pub(crate) watch: Arc<BodyWatch>,
+    pub(crate) watch: Arc<FunctionWatch>,
     pub(crate) hold: Option<Arc<Hold>>,
     pub(crate) next_try: NextTry,
 }
@@ -189,7 +189,7 @@ impl Net {
             })
             .collect();
         let reads = flight.shares.iter().map(Arc::clone).collect();
-        let next = Arc::new(BodyWatch::for_try(&watch, try_number + 1));
+        let next = Arc::new(FunctionWatch::for_try(&watch, try_number + 1));
         let mark = Arc::new(FlightMark);
         flight.mark = Arc::downgrade(&mark);
         flight.watch = Arc::clone(&next);
@@ -201,7 +201,7 @@ impl Net {
             hold,
             taken,
             reads,
-            body: self.transitions[index].body.clone(),
+            function: self.transitions[index].function.clone(),
             args: Arg::shape_of(&flight.shape),
             seat: None,
             watch: next,
@@ -489,7 +489,7 @@ impl Net {
 /// around it that lent it or one it replaced, as found so far.
 struct Walk {
     above: Vec<NetId>,
-    abandoned: Vec<Arc<BodyWatch>>,
+    abandoned: Vec<Arc<FunctionWatch>>,
 }
 
 impl Walk {

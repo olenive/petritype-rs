@@ -21,7 +21,7 @@ use crate::place::exclusive;
 use crate::transition::{Abandoned, AbandonedFunction, Flight, Stage, Unreleased};
 
 use super::hand_over::{CameTo, Limit, Overdue, SharedError, own_failure, told_after};
-use super::{BodyWatch, Firing, Outcome, Reservation};
+use super::{Firing, FunctionWatch, Outcome, Reservation};
 
 /// A failure's error, erased.
 type BoxedError = Box<dyn std::error::Error + Send + Sync>;
@@ -38,7 +38,7 @@ pub(crate) struct Elsewhere {
     pub(crate) firing: FiringId,
     pub(crate) transition: TransitionId,
     pub(crate) name: String,
-    pub(crate) watch: Arc<BodyWatch>,
+    pub(crate) watch: Arc<FunctionWatch>,
     /// Whether its transition resolves to `switched_off_when_failed`: a
     /// run waits for its return rather than end.
     pub(crate) waited_for: bool,
@@ -873,7 +873,7 @@ impl Net {
     pub(crate) fn abandon(
         &mut self,
         (firing, transition, kind, launched_at): (FiringId, TransitionId, FailureKind, SystemTime),
-        watch: Arc<BodyWatch>,
+        watch: Arc<FunctionWatch>,
         (reading, shares): (Vec<(PlaceId, TokenId)>, Vec<ErasedToken>),
     ) {
         self.abandoned.push(AbandonedFunction {
@@ -901,7 +901,7 @@ impl Net {
     pub(crate) fn let_go_unless_held(
         &mut self,
         firing: FiringId,
-        watch: Arc<BodyWatch>,
+        watch: Arc<FunctionWatch>,
         away: bool,
         (reading, shares): (Vec<(PlaceId, TokenId)>, Vec<ErasedToken>),
     ) -> HeldBy {
@@ -944,7 +944,11 @@ impl Net {
     /// ([`let_go_loaned`](Net::let_go_loaned)), and never as it is dropped,
     /// as for a thread not yet done with a firing. A try that handed out no
     /// loan, or whose loans are all back, is not watched.
-    pub(crate) fn watch_loans(&mut self, watch: &Arc<BodyWatch>, held: Vec<(PlaceId, TokenId)>) {
+    pub(crate) fn watch_loans(
+        &mut self,
+        watch: &Arc<FunctionWatch>,
+        held: Vec<(PlaceId, TokenId)>,
+    ) {
         if watch.loans_out() == 0 {
             return;
         }
@@ -1207,7 +1211,9 @@ impl Net {
     /// net's own first, then those of nets around it or it replaced, then
     /// those of the nets inside it in walk order, as the Python library
     /// lists them.
-    pub(crate) fn run_blocked(&self) -> Option<Result<Vec<Arc<BodyWatch>>, FunctionStillRunning>> {
+    pub(crate) fn run_blocked(
+        &self,
+    ) -> Option<Result<Vec<Arc<FunctionWatch>>, FunctionStillRunning>> {
         let around = self.around.as_ref().and_then(std::sync::Weak::upgrade);
         let others: Vec<&Elsewhere> = self
             .elsewhere

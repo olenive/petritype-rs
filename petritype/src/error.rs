@@ -4982,7 +4982,7 @@ impl FiringFailed {
     /// `name`, that ran out of a limit, its real-time limit or its
     /// deadline, as the net that ended it reported it.
     pub(crate) fn ran_out(
-        watch: &crate::firing::BodyWatch,
+        watch: &crate::firing::FunctionWatch,
         transition: TransitionId,
         name: String,
         abandoned: bool,

@@ -121,7 +121,7 @@ pub(crate) struct Hold {
     /// What the body of the firing's try under way has done, against its
     /// real-time limit: once the engine abandons it, every write it tries
     /// is refused. Each try of a firing that tries again has its own.
-    watch: Mutex<Arc<crate::firing::BodyWatch>>,
+    watch: Mutex<Arc<crate::firing::FunctionWatch>>,
 }
 
 /// The nets a refusal names, by id: the net it names first, and for
@@ -289,7 +289,7 @@ impl Hold {
     /// The next try of the firing begins, watched by `watch`: what an
     /// earlier try wrote, and a refusal it met, are let go of, so that the
     /// try is handed the nets as the first was.
-    pub(crate) fn next_try(&self, watch: &Arc<crate::firing::BodyWatch>) {
+    pub(crate) fn next_try(&self, watch: &Arc<crate::firing::FunctionWatch>) {
         *self.watch.lock().unwrap_or_else(PoisonError::into_inner) = Arc::clone(watch);
         drop(self.take_writes());
         *self.refusal.lock().unwrap_or_else(PoisonError::into_inner) = (None, None);
@@ -336,7 +336,7 @@ impl Mark {
         hold: &mut Option<Arc<Hold>>,
         reach: impl FnOnce() -> (Reaching, Vec<(NetId, PlaceId, u32)>),
         arc: usize,
-        watch: &Arc<crate::firing::BodyWatch>,
+        watch: &Arc<crate::firing::FunctionWatch>,
     ) -> Mark {
         let hold = hold.get_or_insert_with(|| {
             let (reach, room) = reach();

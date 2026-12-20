@@ -123,16 +123,16 @@ pub enum BuildError {
         /// Why that arc cannot be named, in words.
         why: String,
     },
-    /// The body's type for an output arc gives tokens the arc does not
-    /// declare: one token (`T`, [`PassOn<T>`](crate::PassOn),
+    /// The transition function's type for an output arc gives tokens the
+    /// arc does not declare: one token (`T`, [`PassOn<T>`](crate::PassOn),
     /// [`CarryOn<T>`](crate::CarryOn) or [`Out<T>`](crate::Out)) where the
     /// arc is not exactly one, none or one (an `Option`) where it is not 0
-    /// to 1, any number (a `Vec`) where it declares nothing, new tokens (`T`
-    /// or `CarryOn<T>`) where it [passes on](crate::OutputArc::passing_on),
-    /// or tokens passed on (`PassOn<T>`) where it does not. Checked where the type
-    /// tells: a tuple's element or a field of a struct of outputs, not a
-    /// value routed by type or a [`Placement`](crate::Placement), which the
-    /// landing checks.
+    /// to 1, any number (a `Vec`) where it declares nothing, new tokens
+    /// (`T` or `CarryOn<T>`) where it [passes
+    /// on](crate::OutputArc::passing_on), or tokens passed on (`PassOn<T>`)
+    /// where it does not. Checked where the type tells: a tuple's element
+    /// or a field of a struct of outputs, not a value routed by type or a
+    /// [`Placement`](crate::Placement), which the landing checks.
     #[error("output arc {arc:?} of transition {transition:?} {why}")]
     OutputDoesNotFit {
         /// The transition whose arc it is.
@@ -167,23 +167,24 @@ pub enum BuildError {
         /// How many tokens it was seeded with.
         tokens: usize,
     },
-    /// A transition whose body [routes](crate::RoutedOutput) its outputs by
-    /// type may emit a payload of a type none of its output places holds.
+    /// A transition whose function [routes](crate::RoutedOutput)
+    /// its outputs by type may emit a payload of a type none of its output
+    /// places holds.
     ///
-    /// Either an output arc is missing from the declaration, or the body
-    /// returns a payload the net has nowhere to put. A positional body,
-    /// where the position rather than the type picks the arc, has no such
-    /// question to answer.
+    /// Either an output arc is missing from the declaration, or the
+    /// function returns a payload the net has nowhere to put. A positional
+    /// function, where the position rather than the type picks the arc, has
+    /// no such question to answer.
     #[error("transition {transition:?} routes {type_name} to no output place")]
     UnroutableOutput {
-        /// The transition whose body it is.
+        /// The transition whose function it is.
         transition: String,
         /// The payload type with nowhere to go.
         type_name: &'static str,
     },
-    /// A payload type of a routed body fits more than one of its
-    /// transition's output arcs: their places hold that type, so the type
-    /// no longer picks one arc.
+    /// A payload type of a routed transition function fits more than one of
+    /// its transition's output arcs: their places hold that type, so the
+    /// type no longer picks one arc.
     ///
     /// Routing by type is only unambiguous while each type fits one arc.
     /// Return a tuple or a struct of [`Outputs`](crate::Outputs) instead,
@@ -204,7 +205,7 @@ pub enum BuildError {
         arcs: Vec<String>,
     },
     /// A transition declares an output arc that no payload type of its
-    /// routed body can reach.
+    /// routed transition function can reach.
     ///
     /// The declaration is what a diagram draws, so an arc no token can
     /// travel is a lie about the net. Drop the output arc, or return a
@@ -221,21 +222,21 @@ pub enum BuildError {
         /// The arc's place.
         place: String,
     },
-    /// A transition's body returns a [`Placement`](crate::Placement), on its
-    /// own or in a `Result`, beside a
-    /// [placement function](crate::PlacementFunction) that is handed it.
+    /// A transition function returns a [`Placement`](crate::Placement), on
+    /// its own or in a `Result`, beside a [placement
+    /// function](crate::PlacementFunction) that is handed it.
     ///
-    /// Only a placement function gives a placement; without one, a body
-    /// that returns a `Placement` does not compile. Have the body return
-    /// what its placement function needs, and the function answer the
-    /// `Placement`.
+    /// Only a placement function gives a placement; without one, a
+    /// transition function that returns a `Placement` does not compile.
+    /// Have the transition function return what its placement function
+    /// needs, and the placement function answer the `Placement`.
     #[error(
         "the transition function of transition {transition:?} returns a Placement, which only \
          a placement function gives: have the transition function return what its placement \
          function needs, and the placement function answer the Placement"
     )]
     TransitionFunctionGivesPlacement {
-        /// The transition whose body it is.
+        /// The transition whose function it is.
         transition: String,
     },
     /// An arc names ports it reaches
@@ -255,12 +256,13 @@ pub enum BuildError {
         place: String,
     },
     /// An arc that does not take names ports it
-    /// [reaches](crate::TakeArc::reaching): only a body that took a token
-    /// writes into the net it carries, and one that reads it only reads the
-    /// net. The typed API refuses this when it compiles, since only
-    /// [`TakeArc`](crate::TakeArc) and [`ResetArc`](crate::ResetArc) have
-    /// `reaching`; this is the check behind that. Take the token with the
-    /// reach, and pass it on to its place to leave it where it stands.
+    /// [reaches](crate::TakeArc::reaching): only a transition function that
+    /// took a token writes into the net it carries, and one that reads it
+    /// only reads the net. The typed API refuses this when it compiles,
+    /// since only [`TakeArc`](crate::TakeArc) and
+    /// [`ResetArc`](crate::ResetArc) have `reaching`; this is the check
+    /// behind that. Take the token with the reach, and pass it on to its
+    /// place to leave it where it stands.
     #[error(
         "transition {transition:?} names ports that its arc {arc:?} on place {place:?} \
          reaches, and only an arc that takes reaches into a token's net"
@@ -329,14 +331,14 @@ pub enum BuildError {
     /// would be refused ([`InvalidOutputCount`](BuildError::InvalidOutputCount),
     /// [`OutputNamesNoTakingArc`](BuildError::OutputNamesNoTakingArc)), a
     /// least alone being allowed and a most of 0 refused for every entry,
-    /// an entry whose body puts nothing stating a removal alone; whose
-    /// removal is an exact number with a least or a most, of 0, with a most
-    /// of 0, or with a least above its most; or whose number follows an
-    /// input arc, or
-    /// that passes on, where its own arc takes other than exactly one token;
-    /// or that names a place the reach names already. Reported for the first
-    /// such entry in transition order, then arc order, then entry order;
-    /// `why` says what it declares and why it is refused.
+    /// an entry where the transition function puts nothing stating a
+    /// removal alone; whose removal is an exact number with a least or a
+    /// most, of 0, with a most of 0, or with a least above its most; or
+    /// whose number follows an input arc, or that passes on, where its own
+    /// arc takes other than exactly one token; or that names a place the
+    /// reach names already. Reported for the first such entry in transition
+    /// order, then arc order, then entry order; `why` says what it declares
+    /// and why it is refused.
     #[error("arc {arc:?} of transition {transition:?} reaches {place:?} and {why}")]
     InvalidReach {
         /// The transition whose arc it is.
@@ -598,8 +600,8 @@ pub enum BuildError {
         /// Why, in words.
         why: String,
     },
-    /// A `per_thread` of 0, which would give one body more than
-    /// every thread a run has
+    /// A `per_thread` of 0, which would give one transition function more
+    /// than every thread a run has
     /// ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)).
     /// Reported for the first such transition in declaration order.
     #[error(
@@ -610,9 +612,9 @@ pub enum BuildError {
         /// The transition.
         transition: String,
     },
-    /// A `per_thread` other than 1 on an inline transition: an inline body runs
-    /// on the thread that runs its firing and counts for none of a run's
-    /// threads
+    /// A `per_thread` other than 1 on an inline transition: an inline
+    /// transition function runs on the thread that runs its firing and
+    /// counts for none of a run's threads
     /// ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread),
     /// [`TransitionBuilder::inline`](crate::TransitionBuilder::inline)).
     /// Reported for the first such transition in declaration order.
@@ -790,11 +792,11 @@ pub enum BuildError {
     /// given with [`NetBuilder::param`](crate::NetBuilder::param).
     ///
     /// A parameter is not a place: there is no empty state for one to be in,
-    /// and a body is handed a clone of the value whenever it fires. So the
-    /// value has to exist before the net does, and a net that cannot supply
-    /// one is refused rather than left to fail at its first firing. The
-    /// reverse, a parameter no transition asks for, is fine: it is a value
-    /// the net carries, for a guard, a filter or a reader.
+    /// and a transition function is handed a clone of the value whenever it
+    /// fires. So the value has to exist before the net does, and a net that
+    /// cannot supply one is refused rather than left to fail at its first
+    /// firing. The reverse, a parameter no transition asks for, is fine: it
+    /// is a value the net carries, for a guard, a filter or a reader.
     ///
     /// Reported for the first transition in declaration order that asks for
     /// one, and within it for the first such input in the order the inputs
@@ -863,8 +865,8 @@ pub enum BuildError {
     },
     /// An input arc is named as one of the net's parameters is: an
     /// input's name and a parameter's are both names a
-    /// transition's definition lists its inputs by, as Python's body
-    /// arguments are. Rename the arc or the parameter.
+    /// transition's definition lists its inputs by, as Python's transition
+    /// function arguments are. Rename the arc or the parameter.
     #[error(
         "transition {transition:?} has an input arc named {name:?}, as a parameter of the net is"
     )]
@@ -1563,7 +1565,8 @@ pub enum FilterRefusal {
     /// [key type](crate::KeyType) (`String` or `&'static str`; `i64`,
     /// `i32`, `i16`, `i8`, `u32`, `u16` or `u8`; `bool`; or `f64`) or an
     /// `Option` of one. Refused alike with or without the `serde` feature;
-    /// a parameter of any other type is for a body or a guard to read.
+    /// a parameter of any other type is for a transition function or a
+    /// guard to read.
     #[error(
         "parameter {name:?} is of type {type_name}, and a filter compares a key only with a \
          parameter of a key type: String or &'static str; i64, i32, i16, i8, u32, u16 or u8; \
@@ -1784,9 +1787,9 @@ pub enum NetError {
         /// The token that was not found.
         token: TokenId,
     },
-    /// A body removed a token from a net it reaches that it had removed
-    /// already in the same firing: what a body writes lands with its
-    /// firing, so the token is still there to see, and goes once.
+    /// A transition function removed a token from a net it reaches that it
+    /// had removed already in the same firing: what a function writes lands
+    /// with its firing, so the token is still there to see, and goes once.
     #[error(
         "place {name:?} ({place:?}) loses token {token:?} once: this transition function \
          removed it already, and the removal lands with the firing"
@@ -2059,16 +2062,17 @@ pub enum NetError {
     /// says how to put it right.
     ///
     /// Every net is encapsulated unless its definition declares it exposed: from
-    /// outside it (a body of the net around it, the program and its drivers,
-    /// a runner's `inject`), tokens are put, taken, removed, replaced or set
-    /// only at its ports, and a net that marks no port takes none. A body
-    /// changes, in a net it holds, exposed or encapsulated, only the places
-    /// its arc names in its [`reaching`](crate::TakeArc::reaching), and no
-    /// place of a net inside the net it holds
-    /// ([`Deeper`](EncapsulatedRefusal::Deeper)). An encapsulated net shields
-    /// the nets inside it: from outside it, nothing inside it is written or
-    /// loaded. The net is unchanged. A body that meets it fails its firing
-    /// with it, whether or not the body passed it on.
+    /// outside it (a transition function of the net around it, the program
+    /// and its drivers, a runner's `inject`), tokens are put, taken,
+    /// removed, replaced or set only at its ports, and a net that marks no
+    /// port takes none. A function changes, in a net it holds, exposed or
+    /// encapsulated, only the places its arc names in its
+    /// [`reaching`](crate::TakeArc::reaching), and no place of a net inside
+    /// the net it holds ([`Deeper`](EncapsulatedRefusal::Deeper)). An
+    /// encapsulated net shields the nets inside it: from outside it,
+    /// nothing inside it is written or loaded. The net is unchanged. A
+    /// function that meets it fails its firing with it, whether or not the
+    /// function passed it on.
     #[error("{}", encapsulated_message(.net, .place, .act, .why))]
     EncapsulatedNet {
         /// The net written to, by the template that built it, or by its id
@@ -2088,8 +2092,8 @@ pub enum NetError {
     /// [capacity](crate::NetBuilder::capacity), what it holds counted over
     /// every outcome of the firings in flight ([`Net::holding`](crate::Net::holding)):
     /// a put, an extend, a set of its tokens, an import, a control's
-    /// inject, or a body's write into a net its token carries. Refused
-    /// whole; the net is unchanged.
+    /// inject, or a transition function's write into a net its token
+    /// carries. Refused whole; the net is unchanged.
     #[error(
         "place {name:?} ({place:?}) has no room for {adding} more {}: it holds {held} of its \
          capacity of {capacity}",
@@ -2127,12 +2131,12 @@ pub enum NetError {
     /// A write that would leave fewer tokens present in a place than
     /// before and fewer than its [minimum](crate::NetBuilder::minimum): a
     /// caller's removal, take or set of its tokens, refused whole, the net
-    /// unchanged; or the writes of a body into a net its token carries,
-    /// judged on the whole for each place as the firing lands
-    /// ([`landing`](NetError::BelowMinimum::landing)), which fail the firing
-    /// as [`FailureKind::Unplaced`](crate::FailureKind::Unplaced), nothing
-    /// landed. A marking loaded is restored as saved, below a minimum or
-    /// not.
+    /// unchanged; or the writes of a transition function into a net its
+    /// token carries, judged on the whole for each place as the firing
+    /// lands ([`landing`](NetError::BelowMinimum::landing)), which fail the
+    /// firing as [`FailureKind::Unplaced`](crate::FailureKind::Unplaced),
+    /// nothing landed. A marking loaded is restored as saved, below a
+    /// minimum or not.
     #[error("{}", below_minimum_words(.name, .place, *.minimum, *.present, *.left, .landing.as_deref()))]
     BelowMinimum {
         /// The place.
@@ -2145,27 +2149,27 @@ pub enum NetError {
         present: u32,
         /// How many the write would leave.
         left: u32,
-        /// The net the body's writes go into, by the template that built it
-        /// or its id, for writes judged as the firing lands; `None` for a
-        /// caller's write.
+        /// The net the transition function's writes go into, by the
+        /// template that built it or its id, for writes judged as the
+        /// firing lands; `None` for a caller's write.
         landing: Option<String>,
     },
     /// A net with a [capacity](crate::NetBuilder::capacity) at a place that
     /// an input arc reaches with no most, which no firing could reserve room
     /// for: a token that carries such a net, arriving in the place the arc
     /// takes from by any path (a put, a command, a load, a firing's output,
-    /// a body's write), or, should the net have changed since it arrived, a
-    /// body's put there. The arcs that take from a port of a subnet are the
-    /// subnet's own and those of the net around that take from it through
-    /// its window, whichever net the token arrives by, the subnet's own
-    /// firing included. Refused whole; the net is unchanged, and a firing
-    /// that meets it fails. Declare a most on the reach
-    /// ([`Reach::at_most`](crate::Reach::at_most) or as many as an input
-    /// arc took).
+    /// a transition function's write), or, should the net have changed
+    /// since it arrived, a function's put there. The arcs that take from a
+    /// port of a subnet are the subnet's own and those of the net around
+    /// that take from it through its window, whichever net the token
+    /// arrives by, the subnet's own firing included. Refused whole; the net
+    /// is unchanged, and a firing that meets it fails. Declare a most on
+    /// the reach ([`Reach::at_most`](crate::Reach::at_most) or as many as
+    /// an input arc took).
     #[error("{}", reach_without_most_message(.arriving.as_deref(), .transition, .arc, .reached, *.capacity))]
     ReachWithoutMost {
         /// The place the token arrives in, by its name in the net that
-        /// holds it; `None` for a body's put.
+        /// holds it; `None` for a transition function's put.
         arriving: Option<String>,
         /// The transition whose arc reaches into the token's net.
         transition: String,
@@ -2178,12 +2182,12 @@ pub enum NetError {
     },
     /// A token whose [`Nested::nets`](crate::Nested::nets) gives one name to
     /// two of its nets, arriving in a place by any path (a put, a command, a
-    /// load, a firing's output, a body's write, the initial marking): a
-    /// token's nets are known by their names, on the wire, in a path and to
-    /// [`place_ref`](crate::Net::place_ref)'s lookups, so each has a name of
-    /// its own. Asked each time the token enters a place, of what `nets`
-    /// says then. Refused whole; the net is unchanged, and a firing that
-    /// meets it fails.
+    /// load, a firing's output, a transition function's write, the initial
+    /// marking): a token's nets are known by their names, on the wire, in a
+    /// path and to [`place_ref`](crate::Net::place_ref)'s lookups, so each
+    /// has a name of its own. Asked each time the token enters a place, of
+    /// what `nets` says then. Refused whole; the net is unchanged, and a
+    /// firing that meets it fails.
     #[error("{}", nets_share_name_words(.place, .name))]
     NetsShareName {
         /// The place the token arrives in, by its name in the net that
@@ -2192,11 +2196,11 @@ pub enum NetError {
         /// The name two of its nets share.
         name: String,
     },
-    /// A body's put into a place of a net its token carries beyond the most
-    /// its arc's [reach](crate::TakeArc::reaching) declares there, its
-    /// earlier puts into that place of that net counted: any put where the
-    /// entry states a removal alone, which puts none, `most` 0. Refused as
-    /// it is made, and the firing fails.
+    /// A transition function's put into a place of a net its token carries
+    /// beyond the most its arc's [reach](crate::TakeArc::reaching) declares
+    /// there, its earlier puts into that place of that net counted: any put
+    /// where the entry states a removal alone, which puts none, `most` 0.
+    /// Refused as it is made, and the firing fails.
     #[error(
         "cannot put a token into {place:?} of {net} from a transition function: arc {arc:?} of \
          transition {transition:?} {}",
@@ -2210,18 +2214,20 @@ pub enum NetError {
         place: String,
         /// The transition whose firing it is.
         transition: String,
-        /// The input arc that handed the body the net.
+        /// The input arc that handed the transition function the net.
         arc: String,
-        /// The most its reach lets the body put there in this firing.
+        /// The most its reach lets the transition function put there in
+        /// this firing.
         most: u32,
-        /// How many the body had put there before.
+        /// How many the transition function had put there before.
         put: u32,
     },
-    /// A body's removal from a place of a net its token carries that its
-    /// arc's [reach](crate::TakeArc::reaching) does not allow there: at a
-    /// place whose entry states no removal, `most` 0, or beyond the most
-    /// the entry removes, its earlier removals from that place of that net
-    /// counted. Refused as it is made, and the firing fails.
+    /// A transition function's removal from a place of a net its token
+    /// carries that its arc's [reach](crate::TakeArc::reaching) does not
+    /// allow there: at a place whose entry states no removal, `most` 0, or
+    /// beyond the most the entry removes, its earlier removals from that
+    /// place of that net counted. Refused as it is made, and the firing
+    /// fails.
     #[error(
         "cannot remove a token from {place:?} of {net} from a transition function: arc {arc:?} \
          of transition {transition:?} {}",
@@ -2235,22 +2241,22 @@ pub enum NetError {
         place: String,
         /// The transition whose firing it is.
         transition: String,
-        /// The input arc that handed the body the net.
+        /// The input arc that handed the transition function the net.
         arc: String,
-        /// The most its reach lets the body remove there in this firing: 0
-        /// where the entry states no removal.
+        /// The most its reach lets the transition function remove there in
+        /// this firing: 0 where the entry states no removal.
         most: u32,
-        /// How many the body had removed there before.
+        /// How many the transition function had removed there before.
         removed: u32,
     },
     /// An act that needs a token alone, asked of a token a firing in flight
     /// reads: removing or replacing it, setting the tokens of its place, or
     /// reaching into the nets it carries
     /// ([`Net::nested_scope`](crate::Net::nested_scope)), by the program, a
-    /// command or a body writing into a net it reaches. Any number of firings
-    /// may read a token, and it stays in its place, but nothing changes it,
-    /// takes it away or runs its nets until every reader has landed. The net is
-    /// unchanged.
+    /// command or a transition function writing into a net it reaches. Any
+    /// number of firings may read a token, and it stays in its place, but
+    /// nothing changes it, takes it away or runs its nets until every
+    /// reader has landed. The net is unchanged.
     #[error(
         "cannot {act} place {name:?} ({place:?}): token {token:?} is being read by {}, until its \
          firing lands",
@@ -2385,9 +2391,9 @@ pub enum NetError {
     /// [`NetHeld`]. Nothing changed.
     #[error(transparent)]
     NetHeld(#[from] NetHeld),
-    /// A transition firable and able to launch, but for a thread: its body
-    /// would take the net past the capacity in threads it was launched
-    /// with. See [`WaitingForThread`]. Nothing changed.
+    /// A transition firable and able to launch, but for a thread: its
+    /// transition function would take the net past the capacity in threads
+    /// it was launched with. See [`WaitingForThread`]. Nothing changed.
     #[error(transparent)]
     WaitingForThread(#[from] WaitingForThread),
     /// A firing failed: its [`FiringFailed`], which `?` turns into a
@@ -2417,8 +2423,8 @@ pub enum NetError {
     /// changed.
     #[error(transparent)]
     FunctionStillRunning(#[from] FunctionStillRunning),
-    /// No thread could be had for the body of a transition that is not
-    /// inline: see [`ThreadUnavailable`]. Nothing changed.
+    /// No thread could be had for the transition function of a transition
+    /// that is not inline: see [`ThreadUnavailable`]. Nothing changed.
     #[error(transparent)]
     ThreadUnavailable(#[from] ThreadUnavailable),
     /// A launch of an async function found no spawner, or its spawner
@@ -2430,11 +2436,12 @@ pub enum NetError {
     /// [`WaitWouldBlock`]. The wait changed nothing.
     #[error(transparent)]
     WaitWouldBlock(#[from] WaitWouldBlock),
-    /// A write into a net a body was lent, by the body of a firing the
-    /// engine abandoned: refused, as its result is. The body runs on, but
-    /// nothing it does lands. The message says why, as `kind` does: `firing
-    /// 3 ran out of time and was abandoned: ...`, `... passed its deadline
-    /// and was abandoned: ...`, or `... was cancelled and abandoned: ...`.
+    /// A write into a net a transition function was lent, by the function
+    /// of a firing the engine abandoned: refused, as its result is. The
+    /// function runs on, but nothing it does lands. The
+    /// message says why, as `kind` does: `firing 3 ran out of time and was
+    /// abandoned: ...`, `... passed its deadline and was abandoned: ...`,
+    /// or `... was cancelled and abandoned: ...`.
     #[error("{}", abandoned_words(*.firing, *.kind))]
     FiringAbandoned {
         /// The abandoned firing.
@@ -2453,7 +2460,8 @@ pub enum NetError {
     #[error(transparent)]
     NotReserved(#[from] NotReserved),
     /// A [`launch`](crate::Net::launch) was handed a number that is not
-    /// finite, which no launch hands a body. Nothing changed.
+    /// finite, which no launch hands a transition function. Nothing
+    /// changed.
     #[error("a launch value is a finite number, not {value}")]
     LaunchValueNotFinite {
         /// The number refused.
@@ -2818,9 +2826,9 @@ impl std::fmt::Display for Outranked {
     }
 }
 
-/// No thread could be had for the body of a transition that is not inline,
-/// so it did not launch: no token was taken, no firing made and no id
-/// spent. In a browser, which has no threads, only an
+/// No thread could be had for the transition function of a transition that
+/// is not inline, so it did not launch: no token was taken, no firing made
+/// and no id spent. In a browser, which has no threads, only an
 /// [inline](crate::TransitionBuilder::inline) transition launches.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -3062,7 +3070,7 @@ impl std::fmt::Display for NotEnabledReason {
 }
 
 /// The message of a [`NetError::ReachWithoutMost`]: for a token arriving in
-/// `arriving`, or for a body's put.
+/// `arriving`, or for a transition function's put.
 fn reach_without_most_message(
     arriving: Option<&str>,
     transition: &str,
@@ -3085,8 +3093,8 @@ fn reach_without_most_message(
 }
 
 /// The message of a [`NetError::BelowMinimum`]: a caller's write, or a
-/// body's writes into `landing` as its firing lands, which says when a
-/// removal is judged.
+/// transition function's writes into `landing` as its firing lands, which
+/// says when a removal is judged.
 fn below_minimum_words(
     name: &str,
     place: &PlaceId,
@@ -3119,8 +3127,8 @@ fn nets_share_name_words(place: &str, name: &str) -> String {
     )
 }
 
-/// The most a reach lets a body put, and what it has put, in a
-/// [`NetError::BeyondReach`].
+/// The most a reach lets a transition function put, and what it has put, in
+/// a [`NetError::BeyondReach`].
 fn beyond_reach_words(most: u32, put: u32) -> String {
     match most {
         0 => String::from(
@@ -3138,8 +3146,8 @@ fn beyond_reach_words(most: u32, put: u32) -> String {
     }
 }
 
-/// The most a reach lets a body remove, and what it has removed, in a
-/// [`NetError::RemovalBeyondReach`].
+/// The most a reach lets a transition function remove, and what it has
+/// removed, in a [`NetError::RemovalBeyondReach`].
 fn removal_beyond_reach_words(most: u32, removed: u32) -> String {
     match most {
         0 => String::from(
@@ -3267,14 +3275,14 @@ fn not_reserved_words(refused: &NotReserved) -> String {
 }
 
 /// A transition firable and able to launch as far as its tokens go, whose
-/// body would take the net past its capacity in threads:
+/// transition function would take the net past its capacity in threads:
 /// every launch is judged against the capacity its caller states, the
 /// `threads` of [`Launch`](crate::Launch) or of a run's
-/// [`Mode`](crate::drivers::Mode), and the bodies of the net and of every
-/// net inside it in flight on a thread, each using `1 / per_thread` of one.
-/// Where the system refuses a thread below the cap while such a body is in
-/// flight, that is the cap reached too, `refused` true. Nothing changed: it
-/// may be asked again once a body has returned.
+/// [`Mode`](crate::drivers::Mode), and the functions of the net and of
+/// every net inside it in flight on a thread, each using `1 / per_thread`
+/// of one. Where the system refuses a thread below the cap while such a
+/// function is in flight, that is the cap reached too, `refused` true.
+/// Nothing changed: it may be asked again once a function has returned.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(
@@ -3288,7 +3296,7 @@ pub struct WaitingForThread {
     pub name: String,
     /// The capacity in threads the launch was judged against.
     pub cap: std::num::NonZeroUsize,
-    /// What is in use: how many bodies are in flight on a thread at each
+    /// What is in use: how many functions are in flight on a thread at each
     /// `per_thread`, in increasing order of it.
     pub in_use: std::collections::BTreeMap<std::num::NonZeroU32, u64>,
     /// Whether the system refused a thread below the cap.
@@ -3377,8 +3385,8 @@ pub struct TimedOut {
     pub name: String,
     /// The limit.
     pub limit: std::time::Duration,
-    /// Whether its body had begun, as one on a thread has once its firing
-    /// launches; false when it had not, and never runs.
+    /// Whether its transition function had begun, as one on a thread has
+    /// once its firing launches; false when it had not, and never runs.
     pub begun: bool,
     /// Whether its function had begun and not returned, and the engine
     /// abandoned it ([`Net::abandoned`](crate::Net::abandoned)); false when
@@ -3419,8 +3427,8 @@ pub struct DeadlinePassed {
     /// The deadline, on the net's clock: the instant the firing tells as
     /// its [`deadline_at`](crate::Firing::deadline_at).
     pub deadline_at: crate::SystemTime,
-    /// Whether its body had begun, as one on a thread has once its firing
-    /// launches; false when it had not, and never runs.
+    /// Whether its transition function had begun, as one on a thread has
+    /// once its firing launches; false when it had not, and never runs.
     pub begun: bool,
     /// Whether its function had begun and not returned, and the engine
     /// abandoned it ([`Net::abandoned`](crate::Net::abandoned)); false when
@@ -3545,9 +3553,9 @@ impl Eq for DeadlinePassed {}
 /// 9999-12-31T23:59:59.999Z, the last a clock keeps, or panicked. The
 /// firing fails of kind
 /// [`FailureKind::NetFunction`](crate::FailureKind::NetFunction), its
-/// tokens put back, is not tried again, and its body is never called: `the
-/// net_time_deadline of firing 3 of transition 'Glaze' answered no instant
-/// a clock keeps`, or `... panicked: <message>`.
+/// tokens put back, is not tried again, and its transition function is
+/// never called: `the net_time_deadline of firing 3 of transition 'Glaze'
+/// answered no instant a clock keeps`, or `... panicked: <message>`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(
@@ -4046,8 +4054,8 @@ pub enum TemplateError {
     },
 }
 
-/// A firing whose body returned `Err` or panicked, or whose outputs could
-/// not land.
+/// A firing whose transition function returned `Err` or panicked, or whose
+/// outputs could not land.
 ///
 /// It is the firing's [`Outcome`](crate::Outcome) once it has failed, and
 /// by then the net is consistent again: the transition is not in flight,
@@ -4056,8 +4064,8 @@ pub enum TemplateError {
 /// [`Event::Failed`](crate::Event::Failed) records which tokens those
 /// were.
 ///
-/// A panicking body arrives here like any other failure, with
-/// [`Panicked`] as the [`error`](FiringFailed::error). Downcast it to
+/// A panicking transition function arrives here like any other failure,
+/// with [`Panicked`] as the [`error`](FiringFailed::error). Downcast it to
 /// tell the two apart.
 ///
 /// A firing fails once, with its first failure, which sets its
@@ -4089,18 +4097,19 @@ pub enum TemplateError {
 pub struct FiringFailed {
     /// The firing's id in its net.
     pub firing: FiringId,
-    /// The transition whose body failed.
+    /// The transition whose function failed.
     pub transition: TransitionId,
     /// The transition's name, for the message; the id is the field to match
     /// on. A `Box<str>`, so that a [`NetError`] stays small.
     pub name: Box<str>,
     /// How it failed, as its [`Failed`](crate::Event::Failed) says.
     pub kind: crate::event::FailureKind,
-    /// What the body returned, erased at the arc of the typed API so that
-    /// the engine speaks one error type whatever bodies return. It is also
-    /// this error's [`source`](std::error::Error::source). Shared, so that a
-    /// failure can be kept with the [`Firing`](crate::Firing) it ended and
-    /// handed on as well.
+    /// What the transition function returned, erased at the arc of the
+    /// typed API so that the engine speaks one error type whatever
+    /// transition functions return. It is also this error's
+    /// [`source`](std::error::Error::source). Shared, so that a failure can
+    /// be kept with the [`Firing`](crate::Firing) it ended and handed on as
+    /// well.
     #[source]
     pub error: std::sync::Arc<dyn std::error::Error + Send + Sync>,
     /// What failed after [`error`](FiringFailed::error) in the same firing:
@@ -4337,9 +4346,9 @@ pub struct PassOnRefused {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PassOnFault {
-    /// It was lent to another firing, of this net or another: a body keeps
-    /// a [`PassOn`](crate::PassOn) or a [`CarryOn`](crate::CarryOn) past
-    /// its own firing.
+    /// It was lent to another firing, of this net or another: a transition
+    /// function keeps a [`PassOn`](crate::PassOn) or a
+    /// [`CarryOn`](crate::CarryOn) past its own firing.
     NotThisFiring,
     /// It was passed on twice in one result, or passed on and moved into a
     /// port.
@@ -4353,7 +4362,7 @@ pub enum PassOnFault {
     NetsDiffer,
     /// A new token, an output or one put into a port, holds a stand-in
     /// ([`Net::stand_in`](crate::Net::stand_in)), which belongs only in a
-    /// token a body carries on.
+    /// token a transition function carries on.
     StandIn,
 }
 
@@ -4420,13 +4429,13 @@ pub enum OutputFault {
         /// The input arc that took the token passed on.
         from: String,
     },
-    /// Of an entry of a reach alone, never of an output arc: the body
-    /// removed `removed` tokens from the place, fewer than the entry's
-    /// least, or other than its exact number.
+    /// Of an entry of a reach alone, never of an output arc: the transition
+    /// function removed `removed` tokens from the place, fewer than the
+    /// entry's least, or other than its exact number.
     Removed {
-        /// What the entry states the body removes.
+        /// What the entry states the transition function removes.
         removes: crate::reach::Removal,
-        /// How many tokens the body removed there.
+        /// How many tokens the transition function removed there.
         removed: u32,
     },
 }
@@ -4482,14 +4491,14 @@ fn output_sentence(transition: &str, arc: &str, why: &OutputFault) -> String {
     }
 }
 
-/// A firing whose body did not put, into a place of a net its token
-/// carries, what its arc's [reach](crate::TakeArc::reaching) declares
-/// there: fewer tokens than its least, or other than its exact count; a new
-/// token into a place whose reach passes on; or a token the firing took
-/// into one whose reach does not pass on that token's arc; or did not
-/// remove what it states there: fewer than its least, or other than its
-/// exact number ([`OutputFault::Removed`]). The firing fails
-/// with this as its [`FiringFailed::error`], as
+/// A firing whose transition function did not put, into a place of a net
+/// its token carries, what its arc's [reach](crate::TakeArc::reaching)
+/// declares there: fewer tokens than its least, or other than its exact
+/// count; a new token into a place whose reach passes on; or a token the
+/// firing took into one whose reach does not pass on that token's arc; or
+/// did not remove what it states there: fewer than its least, or other than
+/// its exact number ([`OutputFault::Removed`]). The firing fails with this
+/// as its [`FiringFailed::error`], as
 /// [`FailureKind::Unplaced`](crate::FailureKind::Unplaced), before any of
 /// its outputs or writes land, and its tokens are back in their places.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -4504,9 +4513,9 @@ pub struct ReachRefused {
     pub arc: String,
     /// The place of the reach, by its name in the carried net.
     pub place: String,
-    /// What the body did that the reach does not allow, in an output arc's
-    /// terms, `produced` being what the body put there, or
-    /// [`OutputFault::Removed`] for what it removed.
+    /// What the transition function did that the reach does not allow, in
+    /// an output arc's terms, `produced` being what the function put there,
+    /// or [`OutputFault::Removed`] for what it removed.
     pub why: OutputFault,
 }
 
@@ -4836,8 +4845,9 @@ pub(crate) fn inside_net(path: &[PathStep]) -> Vec<Piece> {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum StepError {
-    /// A firing the step made failed: its body returned `Err` or panicked,
-    /// or what it returned could not be landed. See [`FiringFailed`].
+    /// A firing the step made failed: its transition function returned
+    /// `Err` or panicked, or what it returned could not be landed. See
+    /// [`FiringFailed`].
     #[error(transparent)]
     FiringFailed(#[from] FiringFailed),
     /// The step could not choose what to fire, and fired nothing. See
@@ -4849,8 +4859,8 @@ pub enum StepError {
     /// [`FunctionStillRunning`].
     #[error(transparent)]
     FunctionStillRunning(#[from] FunctionStillRunning),
-    /// No thread could be had for the body the step chose, and it fired
-    /// nothing. See [`ThreadUnavailable`].
+    /// No thread could be had for the transition function the step chose,
+    /// and it fired nothing. See [`ThreadUnavailable`].
     #[error(transparent)]
     ThreadUnavailable(#[from] ThreadUnavailable),
     /// No executor would take the task of the async function the step
@@ -5177,24 +5187,25 @@ pub enum EncapsulatedRefusal {
     /// is one. Mark the place as a port, start the net with the token in its
     /// definition, or declare the net exposed.
     NotAPort,
-    /// A body changed a place of a net it holds that the input arc which
-    /// handed it the net does not name in its
+    /// A transition function changed a place of a net it holds that the
+    /// input arc which handed it the net does not name in its
     /// [`reaching`](crate::TakeArc::reaching): a port of an encapsulated
-    /// net, or any place of an exposed one. Name the place there, beside any
-    /// the arc names already.
+    /// net, or any place of an exposed one. Name the place there, beside
+    /// any the arc names already.
     Undeclared,
-    /// A body wrote a net inside the net it holds, a net one of its tokens
-    /// carries or a subnet, at any depth, at a port or not: through a handle
-    /// to the inner net's place, any such net, encapsulated or exposed; and
-    /// through a window of the net it holds, an encapsulated subnet behind
-    /// it. An arc names ports of the net it hands over, not of the nets
-    /// inside it. Put the token at a port of the net the body holds, and let
-    /// a transition of that net carry it further in.
+    /// A transition function wrote a net inside the net it holds, a net one
+    /// of its tokens carries or a subnet, at any depth, at a port or not:
+    /// through a handle to the inner net's place, any such net,
+    /// encapsulated or exposed; and through a window of the net it holds,
+    /// an encapsulated subnet behind it. An arc names ports of the net it
+    /// hands over, not of the nets inside it. Put the token at a port of
+    /// the net the function holds, and let a transition of that net carry
+    /// it further in.
     Deeper,
     /// The net is inside `net`, which is encapsulated, and the writer is outside
-    /// it: the program, its drivers, the runner, or a body that does not
-    /// hold `net`. Put the token at a port of `net` and let one of its
-    /// transitions carry it in, or declare `net` exposed.
+    /// it: the program, its drivers, the runner, or a transition function
+    /// that does not hold `net`. Put the token at a port of `net` and let
+    /// one of its transitions carry it in, or declare `net` exposed.
     Around {
         /// The nearest encapsulated net around, named as
         /// [`EncapsulatedNet::net`](NetError::EncapsulatedNet) is.
@@ -5635,22 +5646,24 @@ fn inside(path: &[PathStep]) -> String {
     text
 }
 
-/// A body that panicked, as the failure its firing reports.
+/// A transition function that panicked, as the failure its firing reports.
 ///
-/// Panics are caught: the one place a body is called wraps the call in
-/// [`catch_unwind`](std::panic::catch_unwind), and a placement function
-/// composed after it is called within a catch of its own. The panic becomes
-/// this error, and the firing fails and lands like one whose body returned
-/// `Err`, so one panicking token does not strand a transition in flight for
-/// good: of kind [`FailureKind::TransitionFunction`](crate::FailureKind::TransitionFunction)
-/// for the body's panic, [`FailureKind::PlacementFunction`](crate::FailureKind::PlacementFunction)
+/// Panics are caught: the one place a transition function is called wraps
+/// the call in [`catch_unwind`](std::panic::catch_unwind), and a placement
+/// function composed after it is called within a catch of its own. The
+/// panic becomes this error, and the firing fails and lands like one whose
+/// transition function returned `Err`, so one panicking token does not
+/// strand a transition in flight for good: of kind
+/// [`FailureKind::TransitionFunction`](crate::FailureKind::TransitionFunction)
+/// for the transition function's panic,
+/// [`FailureKind::PlacementFunction`](crate::FailureKind::PlacementFunction)
 /// for the placement function's.
 ///
-/// A body is `Fn` and keeps no state between firings, so a panic leaves
-/// none of the net's half changed inside it; what it holds that is not the
-/// net's, a cache behind a lock say, is the author's to reason about. The
-/// net's own state is not in question: nothing was landed, and every token
-/// the firing took is back where it was.
+/// A transition function is `Fn` and keeps no state between firings, so a
+/// panic leaves none of the net's half changed inside it; what it holds
+/// that is not the net's, a cache behind a lock say, is the author's to
+/// reason about. The net's own state is not in question: nothing was
+/// landed, and every token the firing took is back where it was.
 ///
 /// Nothing can be caught under `panic = "abort"`, where the process dies at
 /// the panic, as the profile asked.

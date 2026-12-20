@@ -69,15 +69,17 @@ pub(crate) struct Summary {
     pub(crate) waits_for_clock: bool,
     /// The due instant of each timed transition here, or in a net a step
     /// enters and no firing here holds still, that is enabled, due or not
-    /// yet, and each instant of [`tries`](Summary::tries): what a run that
-    /// waits wakes for, from the instant it last looked
+    /// yet, and each instant of [`between`](Summary::between): what a run
+    /// that waits wakes for, from the instant it last looked
     /// ([`waking`](Net::waking)). Empty where nothing is timed.
     pub(crate) dues: Vec<SystemTime>,
-    /// The instant the next try of each firing between tries is due, here
-    /// or in a net at rest inside that no firing here holds still, at any
-    /// depth, whether a step enters it or not: a run launches the tries due
+    /// For each firing between tries, here or in a net at rest inside that
+    /// no firing here holds still, at any depth, whether a step enters it
+    /// or not: the instant its next try is due, where its transition is
+    /// switched on, and its net-time deadline, whatever its switch says. A
+    /// run launches the tries due and fails the firings past their deadline
     /// in a passive place's nets too, and so wakes for them.
-    pub(crate) tries: Vec<SystemTime>,
+    pub(crate) between: Vec<SystemTime>,
 }
 
 /// What a run that last looked at the clock's reading `since`, and found
@@ -87,14 +89,15 @@ pub(crate) struct Summary {
 pub(crate) struct Waking {
     /// When it wakes to look again: the earliest of the instants
     /// [`recheck_at`](Net::recheck_at) gives and the due instants of timed
-    /// transitions and of next tries after `since` ([`Summary::dues`]). One
-    /// that came due since then is due now, and the run looks at once; one
-    /// due at or before `since` was there at the look, held up by what the
-    /// run waits for anyway.
+    /// transitions, of next tries and of the deadlines of firings between
+    /// tries after `since` ([`Summary::dues`]). One that came due since
+    /// then is due now, and the run looks at once; one due at or before
+    /// `since` was there at the look, held up by what the run waits for
+    /// anyway.
     pub(crate) at: Option<SystemTime>,
     /// Whether a timed transition here, or in a net a step enters, or a
-    /// next try in a net of the tree no firing holds still, came due after
-    /// `since` or is due later.
+    /// next try or the deadline of a firing between tries in a net of the
+    /// tree no firing holds still, came due after `since` or is due later.
     pub(crate) due_later: bool,
     /// Whether something can launch now, by the answers just asked: what
     /// read external state may answer otherwise than it did at the look.
@@ -278,8 +281,8 @@ impl Summary {
         if sorted(&self.dues) != sorted(&other.dues) {
             return Err("the due instants differ".into());
         }
-        if sorted(&self.tries) != sorted(&other.tries) {
-            return Err("the instants of the next tries differ".into());
+        if sorted(&self.between) != sorted(&other.between) {
+            return Err("the instants firings between tries wait for differ".into());
         }
         if self.until != other.until {
             return Err(format!(
@@ -512,7 +515,13 @@ impl Net {
                 readiness.can_launch = true;
             }
             readiness.dues.push(at);
-            readiness.tries.push(at);
+            readiness.between.push(at);
+        }
+        // A firing between tries fails at its deadline whether or not its
+        // transition is switched on: a run wakes for that as well.
+        for at in self.deadlines_between_tries() {
+            readiness.dues.push(at);
+            readiness.between.push(at);
         }
         self.each_inside(&mut |inside| {
             if !inside.at_rest {
@@ -533,10 +542,11 @@ impl Net {
             if inside.held {
                 return;
             }
-            readiness.tries.extend(inner.tries.iter().copied());
+            readiness.between.extend(inner.between.iter().copied());
             // Only a net a step enters asks its answers again, so only its
-            // times wake anyone; but a run launches the tries due in a net
-            // in a place that takes no turn as well, and wakes for them.
+            // times wake anyone; but a run launches the tries due, and fails
+            // the firings between tries past their deadline, in a net in a
+            // place that takes no turn as well, and wakes for them.
             if inside.stepped {
                 readiness.until = match (readiness.until, inner.until) {
                     (Some(one), Some(other)) => Some(one.min(other)),
@@ -545,7 +555,7 @@ impl Net {
                 readiness.waits_for_clock |= inner.waits_for_clock;
                 readiness.dues.extend(inner.dues.iter().copied());
             } else {
-                readiness.dues.extend(inner.tries.iter().copied());
+                readiness.dues.extend(inner.between.iter().copied());
             }
         });
         readiness
@@ -710,6 +720,21 @@ impl Net {
                         _ => None,
                     })
             })
+            .collect()
+    }
+
+    /// The net-time deadline of each firing of this net's own between
+    /// tries whose transition declares one, whether or not that transition
+    /// is switched on.
+    fn deadlines_between_tries(&self) -> Vec<SystemTime> {
+        if !self.has_between_tries() {
+            return Vec::new();
+        }
+        self.transitions
+            .iter()
+            .flat_map(|slot| &slot.flights)
+            .filter(|flight| flight.is_between_tries())
+            .filter_map(|flight| flight.watch.deadline_at())
             .collect()
     }
 

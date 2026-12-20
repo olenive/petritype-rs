@@ -2089,6 +2089,36 @@ fn innermost(event: &Event) -> &Event {
     }
 }
 
+/// Declares the place `Lamp` and the inline transition `Look` on `b`: `Look`
+/// reads external state and is never enabled, and its guard says, the first
+/// time a run's round asks it, that the run has looked. The test then moves
+/// the clock's source, the run having found nothing to do at nine.
+fn look(b: &mut NetBuilder) -> std::sync::mpsc::Receiver<()> {
+    let (asked, looked) = std::sync::mpsc::channel::<()>();
+    let asked = Mutex::new(Some(asked));
+    let lamp = b.place::<u32>("Lamp");
+    b.seed(lamp, [1]);
+    b.transition(
+        "Look",
+        (TakeArc::new(lamp).named("lamp"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .inline()
+    .guard(petritype::Guard::function(
+        "dark",
+        ("lamp",),
+        move |_: &u32| {
+            if let Some(asked) = asked.lock().unwrap().take() {
+                let _ = asked.send(());
+            }
+            false
+        },
+    ))
+    .reads_external_state(petritype::ExternalState::new());
+    looked
+}
+
 /// `f` with the till, `within` the net around, at `place`.
 fn with_till<R>(
     net: &mut Net,
@@ -2151,28 +2181,7 @@ fn a_run_on_a_clock_that_moves_wakes_for_a_try_due_in_any_net_of_its_tree() {
         let (charge, calls) = (till.charge, Arc::clone(&till.calls));
         let mut b = NetBuilder::new();
         b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
-        let (asked, looked) = std::sync::mpsc::channel::<()>();
-        let asked = Mutex::new(Some(asked));
-        let lamp = b.place::<u32>("Lamp");
-        b.seed(lamp, [1]);
-        b.transition(
-            "Look",
-            (TakeArc::new(lamp).named("lamp"),),
-            (),
-            |_: Lent<u32>| {},
-        )
-        .inline()
-        .guard(petritype::Guard::function(
-            "dark",
-            ("lamp",),
-            move |_: &u32| {
-                if let Some(asked) = asked.lock().unwrap().take() {
-                    let _ = asked.send(());
-                }
-                false
-            },
-        ))
-        .reads_external_state(petritype::ExternalState::new());
+        let looked = look(&mut b);
         let place = match within {
             Within::PassivePlace | Within::Place => {
                 let tills = b.place_nested::<Net>("Tills");
@@ -2266,6 +2275,246 @@ fn a_run_on_a_clock_that_moves_wakes_for_a_try_due_in_any_net_of_its_tree() {
         if driven == Driven::Until {
             assert_eq!(net.now(), nine() + secs(5), "{case}: on to until");
         }
+    }
+}
+
+/// What a run tells of a firing between tries as it fails it: its kind
+/// and the clock's reading then; `None` once the run has returned.
+type FailedAt = Option<(FailureKind, SystemTime)>;
+
+/// Where the till of [`late_till`] is: the net run where `None`, else as
+/// [`Within`] says.
+const LATE_TILLS: [Option<Within>; 3] = [None, Some(Within::Subnet), Some(Within::PassivePlace)];
+
+/// A net run on `clock`, with `Look` ([`look`]), and a till in it whose
+/// `Charge` has two inline tries, its next try ten seconds after one fails
+/// and its deadline a second after its launch: the net run itself where
+/// `within` is `None`, else its subnet `Desk` or the net of a token in its
+/// passive place `Tills`. `Charge` is fired, its first try failing at
+/// nine, and then switched off where `switched_off`. With what `Look`
+/// says.
+struct LateTill {
+    net: Net,
+    /// Where the till is, for [`in_till`].
+    place: Option<(Within, petritype::PlaceId)>,
+    firing: petritype::Firing,
+    calls: Arc<AtomicU32>,
+}
+
+fn late_till(
+    within: Option<Within>,
+    clock: Clock,
+    switched_off: bool,
+) -> (LateTill, std::sync::mpsc::Receiver<()>) {
+    let on_charge = |charge: &mut TransitionBuilder<'_>| {
+        charge
+            .tries(2)
+            .inline()
+            .wait_between_tries(Timing::after(secs(10)))
+            .net_time_deadline(Timing::after(secs(1)));
+    };
+    let mut looked = None;
+    let (mut net, charge, calls, place) = match within {
+        None => {
+            let till = till(&[false, true], clock, |b| looked = Some(look(b)), on_charge);
+            (till.net, till.charge, till.calls, None)
+        }
+        Some(within) => {
+            let till = still(&[false, true], nothing, on_charge);
+            let mut b = NetBuilder::new();
+            b.clock(clock);
+            looked = Some(look(&mut b));
+            let place = if within == Within::Subnet {
+                b.subnet_place("Desk", till.net).id()
+            } else {
+                let tills = b.place_nested::<Net>("Tills");
+                b.stepping(tills, petritype::Stepping::Passive);
+                b.seed(tills, [till.net]);
+                tills.id()
+            };
+            let mut net = b.build().unwrap();
+            net.record_events(true);
+            (net, till.charge, till.calls, Some((within, place)))
+        }
+    };
+    let firing = in_till(&mut net, place, |till| {
+        let firing = till.fire(charge).unwrap().expect("named");
+        if switched_off {
+            till.switch_off(charge).unwrap();
+        }
+        firing
+    });
+    assert!(firing.is_between_tries());
+    net.drain_events().for_each(drop);
+    let looked = looked.expect("Look is declared");
+    (
+        LateTill {
+            net,
+            place,
+            firing,
+            calls,
+        },
+        looked,
+    )
+}
+
+/// That a run of a [`late_till`], which `ended` so, ended with its firing
+/// failed past its deadline between tries: no second try, and its order
+/// back.
+fn ended_past_its_deadline(
+    case: &str,
+    till: &mut LateTill,
+    ended: &Result<drivers::RunSummary, DriverError>,
+) {
+    let Err(DriverError::FiringFailed { error, .. }) = ended else {
+        panic!("{case}: {ended:?}");
+    };
+    assert_eq!(error.kind, FailureKind::DeadlinePassed, "{case}");
+    assert_eq!(error.firing, till.firing.id(), "{case}");
+    assert_between_tries(&till.firing);
+    assert_eq!(
+        till.calls.load(Ordering::SeqCst),
+        1,
+        "{case}: no second try"
+    );
+    assert!(
+        !till
+            .net
+            .drain_events()
+            .any(|event| matches!(innermost(&event), Event::TryLaunched { .. })),
+        "{case}: no try launched"
+    );
+    let orders = in_till(&mut till.net, till.place, |till| {
+        let orders = till.place_named("Orders").unwrap();
+        till.count(orders)
+    });
+    assert_eq!(orders, 1, "{case}: the order is back");
+}
+
+/// On a clock that moves, a run wakes at the net-time deadline of a firing
+/// between tries in any net of its tree it launches tries in, and fails it
+/// there, past its deadline (`rules/time.md` 17, 21, `firing.md` 26): a run
+/// that ends, one given `until` and one that goes on, in either mode, for a
+/// [`late_till`] of each kind, whose next try is due after the deadline
+/// or, its transition switched off, nowhere. As the run's round asks
+/// `Look`, the test moves the clock's source to the deadline and hears the
+/// failure there.
+#[test]
+fn a_run_on_a_clock_that_moves_wakes_for_a_deadline_between_tries() {
+    for within in LATE_TILLS {
+        for driven in [Driven::Ends, Driven::Until, Driven::Endless] {
+            for mode in [Mode::Sequential, Mode::Concurrent] {
+                for switched_off in [false, true] {
+                    wakes_for_a_deadline_between_tries(within, driven, mode, switched_off);
+                }
+            }
+        }
+    }
+}
+
+/// One case of [`a_run_on_a_clock_that_moves_wakes_for_a_deadline_between_tries`].
+fn wakes_for_a_deadline_between_tries(
+    within: Option<Within>,
+    driven: Driven,
+    mode: Mode,
+    switched_off: bool,
+) {
+    let case = format!("{within:?}, {driven:?}, {mode:?}, switched off {switched_off}");
+    let hand = ManualTime::new(nine());
+    let moving = Clock::simulated(nine()).rate(1.0).source(hand.clone());
+    let (
+        LateTill {
+            mut net,
+            place,
+            firing,
+            calls,
+        },
+        looked,
+    ) = late_till(within, moving, switched_off);
+    let (tell, heard) = std::sync::mpsc::channel::<FailedAt>();
+    let told = Mutex::new(tell.clone());
+    net.observe(move |event, _, net| {
+        if let Event::Failed { kind, .. } = innermost(event) {
+            let _ = told.lock().unwrap().send(Some((*kind, net.now())));
+        }
+    });
+
+    let signal = drivers::RunSignal::new();
+    let run_signal = signal.clone();
+    let running = std::thread::spawn(move || {
+        let ended = match driven {
+            Driven::Ends => drivers::run(&mut net, mode, Limits::default()),
+            Driven::Until => {
+                let limits = Limits {
+                    until: Some(nine() + secs(5)),
+                    ..Limits::default()
+                };
+                drivers::run(&mut net, mode, limits)
+            }
+            Driven::Endless => drivers::run_indefinitely(&mut net, mode, None, &run_signal, |_| {}),
+        };
+        let _ = tell.send(None);
+        (ended, net)
+    });
+    looked.recv_timeout(PATIENCE).expect("the run asks Look");
+    hand.move_on(secs(1));
+    let first = heard.recv_timeout(PATIENCE);
+    // Far on, and stopped, should the run not have failed the firing, to
+    // fail rather than hang.
+    if !matches!(first, Ok(Some(_))) {
+        hand.move_on(secs(3_600));
+        signal.stop();
+    }
+    let (ended, net) = within_patience("the run", move || running.join()).unwrap();
+    assert_eq!(
+        first,
+        Ok(Some((FailureKind::DeadlinePassed, nine() + secs(1)))),
+        "{case}: failed at its deadline"
+    );
+    let mut till = LateTill {
+        net,
+        place,
+        firing,
+        calls,
+    };
+    ended_past_its_deadline(&case, &mut till, &ended);
+}
+
+/// On a clock that stands still, a run given an instant to run until
+/// advances the clock to the net-time deadline of a firing between tries,
+/// in any net of its tree it launches tries in, and fails it there, rather
+/// than end there as if it waited for the clock (`rules/time.md` 17, 20,
+/// `firing.md` 2): in either mode, for a [`late_till`] of each kind, its
+/// transition switched on or off.
+#[test]
+fn a_run_until_on_a_clock_that_stands_still_fails_a_firing_between_tries_at_its_deadline() {
+    let limits = Limits {
+        until: Some(nine() + secs(5)),
+        ..Limits::default()
+    };
+    for within in LATE_TILLS {
+        for mode in [Mode::Sequential, Mode::Concurrent] {
+            for switched_off in [false, true] {
+                let case = format!("{within:?}, {mode:?}, switched off {switched_off}");
+                let (mut till, _) = late_till(within, Clock::simulated(nine()), switched_off);
+                let ended = drivers::run(&mut till.net, mode, limits);
+                assert_eq!(till.net.now(), nine() + secs(1), "{case}: at its deadline");
+                ended_past_its_deadline(&case, &mut till, &ended);
+            }
+        }
+    }
+}
+
+/// `f` with the till: the net run where `place` is `None`, else the net
+/// `within` it at that place.
+fn in_till<R>(
+    net: &mut Net,
+    place: Option<(Within, petritype::PlaceId)>,
+    f: impl FnOnce(&mut Net) -> R,
+) -> R {
+    match place {
+        None => f(net),
+        Some((within, place)) => with_till(net, within, place, f),
     }
 }
 

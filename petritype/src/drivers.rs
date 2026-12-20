@@ -457,14 +457,16 @@ pub struct Limits {
     /// it ([`Net::next_due`]), the run advances the clock there and goes
     /// on; when nothing more is, it advances the clock to `until` and ends.
     /// It launches a try due in a passive place's net on the way, as any
-    /// other; but what it cannot bring about it cannot advance past
+    /// other, and fails a firing between tries there at its deadline; but
+    /// what it cannot bring about it cannot advance past
     /// ([`Net::advance`]), and it ends there, its summary saying why
     /// ([`RunSummary::waiting`]): a timed transition due in a net no step
     /// enters, a passive place's, or a try that waits, as in a net held
     /// still. On a clock that moves, the run ends once the clock reads
     /// `until` or later, and at rest before then it sleeps until the next
-    /// thing due, rechecks and the tries in a passive place's nets
-    /// included, or `until`, not ending sooner for want of anything to do.
+    /// thing due, rechecks and the tries and deadlines of firings between
+    /// tries in a passive place's nets included, or `until`, not ending
+    /// sooner for want of anything to do.
     /// A run that ends for another reason leaves the clock where it got to.
     /// An instant before the clock's reading is refused
     /// ([`DriverError::BeforeNow`]), and so is one after the last a clock
@@ -1334,10 +1336,11 @@ fn until_reached(net: &Net, limits: Limits) -> bool {
 /// [`Limits::until`], it advances the clock to the next thing due at or
 /// before it and goes on, or to `until` itself and ends; an advance
 /// refused, for something due that has not happened, ends it there. On a
-/// clock that moves, while a timed transition, or a try in any net of the
-/// tree no firing holds still, a passive place's included, is due later
-/// than `since`, the reading as the round looked, or came due since, or
-/// short of `until`, it sleeps until the next thing due or `until`,
+/// clock that moves, while a timed transition, or a try or the deadline of
+/// a firing between tries in any net of the tree no firing holds still, a
+/// passive place's included, is due later than `since`, the reading as the
+/// round looked, or came due since, or short of `until`, it sleeps until
+/// the next thing due or `until`,
 /// whichever is first, on the clock's source of real time, and goes on: at
 /// once for what came due since. Otherwise it ends. A run
 /// about to end or sleep asks what reads external state again, and goes
@@ -1399,8 +1402,12 @@ impl Tries<'_> {
     /// Launches the tries due in `net`, `way` the way down to it, and in
     /// every net inside it with a firing between tries, at any depth, each
     /// kept by the crew with the way to its net; but in a net held still
-    /// ([`Net::holds_still`]) and the nets inside it. Returns how many.
+    /// ([`Net::holds_still`]) and the nets inside it. Each net first fails
+    /// what is out of time there ([`Net::sweep_firings`]), a firing between
+    /// tries past its deadline among them, whose try is then not launched;
+    /// a failure is told to the run as any is. Returns how many it launched.
     fn launch(&mut self, net: &mut Net, way: &mut Way) -> usize {
+        net.sweep_firings();
         let mut timed = Vec::new();
         let mut seats = CrewSeats {
             crew: &mut *self.crew,

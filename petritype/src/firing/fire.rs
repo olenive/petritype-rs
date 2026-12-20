@@ -1100,12 +1100,18 @@ impl Net {
         self.threads
     }
 
-    /// What of the capacity in threads is in use: how many functions of
-    /// this net and of every net inside it, at any depth, are in flight on
-    /// a thread and have not returned, at each `per_thread`, in increasing
-    /// order of it, none at 0. An inline transition function uses none. A
-    /// read: a function that returns frees its share here before a call
-    /// lands it.
+    /// What of the capacity in threads is in use: how many calls of
+    /// transition functions on threads in this net and every net inside
+    /// it, at any depth, at each `per_thread`, in increasing order of it,
+    /// none at 0. A call counts from the launch of its try until the net
+    /// records how the try ended: its firing landed or failed, or the try
+    /// failed and the firing waits for its next. A function the engine
+    /// abandoned counts until the net tells its return
+    /// ([`Event::FunctionReturned`](crate::Event::FunctionReturned)). So it
+    /// changes only at a call on a net, never as a function returns: one
+    /// that has returned holds its share until a call lands its result,
+    /// and in a net inside, a call of that net. An inline or async
+    /// transition function uses none.
     pub fn threads_in_use(&self) -> BTreeMap<NonZeroU32, u64> {
         self.in_use_deep()
     }
@@ -1377,20 +1383,16 @@ impl Net {
     }
 
     /// What is in use of the capacity in threads, in this net and every net
-    /// inside it at any depth: the functions in flight on a thread that
-    /// have not returned, by their `per_thread`.
+    /// inside it at any depth, by `per_thread`: each try on a thread from
+    /// its launch until the net records how it ended, and each function
+    /// abandoned on a thread until the net tells it returned. It changes
+    /// only at a call on a net, never as a function returns.
     pub(crate) fn in_use_deep(&self) -> BTreeMap<NonZeroU32, u64> {
         let mut in_use = BTreeMap::new();
-        self.add_in_use(&mut in_use);
-        in_use
-    }
-
-    fn add_in_use(&self, into: &mut BTreeMap<NonZeroU32, u64>) {
-        for (share, watch) in &self.summary().on_threads {
-            if !watch.returned() {
-                *into.entry(*share).or_default() += 1;
-            }
+        for (share, _) in &self.summary().on_threads {
+            *in_use.entry(*share).or_default() += 1;
         }
+        in_use
     }
 
     // ----- one maximal step, written once ---------------------------------

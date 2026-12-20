@@ -1,7 +1,7 @@
 //! What a program reads of the capacity in threads between its calls:
 //! `Net::threads`, the capacity the last call that launched stated;
-//! `Net::threads_in_use`, the functions on threads that have not returned,
-//! in the net and the nets inside it, by their `per_thread`; and
+//! `Net::threads_in_use`, the calls on threads whose end the net has not
+//! recorded, in the net and the nets inside it, by their `per_thread`; and
 //! `Net::is_waiting_for_thread`, a transition firable and able to launch
 //! but for a thread.
 
@@ -161,10 +161,10 @@ fn every_call_that_states_no_capacity_takes_sixteen_threads() {
     }
 }
 
-/// Each transition function on a thread that has not returned counts at its
-/// transition's `per_thread`, in this net and in a token's net inside it;
-/// an inline function counts nowhere; a function that has returned frees
-/// its share before any call lands it.
+/// Each transition function on a thread counts at its transition's
+/// `per_thread`, in this net and in a token's net inside it, until its
+/// firing lands; an inline function counts nowhere. A function that has
+/// returned holds its share until a call lands it.
 #[test]
 fn threads_in_use_counts_the_functions_on_threads_here_and_inside_by_their_share() {
     let gate = Gate::new();
@@ -240,19 +240,29 @@ fn threads_in_use_counts_the_functions_on_threads_here_and_inside_by_their_share
     let returns = Returns::of(&mut net);
     gate.open();
     returns.take(4);
-    assert!(
-        net.threads_in_use().is_empty(),
+    assert_eq!(
+        net.threads_in_use(),
+        BTreeMap::from([(per_thread(1), 2), (per_thread(2), 2)]),
         "every function has returned, nothing landed yet"
     );
     assert_eq!(net.in_flight(), [whole, half], "landed by no call yet");
     net.wait(&firings).unwrap();
+    assert_eq!(
+        net.threads_in_use(),
+        BTreeMap::from([(per_thread(1), 1)]),
+        "the net's own have landed; the Work inside waits for a call of its net"
+    );
+    let (token, _) = net.tokens(desk.id()).next().unwrap();
+    net.nested_scope(desk.id(), token, |nets| nets[0].1.catch_up())
+        .unwrap();
+    assert!(net.threads_in_use().is_empty(), "every call has landed");
 }
 
 /// A transition is waiting for a thread while it is firable and able to
 /// launch and its transition function would take the net past the capacity
 /// of the last call that launched; an inline transition, and one that is
-/// not enabled, never are. A function that returns frees its thread before
-/// any call lands it.
+/// not enabled, never are. A function that has returned holds its thread
+/// until a call lands it.
 #[test]
 fn a_transition_waits_for_a_thread_while_the_capacity_is_full() {
     let gate = Gate::new();
@@ -300,9 +310,13 @@ fn a_transition_waits_for_a_thread_while_the_capacity_is_full() {
     gate.open();
     returns.next();
     assert!(
-        !net.is_waiting_for_thread(second),
-        "the thread is free once the function has returned, landed or not"
+        net.is_waiting_for_thread(second),
+        "the thread is held until the function's firing lands"
     );
     assert_eq!(net.in_flight(), [first]);
     net.wait(&[held]).unwrap();
+    assert!(
+        !net.is_waiting_for_thread(second),
+        "the thread is free once the firing has landed"
+    );
 }

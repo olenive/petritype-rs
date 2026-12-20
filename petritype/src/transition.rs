@@ -638,6 +638,10 @@ pub(crate) struct AbandonedFunction {
     pub(crate) launched_at: SystemTime,
     /// Its watch, which says when it returns.
     pub(crate) watch: Arc<FunctionWatch>,
+    /// Its transition's share of a thread, which it counts against the
+    /// capacity in threads until its return is told: `None` for an async
+    /// function, which takes no thread.
+    pub(crate) share: Option<std::num::NonZeroU32>,
     /// The tokens of this net its firing held, read, or taken and put
     /// back, and the net's own share of each: what keeps them in use until
     /// the net finds the function returned.

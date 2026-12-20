@@ -756,7 +756,11 @@ fn a_firing_ended_before_its_thread_called_the_function_is_told_as_one_ended_aft
         );
         assert_eq!(not_called.abandoned.len(), 1);
         assert_eq!(not_called.summary.abandoned, 1);
-        assert!(not_called.threads.is_empty(), "its share is free");
+        assert_eq!(
+            not_called.threads,
+            BTreeMap::from([(NonZeroU32::MIN, 1)]),
+            "{ending:?}: its call counts until its return is told"
+        );
         assert_eq!(
             not_called
                 .tool_held_by

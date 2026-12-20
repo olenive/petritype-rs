@@ -2,12 +2,15 @@
 //!
 //! Every launching call, a `fire`, a `step`, a press or a run, states a cap,
 //! or takes the default: a whole number of threads, counted across the net
-//! and every net inside it, at any depth. Each transition function in
-//! flight on a thread that has not returned uses `1 / per_thread` of it,
-//! `per_thread` being its transition's
-//! ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread));
-//! an inline function uses none. What is in use is a fact about the net,
-//! whoever launched the functions. A firing whose function needs a thread
+//! and every net inside it, at any depth. Each call of a transition function
+//! on a thread uses `1 / per_thread` of it, `per_thread` being its
+//! transition's
+//! ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)),
+//! from the launch of its try until the net records how the try ended, and
+//! for a function the engine abandoned until the net tells its return; an
+//! inline or async function uses none. What is in use is a fact about the
+//! net, whoever launched the functions, and changes only at a call on a
+//! net, never as a function returns. A firing whose function needs a thread
 //! launches only when its share, added to what is in use, is no more than
 //! the cap. The sum is a sum of fractions, compared exactly in whole
 //! numbers, never in floating point.
@@ -97,9 +100,9 @@ impl Capacity {
         *self.in_flight.entry(per_thread).or_default() += 1;
     }
 
-    /// Counts out a transition function of a transition with this
-    /// `per_thread`, its firing taken back: a thread refused before is
-    /// tried again.
+    /// Counts out a call of a transition function of a transition with this
+    /// `per_thread`, its firing taken back to land or end: a thread refused
+    /// before is tried again.
     pub(crate) fn release(&mut self, per_thread: NonZeroU32) {
         if let Some(count) = self.in_flight.get_mut(&per_thread) {
             *count -= 1;
@@ -115,6 +118,28 @@ impl Capacity {
     /// function is counted out.
     pub(crate) fn refuse(&mut self) {
         self.refused = true;
+    }
+
+    /// Counts out the calls of `before` and counts in those of `after`:
+    /// what a part of the net had in use before and after a call on it
+    /// changed it. A thread refused before is tried again.
+    pub(crate) fn recount(
+        &mut self,
+        before: &BTreeMap<NonZeroU32, u64>,
+        after: &BTreeMap<NonZeroU32, u64>,
+    ) {
+        for (per_thread, &count) in before {
+            if let Some(left) = self.in_flight.get_mut(per_thread) {
+                *left = left.saturating_sub(count);
+                if *left == 0 {
+                    self.in_flight.remove(per_thread);
+                }
+            }
+        }
+        for (&per_thread, &count) in after.iter().filter(|(_, count)| **count > 0) {
+            *self.in_flight.entry(per_thread).or_default() += count;
+        }
+        self.refused = false;
     }
 }
 

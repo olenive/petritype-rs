@@ -41,8 +41,11 @@ pub(crate) struct Summary {
     /// Whether a firing is in flight in a net inside, at rest or taken by a
     /// firing, at any depth.
     pub(crate) in_flight_within: bool,
-    /// The transition function of each firing in flight on a thread here or
-    /// inside, at rest or taken, with its transition's share of a thread.
+    /// Each call of a transition function on a thread that counts against
+    /// the capacity in threads, here or inside, at rest or taken, with its
+    /// transition's share of a thread: the try of a firing launched, until
+    /// the net records how it ended, and a function abandoned, until the
+    /// net tells it returned.
     pub(crate) on_threads: Vec<(NonZeroU32, Arc<FunctionWatch>)>,
     /// How many firings are in flight here and inside, at rest or taken, at
     /// any depth: launched, a reserved firing not among them.
@@ -410,6 +413,11 @@ impl Net {
                 }
             }
         }
+        summary.on_threads.extend(
+            self.abandoned
+                .iter()
+                .filter_map(|each| Some((each.share?, Arc::clone(&each.watch)))),
+        );
         summary
             .abandoned
             .extend(self.abandoned.iter().map(|each| StillRunning {

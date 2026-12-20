@@ -1,0 +1,660 @@
+//! A call of a transition function on a thread counts against the capacity
+//! in threads from the launch of its try until the net records how that
+//! try ended: its result landed, its firing failed, or the try failed and
+//! the firing waits for its next. A function the engine abandoned counts
+//! until the net tells its return. So the count changes only at moments
+//! the net tells, and every reading of it says the same: `threads_in_use`,
+//! `is_waiting_for_thread`, and a launch refused for want of a thread.
+//!
+//! Every function a test needs held waits at a [`Gate`]; a return is heard
+//! through `wake_on_return`, once the result is with the net; and a result
+//! still on its way is held by an error whose words the net reads after the
+//! function is marked returned. Nothing sleeps or polls.
+
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fmt;
+use std::num::{NonZeroU32, NonZeroUsize};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
+
+use petritype::drivers::{self, Mode, RunSignal};
+use petritype::{
+    Clock, Event, Firing, Launch, Lent, Net, NetBuilder, NetError, Outcome, PassOn, PlaceRef,
+    TakeArc, TransitionId,
+};
+
+mod support;
+use support::gate::{Deadline, Gate, Returns};
+
+/// A launch judged against a capacity of `threads`, returning at launch.
+fn capped(threads: usize) -> Launch {
+    Launch {
+        threads: NonZeroUsize::new(threads),
+        wait: false,
+    }
+}
+
+fn per_thread(n: u32) -> NonZeroU32 {
+    NonZeroU32::new(n).expect("not zero")
+}
+
+/// Whether `firing` has landed.
+fn landed(firing: &Firing) -> bool {
+    firing.outcome().is_some_and(Outcome::landed)
+}
+
+/// Whether `firing` has failed.
+fn failed(firing: &Firing) -> bool {
+    firing.outcome().and_then(Outcome::failure).is_some()
+}
+
+/// One call at `per_thread` to a thread in use.
+fn one_at(n: u32) -> BTreeMap<NonZeroU32, u64> {
+    BTreeMap::from([(per_thread(n), 1)])
+}
+
+/// A transition `name` taking a `u32` from `from` into `to`, its function
+/// passing `gate` first.
+fn gated(
+    b: &mut NetBuilder,
+    name: &str,
+    from: PlaceRef<u32>,
+    to: PlaceRef<u32>,
+    gate: &Gate,
+) -> TransitionId {
+    let gate = gate.clone();
+    b.transition(
+        name,
+        (TakeArc::new(from).named("from"),),
+        (to.named("to").passing_on("from"),),
+        move |n: Lent<u32>| {
+            gate.pass();
+            (n.pass_on(),)
+        },
+    )
+    .id()
+}
+
+/// A transition `name` taking a `u32` from `from` into `to` at once.
+fn quick(b: &mut NetBuilder, name: &str, from: PlaceRef<u32>, to: PlaceRef<u32>) -> TransitionId {
+    b.transition(
+        name,
+        (TakeArc::new(from).named("from"),),
+        (to.named("to").passing_on("from"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    )
+    .id()
+}
+
+/// `Work`, held at a gate, and `Other`, which runs at once, each on a
+/// thread and each with one token of its own.
+struct Desk {
+    net: Net,
+    work: TransitionId,
+    other: TransitionId,
+    other_in: PlaceRef<u32>,
+    gate: Gate,
+}
+
+fn desk() -> Desk {
+    let gate = Gate::new();
+    let mut b = NetBuilder::new();
+    let work_in = b.place::<u32>("WorkIn");
+    let other_in = b.place::<u32>("OtherIn");
+    let out = b.place::<u32>("Out");
+    b.seed(work_in, [1]);
+    b.seed(other_in, [2]);
+    let work = gated(&mut b, "Work", work_in, out, &gate);
+    let other = quick(&mut b, "Other", other_in, out);
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    Desk {
+        net,
+        work,
+        other,
+        other_in,
+        gate,
+    }
+}
+
+/// The launches and the ends the net told since it was last asked, in
+/// order, as `(what, transition)`.
+fn told(net: &mut Net) -> Vec<(&'static str, TransitionId)> {
+    net.drain_events()
+        .filter_map(|event| match event {
+            Event::Launched { transition, .. } => Some(("launched", transition)),
+            Event::Landed { transition, .. } => Some(("landed", transition)),
+            Event::Failed { transition, .. } => Some(("failed", transition)),
+            Event::TryFailed { transition, .. } => Some(("try_failed", transition)),
+            Event::FunctionReturned { transition, .. } => Some(("returned", transition)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The transition a launch was refused for want of a thread, and what it
+/// was told was in use.
+fn waiting(refused: Result<Option<Firing>, NetError>) -> (TransitionId, Vec<u64>) {
+    match refused {
+        Err(NetError::WaitingForThread(waiting)) => (
+            waiting.transition,
+            waiting.in_use.values().copied().collect(),
+        ),
+        other => panic!("refused for want of a thread, not {other:?}"),
+    }
+}
+
+/// With one thread, a function that has returned, its result with the net
+/// and not landed, still holds the thread: the net says one call in use and
+/// `Other` waiting for a thread, `Work` in flight and `Other`'s token in
+/// place. The next call that lands the result frees it: a fire of `Other`
+/// lands `Work`, then launches.
+#[test]
+fn a_returned_function_holds_its_thread_until_its_result_lands() {
+    let Desk {
+        mut net,
+        work,
+        other,
+        other_in,
+        gate,
+    } = desk();
+    let returns = Returns::of(&mut net);
+    let held = net.fire_with(work, capped(1)).unwrap().expect("named");
+    assert_eq!(net.threads_in_use(), one_at(1));
+    assert!(net.is_waiting_for_thread(other));
+
+    gate.open();
+    returns.next();
+    assert_eq!(
+        net.threads_in_use(),
+        one_at(1),
+        "returned, its result with the net, not landed"
+    );
+    assert!(net.is_waiting_for_thread(other), "the one thread is held");
+    assert_eq!(net.in_flight(), [work]);
+    assert_eq!(net.count(other_in.id()), 1, "Other's token is in place");
+    assert!(held.outcome().is_none());
+    assert_eq!(told(&mut net), [("launched", work)]);
+
+    let launched = net.fire_with(other, capped(1)).unwrap().expect("named");
+    assert!(landed(&held), "the fire landed Work first");
+    assert_eq!(told(&mut net), [("landed", work), ("launched", other)]);
+    assert_eq!(net.threads_in_use(), one_at(1), "Other's call alone");
+    net.wait(&[launched]).unwrap();
+    assert!(net.threads_in_use().is_empty());
+}
+
+/// What `File`'s function fails with: its words, read past `display` the
+/// first time only. The net first reads them once the function is marked
+/// returned and before its result reaches the net, as it asks whether the
+/// failure passes the function's refused write on: there the test holds the
+/// function's thread.
+struct HeldWords {
+    display: Gate,
+    read: AtomicBool,
+}
+
+impl fmt::Debug for HeldWords {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HeldWords")
+    }
+}
+
+impl fmt::Display for HeldWords {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.read.swap(true, Ordering::SeqCst) {
+            self.display.pass();
+        }
+        f.write_str("the kiln cracked")
+    }
+}
+
+impl Error for HeldWords {}
+
+/// `File` takes the unit from `Field`, reaching its port `Orders In`, puts a
+/// note into its `Notes`, which is no port and refuses it, and fails with
+/// [`HeldWords`]; `Other` runs at once on a thread.
+struct Filing {
+    net: Net,
+    file: TransitionId,
+    other: TransitionId,
+    other_in: PlaceRef<u32>,
+    display: Gate,
+}
+
+fn filing() -> Filing {
+    let display = Gate::new();
+    let mut b = NetBuilder::new();
+    let orders = b.place::<String>("Orders In");
+    b.place::<String>("Notes");
+    b.port(orders);
+    let unit = b.build().unwrap();
+    let mut b = NetBuilder::new();
+    let field = b.place_nested::<Net>("Field");
+    let other_in = b.place::<u32>("OtherIn");
+    let out = b.place::<u32>("Out");
+    b.seed(field, [unit]);
+    b.seed(other_in, [2]);
+    let words = display.clone();
+    let file = b
+        .transition(
+            "File",
+            (TakeArc::new(field).reaching(["Orders In"]).named("unit"),),
+            (field.named("back").passing_on("unit"),),
+            move |unit: Lent<Net>| -> Result<(PassOn<Net>,), HeldWords> {
+                let carried = unit.net();
+                let notes = carried.place_ref::<String>("Notes").expect("Notes");
+                carried
+                    .put(notes, "Forged".to_owned())
+                    .expect_err("Notes is no port");
+                Err(HeldWords {
+                    display: words.clone(),
+                    read: AtomicBool::new(false),
+                })
+            },
+        )
+        .id();
+    let other = quick(&mut b, "Other", other_in, out);
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    Filing {
+        net,
+        file,
+        other,
+        other_in,
+        display,
+    }
+}
+
+/// With one thread, a function marked returned whose result is still on
+/// its way to the net holds the thread: a fire that names `Other` lands
+/// nothing and is refused for want of a thread, and a step leaves `Other`
+/// waiting, firable, its token in place. Once the result is with the net,
+/// a fire of `Other` records `File`'s failure, then launches.
+#[test]
+fn a_result_on_its_way_holds_its_thread_and_a_launch_waits_for_it() {
+    let Filing {
+        mut net,
+        file,
+        other,
+        other_in,
+        display,
+    } = filing();
+    let returns = Returns::of(&mut net);
+    let filed = net.fire_with(file, capped(1)).unwrap().expect("named");
+    display.arrivals(1);
+
+    assert_eq!(net.threads_in_use(), one_at(1));
+    assert!(net.is_waiting_for_thread(other));
+    assert_eq!(
+        waiting(net.fire_with(other, capped(1))),
+        (other, vec![1]),
+        "the one thread is File's until its end is recorded"
+    );
+    assert_eq!(net.step_with(capped(1)).unwrap(), [], "nothing launches");
+    assert!(net.is_waiting_for_thread(other), "Other waits, firable");
+    assert_eq!(net.count(other_in.id()), 1, "Other's token is in place");
+    assert_eq!(net.in_flight(), [file]);
+    assert_eq!(told(&mut net), [("launched", file)]);
+
+    display.open();
+    returns.next();
+    let launched = net.fire_with(other, capped(1)).unwrap().expect("named");
+    assert!(failed(&filed), "the fire recorded File's end first");
+    assert_eq!(told(&mut net), [("failed", file), ("launched", other)]);
+    net.wait(&[launched]).unwrap();
+}
+
+/// What `Charge`'s first call fails with.
+#[derive(Debug)]
+struct Declined;
+
+impl fmt::Display for Declined {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("declined")
+    }
+}
+
+impl Error for Declined {}
+
+/// 2027-01-15T08:00:00Z.
+fn nine() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
+}
+
+/// With one thread, a try that failed and will be tried again holds the
+/// thread until the net records the try's failure: its firing then waits
+/// for its next try, on a clock that stands still, and holds none.
+#[test]
+fn a_failed_try_holds_its_thread_until_its_failure_is_recorded() {
+    let gate = Gate::new();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let orders = b.place::<u32>("Orders");
+    let other_in = b.place::<u32>("OtherIn");
+    let out = b.place::<u32>("Out");
+    b.seed(orders, [1]);
+    b.seed(other_in, [2]);
+    let held = gate.clone();
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (out.named("paid").passing_on("order"),),
+            move |_: Lent<u32>| -> Result<(PassOn<u32>,), Declined> {
+                held.pass();
+                Err(Declined)
+            },
+        )
+        .tries(2)
+        .id();
+    let other = quick(&mut b, "Other", other_in, out);
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    let returns = Returns::of(&mut net);
+
+    let charging = net.fire_with(charge, capped(1)).unwrap().expect("named");
+    gate.open();
+    returns.next();
+    assert_eq!(
+        net.threads_in_use(),
+        one_at(1),
+        "the try failed, its failure not yet recorded"
+    );
+    assert!(net.is_waiting_for_thread(other));
+    assert_eq!(told(&mut net), [("launched", charge)]);
+
+    net.catch_up();
+    assert_eq!(told(&mut net), [("try_failed", charge)]);
+    assert!(charging.is_between_tries());
+    assert!(
+        net.threads_in_use().is_empty(),
+        "between tries, the firing holds no thread"
+    );
+    assert!(!net.is_waiting_for_thread(other));
+    let launched = net.fire_with(other, capped(1)).unwrap().expect("named");
+    net.wait(&[launched]).unwrap();
+}
+
+/// With one thread, a function the engine abandoned holds the thread until
+/// the net tells its return, not as its thread comes free: once its
+/// firing is cancelled the net launches nothing until then, and once the
+/// function has returned, its return not yet told, `Other` waits for a
+/// thread. The fire that follows tells the return, then launches.
+#[test]
+fn an_abandoned_function_holds_its_thread_until_its_return_is_told() {
+    let Desk {
+        mut net,
+        work,
+        other,
+        gate,
+        ..
+    } = desk();
+    let returns = Returns::of(&mut net);
+    net.fire_with(work, capped(1)).unwrap().expect("named");
+    gate.arrivals(1);
+    net.cancel_in_flight();
+    assert_eq!(net.abandoned().len(), 1, "its function still runs");
+    assert_eq!(net.threads_in_use(), one_at(1));
+    assert!(matches!(
+        net.fire_with(other, capped(1)),
+        Err(NetError::FunctionStillRunning(_))
+    ));
+    assert_eq!(told(&mut net), [("launched", work), ("failed", work)]);
+
+    gate.open();
+    returns.next();
+    assert_eq!(
+        net.threads_in_use(),
+        one_at(1),
+        "its thread is free, its return not yet told"
+    );
+    assert!(net.is_waiting_for_thread(other));
+    assert_eq!(net.abandoned().len(), 1);
+
+    let launched = net.fire_with(other, capped(1)).unwrap().expect("named");
+    assert_eq!(told(&mut net), [("returned", work), ("launched", other)]);
+    assert!(net.abandoned().is_empty());
+    assert_eq!(net.threads_in_use(), one_at(1), "Other's call alone");
+    net.wait(&[launched]).unwrap();
+}
+
+/// The net around `Inside`, a net in its place `Desk` whose `Work` is held
+/// at a gate, and the net's own `Other`, which runs at once: each on a
+/// thread, each with one token.
+struct Office {
+    net: Net,
+    desk: PlaceRef<Net>,
+    work: TransitionId,
+    other: TransitionId,
+    other_in: PlaceRef<u32>,
+    gate: Gate,
+}
+
+fn office() -> Office {
+    let gate = Gate::new();
+    let mut inner = NetBuilder::new();
+    let todo = inner.place::<u32>("Todo");
+    let done = inner.place::<u32>("Done");
+    inner.seed(todo, [1]);
+    let work = gated(&mut inner, "Work", todo, done, &gate);
+    let inner = inner.build().unwrap();
+    let mut b = NetBuilder::new();
+    let desk = b.place_nested::<Net>("Desk");
+    let other_in = b.place::<u32>("OtherIn");
+    let out = b.place::<u32>("Out");
+    b.seed(desk, [inner]);
+    b.seed(other_in, [2]);
+    let other = quick(&mut b, "Other", other_in, out);
+    let net = b.build().unwrap();
+    Office {
+        net,
+        desk,
+        work,
+        other,
+        other_in,
+        gate,
+    }
+}
+
+/// `act` on the net in `office`'s `Desk`.
+fn inside<R>(net: &mut Net, desk: PlaceRef<Net>, act: impl FnOnce(&mut Net) -> R) -> R {
+    let (token, _) = net.tokens(desk.id()).next().expect("a net at the desk");
+    net.nested_scope(desk.id(), token, |nets| act(&mut *nets[0].1))
+        .expect("the desk's net")
+}
+
+/// The capacity counts every call in the net and the nets inside it. With
+/// one thread, `Work` in the net inside has returned and nobody has landed
+/// it, which only a call of that net does: the net around says one call in
+/// use, refuses a fire of `Other` for want of a thread, and its step
+/// launches nothing, `Other` waiting, firable, its token in place. Once a
+/// call inside lands `Work`, `Other` launches.
+#[test]
+fn a_call_in_a_net_inside_holds_the_tree_s_thread_until_that_net_lands_it() {
+    let Office {
+        mut net,
+        desk,
+        work,
+        other,
+        other_in,
+        gate,
+    } = office();
+    let working = inside(&mut net, desk, |inner| {
+        inner.fire_with(work, capped(1)).unwrap().expect("named")
+    });
+    // Heard from here on, by every function in the tree.
+    let returns = Returns::of(&mut net);
+    gate.open();
+    returns.next();
+
+    assert_eq!(
+        net.threads_in_use(),
+        one_at(1),
+        "Work, returned, not landed"
+    );
+    assert_eq!(waiting(net.fire_with(other, capped(1))), (other, vec![1]));
+    // The net around now judges by one thread, the cap its call stated.
+    assert!(net.is_waiting_for_thread(other));
+    assert_eq!(net.step_with(capped(1)).unwrap(), []);
+    assert!(net.is_waiting_for_thread(other));
+    assert_eq!(net.count(other_in.id()), 1);
+    assert!(working.outcome().is_none(), "nobody landed it");
+
+    inside(&mut net, desk, Net::catch_up);
+    assert!(landed(&working));
+    assert!(net.threads_in_use().is_empty());
+    assert!(!net.is_waiting_for_thread(other));
+    let launched = net.fire_with(other, capped(1)).unwrap().expect("named");
+    net.wait(&[launched]).unwrap();
+}
+
+/// A function abandoned in a net inside holds the tree's thread until that
+/// net tells its return. Once its thread has let go, the net around
+/// launches again as far as the abandonment goes, but `Other` waits for the
+/// thread, until a call inside tells the return.
+#[test]
+fn a_function_abandoned_inside_holds_the_tree_s_thread_until_that_net_tells_its_return() {
+    let Office {
+        mut net,
+        desk,
+        work,
+        other,
+        gate,
+        ..
+    } = office();
+    inside(&mut net, desk, |inner| {
+        inner.fire_with(work, capped(1)).unwrap().expect("named");
+    });
+    let returns = Returns::of(&mut net);
+    gate.arrivals(1);
+    inside(&mut net, desk, Net::cancel_in_flight);
+    assert_eq!(net.threads_in_use(), one_at(1));
+    assert!(matches!(
+        net.fire_with(other, capped(1)),
+        Err(NetError::FunctionStillRunning(_))
+    ));
+
+    gate.open();
+    returns.next();
+    assert_eq!(
+        net.threads_in_use(),
+        one_at(1),
+        "its thread is free, its return not yet told inside"
+    );
+    assert!(net.is_waiting_for_thread(other));
+    assert_eq!(waiting(net.fire_with(other, capped(1))), (other, vec![1]));
+
+    let left = inside(&mut net, desk, |inner| {
+        inner.catch_up();
+        inner.abandoned().len()
+    });
+    assert_eq!(left, 0, "the net inside told the return");
+    assert!(net.threads_in_use().is_empty());
+    let launched = net.fire_with(other, capped(1)).unwrap().expect("named");
+    net.wait(&[launched]).unwrap();
+}
+
+/// A transition's share of a thread follows the same moments: two `Half`
+/// calls at two to a thread fill one thread, and hold their shares once
+/// returned until they land; the fire of the third lands both first.
+#[test]
+fn a_share_of_a_thread_is_held_until_its_call_s_end_is_recorded() {
+    let gate = Gate::new();
+    let mut b = NetBuilder::new();
+    let halves = b.place::<u32>("Halves");
+    let whole_in = b.place::<u32>("WholeIn");
+    let out = b.place::<u32>("Out");
+    b.seed(halves, [1, 2, 3]);
+    b.seed(whole_in, [4]);
+    let held = gate.clone();
+    let half = b
+        .transition(
+            "Half",
+            (TakeArc::new(halves).named("from"),),
+            (out.named("to").passing_on("from"),),
+            move |n: Lent<u32>| {
+                held.pass();
+                (n.pass_on(),)
+            },
+        )
+        .per_thread(2)
+        .auto_concurrency(3)
+        .id();
+    let whole = quick(&mut b, "Whole", whole_in, out);
+    let mut net = b.build().unwrap();
+    let returns = Returns::of(&mut net);
+    let first = net.fire_with(half, capped(1)).unwrap().expect("named");
+    let second = net.fire_with(half, capped(1)).unwrap().expect("named");
+    assert_eq!(net.threads_in_use(), BTreeMap::from([(per_thread(2), 2)]));
+
+    gate.open();
+    returns.take(2);
+    assert_eq!(
+        net.threads_in_use(),
+        BTreeMap::from([(per_thread(2), 2)]),
+        "both returned, neither landed"
+    );
+    assert!(net.is_waiting_for_thread(half), "the third half waits");
+    assert!(net.is_waiting_for_thread(whole));
+
+    let third = net.fire_with(half, capped(1)).unwrap().expect("named");
+    assert!(landed(&first) && landed(&second));
+    assert_eq!(net.threads_in_use(), BTreeMap::from([(per_thread(2), 1)]));
+    assert!(!net.is_waiting_for_thread(half), "no token left for it");
+    assert!(net.is_waiting_for_thread(whole), "a half is in use");
+    net.wait(&[third]).unwrap();
+}
+
+/// A run judges by the same count. With one thread, `Work` comes home
+/// between two rounds, heard by the program's `each_round`: the next
+/// round's launch phase finds its result with the net, not landed, and
+/// launches nothing on its thread; its land phase lands `Work`, and only
+/// the round after launches `Other`.
+#[test]
+fn a_run_launches_nothing_on_the_thread_of_a_function_come_home_until_it_lands() {
+    let Desk {
+        mut net,
+        work,
+        other,
+        gate,
+        ..
+    } = desk();
+    let out = net.place_ref::<u32>("Out").expect("Out");
+    let returns = Returns::of(&mut net);
+    let signal = RunSignal::new();
+    let _deadline = Deadline::on(&signal);
+    let mut rounds = 0;
+    let stop = signal.clone();
+    drivers::run_indefinitely(
+        &mut net,
+        Mode::ConcurrentWith {
+            threads: NonZeroUsize::MIN,
+        },
+        None,
+        &signal,
+        move |net| {
+            rounds += 1;
+            // The first call comes before the first round, which launches
+            // `Work`; the second, once that round is over.
+            if rounds == 2 {
+                gate.open();
+                returns.next();
+            }
+            if net.count(out.id()) == 2 {
+                stop.stop();
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        told(&mut net),
+        [
+            ("launched", work),
+            ("landed", work),
+            ("launched", other),
+            ("landed", other)
+        ]
+    );
+}

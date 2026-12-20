@@ -908,20 +908,26 @@ impl Net {
 
     /// Lists the function of the firing `firing` of `transition`, which
     /// has not returned, as abandoned, with the net's share of each token it
-    /// reads: the tokens stay in use until the net finds it returned
-    /// ([`tell_returned`](Net::tell_returned)), and not as its thread lets go
-    /// of its own shares.
+    /// reads: the tokens stay in use, and a function on a thread counts
+    /// against the capacity in threads, until the net tells it returned
+    /// ([`tell_returned`](Net::tell_returned)), and not as its thread lets go.
     pub(crate) fn abandon(
         &mut self,
         (firing, transition, kind, launched_at): (FiringId, TransitionId, FailureKind, SystemTime),
         watch: Arc<FunctionWatch>,
         (reading, shares): (Vec<(PlaceId, TokenId)>, Vec<ErasedToken>),
     ) {
+        let slot = &self.transitions[transition.0 as usize];
+        let (waited_for, share) = (
+            slot.switches_off_when_failed(),
+            slot.needs_thread().then(|| slot.share()),
+        );
         self.abandoned.push(AbandonedFunction {
             firing,
             transition,
             net: self.id,
-            waited_for: self.transitions[transition.0 as usize].switches_off_when_failed(),
+            waited_for,
+            share,
             name: self.transition_name(transition),
             kind,
             launched_at,
@@ -1156,6 +1162,7 @@ impl Net {
                         transition: TransitionId::of(before.id, index),
                         net: before.id,
                         waited_for: slot.switches_off_when_failed(),
+                        share: slot.needs_thread().then(|| slot.share()),
                         name: slot.name.clone(),
                         kind: FailureKind::Cancelled,
                         launched_at: flight.launched_at()?,

@@ -109,8 +109,8 @@ fn a_late_result_is_refused_and_its_return_told() {
 
 /// A late result that comes home before the net noticed fails as timed out
 /// when it lands, with nothing left running. That the transition function
-/// has returned is heard through `wake_on_return`, which also frees its
-/// thread.
+/// has returned is heard through `wake_on_return`; its call counts against
+/// the capacity in threads until the failure is recorded.
 #[test]
 fn a_late_result_landed_before_the_net_noticed_fails_timed_out() {
     let limit = Duration::from_millis(30);
@@ -124,9 +124,14 @@ fn a_late_result_landed_before_the_net_noticed_fails_timed_out() {
     thread::sleep(limit * 2);
     gate.open();
     returns.next();
-    assert!(net.threads_in_use().is_empty(), "its thread is free");
+    assert_eq!(
+        net.threads_in_use().values().sum::<u64>(),
+        1,
+        "returned, its failure not yet recorded"
+    );
 
     let outcomes = net.wait(&[firing]).unwrap();
+    assert!(net.threads_in_use().is_empty(), "its failure is recorded");
     assert_eq!(
         outcomes[0].failure().map(|failed| failed.kind),
         Some(FailureKind::TimedOut)

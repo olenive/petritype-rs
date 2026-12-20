@@ -1289,7 +1289,9 @@ fn sequential_round(
         None => {}
     }
     // The tries due in every net of the tree that is not held still launch
-    // before anything new is chosen, kept by the run.
+    // before anything new is chosen, kept by the run, judged by the count
+    // the net keeps.
+    crew.recount(net);
     let mut tries = Tries {
         crew: &mut *crew,
         limits,
@@ -1451,7 +1453,7 @@ impl Tries<'_> {
     /// tries past its deadline among them, whose try is then not launched;
     /// a failure is told to the run as any is. Returns how many it launched.
     fn launch(&mut self, net: &mut Net, way: &mut Way) -> usize {
-        net.sweep_firings();
+        self.crew.sweep(net);
         let mut timed = Vec::new();
         let mut seats = CrewSeats {
             crew: &mut *self.crew,
@@ -1706,10 +1708,11 @@ fn run_rounds(
 /// others. A timed transition launches once in it, in whichever pass.
 /// Returns how many firings it launched.
 ///
-/// The functions that have come home free their share of the capacity first
-/// ([`Crew::collect`]). The phase launches nothing once a limit, the fuse,
-/// a failure or a choice that cannot be made has ended the launching, nor
-/// while a function the engine abandoned has not returned ([`may_launch`]).
+/// It is judged by the count the net keeps ([`Crew::recount`]): a function
+/// come home holds its share until the land phase lands its firing. The
+/// phase launches nothing once a limit, the fuse, a failure or a choice
+/// that cannot be made has ended the launching, nor while a function the
+/// engine abandoned has not returned ([`may_launch`]).
 fn launch_phase(
     net: &mut Net,
     crew: &mut Crew,
@@ -1724,6 +1727,7 @@ fn launch_phase(
     if !ending.is_clear() || !may_launch(net, crew, ending) {
         return 0;
     }
+    crew.recount(net);
     // The tries due in every net of the tree that is not held still launch
     // before anything new is chosen, whatever place holds the net and
     // whether a step enters it.
@@ -2091,8 +2095,9 @@ impl Pass<'_> {
         // when the phase began would have kept it from beginning, and one
         // returned since is told and left out by the sweep): nothing more
         // launches in this pass, as nothing launches in a launch phase
-        // that begins while one runs ([`may_launch`]).
-        net.sweep_firings();
+        // that begins while one runs ([`may_launch`]). What the sweep
+        // changed of the count reaches the run's account.
+        self.crew.sweep(net);
         if !net.abandoned.is_empty() {
             self.blocked = true;
             return 0;
@@ -2421,8 +2426,8 @@ struct Airborne {
     /// when it runs out of time.
     name: String,
     /// Its share of the run's capacity, by its transition's `per_thread`,
-    /// while its transition function runs on a thread; `None` for an inline
-    /// one, and once its function has come home.
+    /// for a transition function on a thread, until the run takes it back
+    /// to land or end it; `None` for an inline or an async one.
     share: Option<NonZeroU32>,
     /// Whether its transition function has come home, or it ended, its
     /// result waiting to be landed or accounted for.
@@ -2441,9 +2446,11 @@ type Idle = Mutex<Vec<Sender<Job>>>;
 /// and a worker is had for it, an idle one or one spawned for it. So no
 /// function ever waits for a worker. The capacity is the cap of
 /// [`Mode::ConcurrentWith`], else 16, for every firing of the net and of
-/// the nets inside it, whoever launched it, begun from what is in use when
-/// the run starts. A function's share is free once the function has come
-/// home, before its firing lands. A worker is reused for a later function
+/// the nets inside it, whoever launched it: each launch phase begins from
+/// what the net has in use ([`recount`](Crew::recount)), and a function's
+/// share is free once its firing lands, or its try's failure is recorded,
+/// and an abandoned function's once its return is told, never as the
+/// function comes home. A worker is reused for a later function
 /// once its function has returned; a function of a transition with a
 /// `per_thread` above 1 still has a worker of its own, and counts for its
 /// share of the cap. An inline transition function runs on the driver's
@@ -2477,7 +2484,9 @@ struct Crew {
     /// How many firings the run has launched or taken over: the order of
     /// the next.
     launches: u64,
-    /// The run's capacity in threads, and what of it is in use.
+    /// The run's capacity in threads, and what of it is in use: the net's
+    /// own count as the launch phase began, with what the run launched and
+    /// swept since.
     capacity: Capacity,
     /// Firings in flight the run lands, by the id of the net each is in
     /// and its id there.
@@ -2644,8 +2653,8 @@ impl Crew {
 
     /// Keeps a firing in flight in `net`, with the way down to that net,
     /// its transition function started: launched by the run, or taken over.
-    /// Its share of the capacity is counted in while its function is out,
-    /// and the run is told when it comes home.
+    /// Its share of the capacity is counted in until the run takes it back
+    /// to land or end it, and the run is told when its function comes home.
     fn launched(&mut self, net: &Net, way: Way, firing: Firing) {
         for level in &way {
             *self.inside.entry(level.id).or_default() += 1;
@@ -2654,7 +2663,7 @@ impl Crew {
         let flight = slot
             .flight(firing.id)
             .expect("a firing kept by the run is in flight in its net");
-        let share = (slot.needs_thread() && !flight.watch.returned()).then(|| slot.share());
+        let share = slot.needs_thread().then(|| slot.share());
         if let Some(share) = share {
             self.capacity.take(share);
         }
@@ -2673,6 +2682,33 @@ impl Crew {
                 firing,
             },
         );
+    }
+
+    /// Takes the run's account afresh from the count the net keeps of
+    /// itself and every net inside it ([`Net::in_use_deep`]), the cap kept:
+    /// what each launch phase begins with, so that the run judges by the
+    /// one count, a function abandoned until its return is told among it. A
+    /// thread the system refused stays refused while nothing in use changed.
+    fn recount(&mut self, net: &Net) {
+        let in_use = net.in_use_deep();
+        let refused = self.capacity.is_refused() && &in_use == self.capacity.in_use();
+        self.capacity = Capacity::with(self.capacity.cap(), in_use);
+        if refused {
+            self.capacity.refuse();
+        }
+    }
+
+    /// Sweeps `net`, the net run or one inside it
+    /// ([`Net::sweep_firings`]), and keeps the run's account with what that
+    /// changed of the count there: a function abandoned whose return it told,
+    /// or a firing found dropped, counted out.
+    fn sweep(&mut self, net: &mut Net) {
+        let before = net.in_use_deep();
+        net.sweep_firings();
+        let after = net.in_use_deep();
+        if before != after {
+            self.capacity.recount(&before, &after);
+        }
     }
 
     /// Firings in flight the run lands.
@@ -2770,9 +2806,9 @@ impl Crew {
     }
 
     /// Takes every ping waiting, without waiting, and notes each transition
-    /// function come home, or firing ended, since: its share of the
-    /// capacity free, and its result kept to be landed in the order of
-    /// launch.
+    /// function come home, or firing ended, since: its result kept to be
+    /// landed in the order of launch. Its share of the capacity stays
+    /// counted until then.
     fn collect(&mut self) {
         self.ears.try_hear();
         for (&key, each) in &mut self.airborne {
@@ -2788,9 +2824,6 @@ impl Crew {
                     || each.let_go())
             {
                 continue;
-            }
-            if let Some(share) = each.share.take() {
-                self.capacity.release(share);
             }
             each.home = true;
             self.home.push((each.launched, key));
@@ -2907,9 +2940,9 @@ impl Crew {
             .min()
     }
 
-    /// The firing keyed `key` taken back, if it was airborne: one fewer
-    /// airborne, fewer inside each net on its way, and its share of the
-    /// capacity free if it was not already.
+    /// The firing keyed `key` taken back, if it was airborne, to land or
+    /// end it: one fewer airborne, fewer inside each net on its way, and
+    /// its share of the capacity free.
     fn taken(&mut self, key: (NetId, FiringId)) -> Option<Airborne> {
         let mut each = self.airborne.remove(&key)?;
         if let Some(share) = each.share.take() {
@@ -3533,11 +3566,13 @@ mod tests {
         assert_eq!(landed, [first, second]);
     }
 
-    /// A transition function's share of the capacity is free once the
-    /// function has come home, before its firing lands: with one thread,
-    /// `Second` can start while `First`, come home, is still in flight.
+    /// A transition function's share of the capacity is held until its
+    /// firing lands, not freed as the function comes home: with one thread,
+    /// `Second` cannot start while `First`, come home, is still in flight,
+    /// whether the run's account is its own or taken afresh from the net,
+    /// and can once the land phase has landed `First`.
     #[test]
-    fn a_share_is_free_once_the_transition_function_has_come_home() {
+    fn a_share_is_held_until_its_firing_lands() {
         let (mut net, [first, second], [go_first, _go_second]) = gated();
         let mut crew = Crew::new(&mut net, NonZeroUsize::new(1), Box::new(hire), None);
         launch(&mut net, &mut crew, first);
@@ -3545,14 +3580,51 @@ mod tests {
 
         go_first.send(()).unwrap();
         crew.wait_for_change(None);
+        assert_eq!(crew.home.len(), 1, "First came home");
         assert_eq!(net.in_flight(), [first], "First has not landed");
-        assert!(crew.can_start(&net, second), "First's share is free");
+        assert!(!crew.can_start(&net, second), "First's share is held");
+        crew.recount(&net);
+        assert!(!crew.can_start(&net, second), "and the net says so too");
 
         let mut tally = Tally::default();
         let mut ending = Ending::default();
         crew.land_phase(&mut net, &mut tally, &mut ending);
         assert!(net.in_flight().is_empty());
         assert!(crew.capacity.in_use().is_empty(), "freed once, not twice");
+        assert!(crew.can_start(&net, second), "free once First has landed");
+        crew.recount(&net);
+        assert!(crew.capacity.in_use().is_empty());
+    }
+
+    /// A function the engine abandoned counts against the run's capacity
+    /// until its return is told, not as its thread comes free: taken afresh
+    /// as a launch phase begins, the run's account has it, and the sweep
+    /// that tells its return counts it out.
+    #[test]
+    fn an_abandoned_function_counts_against_the_run_until_its_return_is_told() {
+        let (mut net, [first, second], [go_first, _go_second]) = gated();
+        let (returned, heard) = mpsc::channel();
+        net.wake_on_return(move || {
+            let _ = returned.send(());
+        });
+        net.fire_with(first, crate::Launch::default())
+            .unwrap()
+            .expect("named");
+        assert_eq!(net.cancel_in_flight().len(), 1);
+        let mut crew = Crew::new(&mut net, NonZeroUsize::new(1), Box::new(hire), None);
+        crew.recount(&net);
+        assert!(!crew.can_start(&net, second), "First's function still runs");
+
+        go_first.send(()).unwrap();
+        heard.recv_timeout(Duration::from_secs(20)).unwrap();
+        crew.recount(&net);
+        assert!(
+            !crew.can_start(&net, second),
+            "its thread is free, its return not yet told"
+        );
+        crew.sweep(&mut net);
+        assert!(net.abandoned().is_empty(), "the sweep told its return");
+        assert!(crew.can_start(&net, second));
     }
 
     /// What an async function's future holds in the next test: its drop
@@ -3748,7 +3820,7 @@ mod tests {
     /// What the capacity tells: the cap, what is in use by `per_thread`, and
     /// whether a transition waits for a thread, firable and able to launch
     /// but for the cap. An inline transition never waits for one, and a
-    /// transition function come home frees its share.
+    /// firing landed frees its share.
     #[test]
     fn the_crew_tells_the_cap_what_is_in_use_and_who_waits_for_a_thread() {
         use std::collections::BTreeMap;

@@ -357,9 +357,12 @@ impl Net {
 /// back where they were, each with its id, as a failure does; logs an
 /// [`Event::Failed`](crate::Event::Failed) of kind
 /// [`FailureKind::Cancelled`](crate::FailureKind::Cancelled) with the
-/// firing's id and the tokens put back; counts the firing as failed; and
-/// frees its transition. A firing whose time is up is noticed at the same
-/// calls, and fails as [timed out](crate::FailureKind::TimedOut).
+/// firing's id and the tokens put back, what its function failed with
+/// after it; counts the firing as failed; and frees its transition. A
+/// firing whose time is up is noticed at the same calls, and fails as
+/// [timed out](crate::FailureKind::TimedOut), or past its deadline; so does
+/// a dropped one whose function returned past its limit, told as its
+/// landing would have told it.
 #[must_use = "a Launched that is dropped instead of run and landed fails: the net puts its \
               tokens back at its next call that launches, lands, waits or cancels"]
 pub(crate) struct Launched {

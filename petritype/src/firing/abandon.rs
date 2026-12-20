@@ -131,7 +131,8 @@ impl Net {
     /// dropped without landing, which its lapsed mark says; out of time
     /// when it has run out of its real-time limit or its net's clock reads
     /// its deadline and its transition function has not returned, or
-    /// returned late, or when it was given up at a limit and then dropped.
+    /// returned late, also where it was then dropped, or when it was given
+    /// up at a limit and then dropped: a landing would have told it so.
     /// Each has the tokens it took put back where they were, with their
     /// ids, as a failure puts them back; an [`Event::Failed`] of kind
     /// [`FailureKind::Cancelled`], or [`FailureKind::TimedOut`] or
@@ -165,14 +166,17 @@ impl Net {
             .flat_map(|(index, slot)| slot.flights.iter().map(move |flight| (index, flight)))
             .filter(|&(_, flight)| but.is_none_or(|but| but != flight.id))
             .filter_map(|(index, flight)| {
-                // Given up at a limit before it was dropped, a firing ran
-                // out of time; dropped otherwise, it was cancelled. The mark
-                // is read once: a task let go of on another thread is marked
-                // so before its mark lapses, and a second read could find
-                // it lapsed where the first found it not, a firing let go
-                // of taken for one dropped.
+                // Given up at a limit before it was dropped, or its
+                // function returned past one, a firing ran out of time;
+                // dropped otherwise, it was cancelled. A task its executor
+                // let go of never returned its function. The mark is read
+                // once: a task let go of on another thread is marked so
+                // before its mark lapses, and a second read could find it
+                // lapsed where the first found it not, a firing let go of
+                // taken for one dropped.
                 let dropped = flight.mark.strong_count() == 0;
-                let ending = if flight.watch.given_up() {
+                let ending = if flight.watch.given_up() || (dropped && flight.watch.returned_late())
+                {
                     Ending::RanOut
                 } else if dropped && flight.watch.let_go() {
                     Ending::LetGo
@@ -2181,6 +2185,356 @@ mod tests {
         );
         assert_eq!(net.abandoned().len(), 1, "its function runs on");
         gate.open();
+    }
+
+    /// How a function of [`late_shop`] ends.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Ends {
+        Errs,
+        Panics,
+        /// It returns, and its placement function panics.
+        Places,
+        Returns,
+        /// It puts a note where it may not, which is refused, goes on and
+        /// returns `Err`; on a thread only.
+        WritesThenErrs,
+        /// As `WritesThenErrs`, and returns.
+        WritesThenReturns,
+    }
+
+    /// The real-time limit of [`late_shop`], and the deadline, after the
+    /// launch on a clock that moves with real time.
+    const LIMIT: Duration = Duration::from_secs(5);
+    const DEADLINE: Duration = Duration::from_secs(300);
+
+    /// A net whose `Work` is launched by hand, its result handed to the test
+    /// unlanded on `results`, with the firing, and the hand real time is
+    /// read from: on a thread, `Work` takes the unit from `Field`, reaching
+    /// its port `Orders In`, a function that writes putting a note into its
+    /// `Notes`, no port; async, it takes a teapot from `Rack`. Its function
+    /// ends as `ends` says: on a thread once `gate` opens, async as its task
+    /// is polled, once it has moved the hand by `past` itself, past its
+    /// real-time limit or, with `deadline`, its deadline, the net's clock
+    /// moving with the hand.
+    struct LateShop {
+        net: Net,
+        firing: Firing,
+        results: mpsc::Receiver<super::super::Completed>,
+        hand: crate::ManualTime,
+        past: Duration,
+        gate: Gate,
+        /// Told as a function on a thread has begun, and written where it
+        /// writes, in time, before it waits at `gate`: the hand moved before
+        /// then would find it unbegun, or refuse its write as past its
+        /// limit.
+        began: mpsc::Receiver<()>,
+        task: Option<crate::FiringTask>,
+    }
+
+    impl LateShop {
+        /// Lets the function end once the hand has passed its limit: its
+        /// result, unlanded.
+        fn ended_past(&mut self) -> super::super::Completed {
+            use std::future::Future;
+            use std::pin::Pin;
+            use std::task::{Context, Waker};
+
+            if let Some(mut task) = self.task.take() {
+                let polled = Pin::new(&mut task).poll(&mut Context::from_waker(Waker::noop()));
+                assert!(polled.is_ready(), "the function ends in one step");
+            } else {
+                self.began
+                    .recv_timeout(Duration::from_secs(20))
+                    .expect("the function begins");
+                self.hand.move_on(self.past);
+                self.gate.open();
+            }
+            self.results
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the function returns")
+        }
+    }
+
+    fn late_shop(async_: bool, deadline: bool, ends: Ends) -> LateShop {
+        use crate::{Clock, Loan, PassOn, Placement, PlacementFunction, Timing};
+
+        let start = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let hand = crate::ManualTime::new(start);
+        let past = if deadline {
+            DEADLINE + Duration::from_secs(60)
+        } else {
+            LIMIT + Duration::from_secs(1)
+        };
+        let mut b = NetBuilder::new();
+        b.clock(if deadline {
+            Clock::simulated(start).rate(1.0).source(hand.clone())
+        } else {
+            Clock::real().source(hand.clone())
+        });
+        let gate = Gate::default();
+        let held = gate.clone();
+        let (begins, began) = mpsc::channel();
+        let fails = |ends: Ends| matches!(ends, Ends::Errs | Ends::WritesThenErrs);
+        let mut work = if async_ {
+            let rack = b.place::<u32>("Rack");
+            let shelf = b.place::<u32>("Shelf");
+            b.seed(rack, [7]);
+            let (moves, moved) = (hand.clone(), hand.clone());
+            let ended = move |pot: Loan<u32>| {
+                let moves = moves.clone();
+                async move {
+                    moves.move_on(past);
+                    match ends {
+                        Ends::Panics => panic!("the pen broke"),
+                        _ if fails(ends) => Err(PenBroke),
+                        _ => Ok((*pot,)),
+                    }
+                }
+            };
+            let inputs = (TakeArc::new(rack).named("pot"),);
+            let outputs = (shelf.named("pot"),);
+            if ends == Ends::Places {
+                b.transition_async(
+                    "Work",
+                    inputs,
+                    outputs,
+                    (move |pot: Loan<u32>| {
+                        let moves = moved.clone();
+                        async move {
+                            moves.move_on(past);
+                            *pot
+                        }
+                    })
+                    .placement_function("nowhere", |_: u32| -> Placement {
+                        panic!("no room for it")
+                    }),
+                )
+            } else {
+                b.transition_async("Work", inputs, outputs, ended)
+            }
+        } else {
+            let mut u = NetBuilder::new();
+            let orders = u.place::<String>("Orders In");
+            u.place::<String>("Notes");
+            u.port(orders);
+            let field = b.place_nested::<Net>("Field");
+            b.seed(field, [u.build().unwrap()]);
+            let inputs = (TakeArc::new(field).reaching(["Orders In"]).named("unit"),);
+            let outputs = (field.named("back").passing_on("unit"),);
+            let (places, placing) = (held.clone(), begins.clone());
+            let ended = move |unit: Lent<Net>| -> Result<(PassOn<Net>,), PenBroke> {
+                if matches!(ends, Ends::WritesThenErrs | Ends::WritesThenReturns) {
+                    let carried = unit.net();
+                    let notes = carried.place_ref::<String>("Notes").unwrap();
+                    assert!(carried.put(notes, "Forged".to_owned()).is_err());
+                }
+                begins.send(()).unwrap();
+                held.pass();
+                match ends {
+                    Ends::Panics => panic!("the pen broke"),
+                    _ if fails(ends) => Err(PenBroke),
+                    _ => Ok((unit.pass_on(),)),
+                }
+            };
+            if ends == Ends::Places {
+                b.transition(
+                    "Work",
+                    inputs,
+                    outputs,
+                    (move |unit: Lent<Net>| {
+                        placing.send(()).unwrap();
+                        places.pass();
+                        unit.pass_on()
+                    })
+                    .placement_function("nowhere", |_: PassOn<Net>| -> Placement {
+                        panic!("no room for it")
+                    }),
+                )
+            } else {
+                b.transition("Work", inputs, outputs, ended)
+            }
+        };
+        if deadline {
+            work.real_time_limit(Duration::from_secs(600))
+                .net_time_deadline(Timing::after(DEADLINE));
+        } else {
+            work.real_time_limit(LIMIT);
+        }
+        let work = work.id();
+        let mut net = b.build().unwrap();
+        let tasks: TaskList = TaskList::default();
+        let keeps = std::sync::Arc::clone(&tasks);
+        net.set_spawner(crate::Spawner::on_own_threads(move |task| {
+            keeps.lock().unwrap().push(task);
+            Ok(())
+        }))
+        .unwrap();
+        net.record_events(true);
+        let launched = net.launch_by_hand(work).expect("enabled");
+        let firing = Firing::own(net.id(), launched.id(), work, launched.end());
+        let (done, results) = mpsc::channel();
+        launched.start(move |completed| done.send(completed).expect("the test listens"));
+        let task = tasks.lock().unwrap().pop();
+        assert_eq!(task.is_some(), async_);
+        LateShop {
+            net,
+            firing,
+            results,
+            hand,
+            past,
+            gate,
+            began,
+            task,
+        }
+    }
+
+    /// What a firing of [`late_shop`] was told as, landed or let go of: its
+    /// `Failed` and `TryFailed` events, as (kind, error); its failure's kind,
+    /// text and source; what failed after it; and whether anything runs on.
+    type Told = (
+        Vec<(FailureKind, String)>,
+        (FailureKind, String, Option<String>),
+        Option<(FailureKind, String)>,
+        usize,
+    );
+
+    /// `text` with every net's id masked, the two nets compared being
+    /// built apart.
+    fn ids_masked(text: &str) -> String {
+        let mut masked = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find("NetId(") {
+            masked.push_str(&rest[..at]);
+            masked.push_str("NetId(_)");
+            let after = &rest[at + "NetId(".len()..];
+            rest = &after[after.find(')').map_or(after.len(), |close| close + 1)..];
+        }
+        masked.push_str(rest);
+        masked
+    }
+
+    fn late_told(mut shop: LateShop, lands: bool) -> Told {
+        let completed = shop.ended_past();
+        let LateShop {
+            mut net, firing, ..
+        } = shop;
+        if lands {
+            let _ = net.land(completed);
+        } else {
+            drop(completed);
+            net.catch_up();
+        }
+        let events: Vec<(FailureKind, String)> = net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::Failed { kind, error, .. } | Event::TryFailed { kind, error, .. } => {
+                    Some((kind, ids_masked(&error)))
+                }
+                _ => None,
+            })
+            .collect();
+        let Some(Outcome::Failed(failed)) = firing.outcome() else {
+            panic!("failed, not {:?}", firing.outcome());
+        };
+        (
+            events,
+            (
+                failed.kind,
+                ids_masked(&failed.error_text()),
+                std::error::Error::source(&*failed.error).map(ToString::to_string),
+            ),
+            failed
+                .later
+                .as_ref()
+                .map(|later| (later.kind, ids_masked(&later.error.to_string()))),
+            net.abandoned().len(),
+        )
+    }
+
+    /// A firing whose function ended past its real-time limit or its
+    /// deadline, and whose result is then dropped unlanded, is told as a
+    /// landing tells it: by the limit, the function's own failure or a
+    /// write refused to it after the limit, and the function's own failure
+    /// the limit's source; where it was told as cancelled. So on a thread
+    /// and async.
+    #[test]
+    fn a_firing_dropped_after_its_function_ended_past_its_limit_is_told_by_the_limit() {
+        for async_ in [false, true] {
+            for deadline in [false, true] {
+                for ends in [
+                    Ends::Errs,
+                    Ends::Panics,
+                    Ends::Places,
+                    Ends::Returns,
+                    Ends::WritesThenErrs,
+                    Ends::WritesThenReturns,
+                ] {
+                    if async_ && matches!(ends, Ends::WritesThenErrs | Ends::WritesThenReturns) {
+                        continue;
+                    }
+                    let case = format!("async {async_}, deadline {deadline}, {ends:?}");
+                    let landed = late_told(late_shop(async_, deadline, ends), true);
+                    let dropped = late_told(late_shop(async_, deadline, ends), false);
+                    let limit = if deadline {
+                        FailureKind::DeadlinePassed
+                    } else {
+                        FailureKind::TimedOut
+                    };
+                    assert_eq!(dropped.1.0, limit, "{case}: the limit sets the kind");
+                    let late = if matches!(ends, Ends::Returns | Ends::WritesThenReturns) {
+                        ": it ended late, and its result is refused"
+                    } else {
+                        ": it failed late"
+                    };
+                    assert!(dropped.1.1.contains(late), "{case}: {}", dropped.1.1);
+                    assert_eq!(dropped, landed, "{case}: told as a landing tells it");
+                    assert_eq!(dropped.3, 0, "{case}: nothing runs on");
+                }
+            }
+        }
+    }
+
+    /// A firing whose function returned in time, its result dropped once
+    /// the limit has passed, is cancelled, what its function failed with
+    /// following the drop.
+    #[test]
+    fn a_firing_dropped_after_its_function_returned_in_time_is_cancelled() {
+        for ends in [Ends::Errs, Ends::Returns] {
+            let LateShop {
+                mut net,
+                firing,
+                results,
+                hand,
+                past,
+                gate,
+                began,
+                ..
+            } = late_shop(false, false, ends);
+            began
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the function begins");
+            gate.open();
+            let completed = results
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the function returns");
+            hand.move_on(past);
+            drop(completed);
+            net.catch_up();
+            let Some(Outcome::Failed(failed)) = firing.outcome() else {
+                panic!("{ends:?}: failed, not {:?}", firing.outcome());
+            };
+            assert_eq!(failed.kind, FailureKind::Cancelled, "{ends:?}");
+            let then = if ends == Ends::Errs {
+                "; then its transition function failed: the pen broke"
+            } else {
+                ""
+            };
+            assert_eq!(
+                failed.error_text(),
+                format!("{}{then}", super::DROPPED),
+                "{ends:?}"
+            );
+        }
     }
 
     /// A cancel that finds a function returned in time, its result waiting

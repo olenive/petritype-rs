@@ -2033,7 +2033,7 @@ fn a_task_its_launch_never_uses_ends() {
 /// A `FiringTask` is a `Send` future an executor can box, and a net that
 /// holds a spawner is still `Send + Sync`.
 #[test]
-fn a_body_task_is_send_and_a_net_stays_send_and_sync() {
+fn a_firing_task_is_send_and_a_net_stays_send_and_sync() {
     const fn assert_send<T: Send + Unpin + 'static>() {}
     const fn assert_send_sync<T: Send + Sync + 'static>() {}
     assert_send::<petritype::FiringTask>();

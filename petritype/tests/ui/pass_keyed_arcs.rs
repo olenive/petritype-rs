@@ -1,6 +1,6 @@
-//! The two keyed arcs hand the body what their plain counterparts do: a
-//! `TakeArc` with a filter a `Lent<T>`, a `ReadArc` with a filter a `&T`, each the token its
-//! filter chose.
+//! The two keyed arcs hand the transition function what their plain
+//! counterparts do: a `TakeArc` with a filter a `Lent<T>`, a `ReadArc` with
+//! a filter a `&T`, each the token its filter chose.
 
 use petritype::{Filter, Lent, NetBuilder, ReadArc, TakeArc};
 

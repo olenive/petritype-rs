@@ -1,4 +1,4 @@
-//! A body parameter whose type is not what its arc produces.
+//! A transition function parameter whose type is not what its arc produces.
 
 use petritype::{NetBuilder, TakeArc};
 

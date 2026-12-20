@@ -1,16 +1,16 @@
 error[E0277]: transition function parameters do not match its input arcs
-  --> tests/ui/fail_placement_function_keeps_state.rs:18:7
+  --> tests/ui/fail_placement_function_keeps_state.rs:19:7
    |
-18 |       b.transition(
+19 |       b.transition(
    |         ^^^^^^^^^^ this transition function cannot be called with what `(NamedArc<TakeArc<u32>>,)` produces
 ...
-22 | /         (|n: Lent<u32>| *n).placement_function("in_turn", move |n: u32| {
-23 | |             turn += 1;
-24 | |             Placement::new().along(if turn % 2 == 0 { &to_even } else { &to_odd }, n)
-25 | |         }),
-   | |__________- `WithPlacementFunction<{closure@$DIR/tests/ui/fail_placement_function_keeps_state.rs:22:10: 22:24}, {closure@$DIR/tests/ui/fail_placement_function_keeps_state.rs:22:59: 22:72}>` doesn't satisfy the trait bound
+23 | /         (|n: Lent<u32>| *n).placement_function("in_turn", move |n: u32| {
+24 | |             turn += 1;
+25 | |             Placement::new().along(if turn % 2 == 0 { &to_even } else { &to_odd }, n)
+26 | |         }),
+   | |__________- `WithPlacementFunction<{closure@$DIR/tests/ui/fail_placement_function_keeps_state.rs:23:10: 23:24}, {closure@$DIR/tests/ui/fail_placement_function_keeps_state.rs:23:59: 23:72}>` doesn't satisfy the trait bound
    |
-   = help: the trait `TransitionFn<(NamedArc<TakeArc<u32>>,), (OutputArc<u32>, OutputArc<u32>), (Placed, u32, Plain)>` is not implemented for `WithPlacementFunction<{closure@$DIR/tests/ui/fail_placement_function_keeps_state.rs:22:10: 22:24}, {closure@$DIR/tests/ui/fail_placement_function_keeps_state.rs:22:59: 22:72}>`
+   = help: the trait `TransitionFn<(NamedArc<TakeArc<u32>>,), (OutputArc<u32>, OutputArc<u32>), (Placed, u32, Plain)>` is not implemented for `WithPlacementFunction<{closure@$DIR/tests/ui/fail_placement_function_keeps_state.rs:23:10: 23:24}, {closure@$DIR/tests/ui/fail_placement_function_keeps_state.rs:23:59: 23:72}>`
    = note: one parameter per input, in order: `TakeArc` gives `Lent<T>`, `ResetArc` gives `Vec<Lent<T>>`, `ReadArc` gives `&T` and `SurveyArc` gives `Vec<&T>`, whatever their filter, least or reach; `Param::<T>::named(..)` gives `T`; a struct of arcs from `#[derive(Inputs)]` gives the struct it was derived from
    = note: with `.placement_function("name", f)`, the placement function `f` takes exactly what the transition function returns (the value inside the `Ok` if that is a `Result`) and answers a `Placement`, and nothing else
    = note: a transition function must be `Fn` and `Send + Sync + 'static`: it keeps no state between firings, so what it must remember is a token, and it captures an `Arc`, a `Mutex` or an atomic rather than an `Rc` or a `RefCell`

@@ -16,7 +16,7 @@ use petritype::{
 mod support;
 use support::gate::Gate;
 
-/// Room for every body a test here holds in flight at once.
+/// Room for every transition function a test here holds in flight at once.
 const ROOM: Launch = Launch {
     threads: NonZeroUsize::new(8),
     wait: false,
@@ -1440,15 +1440,15 @@ fn a_marking_loaded_keeps_to_the_capacity_and_not_the_minimum() {
     assert_eq!(values(&net, float), [5], "nothing changed");
 }
 
-/// A body's put into a net its token carries is checked as it is made,
-/// its earlier writes counted, against the most its arc's reach declares,
-/// for which the room is reserved, and a refused one fails the firing as a
-/// body's failure. A removal is judged against the place's minimum as the
-/// firing lands, on the whole of the body's writes there, and fails it as a
-/// result that could not be placed, naming the net. It pinned the removal's
-/// refusal as made as `a_body_s_write_into_a_carried_net_keeps_to_its_limits`.
+/// A transition function's put into a net its token carries is checked as
+/// it is made, its earlier writes counted, against the most its arc's reach
+/// declares, for which the room is reserved, and a refused one fails the
+/// firing as a function's failure. A removal is judged against the place's
+/// minimum as the firing lands, on the whole of the function's writes
+/// there, and fails it as a result that could not be placed, naming the
+/// net. Under its old name it pinned the removal's refusal as made.
 #[test]
-fn a_body_s_put_keeps_to_its_reach_as_made_and_its_removal_to_the_minimum_as_it_lands() {
+fn a_function_s_put_keeps_to_its_reach_as_made_and_its_removal_to_the_minimum_as_it_lands() {
     #[derive(Clone, Copy, Debug)]
     enum Work {
         PutTwo,
@@ -1507,9 +1507,9 @@ fn a_body_s_put_keeps_to_its_reach_as_made_and_its_removal_to_the_minimum_as_it_
             .collect();
         (firing, tokens, inner.id())
     };
-    // The reach reserves room for its most, so a body that would put two
-    // where there is room for one declares a most of 2 and is held back, or
-    // a most of 1 and is refused its second put.
+    // The reach reserves room for its most, so a transition function that
+    // would put two where there is room for one declares a most of 2 and is
+    // held back, or a most of 1 and is refused its second put.
     let (net, id, _) = build(Work::PutTwo, 2);
     assert!(matches!(
         net.why_held_back(id),

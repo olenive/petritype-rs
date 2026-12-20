@@ -1,13 +1,13 @@
 //! What a firing does when it goes wrong.
 //!
-//! Three properties, in the order they arrive. A body that panics fails its
-//! firing instead of unwinding out of it, wherever its body happened to run.
-//! A failed firing is reported, once, as an `Event::Failed` naming the tokens
-//! it took, and as its firing's outcome, not as an error of the call that
-//! launched it. And those tokens come back, each where it was among the
-//! others of its place, with its id, since the body was only lent them: a
-//! failed firing is undone rather than merely recorded, and nothing is cloned
-//! for it.
+//! Three properties, in the order they arrive. A transition function that
+//! panics fails its firing instead of unwinding out of it, wherever its
+//! function happened to run. A failed firing is reported, once, as an
+//! `Event::Failed` naming the tokens it took, and as its firing's outcome,
+//! not as an error of the call that launched it. And those tokens come
+//! back, each where it was among the others of its place, with its id,
+//! since the function was only lent them: a failed firing is undone rather
+//! than merely recorded, and nothing is cloned for it.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,7 +21,8 @@ use petritype::{
 mod support;
 use support::{UNTIMED, Waiting, timeless};
 
-/// A body's failure, erased into [`petritype::FiringFailed`] by the engine.
+/// A transition function's failure, erased into [`petritype::FiringFailed`]
+/// by the engine.
 #[derive(Debug)]
 struct Refused;
 
@@ -135,10 +136,10 @@ fn placed(arc: usize, pairs: &[(PlaceId, TokenId)]) -> Vec<PlacedToken> {
         .collect()
 }
 
-// ----- a panicking body ----------------------------------------------------
+// ----- a panicking transition function -------------------------------------
 
 #[test]
-fn a_panicking_body_fails_its_firing_and_comes_home() {
+fn a_panicking_transition_function_fails_its_firing_and_comes_home() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
@@ -161,7 +162,7 @@ fn a_panicking_body_fails_its_firing_and_comes_home() {
     net.record_events(true);
     let consumed = pairs(&net, inbox.id());
 
-    let failure = fails(&mut net, "the body panicked");
+    let failure = fails(&mut net, "the function panicked");
 
     assert_eq!(failure.transition, boom);
     assert_eq!(failure.error.to_string(), "panicked: boom");
@@ -210,7 +211,8 @@ fn a_panicking_body_fails_its_firing_and_comes_home() {
         ],
     );
 
-    // The body came home despite the panic, so the next token fires it.
+    // The transition function came home despite the panic, so the next
+    // token fires it.
     assert!(!net.is_in_flight(boom), "not stranded in flight");
     net.set_tokens(inbox, [2]);
     assert_eq!(
@@ -221,10 +223,11 @@ fn a_panicking_body_fails_its_firing_and_comes_home() {
     assert_eq!(net.counts().landed, 1);
 }
 
-/// A body that reads and panics fails its firing as any body does, and its
-/// share of the token it read goes back as the firing lands.
+/// A transition function that reads and panics fails its firing as any
+/// function does, and its share of the token it read goes back as the
+/// firing lands.
 #[test]
-fn a_reading_body_that_panics_fails_its_firing() {
+fn a_reading_transition_function_that_panics_fails_its_firing() {
     let mut b = NetBuilder::new();
     b.exposed();
     let ticks = b.place::<u32>("Ticks");
@@ -254,7 +257,7 @@ fn a_reading_body_that_panics_fails_its_firing() {
     let read = pairs(&net, live.id());
     let consumed = pairs(&net, ticks.id());
 
-    let failure = fails(&mut net, "the body panicked");
+    let failure = fails(&mut net, "the function panicked");
 
     assert_eq!(failure.transition, bump);
     assert_eq!(failure.error.to_string(), "panicked: boom");
@@ -298,15 +301,15 @@ fn a_reading_body_that_panics_fails_its_firing() {
     );
     assert!(!net.is_in_flight(bump));
 
-    // The token is read until the panicked firing lands, whether its body
-    // has returned or not, and free then.
+    // The token is read until the panicked firing lands, whether its
+    // transition function has returned or not, and free then.
     let lamp = read[0].1;
     let firing = net.fire(bump).unwrap().expect("named");
     assert!(matches!(
         net.remove(live.id(), lamp),
         Err(NetError::BeingRead { .. })
     ));
-    let failure = failed(&mut net, firing, "the body panicked");
+    let failure = failed(&mut net, firing, "the function panicked");
     assert!(
         failure.error.downcast_ref::<Panicked>().is_some(),
         "the panic is caught in flight"
@@ -314,9 +317,9 @@ fn a_reading_body_that_panics_fails_its_firing() {
     net.remove(live.id(), lamp).expect("the share went back");
 }
 
-/// A body that panics on the thread its launch started for it fails its
-/// firing there: the thread catches the panic and hands the failure home,
-/// and the transition is not stranded in flight.
+/// A transition function that panics on the thread its launch started for
+/// it fails its firing there: the thread catches the panic and hands the
+/// failure home, and the transition is not stranded in flight.
 #[test]
 fn a_panic_on_a_worker_thread_kills_neither_the_thread_nor_the_transition() {
     let mut b = NetBuilder::new();
@@ -349,7 +352,7 @@ fn a_panic_on_a_worker_thread_kills_neither_the_thread_nor_the_transition() {
     assert_eq!(failure.error.to_string(), "panicked: boom 1");
     assert!(failure.error.downcast_ref::<Panicked>().is_some());
 
-    assert!(net.in_flight().is_empty(), "the body came home");
+    assert!(net.in_flight().is_empty(), "the function came home");
     assert_eq!(net.counts().landed, 0);
     assert_eq!(
         net.drain_events().collect::<Vec<_>>(),
@@ -383,7 +386,7 @@ fn a_formatted_panic_message_reaches_the_failure() {
     );
     let mut net = b.build().unwrap();
 
-    let failure = fails(&mut net, "the body panicked");
+    let failure = fails(&mut net, "the function panicked");
 
     assert_eq!(
         failure
@@ -411,7 +414,7 @@ fn a_panic_payload_that_is_not_a_string_still_makes_a_message() {
     );
     let mut net = b.build().unwrap();
 
-    let failure = fails(&mut net, "the body panicked");
+    let failure = fails(&mut net, "the function panicked");
 
     assert_eq!(
         failure
@@ -489,7 +492,7 @@ fn a_failed_firing_has_every_token_back_where_it_was_with_its_id() {
         ]
     };
 
-    let failure = fails(&mut net, "the body refuses");
+    let failure = fails(&mut net, "the function refuses");
 
     assert_eq!(failure.transition, work);
     assert_eq!(failure.error.to_string(), "refused");
@@ -527,7 +530,7 @@ fn a_failed_firing_has_every_token_back_where_it_was_with_its_id() {
 }
 
 #[test]
-fn a_firing_whose_body_panicked_has_its_tokens_back() {
+fn a_firing_whose_transition_function_panicked_has_its_tokens_back() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
@@ -546,7 +549,7 @@ fn a_firing_whose_body_panicked_has_its_tokens_back() {
     net.record_events(true);
     let before = pairs(&net, inbox.id());
 
-    let failure = fails(&mut net, "the body panicked");
+    let failure = fails(&mut net, "the function panicked");
 
     assert!(failure.error.downcast_ref::<Panicked>().is_some());
     assert_eq!(
@@ -633,7 +636,7 @@ fn a_firing_that_named_an_arc_it_may_not_send_along_has_its_tokens_back() {
                 }
             ]
         ),
-        "the body returned, and its result could not be placed: {events:?}"
+        "the function returned, and its result could not be placed: {events:?}"
     );
 }
 
@@ -673,7 +676,7 @@ fn a_read_place_is_untouched_by_a_failure() {
     let before_jobs = pairs(&net, jobs.id());
     let before_config = pairs(&net, config.id());
 
-    fails(&mut net, "the body refuses");
+    fails(&mut net, "the function refuses");
 
     assert_eq!(
         pairs(&net, jobs.id()),
@@ -743,7 +746,10 @@ fn a_firing_that_stands_reports_nothing_extra() {
     net.record_events(true);
     let consumed = pairs(&net, inbox.id());
 
-    assert_eq!(net.step_one().expect("this body succeeds"), Some(double));
+    assert_eq!(
+        net.step_one().expect("this function succeeds"),
+        Some(double)
+    );
 
     assert_eq!(
         net.count(inbox.id()),
@@ -786,8 +792,9 @@ fn a_firing_that_stands_reports_nothing_extra() {
 
 // ----- what a failure costs ------------------------------------------------
 
-/// The engine keeps what a firing took and lends it to the body, so a
-/// failure has its tokens back without a clone, however often it happens.
+/// The engine keeps what a firing took and lends it to the transition
+/// function, so a failure has its tokens back without a clone, however
+/// often it happens.
 #[test]
 fn a_failed_firing_clones_nothing() {
     let clones = Arc::new(AtomicUsize::new(0));
@@ -816,7 +823,7 @@ fn a_failed_firing_clones_nothing() {
     let mut net = b.build().unwrap();
     assert_eq!(clones.load(Ordering::SeqCst), 0, "seeding clones nothing");
 
-    fails(&mut net, "the body refuses");
+    fails(&mut net, "the function refuses");
     fails(&mut net, "and again");
 
     assert_eq!(clones.load(Ordering::SeqCst), 0, "no clone, ever");
@@ -858,7 +865,7 @@ fn a_take_of_a_place_that_cannot_clone_has_its_tokens_back_after_a_failure() {
     let before = pairs(&net, files.id());
 
     for transition in [read, read_all] {
-        fire_fails(&mut net, transition, "the body refuses");
+        fire_fails(&mut net, transition, "the function refuses");
         assert_eq!(pairs(&net, files.id()), before, "every handle back");
     }
     let handles: Vec<u32> = net
@@ -903,7 +910,7 @@ fn a_failure_has_its_tokens_back_when_launched_and_landed_in_separate_calls_too(
     // A token arrives while the firing is airborne, behind the ones taken.
     let late = net.put(jobs, 30);
 
-    let failure = failed(&mut net, firing, "the body refuses");
+    let failure = failed(&mut net, firing, "the function refuses");
     assert_eq!(failure.kind, FailureKind::TransitionFunction);
 
     assert_eq!(
@@ -914,7 +921,7 @@ fn a_failure_has_its_tokens_back_when_launched_and_landed_in_separate_calls_too(
     assert_eq!(values::<u32>(&net, jobs.id()), [10, 20, 30]);
     assert_eq!(net.count(out.id()), 0);
     assert_eq!(net.counts().landed, 0);
-    assert!(net.in_flight().is_empty(), "the body came home");
+    assert!(net.in_flight().is_empty(), "the function came home");
     assert_eq!(
         timeless(net.drain_events()),
         [
@@ -948,7 +955,7 @@ fn a_failure_has_its_tokens_back_when_launched_and_landed_in_separate_calls_too(
     );
 }
 
-/// A firing ended before its body's result could land, by
+/// A firing ended before its transition function's result could land, by
 /// `Net::cancel_in_flight`, is `cancelled` on the wire.
 #[cfg(feature = "serde")]
 #[test]

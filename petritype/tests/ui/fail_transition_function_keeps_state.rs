@@ -1,7 +1,8 @@
-//! A body that changes what it captured, which makes it `FnMut`.
+//! A transition function that changes what it captured, which makes it
+//! `FnMut`.
 //!
-//! A body keeps no state between firings: what it must remember is a token,
-//! which a save holds and a drawing shows, so a body is `Fn`.
+//! A function keeps no state between firings: what it must remember is a
+//! token, which a save holds and a drawing shows, so a function is `Fn`.
 
 use petritype::{Lent, NetBuilder, TakeArc};
 

@@ -2,9 +2,9 @@
 //!
 //! A token may carry Petri nets of its own. The engine runs them beside the
 //! outer net (an unnamed `fire`, the drivers), lets the outer net read and
-//! reach them (`nested`, a body through the arc that takes the token,
-//! `nested_scope`), and *lifts* what they log into the outer log as
-//! `Event::Nested`, at moments fixed by the lifting rules listed on that
+//! reach them (`nested`, a transition function through the arc that takes
+//! the token, `nested_scope`), and *lifts* what they log into the outer log
+//! as `Event::Nested`, at moments fixed by the lifting rules listed on that
 //! variant. Most of what is tested here is those moments and that order;
 //! the transit example (`examples/transit.rs`) is a city built on them,
 //! whose journey runs under plain unnamed fires.
@@ -83,7 +83,7 @@ impl Nested for Pair {
     }
 }
 
-/// A body's failure.
+/// A transition function's failure.
 #[derive(Debug)]
 struct Refused;
 
@@ -894,10 +894,10 @@ fn an_unnamed_fire_reports_an_inner_failure_with_its_path() {
 
 // ----- reaching inside ----------------------------------------------------
 
-/// What a body writes into a net it reaches lands with its firing, so a
-/// failed firing leaves the net as it was.
+/// What a transition function writes into a net it reaches lands with its
+/// firing, so a failed firing leaves the net as it was.
 #[test]
-fn a_failing_body_restores_its_tokens_and_its_inner_write_never_lands() {
+fn a_failing_transition_function_restores_its_tokens_and_its_inner_write_never_lands() {
     let Worker {
         net: cabin,
         todo: door,
@@ -930,7 +930,7 @@ fn a_failing_body_restores_its_tokens_and_its_inner_write_never_lands() {
     let waiting = only(&net, platform.id());
     let bus = only(&net, depot.id());
 
-    let failure = failure(net.step_one().expect_err("the body refuses"));
+    let failure = failure(net.step_one().expect_err("the function refuses"));
     assert_eq!(failure.transition, board);
     assert!(failure.path.is_empty(), "the outer net's own transition");
 
@@ -1069,10 +1069,11 @@ fn rule_1_an_inner_firing_is_lifted_at_once_under_where_the_token_sits() {
     );
 }
 
-/// Rule 2: what a body wrote into the net of a token that lands is logged
-/// before the event that ends the firing, under the place and the id that
-/// event announces for it: the id it kept when passed on, a new one when
-/// carried on, which a reader of the log meets first in the `Nested`.
+/// Rule 2: what a transition function wrote into the net of a token that
+/// lands is logged before the event that ends the firing, under the place
+/// and the id that event announces for it: the id it kept when passed on, a
+/// new one when carried on, which a reader of the log meets first in the
+/// `Nested`.
 #[test]
 fn rule_2_a_token_that_lands_speaks_before_the_event_that_ends_its_firing() {
     for (split, carried_on) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -1277,11 +1278,11 @@ fn an_inner_failure_says_where_it_happened() {
     let fired = net
         .fire(None)
         .expect("a failure is not refused")
-        .expect("the inner body runs");
+        .expect("the inner function runs");
     let failure = fired
         .outcome()
         .and_then(Outcome::failure)
-        .expect("the inner body refuses");
+        .expect("the inner function refuses");
     assert_eq!(fired.path(), failure.path);
     assert_eq!(failure.transition, fail);
     assert_eq!(&*failure.name, "Break");

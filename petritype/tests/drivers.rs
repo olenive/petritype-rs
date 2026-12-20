@@ -5,10 +5,10 @@
 //! the loop's own decisions: when it stops (quiescence, a firing limit, a
 //! fuse), what it does about a failed firing, and the promise that it never
 //! goes home with a firing still in flight. The concurrent mode is wall-clock
-//! ordered, so nothing here asserts *which* body finished first; bodies are
-//! held at gates instead, so that what overlapped, and what was in flight
-//! when something happened, is shown by the order of events, never by how
-//! long a body took.
+//! ordered, so nothing here asserts *which* transition function finished
+//! first; functions are held at gates instead, so that what overlapped, and
+//! what was in flight when something happened, is shown by the order of
+//! events, never by how long a function took.
 
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -28,7 +28,8 @@ mod support;
 use support::gate::{Gate, PATIENCE, Returns, within_patience};
 use support::{UNTIMED, Waiting, timeless};
 
-/// A body's failure, erased into `petritype::FiringFailed` by the engine.
+/// A transition function's failure, erased into `petritype::FiringFailed`
+/// by the engine.
 #[derive(Debug)]
 struct Refused;
 
@@ -124,8 +125,9 @@ fn declining() -> Selector {
 }
 
 /// `width` independent transitions, each with its own input and output place,
-/// each body passing `gate` before it answers: the shape that shows whether
-/// a driver runs bodies side by side or one after another.
+/// each transition function passing `gate` before it answers: the shape
+/// that shows whether a driver runs functions side by side or one after
+/// another.
 fn independent(width: u32, gate: &Gate) -> (Net, Vec<PlaceRef<u32>>, Vec<PlaceRef<u32>>) {
     let mut b = NetBuilder::new();
     let mut ins = Vec::new();
@@ -405,11 +407,11 @@ fn a_failure_stops_the_run_with_its_token_back() {
 
 // ----- concurrent ----------------------------------------------------------
 
-/// The four bodies wait at a gate that opens only once all four have come
-/// to it: bodies run one after another would never all come, and the run
-/// would fail as the first gives up.
+/// The four functions wait at a gate that opens only once all four have
+/// come to it: functions run one after another would never all come, and
+/// the run would fail as the first gives up.
 #[test]
-fn concurrent_runs_independent_bodies_side_by_side() {
+fn concurrent_runs_independent_functions_side_by_side() {
     let gate = Gate::new();
     let (mut net, _ins, outs) = independent(4, &gate);
     let opener = {
@@ -420,14 +422,14 @@ fn concurrent_runs_independent_bodies_side_by_side() {
         })
     };
 
-    // Four threads, so that four bodies can overlap.
+    // Four threads, so that four functions can overlap.
     let four = Mode::ConcurrentWith {
         threads: NonZeroUsize::new(4).expect("not zero"),
     };
     let summary = drivers::run(&mut net, four, Limits::default()).expect("nothing fails");
     opener
         .join()
-        .expect("all four bodies came to the gate at once");
+        .expect("all four functions came to the gate at once");
 
     assert!(summary.quiesced);
     assert_eq!(summary.counts.landed, 4);
@@ -457,11 +459,11 @@ fn concurrent_chain_reaches_quiescence() {
     assert!(net.in_flight().is_empty());
 }
 
-/// A reading body runs on a worker beside the others: `Bump`'s
-/// body waits until a body of `Work` has started, which it could not do
-/// had it run inside the launch sweep.
+/// A reading transition function runs on a worker beside the others:
+/// `Bump`'s function waits until a function of `Work` has started, which it
+/// could not do had it run inside the launch sweep.
 #[test]
-fn concurrent_runs_reading_and_taking_bodies_side_by_side() {
+fn concurrent_runs_reading_and_taking_functions_side_by_side() {
     let (started, waited) = mpsc::channel::<()>();
     let waited = Mutex::new(waited);
     let met = Arc::new(AtomicBool::new(false));
@@ -614,7 +616,7 @@ fn one_failing_among_held(gate: &Gate) -> (Net, Vec<PlaceRef<u32>>, TransitionId
     (net, outs, broken)
 }
 
-/// The held bodies' gate opens as the failure is told, which an observer
+/// The held functions' gate opens as the failure is told, which an observer
 /// hears with the net as the failure left it.
 #[test]
 fn concurrent_stop_on_failure_drains_everything_first() {
@@ -628,13 +630,14 @@ fn concurrent_stop_on_failure_drains_everything_first() {
             gate.open();
         }
     });
-    // Four threads, so that every body is in flight
+    // Four threads, so that every transition function is in flight
     // when the one fails.
     let four = Mode::ConcurrentWith {
         threads: NonZeroUsize::new(4).expect("not zero"),
     };
 
-    let error = drivers::run(&mut net, four, Limits::default()).expect_err("one body returned Err");
+    let error =
+        drivers::run(&mut net, four, Limits::default()).expect_err("one function returned Err");
     assert_eq!(
         *airborne.lock().unwrap(),
         Some(3),
@@ -799,7 +802,7 @@ fn run_indefinitely_sequential_fires_a_token_a_round_until_stopped() {
     assert!(net.in_flight().is_empty());
 }
 
-/// The stop comes from `each_round` while the three bodies are held at
+/// The stop comes from `each_round` while the three functions are held at
 /// their gate, which opens only once the stop is set: the run must wait
 /// for them, and land them, before it returns.
 #[test]
@@ -1290,7 +1293,7 @@ fn a_worker_whose_late_result_panics_as_it_is_let_go_of_works_on() {
 
 /// A pace too long for the clock to end has no deadline: the run waits it
 /// out until the stop, where adding a tick that long to the clock once
-/// panicked. Here the body stops the bell.
+/// panicked. Here the transition function stops the bell.
 #[test]
 fn run_indefinitely_takes_a_pace_too_long_for_the_clock() {
     for mode in [Mode::Sequential, Mode::Concurrent] {
@@ -1881,8 +1884,8 @@ fn a_run_until_stopped_leaves_a_firing_reserved_as_a_run_to_its_end_does() {
 
 // ----- what is in flight when a run starts -----------------------------------
 
-/// A concurrent run of two threads: one for a body
-/// held in flight, one for the body that lets it go.
+/// A concurrent run of two threads: one for a transition function
+/// held in flight, one for the function that lets it go.
 fn two_threads() -> Mode {
     Mode::ConcurrentWith {
         threads: NonZeroUsize::new(2).expect("two"),
@@ -1890,9 +1893,9 @@ fn two_threads() -> Mode {
 }
 
 /// A net with a firing to have in flight when a run starts: `Double`
-/// doubles each token of `Inbox` into `Out`, its body opening `gate`;
-/// `Wait` passes each token of `Waiting` on to `Out`, its body held at
-/// `gate`; and `Fail` refuses each token of `Bad`, a port.
+/// doubles each token of `Inbox` into `Out`, its transition function
+/// opening `gate`; `Wait` passes each token of `Waiting` on to `Out`, its
+/// function held at `gate`; and `Fail` refuses each token of `Bad`, a port.
 struct Started {
     net: Net,
     inbox: PlaceRef<u32>,
@@ -1952,11 +1955,11 @@ fn started(inbox: &[u32], waiting: &[u32], bad: &[u32], gate: &Gate) -> Started 
     }
 }
 
-/// A firing in flight when `run` starts, its body held until the run's own
-/// `Double` lets it go, is the run's to land: it lands within the run, and
-/// counts there as landed and not as launched, while the net counts it
-/// launched where it was. A sequential run chooses nothing while it is in
-/// flight, so there the test lets it go once it has begun.
+/// A firing in flight when `run` starts, its transition function held until
+/// the run's own `Double` lets it go, is the run's to land: it lands within
+/// the run, and counts there as landed and not as launched, while the net
+/// counts it launched where it was. A sequential run chooses nothing while
+/// it is in flight, so there the test lets it go once it has begun.
 #[test]
 fn a_firing_in_flight_as_a_run_starts_lands_in_it_and_counts_as_landed() {
     for mode in [Mode::Sequential, two_threads()] {
@@ -2044,8 +2047,8 @@ fn a_firing_in_flight_as_a_run_starts_that_fails_stops_the_run() {
 }
 
 /// [`a_firing_in_flight_as_a_run_starts_lands_in_it_and_counts_as_landed`]
-/// for `run_indefinitely`: `each_round` lets `Wait`'s body go, and stops
-/// the run once it has ended.
+/// for `run_indefinitely`: `each_round` lets `Wait`'s transition function
+/// go, and stops the run once it has ended.
 #[test]
 fn run_indefinitely_lands_and_counts_a_firing_in_flight_as_it_starts() {
     for mode in [Mode::Sequential, Mode::Concurrent] {
@@ -2121,8 +2124,9 @@ fn run_indefinitely_stops_on_the_failure_of_a_firing_in_flight_as_it_starts() {
 // ----- what `each_round` launches ------------------------------------------
 
 /// A bell tower: `Ring` takes a pull of `Rope`, a port, into a peal in
-/// `Peals`, its body held at `gate`, and fails when the bell is `cracked`;
-/// `Toll` takes each hour of `Hours` into a peal, its body opening `gate`.
+/// `Peals`, its transition function held at `gate`, and fails when the bell
+/// is `cracked`; `Toll` takes each hour of `Hours` into a peal, its
+/// function opening `gate`.
 struct Tower {
     net: Net,
     rope: PlaceRef<u32>,
@@ -2134,7 +2138,7 @@ fn tower(hours: &[u32], cracked: bool, gate: &Gate) -> Tower {
     tower_with(hours, cracked, gate, false)
 }
 
-/// [`tower`], `Ring`'s body `inline` or on a thread.
+/// [`tower`], `Ring`'s transition function `inline` or on a thread.
 fn tower_with(hours: &[u32], cracked: bool, gate: &Gate, inline: bool) -> Tower {
     let mut b = NetBuilder::new();
     let rope = b.place::<u32>("Rope");
@@ -2283,10 +2287,10 @@ fn a_firing_each_round_launches_that_lands_does_not_stop_the_run() {
 /// The summary of a run stopped by the failure of a firing `each_round`
 /// launched counts everything that happened until the stop, whoever made
 /// it: the run's own `Toll`, launched and landed, and `each_round`'s
-/// `Ring`, reserved, launched and failed. `Ring`'s body is held until
-/// `Toll`'s lets it go, so in either mode `Toll` has launched before `Ring`
-/// fails. A sequential run chooses nothing while `Ring` is in flight, so
-/// there `each_round` rings once `Toll` has landed.
+/// `Ring`, reserved, launched and failed. `Ring`'s transition function is
+/// held until `Toll`'s lets it go, so in either mode `Toll` has launched
+/// before `Ring` fails. A sequential run chooses nothing while `Ring` is in
+/// flight, so there `each_round` rings once `Toll` has landed.
 #[test]
 fn a_stop_on_a_firing_each_round_launched_counts_all_until_then() {
     for mode in [Mode::Sequential, two_threads()] {
@@ -2348,7 +2352,7 @@ enum EndedBy {
     Waited,
     /// Launched, then waited for.
     Wait,
-    /// Launched, then caught up once its body has returned.
+    /// Launched, then caught up once its transition function has returned.
     CatchUp,
     /// Launched inline, so landed inside the fire.
     Inline,
@@ -2356,9 +2360,9 @@ enum EndedBy {
 
 /// A failure ends the run whoever lands the firing: here `each_round`
 /// rings the cracked bell and ends the firing within the same call, by a
-/// launch waited for, a wait, a catch-up or an inline body. The run ends
-/// with that failure before it launches anything, so the hour is never
-/// tolled; the program still has the firing's own outcome.
+/// launch waited for, a wait, a catch-up or an inline transition function.
+/// The run ends with that failure before it launches anything, so the hour
+/// is never tolled; the program still has the firing's own outcome.
 #[test]
 fn a_firing_each_round_ends_itself_that_fails_ends_the_run() {
     for mode in [Mode::Sequential, Mode::Concurrent] {
@@ -2438,7 +2442,7 @@ fn a_firing_each_round_ends_itself_that_fails_ends_the_run() {
 }
 
 /// A net of one place, `Inbox`, holding `seed`, and `Work`, which moves a
-/// number from it to `Out`, its body held at `gate`.
+/// number from it to `Out`, its transition function held at `gate`.
 fn workshop(seed: &[u32], gate: &Gate) -> (Net, PlaceRef<u32>, PlaceRef<u32>) {
     let held = gate.clone();
     let mut b = NetBuilder::new();
@@ -2458,13 +2462,14 @@ fn workshop(seed: &[u32], gate: &Gate) -> (Net, PlaceRef<u32>, PlaceRef<u32>) {
 }
 
 /// A cancel ends no run, of a firing the run launched too: here the run
-/// launches `Work`, its body held, and `each_round` cancels it, its token
-/// back in `Inbox`. The run counts the firing failed once and goes on. With
-/// the function cancelled returned before the next round, the run launches
-/// `Work` again on that token, and `each_round` stops the run once it has
-/// landed. With the function still running, the next launch is refused as
-/// every launch is while a function the engine abandoned runs (rule firing
-/// 17): the run ends with `FunctionStillRunning`, not with the cancel.
+/// launches `Work`, its transition function held, and `each_round` cancels
+/// it, its token back in `Inbox`. The run counts the firing failed once and
+/// goes on. With the function cancelled returned before the next round, the
+/// run launches `Work` again on that token, and `each_round` stops the run
+/// once it has landed. With the function still running, the next launch is
+/// refused as every launch is while a function the engine abandoned runs
+/// (rule firing 17): the run ends with `FunctionStillRunning`, not with the
+/// cancel.
 #[test]
 fn a_cancel_of_a_firing_of_the_run_s_ends_no_run() {
     for returns_first in [true, false] {
@@ -2526,10 +2531,11 @@ fn a_cancel_of_a_firing_of_the_run_s_ends_no_run() {
 }
 
 /// A cancel ends no run, of a firing in flight as the run starts too: here
-/// the program launches `Work` before the run, its body held, and the
-/// run's first `each_round` cancels it and waits for its function to
-/// return. The run counts the firing failed, launches `Work` again on the
-/// token that came back, and `each_round` stops it once that has landed.
+/// the program launches `Work` before the run, its transition function
+/// held, and the run's first `each_round` cancels it and waits for its
+/// function to return. The run counts the firing failed, launches `Work`
+/// again on the token that came back, and `each_round` stops it once that
+/// has landed.
 #[test]
 fn a_cancel_of_a_firing_in_flight_as_the_run_starts_ends_no_run() {
     for mode in [Mode::Sequential, Mode::Concurrent] {
@@ -2849,10 +2855,10 @@ fn a_failure_before_the_run_started_does_not_end_it() {
 }
 
 /// The run's error is the first failure told, whoever's firing it is: here
-/// the run launches `Work`, its body held and failing, and `each_round`
-/// rings the cracked bell, inline, and catches `Work` up once its body has
-/// returned, or the other way round. The run ends with whichever failed
-/// first, and counts both.
+/// the run launches `Work`, its transition function held and failing, and
+/// `each_round` rings the cracked bell, inline, and catches `Work` up once
+/// its function has returned, or the other way round. The run ends with
+/// whichever failed first, and counts both.
 #[test]
 fn the_first_failure_told_is_the_run_s_error() {
     for ring_first in [true, false] {
@@ -2945,7 +2951,7 @@ fn a_net_without_a_selector_takes_the_default() {
         }
     );
     assert_eq!(net.enabled(), [double], "enabled, but not chosen");
-    assert_eq!(net.count(inbox.id()), 1, "no body ran");
+    assert_eq!(net.count(inbox.id()), 1, "no function ran");
 
     let (mut net, _inbox, out, double) = straight([1]);
     assert_eq!(net.step_one().expect("it fires"), Some(double));

@@ -2,7 +2,7 @@
 //! net's clock ask of both libraries, in their words.
 //!
 //! Given `Ping`, timed every 10 seconds, and `Tick`, timed every 60 seconds
-//! from 7 seconds past, so the two are never due together; bodies that
+//! from 7 seconds past, so the two are never due together; functions that
 //! return at once; a clock starting at 09:00:00. When, 100 times, the test
 //! moves time on by 25 seconds and steps, then each numbered outcome below
 //! holds. And when the test then moves time on 10 seconds at a time for 10

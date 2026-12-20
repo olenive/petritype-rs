@@ -391,8 +391,8 @@ fn duplicate_output(result: Result<Net, BuildError>) -> (String, String, [String
 }
 
 /// Two output arcs of new tokens from one transition into one place are
-/// refused at build, whichever way the body returns. One output arc given a
-/// `Vec<T>` puts two tokens there.
+/// refused at build, whichever way the transition function returns. One
+/// output arc given a `Vec<T>` puts two tokens there.
 #[test]
 fn two_output_arcs_of_new_tokens_into_one_place_are_refused_at_build() {
     #[derive(Outputs)]
@@ -453,8 +453,8 @@ fn two_output_arcs_of_new_tokens_into_one_place_are_refused_at_build() {
     });
     assert_eq!(duplicate_output(placed), out_2());
 
-    // A routed body: the second arc is refused before the type it routes
-    // is found ambiguous.
+    // A routed transition function: the second arc is refused before the
+    // type it routes is found ambiguous.
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let leaves = b.place::<Leaf>("Leaves");

@@ -590,12 +590,12 @@ fn a_failed_turn_moves_the_cursor_and_a_set_rule_keeps_it() {
     );
 }
 
-// ----- outer first and a body in flight ----------------------------------------
+// ----- outer first and a transition function in flight -------------------------
 
 /// `Forward` waits at a gate, so it is in flight for as long as the test
 /// needs; the capacity leaves a thread for the worker beside it.
 #[test]
-fn outer_first_waits_for_a_body_in_flight_and_the_other_rules_do_not() {
+fn outer_first_waits_for_a_firing_in_flight_and_the_other_rules_do_not() {
     let two = Launch {
         threads: NonZeroUsize::new(2),
         wait: false,

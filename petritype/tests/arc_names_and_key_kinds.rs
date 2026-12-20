@@ -176,7 +176,7 @@ fn an_arc_named_by_the_empty_string_is_refused() {
     }
 }
 
-/// A body's inputs, wired by name.
+/// A transition function's inputs, wired by name.
 #[derive(Inputs)]
 struct Bill<'a> {
     order: Lent<'a, u32>,
@@ -188,7 +188,7 @@ struct Bill<'a> {
 #[derive(Debug, Clone)]
 struct Scale(u32);
 
-/// A body's outputs, wired by name.
+/// A transition function's outputs, wired by name.
 #[derive(Debug, PartialEq, Outputs)]
 struct Billed {
     total: u32,

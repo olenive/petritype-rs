@@ -21,11 +21,12 @@
 //!    `1.0`, fast, and invalid rates, `advance*` under moving vs still rules,
 //!    late firings, and an exact shadow `Reading` model.
 //! 4. **Deadlines, real-time limits, and parameterized between-tries waits**:
-//!    Mixed threaded gated bodies (`GateHub` + RAII `GateGuard`) and inline bodies
-//!    with `net_time_deadline`, `real_time_limit`, `tries > 1`, parameterized
-//!    `wait_between_tries` (shrinking, lengthening, overflowing, and failing
-//!    `wait_function`), `waits_for_launch` + `launch_with` + `cancel`, and
-//!    `catch_up` / `cancel_in_flight` sweep completeness and exact-once returns.
+//!    Mixed threaded gated functions (`GateHub` + RAII `GateGuard`) and
+//!    inline functions with `net_time_deadline`, `real_time_limit`,
+//!    `tries > 1`, parameterized `wait_between_tries` (shrinking,
+//!    lengthening, overflowing, and failing `wait_function`),
+//!    `waits_for_launch` + `launch_with` + `cancel`, and `catch_up` /
+//!    `cancel_in_flight` sweep completeness and exact-once returns.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroUsize;
@@ -2149,7 +2150,7 @@ impl GateHub {
         drop(s);
         assert!(
             !waited.timed_out(),
-            "expected {expected} threaded bodies to arrive at GateHub, got {got}"
+            "expected {expected} threaded functions to arrive at GateHub, got {got}"
         );
     }
 
@@ -2281,7 +2282,7 @@ struct ClockLifecycleAudit {
     max_firing_id: u64,
     firings: BTreeMap<u64, FiringRecord>,
     ever_ended: BTreeSet<u64>,
-    abandoned_bodies: BTreeMap<u64, usize>,
+    abandoned_functions: BTreeMap<u64, usize>,
     live_tokens: BTreeMap<TokenId, TokenLoc>,
     handles: BTreeMap<u64, Firing>,
     expected_arrivals: usize,
@@ -2332,7 +2333,7 @@ impl ClockLifecycleAudit {
             max_firing_id: 0,
             firings: BTreeMap::new(),
             ever_ended: BTreeSet::new(),
-            abandoned_bodies: BTreeMap::new(),
+            abandoned_functions: BTreeMap::new(),
             live_tokens,
             handles: BTreeMap::new(),
             expected_arrivals: 0,
@@ -2531,7 +2532,7 @@ impl ClockLifecycleAudit {
                         wait_failed: false,
                     };
                     if *abandoned {
-                        *self.abandoned_bodies.entry(fid).or_insert(0) += 1;
+                        *self.abandoned_functions.entry(fid).or_insert(0) += 1;
                     }
                 }
                 Event::TryLaunched {
@@ -2664,7 +2665,7 @@ impl ClockLifecycleAudit {
                     );
                     failed_this_step.insert(fid);
                     if *abandoned {
-                        *self.abandoned_bodies.entry(fid).or_insert(0) += 1;
+                        *self.abandoned_functions.entry(fid).or_insert(0) += 1;
                     }
                     self.release_reads(fid);
 
@@ -2693,14 +2694,14 @@ impl ClockLifecycleAudit {
                 }
                 Event::FunctionReturned { firing, .. } => {
                     let fid = firing.get();
-                    let count = self.abandoned_bodies.get_mut(&fid).ok_or_else(|| {
+                    let count = self.abandoned_functions.get_mut(&fid).ok_or_else(|| {
                         TestCaseError::fail(format!(
                             "{step_label}: FunctionReturned for non-abandoned firing {firing:?}"
                         ))
                     })?;
                     *count -= 1;
                     if *count == 0 {
-                        self.abandoned_bodies.remove(&fid);
+                        self.abandoned_functions.remove(&fid);
                     }
                 }
                 Event::Switched { .. }
@@ -2715,8 +2716,9 @@ impl ClockLifecycleAudit {
             }
         }
 
-        // Wait for any newly launched threaded bodies (that did not fail at launch
-        // before spawning, e.g. deadline == launch or DeadlineFailed) to arrive at GateHub.
+        // Wait for any newly launched threaded functions (that did not fail
+        // at launch before spawning, e.g. deadline == launch or
+        // DeadlineFailed) to arrive at GateHub.
         let newly_spawned = threaded_launched_this_step
             .iter()
             .filter(|fid| !failed_this_step.contains(fid))
@@ -2873,7 +2875,7 @@ impl ClockLifecycleAudit {
         prop_assert_eq!(summary.reserved, reserved.len());
         prop_assert_eq!(summary.between_tries, between.len());
         prop_assert_eq!(summary.abandoned, abandoned.len());
-        let expected_abandoned_total: usize = self.abandoned_bodies.values().sum();
+        let expected_abandoned_total: usize = self.abandoned_functions.values().sum();
         prop_assert_eq!(abandoned.len(), expected_abandoned_total);
 
         // Verify deadline_at consistency across active firing views.
@@ -3564,7 +3566,8 @@ proptest! {
                     let active_ids: BTreeSet<u64> =
                         in_flight.iter().map(|f| f.firing.get()).collect();
                     if !active_ids.is_empty() {
-                        // Optionally adjust time right before releasing the gated body.
+                        // Optionally adjust time right before releasing the
+                        // gated transition function.
                         match timing {
                             ReleaseTiming::Immediately => {}
                             ReleaseTiming::MoveRealTimeBeforeLimit => {

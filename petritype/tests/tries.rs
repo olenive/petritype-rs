@@ -687,7 +687,8 @@ fn a_run_waits_for_a_failed_firings_function_then_fires_what_is_enabled() {
 }
 
 /// A receipt whose drop takes 20 ms: a result that comes back late keeps
-/// its body's thread that long after its function has returned.
+/// its transition function's thread that long after its function has
+/// returned.
 #[derive(Clone, Debug)]
 struct SlowReceipt;
 
@@ -698,10 +699,11 @@ impl Drop for SlowReceipt {
 }
 
 /// Example 21 in a concurrent run, `Charge`'s late receipt slow to drop on
-/// its body's thread: `Refund` launches only once that thread has let go,
-/// after `function_returned`, and never between the function's return and
-/// then, nor in the pass that finds `Charge` past its limit. Repeated, as
-/// where the run finds the limit passed depends on its threads.
+/// its transition function's thread: `Refund` launches only once that
+/// thread has let go, after `function_returned`, and never between the
+/// function's return and then, nor in the pass that finds `Charge` past its
+/// limit. Repeated, as where the run finds the limit passed depends on its
+/// threads.
 #[test]
 fn a_launch_waits_for_the_thread_of_a_function_that_returned() {
     for round in 0..5 {
@@ -814,7 +816,7 @@ fn a_run_names_only_the_functions_it_does_not_wait_for() {
             .switched_off_when_failed(declared);
         }
         let mut net = b.build().unwrap();
-        // Three threads, for the three bodies at once.
+        // Three threads, for the three functions at once.
         let three = Launch {
             threads: std::num::NonZeroUsize::new(3),
             wait: false,
@@ -3028,7 +3030,8 @@ fn a_try_due_waits_while_a_function_is_abandoned_elsewhere_in_the_tree() {
 }
 
 /// `catch_up` and `catch_up_deep` hand back every firing they end, even when
-/// another firing is swept while landing a returned body or an inline retry.
+/// another firing is swept while landing a returned transition function or
+/// an inline retry.
 #[test]
 fn catch_up_hands_back_firings_swept_while_landing_another() {
     // 1. Returned firing (lands) alongside a between-tries firing whose
@@ -3189,8 +3192,8 @@ fn catch_up_hands_back_firings_swept_while_landing_another() {
         Some(FailureKind::DeadlinePassed)
     );
 
-    // 4. An inline retry whose body moves time past another firing's deadline
-    //    before landing during `catch_up`.
+    // 4. An inline retry whose transition function moves time past another
+    //    firing's deadline before landing during `catch_up`.
     let hand = ManualTime::new(nine());
     let advance_during_retry = hand.clone();
     let gate = Gate::new();
@@ -3352,8 +3355,9 @@ fn a_firing_cancelled_between_tries_while_its_timed_out_try_runs_keeps_its_put_b
     hand.move_on(secs(5));
 
     // `cancel_in_flight` sweeps try 1 past its real-time limit into
-    // between-tries (abandoning the running body), then cancels the
-    // between-tries firing and puts `first_token` back into `Orders`.
+    // between-tries (abandoning the running transition function), then
+    // cancels the between-tries firing and puts `first_token` back into
+    // `Orders`.
     let ended = net.cancel_in_flight();
     assert_eq!(ended, std::slice::from_ref(&firing));
     assert_eq!(net.abandoned().len(), 1);
@@ -3368,8 +3372,9 @@ fn a_firing_cancelled_between_tries_while_its_timed_out_try_runs_keeps_its_put_b
     // Reading enabling degree caches answers while `first_token` is held.
     assert_eq!(net.enabling_degree(charge), 1);
 
-    // Once the abandoned body returns and `catch_up` notices it, `first_token`
-    // becomes free inside the net call and kept answers are invalidated.
+    // Once the abandoned transition function returns and `catch_up` notices
+    // it, `first_token` becomes free inside the net call and kept answers
+    // are invalidated.
     gate.open();
     returns.next();
     assert_eq!(
@@ -3389,9 +3394,10 @@ fn a_firing_cancelled_between_tries_while_its_timed_out_try_runs_keeps_its_put_b
 /// resting between tries past its deadline.
 #[test]
 fn a_try_past_both_real_time_limit_and_net_time_deadline_ends_in_one_sweep() {
-    // 1. Threaded body still parked when both limits pass: `catch_up` fails
-    //    try 1 as timed out (abandoned) and immediately ends the firing as
-    //    `DeadlinePassed`, handing it back and unblocking subsequent advances.
+    // 1. Threaded transition function still parked when both limits pass:
+    //    `catch_up` fails try 1 as timed out (abandoned) and immediately
+    //    ends the firing as `DeadlinePassed`, handing it back and
+    //    unblocking subsequent advances.
     let hand = ManualTime::new(nine());
     let gate = Gate::new();
     let held = gate.clone();
@@ -3459,10 +3465,11 @@ fn a_try_past_both_real_time_limit_and_net_time_deadline_ends_in_one_sweep() {
     assert!(net.catch_up().is_empty());
     assert!(net.abandoned().is_empty());
 
-    // 2. Inline body that runs past both limits on a moving clock ends as
-    //    `DeadlinePassed` within `fire` itself, rather than staying between tries.
+    // 2. Inline transition function that runs past both limits on a moving
+    //    clock ends as `DeadlinePassed` within `fire` itself, rather than
+    //    staying between tries.
     let hand = ManualTime::new(nine());
-    let move_in_body = hand.clone();
+    let move_in_function = hand.clone();
     let mut b = NetBuilder::new();
     b.clock(Clock::simulated(nine()).rate(1.0).source(hand));
     let orders = b.place::<u32>("Orders");
@@ -3474,7 +3481,7 @@ fn a_try_past_both_real_time_limit_and_net_time_deadline_ends_in_one_sweep() {
             (TakeArc::new(orders).named("order"),),
             (paid.named("paid"),),
             move |order: Lent<u32>| {
-                move_in_body.move_on(secs(4));
+                move_in_function.move_on(secs(4));
                 (*order,)
             },
         )

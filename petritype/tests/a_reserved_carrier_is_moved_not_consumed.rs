@@ -5,10 +5,10 @@
 //! name is refused with [`NetError::CarrierBusy`], until the reservation has
 //! landed, failed or been cancelled. An arc whose tokens are all passed on,
 //! by an output arc or a reach that declares no number, moves the token, and
-//! the reservation is launched where it arrives. A read goes ahead. A body's
-//! removal of such a token from a net it holds fails its firing, in the
-//! program's words. A reservation in a net a firing holds is not reached by
-//! the program to launch or cancel it.
+//! the reservation is launched where it arrives. A read goes ahead. A
+//! transition function's removal of such a token from a net it holds fails
+//! its firing, in the program's words. A reservation in a net a firing
+//! holds is not reached by the program to launch or cancel it.
 
 mod support;
 
@@ -22,7 +22,7 @@ use support::gate::Gate;
 
 /// A worker: `In`, holding 1 and 2, and `Out`, both ports, and `Work`, which
 /// waits for its launch and moves a number from `In` to `Out`, two at once,
-/// its body inline; a launch with `false` fails it.
+/// its transition function inline; a launch with `false` fails it.
 fn worker() -> Net {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("In");
@@ -417,9 +417,10 @@ fn ferry() -> Net {
 }
 
 /// `Board` takes a carrier from `Dock` and a ferry from `Ferries`, and its
-/// body moves the carrier onto the ferry's `Deck`, by a reach that passes it
-/// on as `reach` declares it; the ferry is passed on to `Ferries` with
-/// `whole`, else consumed. Gives the net, `Dock`, `Ferries` and `Board`.
+/// transition function moves the carrier onto the ferry's `Deck`, by a
+/// reach that passes it on as `reach` declares it; the ferry is passed on
+/// to `Ferries` with `whole`, else consumed. Gives the net, `Dock`,
+/// `Ferries` and `Board`.
 fn boarding(reach: Reach, whole: bool) -> (Net, PlaceRef<Net>, PlaceRef<Net>, TransitionId) {
     let mut b = NetBuilder::new();
     let dock = b.place_nested::<Net>("Dock");
@@ -630,14 +631,15 @@ fn a_read_goes_ahead_and_leaves_the_reservation_standing() {
     }
 }
 
-// ----- Rule 4: a body does not remove a busy carrier --------------------------------
+// ----- Rule 4: a transition function does not remove a busy carrier -----------------
 
-/// A body's removal, from a net it holds, of a token whose net has a firing
-/// reserved, at depth 0 and one level deeper, fails its firing in the words
-/// the program's removal is refused with, whether or not the body heeds the
-/// `Err`: nothing it wrote lands, and the reservation stands where it was.
+/// A transition function's removal, from a net it holds, of a token whose
+/// net has a firing reserved, at depth 0 and one level deeper, fails its
+/// firing in the words the program's removal is refused with, whether or
+/// not the function heeds the `Err`: nothing it wrote lands, and the
+/// reservation stands where it was.
 #[test]
-fn a_body_s_removal_of_a_carrier_with_a_reservation_fails_its_firing() {
+fn a_transition_function_s_removal_of_a_carrier_with_a_reservation_fails_its_firing() {
     for depth in [0, 1] {
         for heeds in [true, false] {
             let Around {

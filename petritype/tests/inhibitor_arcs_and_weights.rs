@@ -91,7 +91,7 @@ fn an_inhibitor_arc_enables_only_while_its_place_holds_fewer_than_its_count() {
 }
 
 #[test]
-fn an_inhibitor_arc_hands_the_body_nothing_and_takes_nothing() {
+fn an_inhibitor_arc_hands_the_transition_function_nothing_and_takes_nothing() {
     let (mut net, inbox, alarms, t) = guarded(Some(2));
     net.record_events(true);
     net.put(alarms, 7);
@@ -232,7 +232,7 @@ fn a_token_out_with_a_firing_is_not_counted() {
 }
 
 #[test]
-fn an_inhibitor_arc_is_listed_and_named_after_the_body_inputs() {
+fn an_inhibitor_arc_is_listed_and_named_after_the_transition_function_inputs() {
     let mut b = NetBuilder::new();
     let (orders, done) = order_places(&mut b);
     let alarms = b.place::<u32>("Alarms");
@@ -499,8 +499,8 @@ fn an_inhibitor_arc_follows_the_rules_of_every_input_arc() {
             }),
         }
     );
-    // It hands the body no token, so no arc is paired with it, on either
-    // side.
+    // It hands the transition function no token, so no arc is paired with
+    // it, on either side.
     let mut b = NetBuilder::new();
     let (orders, done) = order_places(&mut b);
     let flags = b.place::<bool>("Flags");
@@ -899,10 +899,10 @@ fn a_list_of_1_on_a_take_or_a_read_arc_fires_as_the_arc_without_one() {
 }
 
 /// A guard and a priority that ask for an arc of a list of 1 are handed a
-/// slice of its one token, as the body is handed a list; asking for the
-/// token alone is refused when the net is built.
+/// slice of its one token, as the transition function is handed a list;
+/// asking for the token alone is refused when the net is built.
 #[test]
-fn a_list_of_1_hands_a_guard_and_a_priority_a_slice_as_it_hands_the_body_a_list() {
+fn a_list_of_1_hands_a_guard_and_a_priority_a_slice_as_it_hands_the_function_a_list() {
     let built = |guard: Guard| {
         let mut b = NetBuilder::new();
         let p = b.place::<u32>("P");

@@ -40,8 +40,8 @@ fn failed_firing(waited: Result<Option<TransitionId>, NetError>) -> FiringFailed
     }
 }
 
-/// The error a failing body returns, so that the failure has something to
-/// say for itself.
+/// The error a failing transition function returns, so that the failure has
+/// something to say for itself.
 #[derive(Debug)]
 struct Broken;
 

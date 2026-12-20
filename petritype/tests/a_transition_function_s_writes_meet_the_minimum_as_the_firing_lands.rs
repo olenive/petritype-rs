@@ -1,24 +1,25 @@
-//! A body's writes into a net its token carries meet a place's limits at two
-//! moments. A put that would take a place over its capacity, the body's
-//! earlier writes there counted, is refused as it is made and fails the
-//! firing as the body's failure. A removal is not judged as it is made: as
-//! the firing lands, before anything lands, each place the body wrote to is
-//! judged on the whole of its writes there, and where they would leave it
-//! with fewer tokens present than before and fewer than its minimum, the
-//! firing fails as a result that could not be placed, as one whose body put
-//! fewer than a reach entry's least, nothing landed and its tokens back. So
-//! a body that removes puts others there before it returns.
+//! A transition function's writes into a net its token carries meet a
+//! place's limits at two moments. A put that would take a place over its
+//! capacity, the function's earlier writes there counted, is refused as it
+//! is made and fails the firing as the function's failure. A removal is not
+//! judged as it is made: as the firing lands, before anything lands, each
+//! place the function wrote to is judged on the whole of its writes there,
+//! and where they would leave it with fewer tokens present than before and
+//! fewer than its minimum, the firing fails as a result that could not be
+//! placed, as one whose function put fewer than a reach entry's least,
+//! nothing landed and its tokens back. So a function that removes puts
+//! others there before it returns.
 
 use petritype::{
     FailureKind, Firing, FiringFailed, Launch, Lent, Net, NetBuilder, NetError, NetId, Outcome,
     PassOn, PlaceRef, Reach, Stepping, TakeArc, TransitionId,
 };
 
-/// One write of the body, in order.
+/// One write of the transition function, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Act {
-    /// Removes the oldest token of the place named that the body has not
-    /// removed already.
+    /// Removes the oldest token of the place named that the transition
+    /// function has not removed already.
     Remove(&'static str),
     /// Puts this number into the place named.
     Put(&'static str, u32),
@@ -188,10 +189,10 @@ fn fails_as_it_lands(yard: &Yard, firing: &Firing, place: &str, present: u32, le
 
 /// Row by row, at a driver's seat that keeps 1 and holds 1, of capacity 2:
 /// removing the old driver then putting the new one lands, and so does
-/// putting first; removing alone fails as the firing lands, the body told
-/// nothing at its removal, and nothing changes.
+/// putting first; removing alone fails as the firing lands, the transition
+/// function told nothing at its removal, and nothing changes.
 #[test]
-fn a_removal_is_judged_with_the_body_s_later_puts_as_the_firing_lands() {
+fn a_removal_is_judged_with_the_transition_function_s_later_puts_as_the_firing_lands() {
     let mut swap = yard(
         truck(&[1], Some(2), false),
         &[Act::Remove("Driver"), Act::Put("Driver", 2)],
@@ -260,9 +261,10 @@ fn a_removal_made_good_by_a_later_put_lands() {
     assert_eq!(numbers(&two_for_none, "Driver"), [1, 2]);
 }
 
-/// Over the capacity is refused as the put is made, the body's earlier
-/// writes counted, and fails the firing as the body's failure: putting the
-/// new driver first at a seat of capacity 1.
+/// Over the capacity is refused as the put is made, the transition
+/// function's earlier writes counted, and fails the firing as the
+/// function's failure: putting the new driver first at a seat of capacity
+/// 1.
 #[test]
 fn a_put_over_the_capacity_is_refused_as_it_is_made() {
     let put_first = yard(
@@ -307,8 +309,8 @@ fn a_put_over_the_capacity_is_refused_as_it_is_made() {
 /// The swap at a place of exactly one, minimum 1 and capacity 1, full: the
 /// reach into a place with a capacity declares a most, the firing reserves
 /// room for it from its first moment, and a full place has none, so the
-/// transition is not enabled and its body never runs, whichever order it
-/// would write in.
+/// transition is not enabled and its transition function never runs,
+/// whichever order it would write in.
 #[test]
 fn a_swap_at_a_place_of_exactly_one_waits_for_the_room_its_reach_needs() {
     for acts in [
@@ -329,7 +331,7 @@ fn a_swap_at_a_place_of_exactly_one_waits_for_the_room_its_reach_needs() {
 }
 
 /// Each place is judged on its own writes, and the first short, in the
-/// order of the body's first write to each, is named.
+/// order of the transition function's first write to each, is named.
 #[test]
 fn each_place_is_judged_on_its_own_writes_and_the_first_short_is_named() {
     let mut both = yard(
@@ -444,10 +446,10 @@ fn cabbed_truck() -> Net {
     b.build().unwrap()
 }
 
-/// A body writes into the subnet of the net its token carries through the
-/// window of its port, which its reach names, both nets exposed, and a
-/// removal there is judged as the firing lands, as one in the carried net
-/// is.
+/// A transition function writes into the subnet of the net its token
+/// carries through the window of its port, which its reach names, both nets
+/// exposed, and a removal there is judged as the firing lands, as one in
+/// the carried net is.
 #[test]
 fn a_removal_through_a_window_is_judged_as_the_firing_lands() {
     let window = |acts: &'static [Act]| {

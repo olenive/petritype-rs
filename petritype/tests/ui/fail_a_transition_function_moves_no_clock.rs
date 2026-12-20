@@ -1,6 +1,6 @@
-//! A body moves no clock: a net it reaches through a token it took or reads
-//! is lent as a `CarriedNet` or a `&Net`, which tell the clock's reading
-//! and cannot advance it, give it a rate or make it again.
+//! A transition function moves no clock: a net it reaches through a token
+//! it took or reads is lent as a `CarriedNet` or a `&Net`, which tell the
+//! clock's reading and cannot advance it, give it a rate or make it again.
 
 use std::time::Duration;
 

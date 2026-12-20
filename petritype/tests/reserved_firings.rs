@@ -1,8 +1,8 @@
 //! A firing reserved, then launched on request: a transition that waits for
 //! its launch has its firing reserved when it is chosen, its tokens held and
-//! its body not started, until a `launch`, a launch control or a cancelling,
-//! of every firing or of that one. While its transition is switched off, it
-//! is not launched.
+//! its transition function not started, until a `launch`, a launch control
+//! or a cancelling, of every firing or of that one. While its transition is
+//! switched off, it is not launched.
 
 mod support;
 
@@ -22,8 +22,8 @@ use petritype::{CommandError, Marking, Params, Templates};
 use support::gate::Gate;
 use support::{UNTIMED, timeless};
 
-/// What the bodies of [`approval`] saw: each launch value, in the order
-/// the bodies started.
+/// What the functions of [`approval`] saw: each launch value, in the order
+/// the functions started.
 type Seen = Arc<Mutex<Vec<Value>>>;
 
 /// A net whose `Approve` waits for its launch, with `concurrency` of its
@@ -193,8 +193,9 @@ fn a_transition_that_does_not_wait_is_reserved_and_launched_in_one_moment() {
 
 /// A named fire of a transition that waits for its launch reserves it: the
 /// firing has the next id, its tokens are taken, its `Reserved` is logged
-/// with them and it is counted as reserved, but its body does not start
-/// and it is not in flight. The firing handed back says it is reserved.
+/// with them and it is counted as reserved, but its transition function
+/// does not start and it is not in flight. The firing handed back says it
+/// is reserved.
 #[test]
 fn a_fire_reserves_takes_the_tokens_and_starts_nothing() {
     let (mut net, places, approve, seen) = approval(&[5], 1);
@@ -206,7 +207,10 @@ fn a_fire_reserves_takes_the_tokens_and_starts_nothing() {
     assert!(reserved.reserved_at().is_some() && reserved.launched_at().is_none());
     assert!(reserved.outcome().is_none());
     assert_eq!(net.count(places.inbox.id()), 0, "its token is taken");
-    assert!(seen.lock().unwrap().is_empty(), "its body has not started");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "its function has not started"
+    );
     assert!(net.in_flight().is_empty() && net.firings_in_flight().is_empty());
     assert!(!net.is_in_flight(approve));
     assert_eq!(net.counts(), counts(1, 0, 0, 0));
@@ -559,11 +563,11 @@ fn a_reserved_firing_reads_the_parameters_at_its_launch() {
     assert_eq!(values(&net, out), [15], "the scale at the launch");
 }
 
-/// At its launch the body is handed the value, its `Launched` tells the
-/// value and no tokens, which its `Reserved` told, and it is counted as
-/// launched; every other firing's value is none.
+/// At its launch the transition function is handed the value, its
+/// `Launched` tells the value and no tokens, which its `Reserved` told, and
+/// it is counted as launched; every other firing's value is none.
 #[test]
-fn the_launch_hands_the_body_its_value_and_tells_no_tokens_again() {
+fn the_launch_hands_the_transition_function_its_value_and_tells_no_tokens_again() {
     let (mut net, places, approve, seen) = approval(&[1, 2], 2);
     net.record_events(true);
     let first = net.fire(approve).unwrap().expect("named");
@@ -1034,8 +1038,8 @@ fn a_reserved_firing_holds_its_tokens_and_their_nets() {
         [(reserved.id(), hold, true)]
     );
 
-    // Launched, its body at the gate: it holds them still, no longer
-    // reserved.
+    // Launched, its transition function at the gate: it holds them still,
+    // no longer reserved.
     let launched = net.launch(reserved.id(), Value::None).unwrap();
     gate.arrivals(1);
     assert_eq!(
@@ -1121,12 +1125,13 @@ fn a_duplicate_copies_a_reservation_as_never_made() {
     );
 }
 
-/// A duplicate treats a reservation, and a firing in flight whose body it
-/// cannot carry, as never made: their tokens in their places, nothing
-/// reserved or in flight, and counts that leave both out, so that the room
-/// of their transition is whole. A duplicate's counts are the landed and
-/// the failed of the original, and its reserved and launched their sum, as
-/// a save gives them: a reservation a cancel ended reads as launched there.
+/// A duplicate treats a reservation, and a firing in flight whose
+/// transition function it cannot carry, as never made: their tokens in
+/// their places, nothing reserved or in flight, and counts that leave both
+/// out, so that the room of their transition is whole. A duplicate's counts
+/// are the landed and the failed of the original, and its reserved and
+/// launched their sum, as a save gives them: a reservation a cancel ended
+/// reads as launched there.
 #[cfg(feature = "serde")]
 #[test]
 fn a_duplicate_counts_neither_a_reservation_nor_a_firing_in_flight() {
@@ -1959,10 +1964,10 @@ fn a_cancel_is_refused_as_a_launch_is_for_naming_what_it_cancels() {
     assert_eq!(values(&net, out), [1]);
 }
 
-/// What refuses a launch for starting a body refuses no cancel: no thread,
-/// a function still running, and a net held still.
+/// What refuses a launch for starting a transition function refuses no
+/// cancel: no thread, a function still running, and a net held still.
 #[test]
-fn a_cancel_is_not_refused_for_what_starting_a_body_needs() {
+fn a_cancel_is_not_refused_for_what_starting_a_transition_function_needs() {
     let (mut net, _, approve, _) = approval(&[1, 2], 2);
     net.step().unwrap();
     net.set_thread_starter(no_thread);

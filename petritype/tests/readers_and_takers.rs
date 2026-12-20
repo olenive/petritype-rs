@@ -1,12 +1,13 @@
 //! Readers and takers: a read holds a share of its token in the firing until it
-//! lands, so readers overlap and every body runs off the net; a taker passes
-//! over a token being read for the oldest free one; a transition that fits only
-//! tokens being read is enabled and cannot launch; and every act that needs a
-//! token alone passes over or refuses one a reader holds, naming the firing.
+//! lands, so readers overlap and every transition function runs off the
+//! net; a taker passes over a token being read for the oldest free one; a
+//! transition that fits only tokens being read is enabled and cannot
+//! launch; and every act that needs a token alone passes over or refuses
+//! one a reader holds, naming the firing.
 //!
 //! A firing stays in flight until a call that lands lands it, so one whose
-//! body has returned holds its tokens across calls that land nothing; a
-//! body whose firing must stay in flight across a `fire`, a `step` or a
+//! function has returned holds its tokens across calls that land nothing; a
+//! function whose firing must stay in flight across a `fire`, a `step` or a
 //! `wait` waits at a gate until the test lets it through, never in a sleep.
 
 use std::num::NonZeroUsize;
@@ -25,8 +26,8 @@ mod support;
 use support::Waiting;
 use support::gate::{Gate, InTurn, PATIENCE};
 
-/// Room for every body a test here holds in flight at once: no test here
-/// is about the capacity in threads.
+/// Room for every transition function a test here holds in flight at once:
+/// no test here is about the capacity in threads.
 const ROOM: Launch = Launch {
     threads: NonZeroUsize::new(8),
     wait: false,
@@ -40,7 +41,7 @@ fn lands(net: &mut Net, firing: &Firing) {
     assert!(outcomes[0].landed(), "{outcomes:?}");
 }
 
-/// A body's failure.
+/// A transition function's failure.
 #[derive(Debug)]
 struct Refused;
 
@@ -92,10 +93,10 @@ fn cannot_launch(error: &NetError, transition: TransitionId, reader: TransitionI
 }
 
 /// `Stock` of numbers, `Look` and `Peek`, which each take a ticket and read
-/// the oldest number, each body waiting at its gate, and `Take`, which
-/// takes one into `Out`. `Look` has one ticket, and `Peek` none until the
-/// program puts one in `Peeks`. Exposed, so that the program may write
-/// anywhere.
+/// the oldest number, each transition function waiting at its gate, and
+/// `Take`, which takes one into `Out`. `Look` has one ticket, and `Peek`
+/// none until the program puts one in `Peeks`. Exposed, so that the program
+/// may write anywhere.
 struct Shelf {
     net: Net,
     stock: PlaceRef<u32>,
@@ -238,10 +239,10 @@ fn a_taker_passes_over_a_token_being_read_for_the_oldest_free_one() {
     assert_eq!(ids(&net, out)[3], one, "passed on, its id kept");
 }
 
-/// In the concurrent driver a reader holds its token while its body runs on
-/// a worker, and a taker takes the next token meanwhile: `Look` waits until
-/// `Take` has taken a number, which it could not do were `Look` run inside
-/// its launch, or did `Take` wait for the front token.
+/// In the concurrent driver a reader holds its token while its transition
+/// function runs on a worker, and a taker takes the next token meanwhile:
+/// `Look` waits until `Take` has taken a number, which it could not do were
+/// `Look` run inside its launch, or did `Take` wait for the front token.
 #[test]
 fn the_concurrent_driver_takes_the_next_token_while_a_reader_holds_the_first() {
     let (took, heard) = mpsc::channel::<u32>();
@@ -312,8 +313,8 @@ fn a_reset_arc_waits_while_a_token_it_would_take_is_being_read() {
     let pairs = b.place::<u32>("Pairs");
     let small = || Filter::function("small", |n: &u32| *n < 10);
     b.seed(looks, [(), (), ()]);
-    // One reader is in flight at a time, each body waiting at the next gate
-    // in turn.
+    // One reader is in flight at a time, each transition function waiting
+    // at the next gate in turn.
     let gates = [Gate::new(), Gate::new(), Gate::new()];
     let turns = InTurn::new(&gates);
     let (big_gate, look_gate) = (turns.clone(), turns);
@@ -434,8 +435,8 @@ fn a_survey_holds_what_it_was_handed_and_an_inhibitor_arc_holds_nothing() {
     let out = b.place::<u32>("Out");
     b.seed(stock, [1, 2, 3]);
     b.seed(gos, [(), (), ()]);
-    // Each body waits at a gate of its own, so that the three are in flight
-    // at once and end in the order the test lets them.
+    // Each transition function waits at a gate of its own, so that the
+    // three are in flight at once and end in the order the test lets them.
     let (looking, fumbling, surveying) = (Gate::new(), Gate::new(), Gate::new());
     let (look_gate, fumble_gate, survey_gate) =
         (looking.clone(), fumbling.clone(), surveying.clone());
@@ -524,7 +525,8 @@ fn a_survey_holds_what_it_was_handed_and_an_inhibitor_arc_holds_nothing() {
     lands(&mut net, &reading);
 
     // An inhibitor arc in flight holds nothing: Quiet's firing is in flight
-    // until a call lands it, whether its body has returned or not.
+    // until a call lands it, whether its transition function has returned
+    // or not.
     let quieting = net.fire(quiet).unwrap().expect("named");
     net.remove(stock.id(), three)
         .expect("an inhibitor arc holds nothing");
@@ -611,8 +613,8 @@ fn the_program_may_not_remove_replace_or_set_a_token_being_read() {
 }
 
 /// A wiring struct's field of `&'a T` holds its token in the firing as a
-/// tuple's `&T` does, and its body runs on a thread other than the
-/// caller's.
+/// tuple's `&T` does, and its transition function runs on a thread other
+/// than the caller's.
 #[test]
 fn a_wiring_field_that_reads_holds_its_token_until_the_firing_lands() {
     #[derive(Inputs)]
@@ -682,7 +684,7 @@ fn count(net: &Net, place: &str) -> usize {
 }
 
 /// `Yard`, a take-turns place of one worker net with a job to do, and
-/// `Look`, which reads it, its body waiting at `gate`.
+/// `Look`, which reads it, its transition function waiting at `gate`.
 fn yard(gate: Gate) -> (Net, PlaceRef<Net>, TransitionId) {
     let mut b = NetBuilder::new();
     b.exposed();
@@ -762,7 +764,7 @@ fn a_carrier_a_reader_holds_is_not_reached_into_nor_stepped() {
 }
 
 /// Two readers of one carrier in flight at once, each lent the net: each
-/// body waits at the gate until both have launched.
+/// transition function waits at the gate until both have launched.
 #[test]
 fn two_readers_of_one_carrier_overlap() {
     let gate = Gate::new();
@@ -1334,7 +1336,7 @@ fn a_reset_arc_whose_filter_is_over_all_waits_for_a_reserved_carrier_saying_why(
 // ----- the first token in use ------------------------------------------------------
 
 /// A post whose `File` takes a letter from its port `Inbox`, which holds
-/// one, into `Ledger`, its body waiting at `gate`.
+/// one, into `Ledger`, its transition function waiting at `gate`.
 fn letter_post(gate: Gate) -> Net {
     let mut b = NetBuilder::new();
     b.exposed();
@@ -1364,8 +1366,8 @@ struct PostRoom {
 
 /// `count` posts in the passive place `Posts`, each `File` waiting at
 /// `release`; `Look`, which reads a post and takes `G`'s token, one where
-/// `look`, its body waiting at `release`; and the transitions `more`
-/// declares, handed `Posts` and `Out`.
+/// `look`, its transition function waiting at `release`; and the
+/// transitions `more` declares, handed `Posts` and `Out`.
 fn post_room(
     count: usize,
     look: bool,
@@ -1651,8 +1653,8 @@ fn a_fire_whose_guard_answers_otherwise_when_asked_again_with_nothing_in_use_is_
 /// concurrent driver has a firing in flight, so the firing always has its
 /// way home: `Look`, launched by `each_round` while the worker works, is
 /// refused, the work lands, and the driver launches `Look` once the worker
-/// is at rest. The worker's body rings the bell as it starts, so that the
-/// run, waiting for it, has a round in which to try.
+/// is at rest. The worker's transition function rings the bell as it
+/// starts, so that the run, waiting for it, has a round in which to try.
 #[test]
 fn each_round_cannot_start_a_reader_of_a_carrier_the_driver_works_in() {
     let started = Arc::new(AtomicBool::new(false));

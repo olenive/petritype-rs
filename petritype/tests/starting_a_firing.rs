@@ -1,5 +1,5 @@
-//! `fire` starts a firing's body at its launch and returns at once: on a
-//! thread of its own, or, for an inline transition, within
+//! `fire` starts a firing's transition function at its launch and returns
+//! at once: on a thread of its own, or, for an inline transition, within
 //! the launch. Its result waits with the net until a call lands it. Nothing
 //! watches the time meanwhile: the net notices a firing out of time at its
 //! next call that lands, and refuses a late result.
@@ -14,8 +14,8 @@ use petritype::{
 mod support;
 use support::gate::{Gate, Returns};
 
-/// `Inbox -Work-> Out` with one token, the body waiting at `gate`, limited
-/// to `limit`.
+/// `Inbox -Work-> Out` with one token, the transition function waiting at
+/// `gate`, limited to `limit`.
 fn work(gate: Gate, limit: Duration) -> (Net, TransitionId, PlaceRef<u32>, PlaceRef<u32>) {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
@@ -57,12 +57,12 @@ fn failed_kind(firing: &Firing) -> Option<FailureKind> {
 }
 
 #[test]
-fn a_fired_firing_comes_home_at_a_catch_up_once_its_body_has_returned() {
+fn a_fired_firing_comes_home_at_a_catch_up_once_its_transition_function_has_returned() {
     let gate = Gate::new();
     let (mut net, work, _, out) = work(gate.clone(), Duration::from_secs(10));
     let returns = Returns::of(&mut net);
     let firing = net.fire(work).unwrap().expect("named");
-    assert_eq!(net.in_flight(), [work], "in flight while its body runs");
+    assert_eq!(net.in_flight(), [work], "in flight while its function runs");
     assert!(net.catch_up().is_empty(), "nothing has returned");
 
     gate.open();
@@ -86,7 +86,8 @@ fn a_late_result_is_refused_and_its_return_told() {
     net.record_events(true);
     let returns = Returns::of(&mut net);
     let firing = net.fire(work).unwrap().expect("named");
-    // The body is held at its gate: the sleep only lets its time run out.
+    // The transition function is held at its gate: the sleep only lets its
+    // time run out.
     thread::sleep(limit * 2);
     assert_eq!(net.in_flight(), [work], "a read notices nothing");
 
@@ -107,8 +108,9 @@ fn a_late_result_is_refused_and_its_return_told() {
 }
 
 /// A late result that comes home before the net noticed fails as timed out
-/// when it lands, with nothing left running. That the body has returned is
-/// heard through `wake_on_return`, which also frees its thread.
+/// when it lands, with nothing left running. That the transition function
+/// has returned is heard through `wake_on_return`, which also frees its
+/// thread.
 #[test]
 fn a_late_result_landed_before_the_net_noticed_fails_timed_out() {
     let limit = Duration::from_millis(30);
@@ -117,7 +119,8 @@ fn a_late_result_landed_before_the_net_noticed_fails_timed_out() {
     net.record_events(true);
     let returns = Returns::of(&mut net);
     let firing = net.fire(work).unwrap().expect("named");
-    // The body is held at its gate: the sleep only lets its time run out.
+    // The transition function is held at its gate: the sleep only lets its
+    // time run out.
     thread::sleep(limit * 2);
     gate.open();
     returns.next();

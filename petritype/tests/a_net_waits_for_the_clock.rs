@@ -565,7 +565,8 @@ fn a_run_that_ends_does_not_sleep_for_a_net_no_step_enters() {
 
 /// `Look`, inline, which takes the one token of `Lamp`, reads external
 /// state, is asked again every 10 seconds, and is enabled while `open`
-/// says so; its body tells `launched` the instant it was launched at.
+/// says so; its transition function tells `launched` the instant it was
+/// launched at.
 fn look(
     b: &mut NetBuilder,
     open: impl Fn() -> bool + Send + Sync + 'static,

@@ -32,8 +32,9 @@ use support::Waiting;
 use support::gate::Gate;
 
 /// Opens its gate as it is dropped: held by code about to panic, it opens
-/// the gate as the panic unwinds, so that a body waiting there is still
-/// running when that code panics and returns before the panic comes out.
+/// the gate as the panic unwinds, so that a transition function waiting
+/// there is still running when that code panics and returns before the
+/// panic comes out.
 struct OpensAsItUnwinds(Gate);
 
 impl Drop for OpensAsItUnwinds {
@@ -92,7 +93,7 @@ fn keyed_names() -> (Net, PlaceRef<String>, TransitionId, Arc<AtomicBool>) {
 }
 
 #[test]
-fn a_key_function_that_panics_in_a_take_puts_the_body_back() {
+fn a_key_function_that_panics_in_a_take_leaves_the_token_where_it_was() {
     for how in ["fire", "unnamed fire", "step", "sequential", "concurrent"] {
         let (mut net, names, leave, fragile) = keyed_names();
         fragile.store(true, Ordering::SeqCst);
@@ -283,16 +284,16 @@ fn a_launch_that_panics_takes_none_of_its_tokens() {
 // ----- a concurrent driver that panics on its own thread -------------------
 
 /// `Slow` takes from `A` and `Other` from `B`, each into `Done`; `Slow` is
-/// declared first, so it launches first, and its body waits at `held`.
-/// `question` says what of `Other`'s panics once `Slow` has launched: its
-/// `"guard"`, its `"priority"` or the net's `"selector"`. Each gives the
-/// same answer for the same inputs, so each panics on what `Slow`'s launch
-/// changed, and opens `held` as its panic unwinds. For a guard `Other` also
-/// waits for `A` to be empty, through an inhibitor arc, which holds it back
-/// before its guard is asked, and the guard panics whenever it is asked;
-/// for a priority `Other` surveys `A`, and its priority panics once `A` is
-/// empty; and the selector panics once `Slow` is not among the transitions
-/// it is offered.
+/// declared first, so it launches first, and its transition function waits
+/// at `held`. `question` says what of `Other`'s panics once `Slow` has
+/// launched: its `"guard"`, its `"priority"` or the net's `"selector"`.
+/// Each gives the same answer for the same inputs, so each panics on what
+/// `Slow`'s launch changed, and opens `held` as its panic unwinds. For a
+/// guard `Other` also waits for `A` to be empty, through an inhibitor arc,
+/// which holds it back before its guard is asked, and the guard panics
+/// whenever it is asked; for a priority `Other` surveys `A`, and its
+/// priority panics once `A` is empty; and the selector panics once `Slow`
+/// is not among the transitions it is offered.
 fn two_lanes(question: &str, held: &Gate) -> (Net, [PlaceRef<u32>; 3]) {
     let mut b = NetBuilder::new();
     let a = b.place::<u32>("A");
@@ -375,8 +376,9 @@ fn slow_landed_first(net: &Net, places: [PlaceRef<u32>; 3]) {
     assert_eq!(landed, [10], "Slow landed");
 }
 
-/// `Slow`'s body waits at a gate that the question opens as its panic
-/// unwinds, so that `Slow` is still running when the question panics.
+/// `Slow`'s transition function waits at a gate that the question opens as
+/// its panic unwinds, so that `Slow` is still running when the question
+/// panics.
 #[test]
 fn a_question_that_panics_mid_sweep_lands_the_firing_in_flight_first() {
     for indefinitely in [false, true] {
@@ -410,16 +412,16 @@ fn a_question_that_panics_mid_sweep_lands_the_firing_in_flight_first() {
     }
 }
 
-/// Two threads, so that two bodies run at once.
+/// Two threads, so that two functions run at once.
 fn two_threads() -> Mode {
     Mode::ConcurrentWith {
         threads: std::num::NonZeroUsize::new(2).expect("not zero"),
     }
 }
 
-/// `Slow`'s body waits at a gate that `each_round` opens as its panic
-/// unwinds, so that `Slow` is still airborne then, and lands before the
-/// panic goes on.
+/// `Slow`'s transition function waits at a gate that `each_round` opens as
+/// its panic unwinds, so that `Slow` is still airborne then, and lands
+/// before the panic goes on.
 #[test]
 fn a_panic_of_each_round_lands_the_firing_in_flight_first() {
     let held = Gate::new();
@@ -501,7 +503,7 @@ fn a_key_function_that_panics_at_a_landing_fails_that_firing_and_lets_the_others
         matches!(&refused.why, KeyFault::Panicked(message) if message.contains("the key function broke on 1")),
         "{refused}"
     );
-    assert!(net.in_flight().is_empty(), "both bodies are home");
+    assert!(net.in_flight().is_empty(), "both functions are home");
     assert!(!net.is_in_flight(fast) && !net.is_in_flight(slow));
     assert_eq!(
         net.tokens(left.id()).map(|(id, _)| id).collect::<Vec<_>>(),

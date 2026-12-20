@@ -26,7 +26,8 @@ struct Config {
     max_weight: f32,
 }
 
-/// A body's failure, erased into [`petritype::FiringFailed`] by the engine.
+/// A transition function's failure, erased into [`petritype::FiringFailed`]
+/// by the engine.
 #[derive(Debug)]
 struct Refused;
 
@@ -81,7 +82,11 @@ fn placed_in(net: &Net, arc: usize, place: PlaceId) -> Vec<PlacedToken> {
 /// Fires until nothing is enabled, and says how many firings that took.
 fn run(net: &mut Net) -> usize {
     let mut fired = 0;
-    while net.step_one().expect("no body in this net fails").is_some() {
+    while net
+        .step_one()
+        .expect("no function in this net fails")
+        .is_some()
+    {
         fired += 1;
     }
     fired
@@ -142,7 +147,10 @@ fn the_weigh_example_fires() {
     });
     assert_eq!(net.enabled(), [weigh]);
     assert!(net.is_enabled(weigh));
-    assert_eq!(net.step_one().expect("this body cannot fail"), Some(weigh));
+    assert_eq!(
+        net.step_one().expect("this function cannot fail"),
+        Some(weigh)
+    );
 
     assert_eq!(net.count(inbox.id()), 0, "a reset arc emptied it");
     assert_eq!(net.count(config.id()), 1, "a read arc consumed nothing");
@@ -247,7 +255,7 @@ fn a_reset_arc_with_a_least_of_one_empties_its_place() {
 
 #[test]
 fn a_read_arc_reads_without_consuming() {
-    // What the body saw, and where it lay.
+    // What the transition function saw, and where it lay.
     let seen = Arc::new(Mutex::new(Vec::<(Config, usize)>::new()));
     let log = Arc::clone(&seen);
 
@@ -290,7 +298,7 @@ fn a_read_arc_reads_without_consuming() {
     assert_eq!(
         *seen.lock().unwrap(),
         [(Config { max_weight: 10.0 }, lies)],
-        "the body saw the token where it lies"
+        "the function saw the token where it lies"
     );
     assert_eq!(values(&net, out.id()), [10]);
 }
@@ -832,7 +840,7 @@ fn an_unknown_transition_is_rejected() {
 }
 
 #[test]
-fn a_body_that_returns_err_has_its_inputs_back_and_leaves_the_net_usable() {
+fn a_transition_function_that_returns_err_has_its_inputs_back_and_leaves_the_net_usable() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
@@ -904,11 +912,11 @@ fn a_body_that_returns_err_has_its_inputs_back_and_leaves_the_net_usable() {
     assert_eq!(net.counts().landed, 1);
 }
 
-/// A body that fails is no error of `fire`, which launched it: the
-/// failure is the firing's outcome, which `wait` hands back, and
+/// A transition function that fails is no error of `fire`, which launched
+/// it: the failure is the firing's outcome, which `wait` hands back, and
 /// `into_result` gives it as an error.
 #[test]
-fn a_failing_body_is_its_firing_s_outcome() {
+fn a_failing_transition_function_is_its_firing_s_outcome() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
@@ -947,8 +955,8 @@ fn a_failing_body_is_its_firing_s_outcome() {
     assert!(net.is_enabled(fussy), "its input is back");
 }
 
-/// A body keeps no state between firings, so a count of them is a token the
-/// body takes and hands on.
+/// A transition function keeps no state between firings, so a count of them
+/// is a token the function takes and hands on.
 #[test]
 fn a_count_of_firings_is_a_token() {
     let mut b = NetBuilder::new();
@@ -1054,15 +1062,15 @@ fn two_takes_share_a_place_and_so_do_a_take_and_a_read() {
     assert_eq!(value.downcast_ref::<u32>(), Some(&3));
 }
 
-/// DESIGN §6.6: a body keeps no state between firings, so a net that does
-/// a body's work is a token it takes and passes on. A carried net fires on
-/// its own turn, never in a body's: `Feed` puts work in at one port, the
-/// net does it on its turns, and `Collect`, enabled once there is
-/// something at the other port, takes it out.
+/// DESIGN §6.6: a transition function keeps no state between firings, so a
+/// net that does a function's work is a token it takes and passes on. A
+/// carried net fires on its own turn, never in a function's: `Feed` puts
+/// work in at one port, the net does it on its turns, and `Collect`,
+/// enabled once there is something at the other port, takes it out.
 #[test]
-fn a_net_carried_by_a_token_does_a_bodys_work_on_its_own_turns() {
+fn a_net_carried_by_a_token_does_a_transition_function_s_work_on_its_own_turns() {
     // The inner net triples whatever is put into its input place. The
-    // bodies that feed and empty it are outside it, at its ports.
+    // functions that feed and empty it are outside it, at its ports.
     let mut inner_b = NetBuilder::new();
     let inner_in = inner_b.place::<u32>("Inner in");
     let inner_out = inner_b.place::<u32>("Inner out");

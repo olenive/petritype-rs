@@ -294,7 +294,7 @@ fn a_reader_of_a_place_whose_only_token_a_firing_took_waits_anew() {
 /// Chosen to fire and still enabled, a transition starts again at the
 /// reading then: one firing each time it comes due, whatever its
 /// auto-concurrency. Launched as chosen or reserved alike. Two threads,
-/// for two bodies of `Ping` in flight at once.
+/// for two functions of `Ping` in flight at once.
 #[test]
 fn chosen_and_still_enabled_it_starts_again() {
     let two = Launch {
@@ -548,11 +548,11 @@ fn the_firings_one_call_cancels_are_one_change() {
     assert_eq!(net.enabled_since(send), Some(nine() + secs(5)));
 }
 
-/// A landing is one change, noted before its `Landed` is told: a body that
-/// takes a token from a place of a net its token carries and puts it back
-/// there does not start over the wait of a transition of that net that
-/// reads the place; nor does a firing that passes a token back to the
-/// place it took it from, for a transition that reads another token
+/// A landing is one change, noted before its `Landed` is told: a transition
+/// function that takes a token from a place of a net its token carries and
+/// puts it back there does not start over the wait of a transition of that
+/// net that reads the place; nor does a firing that passes a token back to
+/// the place it took it from, for a transition that reads another token
 /// there.
 #[test]
 fn a_landing_that_puts_a_token_back_keeps_the_start() {

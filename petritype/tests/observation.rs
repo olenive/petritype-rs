@@ -93,7 +93,7 @@ impl fmt::Display for Loud {
     }
 }
 
-/// A body's error whose text counts how often it is made.
+/// A transition function's error whose text counts how often it is made.
 #[derive(Debug)]
 struct Told(Arc<AtomicUsize>);
 
@@ -221,7 +221,7 @@ fn an_observed_net_makes_the_failure_s_text_once() {
 fn the_version_and_the_counts_do_not_depend_on_observation() {
     for mode in [Mode::Sequential, Mode::Concurrent] {
         // A line that ends nothing early, so that what a concurrent run
-        // does is the same whichever body comes home first.
+        // does is the same whichever transition function comes home first.
         let run = |observed: bool| {
             let (renders, texts) = (Arc::default(), Arc::default());
             let (mut net, _) = carrying(line(3, &renders, &texts, false));
@@ -307,7 +307,7 @@ fn a_round_that_launches_in_several_steps_is_told_launch_by_launch_and_landing_b
     // `Free` waits, by an inhibitor arc, for `Gate` to be empty: the first
     // step of the round launches `Open`, which takes the gate's token, and
     // the second launches `Free` twice. All three land in the round's land
-    // phase, in the order launched. The bodies are inline, so all three
+    // phase, in the order launched. The functions are inline, so all three
     // have come home by then, whatever the clock says.
     let mut b = NetBuilder::new();
     let gate = b.place::<u32>("Gate");
@@ -616,7 +616,7 @@ fn a_write_through_a_scope_is_told_with_the_inner_net_as_it_left_it() {
 }
 
 #[test]
-fn a_body_s_writes_into_a_net_it_carries_are_told_before_its_landing_where_the_token_landed() {
+fn a_function_s_writes_into_a_net_it_carries_are_told_before_its_landing_where_the_token_landed() {
     let mut b = NetBuilder::new();
     let bay = b.place::<String>("Bay");
     b.port(bay);
@@ -832,17 +832,18 @@ fn an_observer_that_panics_at_a_launch_goes_on_once_the_launch_is_whole() {
     );
 }
 
-/// An inline body runs within its launch: an observer attached to stop
-/// that panics at the launch goes on once the body has landed.
+/// An inline transition function runs within its launch: an observer
+/// attached to stop that panics at the launch goes on once the firing has
+/// landed.
 #[test]
-fn an_observer_that_panics_at_an_inline_launch_goes_on_once_the_body_has_landed() {
+fn an_observer_that_panics_at_an_inline_launch_goes_on_once_the_firing_has_landed() {
     let (mut net, inbox, out, double, calls, others) = doubling_watched_by_a_panic(true, true);
 
     let fired = catch_unwind(AssertUnwindSafe(|| net.fire(double)));
     assert!(fired.is_err(), "the panic went on");
     assert!(
         net.in_flight().is_empty(),
-        "but only once the body had landed"
+        "but only once the firing had landed"
     );
     assert_eq!((net.count(inbox.id()), net.count(out.id())), (1, 1));
     assert_eq!(

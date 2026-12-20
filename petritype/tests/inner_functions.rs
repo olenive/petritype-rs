@@ -1,12 +1,13 @@
 //! Integration tests for `Net::fire_choice_with`: an unnamed `fire` that
 //! calls a function when the turn falls to a net inside.
 //!
-//! An inner firing runs its body within the unnamed `fire`, before the call
-//! returns, so a program that tells what is running learns of such a body
-//! only through this function, which the call makes once the inner firing
-//! has launched and before its body runs, with the net as the launch left
-//! it. These tests are the three ways down to an inner body (a token's net,
-//! a subnet, and a subnet inside a token's net), the net as the launch left
+//! An inner firing runs its transition function within the unnamed `fire`,
+//! before the call returns, so a program that tells what is running learns
+//! of such a transition function only through this function, which the
+//! call makes once the inner firing has launched and before its transition
+//! function runs, with the net as the launch left it. These tests are the
+//! three ways down to an inner transition function (a token's net, a
+//! subnet, and a subnet inside a token's net), the net as the launch left
 //! it, a function that panics, the turns that call nothing (the net's own
 //! firing, a call that fires nothing), a failure, and that the function
 //! changes nothing of what the call fires.
@@ -23,7 +24,8 @@ use support::{Waiting, timeless};
 
 // ----- a few nets -----------------------------------------------------------------
 
-/// What the bodies and the function saw, in the order they saw it.
+/// What the transition functions and the function saw, in the order they
+/// saw it.
 type Diary = Arc<Mutex<Vec<String>>>;
 
 /// What one call of the function was handed, owned.
@@ -81,8 +83,8 @@ impl Told {
     }
 }
 
-/// An inner net with `jobs` things to do, `Todo -Work-> Done`, whose body
-/// writes `"Work <n>"` in `diary` as it runs.
+/// An inner net with `jobs` things to do, `Todo -Work-> Done`, whose
+/// transition function writes `"Work <n>"` in `diary` as it runs.
 fn worker(jobs: u32, diary: &Diary) -> (Net, TransitionId) {
     let diary = Arc::clone(diary);
     let mut b = NetBuilder::new();
@@ -129,7 +131,7 @@ fn entries(diary: &Diary) -> Vec<String> {
 // ----- the three ways down --------------------------------------------------------
 
 #[test]
-fn a_token_s_net_is_told_of_once_before_its_body_runs() {
+fn a_token_s_net_is_told_of_once_before_its_transition_function_runs() {
     let diary = Diary::default();
     let (inner, work) = worker(2, &diary);
     let mut b = NetBuilder::new();
@@ -170,7 +172,7 @@ fn a_token_s_net_is_told_of_once_before_its_body_runs() {
     assert_eq!(
         entries(&diary),
         ["told Work", "Work 0", "told Work", "Work 1"],
-        "each body told of just before it ran"
+        "each transition function told of just before it ran"
     );
     let (fired, told) = fire_told(&mut net, &diary);
     assert!(fired.unwrap().is_none());
@@ -268,7 +270,7 @@ fn desk_with_one_job(diary: &Diary) -> (Net, PlaceId, TokenId, TransitionId, Pla
 }
 
 #[test]
-fn the_function_sees_the_firing_launched_and_its_body_not_yet_run() {
+fn the_function_sees_the_firing_launched_and_its_transition_function_not_yet_run() {
     let diary = Diary::default();
     let (mut net, desk, token, work, todo, done) = desk_with_one_job(&diary);
     let mut seen = Vec::new();
@@ -286,7 +288,7 @@ fn the_function_sees_the_firing_launched_and_its_body_not_yet_run() {
     assert_eq!(
         seen,
         [(0, 0, vec![work], vec![], vec![])],
-        "the job taken, Work in flight and no longer enabled, its body not yet run"
+        "the job taken, Work in flight and no longer enabled, its transition function not yet run"
     );
     let inside = net.nested(desk, token).unwrap()[0].1;
     assert_eq!(
@@ -352,7 +354,7 @@ fn a_function_that_panics_leaves_the_firing_landed() {
         Some(&"the function's own"),
         "the function's own panic"
     );
-    assert_eq!(entries(&diary), ["Work 0"], "the body ran");
+    assert_eq!(entries(&diary), ["Work 0"], "the transition function ran");
     let inside = net.nested(desk, token).unwrap()[0].1;
     assert_eq!(inside.count(done), 1);
     assert!(inside.in_flight().is_empty(), "nothing is left in flight");
@@ -407,7 +409,7 @@ fn the_net_s_own_firing_is_not_told_of() {
 }
 
 #[test]
-fn a_failed_body_was_told_of_with_the_path_its_failure_carries() {
+fn a_failed_transition_function_was_told_of_with_the_path_its_failure_carries() {
     #[derive(Debug)]
     struct Cracked;
     impl std::fmt::Display for Cracked {
@@ -555,7 +557,7 @@ fn a_fire_with_a_function_fires_as_an_unnamed_fire_does() {
 }
 
 #[test]
-fn each_inner_body_of_a_run_is_told_of_once() {
+fn each_inner_transition_function_of_a_run_is_told_of_once() {
     let diary = Diary::default();
     let mut net = busy(&diary);
     let mut told = Vec::new();
@@ -569,11 +571,11 @@ fn each_inner_body_of_a_run_is_told_of_once() {
         support::ended(&firing).unwrap();
         own += usize::from(firing.path().is_empty());
     }
-    let bodies = entries(&diary).len();
+    let calls = entries(&diary).len();
     assert_eq!(
-        bodies, 5,
+        calls, 5,
         "two jobs on the desk, two on the level, one in the hold"
     );
     assert_eq!(own, 2, "Forward twice, not told of");
-    assert_eq!(told, vec!["Work"; bodies]);
+    assert_eq!(told, vec!["Work"; calls]);
 }

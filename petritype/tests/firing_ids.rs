@@ -12,7 +12,7 @@ use petritype::{
 mod support;
 use support::{UNTIMED, Waiting, timeless};
 
-/// A body's own failure.
+/// A transition function's own failure.
 #[derive(Debug)]
 struct Refused;
 
@@ -219,7 +219,7 @@ fn step_fire_and_a_press_each_log_both_moments() {
 }
 
 #[test]
-fn a_failed_body_logs_its_launch_then_failed_of_kind_body_with_the_tokens_put_back() {
+fn a_failed_function_logs_launched_then_failed_of_kind_transition_function_with_its_tokens_back() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let rules = b.place::<u32>("Rules");
@@ -245,12 +245,12 @@ fn a_failed_body_logs_its_launch_then_failed_of_kind_body_with_the_tokens_put_ba
     let items = ids(&net, inbox.id());
     let rule = ids(&net, rules.id())[0];
 
-    net.step_one().expect_err("the body returns Err");
+    net.step_one().expect_err("the function returns Err");
     assert_eq!(ids(&net, inbox.id()), items, "put back where it was");
     // The token put back stands first again: out of the way, so that the
-    // next firing takes the one the body panics on.
+    // next firing takes the one the transition function panics on.
     net.remove(inbox.id(), items[0]).expect("removes");
-    net.fire_and_wait(check).expect_err("the body panics");
+    net.fire_and_wait(check).expect_err("the function panics");
 
     let events: Vec<Event> = timeless(net.drain_events());
     assert_eq!(events.len(), 5, "{events:?}");
@@ -287,7 +287,7 @@ fn a_failed_body_logs_its_launch_then_failed_of_kind_body_with_the_tokens_put_ba
     assert!(
         matches!(&events[4], Event::Failed { firing, kind: FailureKind::TransitionFunction, error, .. }
             if *firing == id(2) && error.starts_with("panicked")),
-        "a panic is the body's failure too, and the id goes on: {:?}",
+        "a panic is the function's failure too, and the id goes on: {:?}",
         events[4]
     );
 }

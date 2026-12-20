@@ -32,8 +32,9 @@ use petritype::{
     PlaceRef, Reach, ReadArc, ResetArc, RoomReserved, TakeArc, TokenId, TransitionId,
 };
 
-/// The firings whose bodies may return: each body waits until the test
-/// lets its firing go, so that no firing lands before the test lands it.
+/// The firings whose functions may return: each transition function waits
+/// until the test lets its firing go, so that no firing lands before the
+/// test lands it.
 #[derive(Clone, Default)]
 struct Release(Arc<(Mutex<HashSet<FiringId>>, Condvar)>);
 
@@ -101,7 +102,8 @@ fn odd_all<'a>(tokens: &[&'a u32]) -> Vec<&'a u32> {
     tokens.iter().copied().filter(|n| odd(n)).collect()
 }
 
-/// Whether a body fails, by the value of the token its arc `a` took.
+/// Whether a transition function fails, by the value of the token its arc
+/// `a` took.
 fn fails(a: u32) -> bool {
     a % 7 == 3
 }
@@ -117,7 +119,8 @@ const THREADS: Launch = Launch {
     wait: false,
 };
 
-/// What an output arc declares, and how many tokens the body gives it.
+/// What an output arc declares, and how many tokens the transition function
+/// gives it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Out {
     /// `count(n)`, and n given.
@@ -154,7 +157,7 @@ impl Out {
         }
     }
 
-    /// How many the body gives it.
+    /// How many the transition function gives it.
     fn given(self, b: u32) -> u32 {
         match self {
             Out::Exactly(n) => n,
@@ -198,7 +201,7 @@ struct Shape {
     b_over_all: bool,
     outs: [(usize, Out); 2],
     /// The place of `o2`, which passes on arc `a`'s token, at most one,
-    /// and whether the body passes it on.
+    /// and whether the transition function passes it on.
     q2: usize,
     pass_a: bool,
     /// The place of arc `c`, which reads one token, where there is one.
@@ -245,7 +248,8 @@ struct Kept {
     taken: Vec<(usize, u32)>,
     /// The room it holds, by place.
     room: Vec<(usize, u32)>,
-    /// What it gives each output, or `None` where its body fails.
+    /// What it gives each output, or `None` where its transition function
+    /// fails.
     gives: Option<[u32; 3]>,
     /// The token it reads, by value.
     read: Option<u32>,
@@ -448,7 +452,7 @@ fn case(random: &mut Seeded) -> Drawn {
         let counter = Arc::clone(&counter);
         let held = release.clone();
         type Given = Result<(Vec<u32>, Vec<u32>, Vec<PassOn<u32>>), Broken>;
-        let body = move |a: Lent<u32>, took: u32, firing: FiringInfo| -> Given {
+        let function = move |a: Lent<u32>, took: u32, firing: FiringInfo| -> Given {
             held.wait_for(firing.id());
             if fails(*a) {
                 return Err(Broken);
@@ -488,7 +492,7 @@ fn case(random: &mut Seeded) -> Drawn {
                 (a, two(), AskFiring),
                 outputs,
                 move |a: Lent<u32>, b: Vec<Lent<u32>>, firing: FiringInfo| {
-                    body(a, b.len() as u32, firing)
+                    function(a, b.len() as u32, firing)
                 },
             ),
             (None, Some(c)) => b.transition(
@@ -496,7 +500,7 @@ fn case(random: &mut Seeded) -> Drawn {
                 (a, two(), ReadArc::new(places[c]).named("c"), AskFiring),
                 outputs,
                 move |a: Lent<u32>, b: Vec<Lent<u32>>, _: &u32, firing: FiringInfo| {
-                    body(a, b.len() as u32, firing)
+                    function(a, b.len() as u32, firing)
                 },
             ),
             (Some(arc), None) => b.transition(
@@ -504,7 +508,7 @@ fn case(random: &mut Seeded) -> Drawn {
                 (a, arc.named("b"), AskFiring),
                 outputs,
                 move |a: Lent<u32>, b: Vec<Lent<u32>>, firing: FiringInfo| {
-                    body(a, b.len() as u32, firing)
+                    function(a, b.len() as u32, firing)
                 },
             ),
             (Some(arc), Some(c)) => b.transition(
@@ -517,7 +521,7 @@ fn case(random: &mut Seeded) -> Drawn {
                 ),
                 outputs,
                 move |a: Lent<u32>, b: Vec<Lent<u32>>, _: &u32, firing: FiringInfo| {
-                    body(a, b.len() as u32, firing)
+                    function(a, b.len() as u32, firing)
                 },
             ),
         };
@@ -1232,18 +1236,18 @@ fn the_engine_keeps_to_the_limits_as_a_plain_reckoning_does() {
 /// beside it that takes riders.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Entry {
-    /// `passing_on("rider")`, beside a take arc of one rider, whom the body
-    /// seats.
+    /// `passing_on("rider")`, beside a take arc of one rider, whom the
+    /// transition function seats.
     Rider,
-    /// `at_most(m)`, beside a take arc of one rider: the body seats up to m
-    /// new tokens, and the rider is gone. For 0 the entry states a removal
-    /// alone, `removes_at_most_any()`, and so puts none: it seats none and
-    /// reserves nothing, so a full bus is taken.
+    /// `at_most(m)`, beside a take arc of one rider: the transition
+    /// function seats up to m new tokens, and the rider is gone. For 0 the
+    /// entry states a removal alone, `removes_at_most_any()`, and so puts
+    /// none: it seats none and reserves nothing, so a full bus is taken.
     AtMost(u32),
     /// `passing_on("riders")`, beside a reset arc with the least `least`:
-    /// the body seats every rider taken. With `own_least`, the entry
-    /// declares a least of 0 of its own; with `riders_first`, the reset arc
-    /// is declared before the bus arc.
+    /// the transition function seats every rider taken. With `own_least`,
+    /// the entry declares a least of 0 of its own; with `riders_first`, the
+    /// reset arc is declared before the bus arc.
     Every {
         least: u32,
         own_least: bool,
@@ -1316,8 +1320,8 @@ fn seat_all(riders: Vec<Lent<String>>, bus: Lent<Net>) -> Result<(PassOn<Net>,),
     Ok((bus.pass_on(),))
 }
 
-/// How many new tokens the body of `firing` seats where the entry is
-/// `at_most(most)`.
+/// How many new tokens the transition function of `firing` seats where the
+/// entry is `at_most(most)`.
 fn puts(firing: FiringId, most: u32) -> u32 {
     (firing.get() % u64::from(most + 1)) as u32
 }
@@ -1885,9 +1889,9 @@ impl BusStop {
         boarding.reserved = false;
     }
 
-    /// Lets the body of the firing in flight at `at` go and lands it: the
-    /// bus back at the stop in the place it had there, with what the body
-    /// seated.
+    /// Lets the transition function of the firing in flight at `at` go and
+    /// lands it: the bus back at the stop in the place it had there, with
+    /// what the function seated.
     fn land(&mut self, at: usize) {
         let boarding = self.boardings.remove(at);
         assert!(!boarding.reserved);

@@ -361,7 +361,7 @@ fn the_index_after_every_kind_of_firing() {
     assert_eq!(net.count(shelf.id()), 0);
 
     // A failure that restores puts the token back, keys and all.
-    let error = fire(&mut net, "Drop").expect_err("the body fails");
+    let error = fire(&mut net, "Drop").expect_err("the function fails");
     assert!(matches!(error, NetError::FiringFailed(_)));
     check(&net);
 

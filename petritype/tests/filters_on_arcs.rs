@@ -490,7 +490,7 @@ fn a_token_a_failed_firing_took_goes_back_where_it_was_with_its_id() {
         panic!("two animals")
     };
 
-    let failure = net.fire_and_wait(drop).expect_err("the body fails");
+    let failure = net.fire_and_wait(drop).expect_err("the function fails");
     assert!(matches!(failure, NetError::FiringFailed(_)));
     let firing = FiringId::new(1);
     assert_eq!(

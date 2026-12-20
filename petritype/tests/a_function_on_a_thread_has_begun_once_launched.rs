@@ -1,15 +1,16 @@
-//! A body on a thread has begun once its firing launches (`rules/firing.md`
-//! 17): a firing that ends before its thread has called its function,
-//! cancelled, past its real-time limit or past its deadline, or a try out
-//! of time, abandons the function as one whose thread had called it, with
-//! the same events, failure and refusals (rule 19). The function never
-//! runs: its thread lets go of it as it reaches it, which counts as its
-//! return, and the net tells that return at its next call that looks.
+//! A transition function on a thread has begun once its firing launches
+//! (`rules/firing.md` 17): a firing that ends before its thread has called
+//! its function, cancelled, past its real-time limit or past its deadline,
+//! or a try out of time, abandons the function as one whose thread had
+//! called it, with the same events, failure and refusals (rule 19). The
+//! function never runs: its thread lets go of it as it reaches it, which
+//! counts as its return, and the net tells that return at its next call
+//! that looks.
 //!
-//! A body's thread is held back by the net's thread starter, which keeps
-//! the thread's work in a lot until the test lets it through ([`held`]), so
-//! that no assertion depends on how soon a thread runs; a return is waited
-//! for with the net's own `wake_on_return` ([`Returns`]).
+//! A function's thread is held back by the net's thread starter, which
+//! keeps the thread's work in a lot until the test lets it through
+//! ([`held`]), so that no assertion depends on how soon a thread runs; a
+//! return is waited for with the net's own `wake_on_return` ([`Returns`]).
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -116,14 +117,14 @@ fn kept_back(lot: usize) -> usize {
 /// A function that notes each firing it is called for, then waits at its
 /// gate.
 #[derive(Clone)]
-struct Body {
+struct Function {
     called: Arc<Mutex<Vec<FiringId>>>,
     gate: Gate,
 }
 
-impl Body {
-    fn new(gate: &Gate) -> Body {
-        Body {
+impl Function {
+    fn new(gate: &Gate) -> Function {
+        Function {
             called: Arc::default(),
             gate: gate.clone(),
         }
@@ -175,12 +176,17 @@ struct Shop {
 }
 
 /// `Work` takes the job in `Jobs`, reads the tool in `Tools` and asks for
-/// its firing, its function `body` on a thread; `Store`, inline, takes the
-/// tool; `Sign`, inline, waits for its launch and takes the form in
-/// `Forms`. As `ending` ends it, `Work` has a real-time limit of 30 s on a
-/// real clock whose source is moved by hand, or a deadline 5 s after its
-/// launch on a clock that stands still; `declare` declares it further.
-fn shop(body: &Body, ending: Ending, declare: impl FnOnce(&mut TransitionBuilder<'_>)) -> Shop {
+/// its firing, its transition function `function`, on a thread; `Store`,
+/// inline, takes the tool; `Sign`, inline, waits for its launch and takes
+/// the form in `Forms`. As `ending` ends it, `Work` has a real-time limit
+/// of 30 s on a real clock whose source is moved by hand, or a deadline 5 s
+/// after its launch on a clock that stands still; `declare` declares it
+/// further.
+fn shop(
+    function: &Function,
+    ending: Ending,
+    declare: impl FnOnce(&mut TransitionBuilder<'_>),
+) -> Shop {
     let hand = ManualTime::new(nine());
     let mut b = NetBuilder::new();
     b.clock(match ending {
@@ -196,7 +202,7 @@ fn shop(body: &Body, ending: Ending, declare: impl FnOnce(&mut TransitionBuilder
     b.seed(jobs, [1]);
     b.seed(tools, [7]);
     b.seed(forms, [3]);
-    let noted = body.clone();
+    let noted = function.clone();
     let mut work = b.transition(
         "Work",
         (
@@ -313,7 +319,7 @@ fn still_running(refused: Result<impl std::fmt::Debug, NetError>) -> FunctionSti
 /// The firing of `Work`, `firing`, failed as `ending` ends it, its function
 /// never called and abandoned: its job back in its place, and the job and
 /// the tool it read kept in use until the function is found returned.
-fn ended_and_abandoned(shop: &mut Shop, firing: &Firing, ending: Ending, body: &Body) {
+fn ended_and_abandoned(shop: &mut Shop, firing: &Firing, ending: Ending, function: &Function) {
     assert_eq!(failure(firing).kind, ending.kind());
     let failed: Vec<(FiringId, FailureKind, bool)> = shop
         .net
@@ -329,7 +335,7 @@ fn ended_and_abandoned(shop: &mut Shop, firing: &Firing, ending: Ending, body: &
         })
         .collect();
     assert_eq!(failed, [(firing.id(), ending.kind(), true)]);
-    assert_eq!(body.called(), [], "the function was never called");
+    assert_eq!(function.called(), [], "the function was never called");
     let abandoned: Vec<(FiringId, TransitionId)> = shop
         .net
         .abandoned()
@@ -353,12 +359,13 @@ fn ended_and_abandoned(shop: &mut Shop, firing: &Firing, ending: Ending, body: &
 /// A launch is refused while the thread holds the function, saying why
 /// `ending` abandoned it; once lot `lot` opens, the thread lets go of it
 /// uncalled, the net's wake on its return is called, and the next fire
-/// tells its return and launches, its body running and landing.
+/// tells its return and launches, its transition function running and
+/// landing.
 fn refused_until_its_thread_lets_go(
     shop: &mut Shop,
     (lot, ending): (usize, Ending),
     returns: &Returns,
-    body: &Body,
+    function: &Function,
     first: &Firing,
 ) {
     let refused = still_running(shop.net.fire(shop.work));
@@ -399,11 +406,11 @@ fn refused_until_its_thread_lets_go(
     });
     assert!(waited[0].landed());
     assert_eq!(
-        body.called().len(),
+        function.called().len(),
         1,
         "the first firing's function never ran"
     );
-    assert_ne!(body.called()[0], first.id());
+    assert_ne!(function.called()[0], first.id());
     assert_eq!(shop.net.count(shop.done.id()), 1);
 }
 
@@ -412,22 +419,28 @@ fn refused_until_its_thread_lets_go(
 #[test]
 fn a_cancel_before_the_thread_called_the_function_abandons_it() {
     const LOT: usize = 0;
-    let body = Body::new(&Gate::opened());
-    let mut shop = shop(&body, Ending::Cancel, |_| {});
+    let function = Function::new(&Gate::opened());
+    let mut shop = shop(&function, Ending::Cancel, |_| {});
     shop.net.set_thread_starter(held::<LOT>);
     let returns = Returns::of(&mut shop.net);
     let firing = shop.net.fire(shop.work).unwrap().expect("named");
     assert_eq!(kept_back(LOT), 1, "its thread is held back");
     assert_eq!(shop.net.cancel_in_flight(), std::slice::from_ref(&firing));
-    ended_and_abandoned(&mut shop, &firing, Ending::Cancel, &body);
-    refused_until_its_thread_lets_go(&mut shop, (LOT, Ending::Cancel), &returns, &body, &firing);
+    ended_and_abandoned(&mut shop, &firing, Ending::Cancel, &function);
+    refused_until_its_thread_lets_go(
+        &mut shop,
+        (LOT, Ending::Cancel),
+        &returns,
+        &function,
+        &firing,
+    );
 }
 
 #[test]
 fn the_real_time_limit_passed_before_the_thread_called_the_function() {
     const LOT: usize = 1;
-    let body = Body::new(&Gate::opened());
-    let mut shop = shop(&body, Ending::RealTime, |_| {});
+    let function = Function::new(&Gate::opened());
+    let mut shop = shop(&function, Ending::RealTime, |_| {});
     shop.net.set_thread_starter(held::<LOT>);
     let returns = Returns::of(&mut shop.net);
     let firing = shop.net.fire(shop.work).unwrap().expect("named");
@@ -443,15 +456,21 @@ fn the_real_time_limit_passed_before_the_thread_called_the_function() {
             firing.id()
         )
     );
-    ended_and_abandoned(&mut shop, &firing, Ending::RealTime, &body);
-    refused_until_its_thread_lets_go(&mut shop, (LOT, Ending::RealTime), &returns, &body, &firing);
+    ended_and_abandoned(&mut shop, &firing, Ending::RealTime, &function);
+    refused_until_its_thread_lets_go(
+        &mut shop,
+        (LOT, Ending::RealTime),
+        &returns,
+        &function,
+        &firing,
+    );
 }
 
 #[test]
 fn the_deadline_passed_before_the_thread_called_the_function() {
     const LOT: usize = 2;
-    let body = Body::new(&Gate::opened());
-    let mut shop = shop(&body, Ending::Deadline, |_| {});
+    let function = Function::new(&Gate::opened());
+    let mut shop = shop(&function, Ending::Deadline, |_| {});
     shop.net.set_thread_starter(held::<LOT>);
     let returns = Returns::of(&mut shop.net);
     let firing = shop.net.fire(shop.work).unwrap().expect("named");
@@ -471,8 +490,14 @@ fn the_deadline_passed_before_the_thread_called_the_function() {
             firing.id()
         )
     );
-    ended_and_abandoned(&mut shop, &firing, Ending::Deadline, &body);
-    refused_until_its_thread_lets_go(&mut shop, (LOT, Ending::Deadline), &returns, &body, &firing);
+    ended_and_abandoned(&mut shop, &firing, Ending::Deadline, &function);
+    refused_until_its_thread_lets_go(
+        &mut shop,
+        (LOT, Ending::Deadline),
+        &returns,
+        &function,
+        &firing,
+    );
 }
 
 /// Its thread reaches the function once the limit, or the deadline, has
@@ -483,8 +508,8 @@ fn the_deadline_passed_before_the_thread_called_the_function() {
 #[test]
 fn a_function_whose_thread_reaches_it_once_its_firing_is_out_of_time_is_abandoned_uncalled() {
     for (lot, ending) in [(3, Ending::RealTime), (4, Ending::Deadline)] {
-        let body = Body::new(&Gate::opened());
-        let mut shop = shop(&body, ending, |_| {});
+        let function = Function::new(&Gate::opened());
+        let mut shop = shop(&function, ending, |_| {});
         match lot {
             3 => shop.net.set_thread_starter(held::<3>),
             _ => shop.net.set_thread_starter(held::<4>),
@@ -501,7 +526,7 @@ fn a_function_whose_thread_reaches_it_once_its_firing_is_out_of_time_is_abandone
         let firing = shop.net.fire(shop.work).unwrap().expect("named");
         shop.pass_time(ending);
         let_one_through(lot);
-        assert_eq!(body.called(), [], "the function was never called");
+        assert_eq!(function.called(), [], "the function was never called");
         let ended = shop.net.catch_up();
         assert_eq!(ended, std::slice::from_ref(&firing), "{ending:?}");
         let failed = failure(&firing);
@@ -552,7 +577,7 @@ fn a_function_whose_thread_reaches_it_once_its_firing_is_out_of_time_is_abandone
         });
         assert!(waited[0].landed());
         assert_eq!(
-            body.called().len(),
+            function.called().len(),
             1,
             "only the second firing's function ran"
         );
@@ -602,11 +627,15 @@ fn as_of(events: Vec<Event>, from: NetId, to: NetId) -> Vec<Event> {
 /// `Sign` reserved, then a firing of `Work` launched, its function called
 /// and held at its gate, or, without `called`, its thread held back in lot
 /// `lot`; the firing ended as `ending` ends it. What the net told, the
-/// body, the first firing's id and the net's id.
-fn ended_called_or_not(ending: Ending, called: bool, lot: usize) -> (Told, Body, FiringId, NetId) {
+/// transition function, the first firing's id and the net's id.
+fn ended_called_or_not(
+    ending: Ending,
+    called: bool,
+    lot: usize,
+) -> (Told, Function, FiringId, NetId) {
     let gate = if called { Gate::new() } else { Gate::opened() };
-    let body = Body::new(&gate);
-    let mut shop = shop(&body, ending, |_| {});
+    let function = Function::new(&gate);
+    let mut shop = shop(&function, ending, |_| {});
     if !called {
         match lot {
             5 => shop.net.set_thread_starter(held::<5>),
@@ -689,7 +718,7 @@ fn ended_called_or_not(ending: Ending, called: bool, lot: usize) -> (Told, Body,
     assert!(waited.iter().all(petritype::Waited::landed));
     told.after = shop.net.drain_events().collect();
     told.marking = shop.marking();
-    (told, body, first.id(), shop.net.id())
+    (told, function, first.id(), shop.net.id())
 }
 
 /// The same events, failure and refusals, the same function listed
@@ -754,13 +783,13 @@ fn a_firing_ended_before_its_thread_called_the_function_is_told_as_one_ended_aft
 /// runs out of time, its function called and held at its gate, or, without
 /// `called`, its thread held back in lot 8. What the net tells and refuses
 /// until the function returns, or its thread lets go of it; what it tells
-/// after, until the firing has landed; the body, the firing's id and the
-/// net's id.
-fn a_try_out_of_time(called: bool) -> (Vec<String>, Vec<Event>, Body, FiringId, NetId) {
+/// after, until the firing has landed; the transition function, the
+/// firing's id and the net's id.
+fn a_try_out_of_time(called: bool) -> (Vec<String>, Vec<Event>, Function, FiringId, NetId) {
     const LOT: usize = 8;
     let gate = if called { Gate::new() } else { Gate::opened() };
-    let body = Body::new(&gate);
-    let mut shop = shop(&body, Ending::RealTime, |work| {
+    let function = Function::new(&gate);
+    let mut shop = shop(&function, Ending::RealTime, |work| {
         work.tries(2)
             .wait_between_tries(Timing::after(Duration::ZERO));
     });
@@ -797,7 +826,7 @@ fn a_try_out_of_time(called: bool) -> (Vec<String>, Vec<Event>, Body, FiringId, 
     });
     assert!(waited[0].landed());
     let after = shop.net.drain_events().collect();
-    (until, after, body, id, shop.net.id())
+    (until, after, function, id, shop.net.id())
 }
 
 /// The try fails and its function is abandoned, so the next try, due at
@@ -806,9 +835,9 @@ fn a_try_out_of_time(called: bool) -> (Vec<String>, Vec<Event>, Body, FiringId, 
 /// first whose function runs.
 #[test]
 fn a_try_out_of_time_before_its_thread_called_the_function_waits_for_its_thread_to_let_go() {
-    let (until, after, body, firing, net) = a_try_out_of_time(false);
+    let (until, after, function, firing, net) = a_try_out_of_time(false);
     assert_eq!(
-        body.called(),
+        function.called(),
         [firing],
         "only the second try's function ran"
     );
@@ -843,8 +872,8 @@ fn a_try_out_of_time_before_its_thread_called_the_function_waits_for_its_thread_
 #[test]
 fn a_run_waits_for_the_thread_to_let_go_of_a_function_switched_off_when_it_failed() {
     const LOT: usize = 9;
-    let body = Body::new(&Gate::opened());
-    let mut shop = shop(&body, Ending::RealTime, |work| {
+    let function = Function::new(&Gate::opened());
+    let mut shop = shop(&function, Ending::RealTime, |work| {
         work.switched_off_when_failed(true);
     });
     shop.net.set_thread_starter(held::<LOT>);
@@ -870,7 +899,7 @@ fn a_run_waits_for_the_thread_to_let_go_of_a_function_switched_off_when_it_faile
     .expect("a failure that switches its transition off ends no run");
     helper.join().unwrap();
     assert_eq!(summary.counts.failed, 1);
-    assert_eq!(body.called(), [], "never called");
+    assert_eq!(function.called(), [], "never called");
     let told: Vec<&str> = shop
         .net
         .drain_events()
@@ -894,8 +923,8 @@ fn a_run_waits_for_the_thread_to_let_go_of_a_function_switched_off_when_it_faile
 #[test]
 fn a_cancel_in_a_run_before_the_thread_called_the_function_abandons_it() {
     for (lot, mode) in [10, 11].into_iter().zip(MODES) {
-        let body = Body::new(&Gate::opened());
-        let mut shop = shop(&body, Ending::Cancel, |_| {});
+        let function = Function::new(&Gate::opened());
+        let mut shop = shop(&function, Ending::Cancel, |_| {});
         match lot {
             10 => shop.net.set_thread_starter(held::<10>),
             _ => shop.net.set_thread_starter(held::<11>),
@@ -945,7 +974,7 @@ fn a_cancel_in_a_run_before_the_thread_called_the_function_abandons_it() {
             })
             .collect();
         assert_eq!(failed, [(FailureKind::Cancelled, true)], "{mode:?}");
-        assert_eq!(body.called(), [], "{mode:?}");
+        assert_eq!(function.called(), [], "{mode:?}");
         assert_eq!(shop.net.abandoned().len(), 1);
         open(lot);
         returns.next();
@@ -954,7 +983,7 @@ fn a_cancel_in_a_run_before_the_thread_called_the_function_abandons_it() {
             net.wait(&[again]).unwrap()
         });
         assert!(waited[0].landed());
-        assert_eq!(body.called().len(), 1, "{mode:?}: only the second ran");
+        assert_eq!(function.called().len(), 1, "{mode:?}: only the second ran");
     }
 }
 

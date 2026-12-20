@@ -451,7 +451,11 @@ fn a_consuming_dag_passes_both_assertions() {
     );
 
     let mut net = b.build().expect("acyclic, and every transition consumes");
-    while net.step_one().expect("no body in this net fails").is_some() {}
+    while net
+        .step_one()
+        .expect("no function in this net fails")
+        .is_some()
+    {}
 
     assert_eq!(net.count(inbox.id()), 0);
     assert_eq!(net.count(light.id()), 1);

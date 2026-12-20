@@ -250,7 +250,7 @@ fn each_arc_is_named_in_the_read_api_the_topology_and_the_events() {
 
 /// Beside a read arc on a place of its own, two takes on one place take
 /// their two tokens at launch, and the token read stays in its place while
-/// the body runs off the net.
+/// the transition function runs off the net.
 #[test]
 fn takes_on_a_shared_place_beside_a_read_arc_leave_the_token_read_in_its_place() {
     let mut b = NetBuilder::new();
@@ -908,8 +908,9 @@ fn a_survey_beside_a_take_reads_what_the_take_leaves() {
 }
 
 /// A take of 1 and a reset on one place of `[1, 2, 3]`, in either order:
-/// the take has the oldest token and the reset the rest. Where the body
-/// fails the place is `[1, 2, 3]` again, the same ids in the same order.
+/// the take has the oldest token and the reset the rest. Where the
+/// transition function fails the place is `[1, 2, 3]` again, the same ids
+/// in the same order.
 #[test]
 fn a_reset_beside_a_take_takes_what_the_take_leaves_and_a_failure_puts_all_back() {
     for (reset_first, fail) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -917,7 +918,7 @@ fn a_reset_beside_a_take_takes_what_the_take_leaves_and_a_failure_puts_all_back(
         let p = b.place::<u32>("P");
         let out = b.place::<(u32, Vec<u32>)>("Out");
         b.seed(p, [1, 2, 3]);
-        let body = move |one: u32, rest: Vec<u32>| -> Result<((u32, Vec<u32>),), Broken> {
+        let function = move |one: u32, rest: Vec<u32>| -> Result<((u32, Vec<u32>),), Broken> {
             if fail {
                 Err(Broken)
             } else {
@@ -930,7 +931,7 @@ fn a_reset_beside_a_take_takes_what_the_take_leaves_and_a_failure_puts_all_back(
                 (ResetArc::new(p).named("rest"), TakeArc::new(p).named("one")),
                 (out.named("out"),),
                 move |rest: Vec<Lent<u32>>, one: Lent<u32>| {
-                    body(*one, rest.iter().map(|n| **n).collect())
+                    function(*one, rest.iter().map(|n| **n).collect())
                 },
             )
         } else {
@@ -939,7 +940,7 @@ fn a_reset_beside_a_take_takes_what_the_take_leaves_and_a_failure_puts_all_back(
                 (TakeArc::new(p).named("one"), ResetArc::new(p).named("rest")),
                 (out.named("out"),),
                 move |one: Lent<u32>, rest: Vec<Lent<u32>>| {
-                    body(*one, rest.iter().map(|n| **n).collect())
+                    function(*one, rest.iter().map(|n| **n).collect())
                 },
             )
         }
@@ -1988,8 +1989,9 @@ fn armoury(first: &'static str, second: &'static str) -> Net {
     b.build().expect("an armoury")
 }
 
-/// Each arc's reach is its own: the body writes each unit at the port its
-/// own arc names, and is refused at the port the other arc names.
+/// Each arc's reach is its own: the transition function writes each unit at
+/// the port its own arc names, and is refused at the port the other arc
+/// names.
 #[test]
 fn each_arc_on_a_shared_place_reaches_its_own_ports() {
     let mut net = armoury("Orders In", "Shots Out");

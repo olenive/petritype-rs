@@ -1,8 +1,8 @@
 //! What the tests share: one firing launched and waited for, its failure
 //! the error, built on `fire` and `wait`; events with their launch times
-//! masked, to compare whole; a gate that holds a body, with the returns
-//! of bodies heard ([`gate`]); and two small executors for async functions
-//! ([`executors`]).
+//! masked, to compare whole; a gate that holds a transition function, with
+//! the returns of functions heard ([`gate`]); and two small executors for
+//! async functions ([`executors`]).
 
 #![allow(dead_code, reason = "each test binary uses the helpers it needs")]
 

@@ -10,9 +10,9 @@
 //! give the same one, and that state does not leak into it.
 //!
 //! An output arc reads back as its name, its ends and what it declares, in
-//! declared order, whatever form the body gives its results in (a tuple, a
-//! routed enum, a `Result`, a placement function), and a transition in
-//! flight lists the same arcs as an idle one.
+//! declared order, whatever form the transition function gives its results
+//! in (a tuple, a routed enum, a `Result`, a placement function), and a
+//! transition in flight lists the same arcs as an idle one.
 
 use petritype::{
     ArcInfo, ArcKind, AtMost, Command, Count, Does, InhibitorArc, Lent, Net, NetBuilder,
@@ -472,15 +472,15 @@ fn every_output_form_reads_back_as_its_arcs() {
     assert_eq!(
         outputs(wrapped),
         (vec!["z", "inbox"], ids(&[z.id(), inbox.id()])),
-        "a body with a placement function"
+        "a transition function with a placement function"
     );
 
     let topology = net.topology();
     assert_eq!(net.arcs().collect::<Vec<_>>(), topology.arcs);
 }
 
-/// A transition whose body is out on a firing, and a snapshot taken then,
-/// list its output arcs as the net does when idle.
+/// A transition whose function is out on a firing, and a snapshot taken
+/// then, list its output arcs as the net does when idle.
 #[test]
 fn an_in_flight_transition_and_a_snapshot_still_list_its_arcs() {
     let mut b = NetBuilder::new();
@@ -675,9 +675,8 @@ mod json {
 
     /// How a net settles a conflict is part of its shape: its tie-break
     /// always, in snake case, and its selector's name where it has one;
-    /// and each transition says how many of its bodies are counted for each
-    /// thread of the capacity.
-    /// A snapshot says the same.
+    /// and each transition says how many calls of its function are counted
+    /// for each thread of the capacity. A snapshot says the same.
     #[test]
     fn a_topology_carries_the_tie_break_the_selector_and_per_thread() {
         use petritype::{Offered, Selector, TieBreak};
@@ -796,7 +795,7 @@ mod json {
     /// its placement function, where it has one, in a designer's guard's
     /// shape.
     #[test]
-    fn a_topology_says_of_how_a_body_gives_its_results_only_its_placement_function() {
+    fn a_topology_says_of_how_a_function_gives_its_results_only_its_placement_function() {
         let mut b = NetBuilder::new();
         let inbox = b.place::<u32>("Inbox");
         let left = b.place::<u32>("Left");

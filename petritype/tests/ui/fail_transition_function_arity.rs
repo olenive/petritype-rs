@@ -1,4 +1,5 @@
-//! A body with fewer parameters than the transition has input arcs.
+//! A transition function with fewer parameters than the transition has
+//! input arcs.
 
 use petritype::{Lent, NetBuilder, TakeArc};
 

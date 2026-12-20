@@ -2806,7 +2806,7 @@ BuildError::{ReachOnArcThatDoesNotTake, ReachIntoNoNets, EmptyReachName}
   too few unread tokens to remove (`limits::carried_lacking`, limits
   looked at or not, as a filter is), and the room reserved is the most
   less the least removed, so a full place's token is swapped in one
-  firing. `tests/a_reach_states_what_its_body_removes.rs`.
+  firing. `tests/a_reach_states_what_its_transition_function_removes.rs`.
 
 ## 9. External input
 

@@ -13,7 +13,8 @@
 //! there are refused, but no cancel or write. The firing in flight lands as
 //! usual, and the next such step or fire fires `Sweep`, which ends the hold.
 //!
-//! Every body that must be held open waits at a gate the test opens.
+//! Every transition function that must be held open waits at a gate the
+//! test opens.
 
 use petritype::control::Value;
 use petritype::drivers::{self, DriverError, Limits, Mode};
@@ -34,7 +35,8 @@ struct Worker {
 }
 
 /// `Todo -(Work)-> Done`, both ports, `Todo` holding `jobs` jobs; `Work`
-/// waits for its launch, two firings at once, and its body for `gate`.
+/// waits for its launch, two firings at once, and its transition function
+/// for `gate`.
 fn worker(gate: &Gate, jobs: u32) -> (Net, Worker) {
     let mut b = NetBuilder::new();
     let todo = b.place::<u32>("Todo");
@@ -118,8 +120,8 @@ struct Depot {
 /// `Yard` as `sweeping` says and puts how many it took into `Swept`. With
 /// `bench`, `Sweep` takes the worker at `Bench`, passive too, first, and
 /// counts it. With `look`, `Inspect` reads the oldest worker at `Yard` and
-/// takes the one ticket, its body waiting at `look`. Exposed, so that the
-/// program may write into the workers.
+/// takes the one ticket, its transition function waiting at `look`.
+/// Exposed, so that the program may write into the workers.
 fn depot(carried: Vec<Net>, sweeping: Sweeping, bench: Option<Net>, look: Option<Gate>) -> Depot {
     let mut b = NetBuilder::new();
     b.exposed();

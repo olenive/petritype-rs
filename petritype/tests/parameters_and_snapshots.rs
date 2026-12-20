@@ -3,11 +3,12 @@
 //!
 //! Two features that both answer "what can a reader hold?". A **parameter** is
 //! a value the net carries for its transitions rather than a token that flows
-//! between them (DESIGN §10): declared as an input, handed to the body as a
-//! clone, replaceable between steps, and deliberately invisible to everything
-//! that is about places: arcs, whether a transition is enabled, the marking. A **snapshot** is
-//! the net's state, owned and independent (DESIGN §8.2), which is what a
-//! renderer on another thread or a test comparing two moments needs.
+//! between them (DESIGN §10): declared as an input, handed to the
+//! transition function as a clone, replaceable between steps, and
+//! deliberately invisible to everything that is about places: arcs, whether
+//! a transition is enabled, the marking. A **snapshot** is the net's state,
+//! owned and independent (DESIGN §8.2), which is what a renderer on another
+//! thread or a test comparing two moments needs.
 //!
 //! So most of what is tested here is what parameters are *not*: not arcs, not
 //! tokens, no part of whether a transition is enabled, never consumed, and never printed.
@@ -85,14 +86,14 @@ fn token_net() -> (Net, PlaceRef<String>, PlaceRef<String>, TransitionId) {
     (net, urls, pages, fetch)
 }
 
-// ----- the body gets the value --------------------------------------------
+// ----- the transition function gets the value -----------------------------
 
 #[test]
-fn a_parameter_value_reaches_the_body() {
+fn a_parameter_value_reaches_the_transition_function() {
     let (mut net, urls, pages, fetch) = token_net();
     net.put(urls, String::from("a"));
 
-    assert_eq!(net.step_one().expect("a working body"), Some(fetch));
+    assert_eq!(net.step_one().expect("a working function"), Some(fetch));
     assert_eq!(values::<String>(&net, pages.id()), ["a/first"]);
 }
 
@@ -104,8 +105,8 @@ fn arguments_follow_the_order_of_the_input_tuple() {
     b.seed(numbers, [7]);
     b.param("cfg", Cfg(1));
     b.param("scale", Scale(10));
-    // A parameter before the arc, another after it: the body's parameters
-    // are the tuple, in the order it was written.
+    // A parameter before the arc, another after it: the transition
+    // function's parameters are the tuple, in the order it was written.
     b.transition(
         "Mix",
         (
@@ -118,7 +119,7 @@ fn arguments_follow_the_order_of_the_input_tuple() {
     );
     let mut net = b.build().expect("a well-formed net");
 
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     assert_eq!(values::<String>(&net, out.id()), ["1:7:10"]);
 }
 
@@ -241,7 +242,7 @@ fn two_parameters_of_one_type_are_found_by_name() {
     );
     let mut net = b.build().expect("two names, one type");
 
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     assert_eq!(values::<u32>(&net, out.id()), [32]);
     assert_eq!(net.param::<u32>("low"), Some(&2));
     assert_eq!(net.param::<u32>("high"), Some(&30));
@@ -278,7 +279,7 @@ fn set_param_replaces_the_value_for_the_next_firing() {
     let (mut net, urls, pages, _) = token_net();
     net.record_events(true);
     net.put(urls, String::from("a"));
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     let before = net.state_counter();
     net.drain_events().count();
 
@@ -296,7 +297,7 @@ fn set_param_replaces_the_value_for_the_next_firing() {
     );
 
     net.put(urls, String::from("b"));
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     assert_eq!(values::<String>(&net, pages.id()), ["a/first", "b/second"]);
 }
 
@@ -383,7 +384,7 @@ fn two_newtypes_over_one_type_are_two_parameters() {
     );
     let mut net = b.build().expect("two parameters");
 
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     assert_eq!(values::<String>(&net, out.id()), ["gh+oa"]);
     assert_eq!(
         net.param::<GithubToken>("github_token"),
@@ -505,7 +506,7 @@ fn a_read_arc_after_a_parameter_still_reads_its_own_token() {
     assert_eq!(info.params.len(), 1);
 
     let taken = net.tokens(inbox.id()).next().expect("the input").0;
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     let live_token = net.tokens(live.id()).next().expect("the live token").0;
     assert_eq!(net.token::<u32>(live.id(), live_token), Some(&100));
     let token = net.tokens(out.id()).next().expect("the sum").0;
@@ -585,7 +586,7 @@ fn a_firing_neither_consumes_nor_reports_a_parameter() {
     net.drain_events().count();
     let url = net.tokens(urls.id()).next().expect("the url").0;
 
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     let page = net.tokens(pages.id()).next().expect("the page").0;
 
     let events: Vec<Event> = timeless(net.drain_events());
@@ -627,7 +628,7 @@ fn a_firing_neither_consumes_nor_reports_a_parameter() {
 // ----- in a concurrent run ------------------------------------------------
 
 #[test]
-fn a_concurrent_run_hands_every_body_the_value() {
+fn a_concurrent_run_hands_every_transition_function_the_value() {
     let seen = Arc::new(AtomicU32::new(0));
     let mut b = NetBuilder::new();
     let left = b.place::<u32>("Left");
@@ -661,7 +662,7 @@ fn a_concurrent_run_hands_every_body_the_value() {
     assert_eq!(
         seen.load(Ordering::Relaxed),
         20,
-        "both bodies saw Scale(10)"
+        "both functions saw Scale(10)"
     );
 
     let mut produced = values::<u32>(&net, out.id());
@@ -692,7 +693,7 @@ fn a_set_param_command_replaces_the_value() {
     );
 
     net.put(urls, String::from("a"));
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     assert_eq!(values::<String>(&net, pages.id()), ["a/second"]);
 }
 
@@ -768,7 +769,7 @@ fn a_snapshot_copies_the_marking_and_then_goes_its_own_way() {
 
     // The net moves on; the snapshot does not.
     net.put(urls, String::from("b"));
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     let page = net.tokens(pages.id()).next().expect("a page").0;
     net.remove(pages.id(), page).expect("a token of this place");
     assert_eq!(taken.count(urls.id()), 1);
@@ -830,7 +831,7 @@ fn a_snapshot_copies_the_switches_the_flight_and_the_counters() {
     let (mut net, urls, _, fetch) = token_net();
     net.put(urls, String::from("a"));
     net.put(urls, String::from("b"));
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     net.switch_off(fetch).expect("a transition of this net");
     net.switch_on(fetch).expect("a transition of this net");
     net.set_param("api_token", ApiToken(String::from("second")))
@@ -1021,7 +1022,7 @@ mod json {
                 .is_some_and(|t| t.0 == "second")
         );
         net.put(urls, String::from("a"));
-        net.step_one().expect("a working body");
+        net.step_one().expect("a working function");
         assert_eq!(values::<String>(&net, pages.id()), ["a/second"]);
     }
 
@@ -1194,7 +1195,7 @@ mod json {
     fn a_snapshot_renders_tokens_as_json_like_its_net() {
         let (mut net, urls, pages) = wire_net();
         net.put(urls, String::from("a"));
-        net.step_one().expect("a working body");
+        net.step_one().expect("a working function");
         let token = net.tokens(pages.id()).next().expect("one page").0;
 
         let taken = net.snapshot().expect("every place can clone");

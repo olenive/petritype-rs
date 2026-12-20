@@ -8,7 +8,7 @@ use petritype::{Counts, Lent, Net, NetBuilder, Outcome, PlaceRef, TakeArc, Trans
 mod support;
 use support::Waiting;
 
-/// A body's own failure.
+/// A transition function's own failure.
 #[derive(Debug)]
 struct Refused;
 
@@ -21,7 +21,7 @@ impl std::fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 /// `Inbox` holding `seeds`, `Copy` passing each on to `Out`; `Bad` holding
-/// `bad`, and `Fail`, whose body refuses each.
+/// `bad`, and `Fail`, whose transition function refuses each.
 fn net(seeds: &[u32], bad: &[u32]) -> (Net, PlaceRef<u32>, TransitionId, TransitionId) {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
@@ -72,7 +72,7 @@ fn launched_moves_at_the_launch_landed_at_the_landing_and_failed_at_a_failure() 
     assert_eq!(net.transition_counts(fail), counts(1, 0, 0));
     assert!(
         net.wait(&[firing]).expect("its own")[0].failure().is_some(),
-        "the body refuses"
+        "the function refuses"
     );
     assert_eq!(net.transition_counts(fail), counts(1, 0, 1));
     net.step_one().expect("Copy").expect("fires");

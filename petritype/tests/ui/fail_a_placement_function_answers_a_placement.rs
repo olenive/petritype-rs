@@ -1,8 +1,9 @@
 //! A placement function that answers its outputs in another form: a tuple,
-//! one slot per output arc, as a body would.
+//! one slot per output arc, as a transition function would.
 //!
 //! A placement function answers a `Placement` and nothing else; results by
-//! position, by name or by type are the body's, with no placement function.
+//! position, by name or by type are the transition function's, with no
+//! placement function.
 
 use petritype::{Lent, NetBuilder, PlacementFunction, TakeArc};
 

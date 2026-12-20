@@ -25,8 +25,8 @@ mod support;
 use support::gate::Gate;
 use support::{UNTIMED, Waiting, timeless};
 
-/// Room for every body a test here holds in flight at once: no test here
-/// is about the capacity in threads.
+/// Room for every transition function a test here holds in flight at once:
+/// no test here is about the capacity in threads.
 const ROOM: Launch = Launch {
     threads: NonZeroUsize::new(8),
     wait: false,
@@ -848,11 +848,11 @@ fn an_arc_the_transition_does_not_have_is_refused() {
 fn an_arc_that_hands_a_list_is_refused() {
     fn with_earlier<E: petritype::InputArc>(
         arc: impl Fn(PlaceRef<Order>) -> E,
-        body: impl Fn(&mut Depot, E),
+        function: impl Fn(&mut Depot, E),
     ) -> GuardRefusal {
         let mut d = depot(&[], &[]);
         let arc = arc(d.orders);
-        body(&mut d, arc);
+        function(&mut d, arc);
         refused(d, "T")
     }
     let lists = [
@@ -1202,8 +1202,8 @@ mod json {
 
 // ----- a struct of inputs ------------------------------------------------------------
 
-/// A body that takes its inputs as a struct, wired by name, may have its
-/// fields paired: each field names its arc.
+/// A transition function that takes its inputs as a struct, wired by name,
+/// may have its fields paired: each field names its arc.
 #[test]
 fn the_fields_of_a_struct_of_inputs_may_be_paired() {
     #[derive(petritype::Inputs)]
@@ -1336,8 +1336,9 @@ fn the_pairing_through_the_index_agrees_with_a_scan() {
         |_: Lent<(String, String)>, unit: Lent<(String, u32)>| ((unit.0.clone(), unit.1 + 1),),
     )
     .guard(named_by("orders", "units"));
-    // Each failing body waits at a gate of its own, so that both are in
-    // flight across the probes, and end in the order the test lets them.
+    // Each failing transition function waits at a gate of its own, so that
+    // both are in flight across the probes, and end in the order the test
+    // lets them.
     let (failing, failing_too) = (Gate::new(), Gate::new());
     for (name, gate) in [("Fail", failing.clone()), ("Fail Too", failing_too.clone())] {
         b.transition(

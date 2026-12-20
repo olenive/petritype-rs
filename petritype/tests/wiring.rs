@@ -1,17 +1,17 @@
 //! Integration tests for wiring by name (DESIGN §4.4, §4.5).
 //!
 //! A struct with one field per input derives `Inputs`, and the struct of
-//! arcs it generates is one input position: the body takes the struct, and
-//! the net sees the fields' arcs, in field order, as if they had been
-//! written in the tuple one by one. A struct a body returns derives
-//! `Outputs`, and the struct of outputs it generates is the whole of the
-//! transition's outputs: each field's tokens go to the place wired to its
-//! name. What is tested here is that promise (the order, the kinds, the
-//! loans, a failure's tokens put back, a token passed on, the build
-//! checks, the read API, the return forms)
-//! and the by-name part of it: the fields are matched by name, whatever
-//! order a literal writes them in. The acceptance test is a till, written
-//! by name: fourteen inputs and thirteen outputs, past the tuples' cap.
+//! arcs it generates is one input position: the transition function takes
+//! the struct, and the net sees the fields' arcs, in field order, as if
+//! they had been written in the tuple one by one. A struct a function
+//! returns derives `Outputs`, and the struct of outputs it generates is the
+//! whole of the transition's outputs: each field's tokens go to the place
+//! wired to its name. What is tested here is that promise (the order, the
+//! kinds, the loans, a failure's tokens put back, a token passed on, the
+//! build checks, the read API, the return forms) and the by-name part of
+//! it: the fields are matched by name, whatever order a literal writes them
+//! in. The acceptance test is a till, written by name: fourteen inputs and
+//! thirteen outputs, past the tuples' cap.
 
 use std::collections::BTreeMap;
 
@@ -59,7 +59,7 @@ struct Transfer<'a> {
 #[derive(Inputs)]
 #[expect(
     dead_code,
-    reason = "its bodies here check how its arcs are declared, and read nothing"
+    reason = "its functions here check how its arcs are declared, and read nothing"
 )]
 struct Quote<'a> {
     from: Lent<'a, u32>,
@@ -205,8 +205,9 @@ fn fields_are_wired_by_name_and_listed_in_declaration_order() {
 }
 
 /// Each field takes any kind that hands over its shape, a parameter
-/// included, and the body is handed what each kind hands over: a loan from
-/// an arc that takes, a reference from a read, a value from a parameter.
+/// included, and the transition function is handed what each kind hands
+/// over: a loan from an arc that takes, a reference from a read, a value
+/// from a parameter.
 #[test]
 fn every_kind_fills_a_field_of_its_shape() {
     let mut b = NetBuilder::new();
@@ -425,11 +426,11 @@ fn a_wiring_is_a_value_that_can_be_reused() {
 
 // ----- what the engine does with the arcs ---------------------------------
 
-/// A failing body has back what the struct's arcs took, a reset arc's whole
-/// place included, each where it was with its id; what they only read was never
-/// taken.
+/// A failing transition function has back what the struct's arcs took, a
+/// reset arc's whole place included, each where it was with its id; what
+/// they only read was never taken.
 #[test]
-fn a_failing_body_has_back_what_the_fields_took() {
+fn a_failing_transition_function_has_back_what_the_fields_took() {
     let mut b = NetBuilder::new();
     let ones = b.place::<u32>("Ones");
     let many = b.place::<u32>("Many");
@@ -463,7 +464,7 @@ fn a_failing_body_has_back_what_the_fields_took() {
         .collect();
     let pairs_before = ids(&net, pairs);
 
-    let failure = net.fire_and_wait(jam).expect_err("the body fails");
+    let failure = net.fire_and_wait(jam).expect_err("the function fails");
     assert!(matches!(failure, NetError::FiringFailed(_)));
     let after: Vec<_> = [ones, many]
         .iter()
@@ -807,10 +808,11 @@ struct Seller {
     sell: TransitionId,
 }
 
-/// One net around any body that takes a `Basket` and returns a `Sale`, or a
-/// `Result` of one: a builder generic over the body through the public
-/// `TransitionFn` bound, the marker inferred at each call.
-fn sell_with<B, M>(body: B) -> Seller
+/// One net around any transition function that takes a `Basket` and returns
+/// a `Sale`, or a `Result` of one: a builder generic over the function
+/// through the public `TransitionFn` bound, the marker inferred at each
+/// call.
+fn sell_with<B, M>(function: B) -> Seller
 where
     B: TransitionFn<(BasketWiring,), SaleOutputs, M>,
 {
@@ -840,7 +842,7 @@ where
         discount: OutputArc::new(discounts).at_most(1),
         lines: OutputArc::new(lines).at_most_any(),
     };
-    let sell = b.transition("Sell", (inputs,), outputs, body).id();
+    let sell = b.transition("Sell", (inputs,), outputs, function).id();
     Seller {
         net: b.build().unwrap(),
         ones,
@@ -858,13 +860,13 @@ fn ids<T>(net: &Net, place: PlaceRef<T>) -> Vec<TokenId> {
     net.tokens(place.id()).map(|(id, _)| id).collect()
 }
 
-/// A builder generic over the body takes a plain function and a failing
-/// one through the same named wiring. The plain one fires and writes by
-/// name. The failing one has back what the takes took, the token the
-/// filter chose included, each where it was with its id; the survey and the
-/// read took nothing, and nothing was written.
+/// A builder generic over the transition function takes a plain function
+/// and a failing one through the same named wiring. The plain one fires and
+/// writes by name. The failing one has back what the takes took, the token
+/// the filter chose included, each where it was with its id; the survey and
+/// the read took nothing, and nothing was written.
 #[test]
-fn a_builder_generic_over_the_body_takes_a_plain_body_and_a_failing_one() {
+fn a_builder_generic_over_the_transition_function_takes_a_plain_function_and_a_failing_one() {
     fn sell(x: Basket<'_>) -> Sale {
         Sale {
             total: *x.one * x.rate.0 + x.every.into_iter().sum::<u32>(),
@@ -903,7 +905,7 @@ fn a_builder_generic_over_the_body_takes_a_plain_body_and_a_failing_one() {
     let failure = jammed
         .net
         .fire_and_wait(jammed.sell)
-        .expect_err("the body fails");
+        .expect_err("the function fails");
     assert!(matches!(failure, NetError::FiringFailed(_)));
     let events: Vec<Event> = timeless(jammed.net.drain_events());
     assert_eq!(
@@ -1067,8 +1069,8 @@ const PRODUCTS: [&str; 11] = [
 
 /// `Serve`: prices `"Ada: milk, bread"` from the shelves, and asks for a
 /// restock of every shelf the order takes the last item of. The shelves are
-/// surveyed, so the order is priced from what they hold, which the body
-/// does not change.
+/// surveyed, so the order is priced from what they hold, which the
+/// transition function does not change.
 fn serve(t: Till<'_>) -> Served {
     let shelves = [
         t.shelf_1, t.shelf_2, t.shelf_3, t.shelf_4, t.shelf_5, t.shelf_6, t.shelf_7, t.shelf_8,

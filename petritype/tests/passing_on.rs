@@ -17,8 +17,8 @@ mod support;
 use support::gate::{Gate, InTurn};
 use support::{UNTIMED, Waiting, timeless};
 
-/// Room for every body a test here holds in flight at once: no test here
-/// is about the capacity in threads.
+/// Room for every transition function a test here holds in flight at once:
+/// no test here is about the capacity in threads.
 const ROOM: Launch = Launch {
     threads: NonZeroUsize::new(8),
     wait: false,
@@ -93,7 +93,8 @@ fn board_both(net: &mut Net, quay: PlaceRef<Car>) -> TokenId {
 
 // ----- back to its own place, where it stood ------------------------------------
 
-/// How a body passes the token, or the tokens, it took from `Yard` on.
+/// How a transition function passes the token, or the tokens, it took from
+/// `Yard` on.
 #[derive(Debug, Clone, Copy)]
 enum Form {
     Alone,
@@ -447,8 +448,8 @@ fn through_a_port_a_token_takes_an_id_of_the_net_it_enters() {
 /// With ids out of order, a failed firing puts what it took back where it
 /// stood, not where its id would put it: a firing that fails at once, and
 /// two in flight that fail in the opposite order to their launches with a
-/// token put in meanwhile. Each body waits at a gate of its own, so that
-/// the test chooses the order.
+/// token put in meanwhile. Each transition function waits at a gate of its
+/// own, so that the test chooses the order.
 #[test]
 fn a_failed_firing_leaves_a_token_where_it_stood_whatever_its_id() {
     let mut b = NetBuilder::new();

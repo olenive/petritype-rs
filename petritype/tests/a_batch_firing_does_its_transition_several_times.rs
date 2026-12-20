@@ -402,10 +402,11 @@ fn a_delay_starts_when_the_least_first_fits() {
     assert_eq!(net.due(react), Some(nine + Duration::from_secs(15)));
 }
 
-/// The tokens a body was handed, by their values.
+/// The tokens a transition function was handed, by their values.
 type Pairs = Arc<Mutex<Vec<(Vec<String>, Vec<String>)>>>;
 
-/// The parcels a body was handed and the van it read, by their values.
+/// The parcels a transition function was handed and the van it read, by
+/// their values.
 type Loaded = (Vec<String>, String);
 
 /// What one try was handed: the values of `h` and of `o`, and its `times`.

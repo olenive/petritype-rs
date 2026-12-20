@@ -1,12 +1,12 @@
 //! A concurrent run has a capacity in threads: 16 for `Mode::Concurrent`, on
-//! every machine, `threads` for `Mode::ConcurrentWith`, each body
-//! using `1 / per_thread` of it. A firing is launched only when its body can
-//! start: one that cannot waits unlaunched, firable, with its tokens in their
-//! places, and holds lower transitions back. A worker thread is spawned only
-//! when a body is to start and no worker is free. The bodies count themselves
-//! here, how many run at once and on which threads, and wait at a gate until
-//! as many run at once as the test expects, so that they overlap whatever the
-//! speed of the machine.
+//! every machine, `threads` for `Mode::ConcurrentWith`, each transition
+//! function using `1 / per_thread` of it. A firing is launched only when
+//! its function can start: one that cannot waits unlaunched, firable, with
+//! its tokens in their places, and holds lower transitions back. A worker
+//! thread is spawned only when a function is to start and no worker is
+//! free. The functions count themselves here, how many run at once and on
+//! which threads, and wait at a gate until as many run at once as the test
+//! expects, so that they overlap whatever the speed of the machine.
 
 mod support;
 
@@ -22,29 +22,30 @@ use petritype::drivers::{self, Limits, Mode, RunSignal, RunSummary};
 use petritype::{Event, InhibitorArc, Lent, Net, NetBuilder, ReadArc, TakeArc};
 use support::gate::{Gate, PATIENCE};
 
-/// What the bodies saw: how many ran at once at most, and the threads they
-/// ran on; and what the net launched, against the bodies that had ended.
+/// What the functions saw: how many ran at once at most, and the threads
+/// they ran on; and what the net launched, against the functions that had
+/// ended.
 #[derive(Default)]
 struct Watch {
     live: AtomicUsize,
     peak: AtomicUsize,
     threads: Mutex<HashSet<ThreadId>>,
     names: Mutex<HashSet<Option<String>>>,
-    /// How many bodies run at once before any of them ends: the body that
-    /// makes it so many opens the gate, for good.
+    /// How many functions run at once before any of them ends: the
+    /// transition function that makes it so many opens the gate, for good.
     quorum: usize,
     gate: Gate,
-    /// Bodies that have ended, each counted before it returns.
+    /// Functions that have ended, each counted before it returns.
     ended: AtomicUsize,
     /// Firings launched, as the net's observer saw them.
     launched: AtomicUsize,
     /// The most firings launched at any launch, that one included, less the
-    /// bodies ended by then.
+    /// functions ended by then.
     unended: AtomicUsize,
 }
 
 impl Watch {
-    /// A watch whose bodies wait until `quorum` of them run at once.
+    /// A watch whose functions wait until `quorum` of them run at once.
     fn new(quorum: usize) -> Arc<Watch> {
         Arc::new(Watch {
             quorum,
@@ -52,9 +53,9 @@ impl Watch {
         })
     }
 
-    /// One body's run: counted in, held at the gate until the quorum runs,
-    /// counted out.
-    fn body(&self) {
+    /// One transition function's run: counted in, held at the gate until
+    /// the quorum runs, counted out.
+    fn call(&self) {
         let inside = self.live.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak.fetch_max(inside, Ordering::SeqCst);
         let current = thread::current();
@@ -80,9 +81,10 @@ impl Watch {
     }
 
     /// Has `net`'s observer count each launch of the net's own, against the
-    /// bodies ended by then. A body ends before the net can know it has
-    /// returned, so a run that keeps to its cap never has more launched and
-    /// not ended than the cap holds, however fast the bodies run.
+    /// functions ended by then. A transition function ends before the net
+    /// can know it has returned, so a run that keeps to its cap never has
+    /// more launched and not ended than the cap holds, however fast the
+    /// calls run.
     fn count_launches(self: &Arc<Watch>, net: &mut Net) {
         let watch = Arc::clone(self);
         net.observe(move |event, way, _| {
@@ -102,8 +104,8 @@ impl Watch {
 }
 
 /// `width` independent transitions, each with one token of its own, each
-/// body watched and held until `quorum` run at once: everything enabled at
-/// once.
+/// transition function watched and held until `quorum` run at once:
+/// everything enabled at once.
 fn independent(width: usize, quorum: usize) -> (Net, Arc<Watch>) {
     let watch = Watch::new(quorum);
     let mut b = NetBuilder::new();
@@ -117,7 +119,7 @@ fn independent(width: usize, quorum: usize) -> (Net, Arc<Watch>) {
             (TakeArc::new(inbox).named("inbox"),),
             (out.named("out").passing_on("inbox"),),
             move |n: Lent<usize>| {
-                watch.body();
+                watch.call();
                 (n.pass_on(),)
             },
         );
@@ -126,7 +128,7 @@ fn independent(width: usize, quorum: usize) -> (Net, Arc<Watch>) {
 }
 
 /// A chain of `stages` transitions with one token at its top: never more
-/// than one body to run at a time, and none held.
+/// than one transition function to run at a time, and none held.
 fn chain(stages: usize) -> (Net, Arc<Watch>) {
     let watch = Watch::new(1);
     let mut b = NetBuilder::new();
@@ -140,7 +142,7 @@ fn chain(stages: usize) -> (Net, Arc<Watch>) {
             (TakeArc::new(from).named("from"),),
             (to.named("to"),),
             move |n: Lent<u32>| {
-                watch.body();
+                watch.call();
                 (*n + 1,)
             },
         );
@@ -149,26 +151,26 @@ fn chain(stages: usize) -> (Net, Arc<Watch>) {
     watched(b.build().expect("a chain"), watch)
 }
 
-/// One transition, `Fetch`, of `bodies` tokens and an auto-concurrency of
-/// as many, `per_thread` of its bodies to a thread, each held until
+/// One transition, `Fetch`, of `calls` tokens and an auto-concurrency
+/// of as many, `per_thread` of its calls to a thread, each held until
 /// `quorum` run at once.
-fn fetches(bodies: u32, per_thread: u32, quorum: usize) -> (Net, Arc<Watch>) {
+fn fetches(calls: u32, per_thread: u32, quorum: usize) -> (Net, Arc<Watch>) {
     let watch = Watch::new(quorum);
     let mut b = NetBuilder::new();
     let urls = b.place::<u32>("Urls");
     let pages = b.place::<u32>("Pages");
-    b.seed(urls, 0..bodies);
+    b.seed(urls, 0..calls);
     let seen = Arc::clone(&watch);
     b.transition(
         "Fetch",
         (TakeArc::new(urls).named("url"),),
         (pages.named("page").passing_on("url"),),
         move |n: Lent<u32>| {
-            seen.body();
+            seen.call();
             (n.pass_on(),)
         },
     )
-    .auto_concurrency(bodies)
+    .auto_concurrency(calls)
     .per_thread(per_thread);
     watched(b.build().expect("fetches"), watch)
 }
@@ -189,15 +191,15 @@ fn run(net: &mut Net, mode: Mode) -> RunSummary {
     drivers::run(net, mode, Limits::default()).expect("nothing fails")
 }
 
-/// The bodies wait until as many run at once as the cap allows, which they
+/// The calls wait until as many run at once as the cap allows, which they
 /// reach; and no launch ever has more launched and not ended than that.
 #[test]
-fn a_run_never_has_more_bodies_running_than_its_cap() {
+fn a_run_never_has_more_functions_running_than_its_cap() {
     for cap in [1, 2, 3, 5] {
         let (mut net, watch) = independent(16, cap);
         let summary = run(&mut net, threads(cap));
         assert!(summary.quiesced);
-        assert_eq!(summary.counts.landed, 16, "cap {cap}: every body ran");
+        assert_eq!(summary.counts.landed, 16, "cap {cap}: every function ran");
         assert_eq!(watch.peak(), cap, "cap {cap}: as many at once as it has");
         assert_eq!(watch.unended(), cap, "cap {cap}: never launched past it");
         assert!(
@@ -229,7 +231,7 @@ fn with_one_thread_a_run_still_makes_progress() {
     assert_eq!(watch.peak(), 1);
     assert_eq!(watch.unended(), 1);
     let threads_used = watch.threads();
-    assert_eq!(threads_used.len(), 1, "one worker ran every body");
+    assert_eq!(threads_used.len(), 1, "one worker ran every function");
     assert!(
         !threads_used.contains(&thread::current().id()),
         "off the driver's thread"
@@ -250,12 +252,13 @@ fn with_one_thread_a_run_still_makes_progress() {
 
 #[test]
 fn a_worker_is_spawned_only_when_no_worker_is_free() {
-    // One body at a time down a chain: the one worker is free each time.
+    // One transition function at a time down a chain: the one worker is
+    // free each time.
     let (mut net, watch) = chain(5);
     run(&mut net, threads(8));
     assert_eq!(watch.threads().len(), 1);
 
-    // Two bodies that each wait for the other to start: two workers, of
+    // Two functions that each wait for the other to start: two workers, of
     // eight allowed.
     let watch = Watch::new(1);
     let both = Arc::new(Barrier::new(2));
@@ -271,7 +274,7 @@ fn a_worker_is_spawned_only_when_no_worker_is_free() {
             (out.named("out").passing_on("inbox"),),
             move |n: Lent<u32>| {
                 both.wait();
-                watch.body();
+                watch.call();
                 (n.pass_on(),)
             },
         );
@@ -291,9 +294,9 @@ fn the_workers_are_named() {
     );
 }
 
-/// A body that reads runs on a worker like any other.
+/// A transition function that reads runs on a worker like any other.
 #[test]
-fn a_reading_body_runs_on_a_worker_like_any_other() {
+fn a_reading_transition_function_runs_on_a_worker_like_any_other() {
     let threads_seen: Arc<Mutex<HashSet<Option<String>>>> = Arc::default();
     let mut b = NetBuilder::new();
     let ticks = b.place::<u32>("Ticks");
@@ -326,21 +329,21 @@ fn a_reading_body_runs_on_a_worker_like_any_other() {
     assert_eq!(
         *threads_seen.lock().unwrap(),
         HashSet::from([Some("petritype worker".to_owned())]),
-        "every body ran on a worker, none on the driver's thread"
+        "every function ran on a worker, none on the driver's thread"
     );
 }
 
-/// A firing whose body cannot start for want of a thread is not launched:
-/// its tokens stay in their places, its real-time limit does not count, and
-/// when a body returns the next launch is chosen afresh, here in declaration
-/// order.
+/// A firing whose transition function cannot start for want of a thread is
+/// not launched: its tokens stay in their places, its real-time limit does
+/// not count, and when a function returns the next launch is chosen afresh,
+/// here in declaration order.
 #[test]
 fn a_firing_beyond_the_cap_is_not_launched_and_its_limit_does_not_count() {
     // Work0, of no limit, holds the one thread for longer than the limit of
-    // each of the others, whose bodies return at once: had a queued
+    // each of the others, whose functions return at once: had a queued
     // firing's limit counted, it would have run out of time. The hold is a
-    // lower bound on real time; the others' limit is far longer than a body
-    // that returns at once takes.
+    // lower bound on real time; the others' limit is far longer than a
+    // transition function that returns at once takes.
     const LIMIT: Duration = Duration::from_millis(100);
     let order: Arc<Mutex<Vec<usize>>> = Arc::default();
     let mut b = NetBuilder::new();
@@ -390,7 +393,7 @@ fn a_firing_beyond_the_cap_is_not_launched_and_its_limit_does_not_count() {
             signal.stop();
         }
     })
-    .expect("no body ran out of time");
+    .expect("no function ran out of time");
 
     assert_eq!(summary.counts.landed, 5);
     assert_eq!(summary.counts.failed, 0);
@@ -402,11 +405,11 @@ fn a_firing_beyond_the_cap_is_not_launched_and_its_limit_does_not_count() {
     assert_eq!(*order.lock().unwrap(), [0, 1, 2, 3, 4]);
 }
 
-/// With 10 bodies to a thread and 2 threads, exactly 20 run at once: the
+/// With 10 calls to a thread and 2 threads, exactly 20 run at once: the
 /// shares are summed exactly (added up in floating point, the twentieth
 /// tenth would seem not to fit).
 #[test]
-fn per_thread_lets_that_many_bodies_share_a_thread_exactly() {
+fn per_thread_lets_that_many_calls_share_a_thread_exactly() {
     let (mut net, watch) = fetches(25, 10, 20);
     let summary = run(&mut net, threads(2));
     assert_eq!(summary.counts.landed, 25);
@@ -414,7 +417,7 @@ fn per_thread_lets_that_many_bodies_share_a_thread_exactly() {
     assert_eq!(watch.unended(), 20, "never launched past them");
     assert!(
         watch.threads().len() <= 20,
-        "each body has a thread of its own, reused: {}",
+        "each function has a thread of its own, reused: {}",
         watch.threads().len()
     );
 
@@ -426,9 +429,9 @@ fn per_thread_lets_that_many_bodies_share_a_thread_exactly() {
 
     // Thirds and halves in one thread: three thirds fill it, and a half
     // never runs beside two thirds (2/3 + 1/2 is more than 1). In sixths of
-    // a thread: the bodies running and the most at once; and, at each
-    // launch, the bodies launched and the bodies ended, and the most
-    // launched and not ended. The bodies wait until the thread is full.
+    // a thread: the functions running and the most at once; and, at each
+    // launch, the functions launched and the functions ended, and the most
+    // launched and not ended. The functions wait until the thread is full.
     #[derive(Default)]
     struct Sixths {
         live: u32,
@@ -562,9 +565,10 @@ fn a_transition_waiting_for_a_thread_holds_lower_ones_back() {
     assert_eq!(most.load(Ordering::SeqCst), 1, "High waited unlaunched");
 }
 
-/// A run starts its next step at once while a body can start: a transition
-/// a launch enables, here by emptying the place its inhibitor arc watches,
-/// launches while that body is still running, in a run of either kind.
+/// A run starts its next step at once while a transition function can
+/// start: a transition a launch enables, here by emptying the place its
+/// inhibitor arc watches, launches while that function is still running, in
+/// a run of either kind.
 #[test]
 fn a_transition_a_launch_enables_does_not_wait_for_a_landing() {
     for endless in [false, true] {
@@ -625,7 +629,8 @@ fn a_transition_a_launch_enables_does_not_wait_for_a_landing() {
 
 /// `per_thread` is 1 unless declared, and is read on the transition; 0 is
 /// refused when the net is built, as an auto-concurrency of 0 is, and so
-/// is any number but 1 on an inline transition, whose body uses no thread.
+/// is any number but 1 on an inline transition, whose transition function
+/// uses no thread.
 #[test]
 fn per_thread_is_one_unless_declared_and_is_checked_at_build() {
     use petritype::BuildError;
@@ -652,13 +657,13 @@ fn per_thread_is_one_unless_declared_and_is_checked_at_build() {
         }
         b.build().err()
     };
-    let zero = refused(0, false).expect("no body could ever start");
+    let zero = refused(0, false).expect("no function could ever start");
     assert!(
         matches!(&zero, BuildError::InvalidPerThread { transition } if transition == "Cook"),
         "{zero:?}"
     );
     assert!(zero.to_string().contains("\"Cook\""), "{zero}");
-    let inline = refused(10, true).expect("an inline body shares no thread");
+    let inline = refused(10, true).expect("an inline function shares no thread");
     assert!(
         matches!(&inline, BuildError::PerThreadInline { transition, per_thread: 10 } if transition == "Cook"),
         "{inline:?}"

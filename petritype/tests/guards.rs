@@ -31,11 +31,11 @@ fn refused(result: Result<Net, BuildError>) -> GuardRefusal {
 // ----- what a guard is handed ----------------------------------------------------
 
 /// A guard is handed what it names, by reference, in the order it names
-/// them: a take and a read as `&T`, and a parameter the body does not take
-/// as `&T`. The search asks it of each binding in turn, arcs in
-/// declaration order, tokens oldest first.
+/// them: a take and a read as `&T`, and a parameter the transition function
+/// does not take as `&T`. The search asks it of each binding in turn, arcs
+/// in declaration order, tokens oldest first.
 #[test]
-fn a_guard_is_handed_what_it_names_and_a_parameter_the_body_does_not_take() {
+fn a_guard_is_handed_what_it_names_and_a_parameter_the_transition_function_does_not_take() {
     let mut b = NetBuilder::new();
     let dock = b.place::<f64>("Dock");
     let vans = b.place::<f64>("Vans");
@@ -101,7 +101,7 @@ fn a_weight_hands_a_slice_and_tries_its_sets_in_order_of_arrival() {
 /// read beside them its token by reference. A take beside them counts the
 /// sweeps.
 #[test]
-fn every_other_arc_hands_a_guard_what_its_body_reads() {
+fn every_other_arc_hands_a_guard_what_its_transition_function_reads() {
     let mut b = NetBuilder::new();
     let bin = b.place::<u32>("Bin");
     let shelf = b.place::<u32>("Shelf");

@@ -1,5 +1,5 @@
-//! Each arc kind hands the body the parameter its row of the table promises,
-//! including the borrow a read arc lends.
+//! Each arc kind hands the transition function the parameter its row of the
+//! table promises, including the borrow a read arc lends.
 
 use petritype::{Lent, NetBuilder, ReadArc, ResetArc, SurveyArc, TakeArc};
 

@@ -1,4 +1,4 @@
-//! More output arcs than the body returns values.
+//! More output arcs than the transition function returns values.
 
 use petritype::{Lent, NetBuilder, TakeArc};
 

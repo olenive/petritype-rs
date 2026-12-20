@@ -4,13 +4,14 @@
 //! the compiler checks (`tests/ui`).
 //!
 //! It is carried on the read API, the topology and the snapshot, refused on
-//! a place whose tokens carry no nets and for an empty name, and a body is
-//! held to it (DESIGN §6.9): it writes a net it is lent at the places its
-//! arc names alone, by every arc kind that takes a net, on a thread or not,
-//! and an arc that names none lets it write nowhere. The names are an upper
-//! bound; a net declared exposed is held to them too, at any of its places,
-//! and a place that is no port of an encapsulated net stays closed whatever
-//! they say. The rules for the nets inside are in `tests/encapsulated_nets.rs`.
+//! a place whose tokens carry no nets and for an empty name, and a
+//! transition function is held to it (DESIGN §6.9): it writes a net it is
+//! lent at the places its arc names alone, by every arc kind that takes a
+//! net, on a thread or not, and an arc that names none lets it write
+//! nowhere. The names are an upper bound; a net declared exposed is held to
+//! them too, at any of its places, and a place that is no port of an
+//! encapsulated net stays closed whatever they say. The rules for the nets
+//! inside are in `tests/encapsulated_nets.rs`.
 
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
@@ -179,15 +180,15 @@ fn put_at(net: &mut Net, place: &str) -> Result<TokenId, NetError> {
     net.try_put(place, "Hold".to_owned())
 }
 
-/// Puts the order `"Hold"` at `place` of a net a body took, as its firing
-/// lands.
+/// Puts the order `"Hold"` at `place` of a net a transition function took,
+/// as its firing lands.
 fn put_into(net: &CarriedNet<'_>, place: &str) -> Result<(), NetError> {
     let place = net.place_ref::<String>(place).expect("a place of strings");
     net.put(place, "Hold".to_owned())
 }
 
-/// What a body does with the unit it is lent. The refusal it may meet is
-/// dropped: the firing fails with it all the same.
+/// What a transition function does with the unit it is lent. The refusal it
+/// may meet is dropped: the firing fails with it all the same.
 type Act = Box<dyn Fn(&CarriedNet<'_>) + Send + Sync>;
 
 /// Puts `"Hold"` at `place`, dropping a refusal.
@@ -214,9 +215,9 @@ fn refused(failed: &FiringFailed) -> (EncapsulatedRefusal, Option<String>) {
 
 /// A field around `unit`: `Orders` holding `"Hold"`, `Field` holding the
 /// unit, `Done`, and `Use`, which takes the order and the unit through a
-/// take arc reaching `reach`; the body does `act` to the unit, puts the
-/// order in `Done` and passes the unit back on. Declared exposed when
-/// `exposed` is.
+/// take arc reaching `reach`; the transition function does `act` to the
+/// unit, puts the order in `Done` and passes the unit back on. Declared
+/// exposed when `exposed` is.
 fn field(unit: Net, reach: &[&str], act: Act, exposed: bool) -> Net {
     let reach = reach.iter().map(|&name| Reach::new(name)).collect();
     field_reaching(unit, reach, act, exposed)
@@ -261,7 +262,7 @@ fn failure(error: NetError) -> FiringFailed {
 
 /// The one firing of a field: its `Use`.
 fn fails(mut net: Net) -> (Net, FiringFailed) {
-    let failed = failure(net.step_one().expect_err("the body is refused"));
+    let failed = failure(net.step_one().expect_err("the function is refused"));
     (net, failed)
 }
 
@@ -305,14 +306,14 @@ fn the_refusal_names_the_port_and_how_to_name_it_and_fails_the_firing_as_any_ref
 }
 
 #[test]
-fn a_refusal_the_body_drops_fails_the_firing_all_the_same() {
+fn a_refusal_the_transition_function_drops_fails_the_firing_all_the_same() {
     let (net, failed) = fails(field(unit(), &["Orders In"], putting("Shots Out"), false));
     assert_eq!(refused(&failed).0, EncapsulatedRefusal::Undeclared);
     assert_eq!(strings(front(&net), "Shots Out"), Vec::<String>::new());
 }
 
 #[test]
-fn an_arc_that_names_no_port_lets_its_body_write_none() {
+fn an_arc_that_names_no_port_lets_its_transition_function_write_none() {
     for port in ["Orders In", "Shots Out"] {
         let (net, failed) = fails(field(unit(), &[], putting(port), false));
         assert_eq!(
@@ -362,9 +363,9 @@ fn a_removal_is_refused_at_a_port_the_arc_does_not_name_and_lands_at_one_it_does
     assert_eq!(strings(front(&net), "Shots Out"), Vec::<String>::new());
 }
 
-/// The arc kinds that lend a body a token's net to write: the takes and
-/// the reset arcs. A read or a survey arc lends `&Net`, to look at, and has
-/// no reach.
+/// The arc kinds that lend a transition function a token's net to write:
+/// the takes and the reset arcs. A read or a survey arc lends `&Net`, to
+/// look at, and has no reach.
 #[derive(Debug, Clone, Copy)]
 enum Kind {
     Take,
@@ -373,9 +374,9 @@ enum Kind {
     Reset,
 }
 
-/// A field around a unit whose `Use` hands the body the unit by `kind`,
-/// naming `Orders In`, and puts `"Hold"` at `port` of it (of the first, for
-/// a reset arc); a unit taken goes back to the field.
+/// A field around a unit whose `Use` hands the transition function the unit
+/// by `kind`, naming `Orders In`, and puts `"Hold"` at `port` of it (of the
+/// first, for a reset arc); a unit taken goes back to the field.
 fn by_kind(kind: Kind, port: &'static str) -> Net {
     let mut b = NetBuilder::new();
     let orders = b.place::<String>("Orders");
@@ -480,8 +481,9 @@ fn every_arc_that_lends_the_net_is_held_to_its_reach() {
 #[test]
 fn each_arc_of_a_firing_opens_only_its_own_tokens_nets_ports() {
     /// `Front` and `Back`, a unit each, and `Use`, whose arc on the front
-    /// names `Orders In` and on the back `Shots Out`; the body puts the
-    /// order at `front` of the front unit and at `back` of the back one.
+    /// names `Orders In` and on the back `Shots Out`; the transition
+    /// function puts the order at `front` of the front unit and at `back`
+    /// of the back one.
     fn two_fields(front: Option<&'static str>, back: Option<&'static str>) -> Net {
         let mut b = NetBuilder::new();
         let orders = b.place::<String>("Orders");
@@ -542,7 +544,7 @@ fn each_arc_of_a_firing_opens_only_its_own_tokens_nets_ports() {
 }
 
 #[test]
-fn a_body_on_another_thread_is_held_to_it() {
+fn a_transition_function_on_another_thread_is_held_to_it() {
     for (port, caught) in [
         ("Orders In", false),
         ("Shots Out", false),
@@ -562,7 +564,8 @@ fn a_body_on_another_thread_is_held_to_it() {
                 if caught {
                     let tray = unit.place_ref::<String>(port).unwrap();
                     if unit.net().put(tray, "Hold".to_owned()).is_err() {
-                        // The refusal is caught and the body goes on.
+                        // The refusal is caught and the transition function
+                        // goes on.
                     }
                 } else {
                     let _ = put_into(&unit.net(), port);
@@ -597,7 +600,7 @@ fn a_body_on_another_thread_is_held_to_it() {
 }
 
 #[test]
-fn the_concurrent_driver_holds_a_body_to_it() {
+fn the_concurrent_driver_holds_a_transition_function_to_it() {
     let mut b = NetBuilder::new();
     let field = b.place_nested::<Net>("Field");
     let done = b.place_nested::<Net>("Done");
@@ -621,7 +624,7 @@ fn the_concurrent_driver_holds_a_body_to_it() {
 }
 
 #[test]
-fn a_body_writes_any_port_of_a_net_it_builds_and_none_of_the_net_it_holds() {
+fn a_transition_function_writes_any_port_of_a_net_it_builds_and_none_of_the_net_it_holds() {
     fn built_beside(write_the_held_one: bool) -> Net {
         let mut b = NetBuilder::new();
         let orders = b.place::<String>("Orders");
@@ -669,7 +672,7 @@ fn a_body_writes_any_port_of_a_net_it_builds_and_none_of_the_net_it_holds() {
 }
 
 #[test]
-fn the_program_writes_the_port_the_body_was_refused_once_the_field_is_declared_exposed() {
+fn the_program_writes_the_port_the_function_was_refused_once_the_field_is_declared_exposed() {
     // The field is encapsulated: it shields the unit from the program too, which
     // is refused there as the net around, not as an undeclared port.
     let (mut net, failed) = fails(field(
@@ -692,8 +695,8 @@ fn the_program_writes_the_port_the_body_was_refused_once_the_field_is_declared_e
     );
     assert_eq!(strings(front(&net), "Orders In"), Vec::<String>::new());
 
-    // Declared exposed: the body is refused as before, its unit being encapsulated,
-    // and the program writes both ports.
+    // Declared exposed: the transition function is refused as before, its
+    // unit being encapsulated, and the program writes both ports.
     let (mut net, failed) = fails(field(
         unit_of(true, false, &["Shot: Ready"]),
         &[],
@@ -810,11 +813,11 @@ fn a_place_that_is_no_port_stays_encapsulated_whatever_the_arc_names() {
     assert_eq!(refused(&failed).0, EncapsulatedRefusal::Undeclared);
 }
 
-/// The reach is an upper bound on what a body writes: naming more fires
-/// exactly as naming what it writes, with the same events, and leaving out
-/// what it writes is refused.
+/// The reach is an upper bound on what a transition function writes: naming
+/// more fires exactly as naming what it writes, with the same events, and
+/// leaving out what it writes is refused.
 #[test]
-fn naming_a_port_the_body_never_writes_or_one_the_net_lacks_changes_nothing() {
+fn naming_a_port_the_function_never_writes_or_one_the_net_lacks_changes_nothing() {
     /// The events, each as its `Debug` with the inner net's id left out:
     /// every unit built is a new net with an id of its own.
     fn run(reach: &[&str]) -> Result<(Vec<String>, usize), NetError> {

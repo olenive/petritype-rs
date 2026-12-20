@@ -1,8 +1,10 @@
-//! A body that captures an `Rc`, which is neither `Send` nor `Sync`.
+//! A transition function that captures an `Rc`, which is neither `Send` nor
+//! `Sync`.
 //!
-//! Bodies may run on another thread and the net itself must stay
-//! `Send + Sync`, so the bound is on the body, not on the net that holds it.
-//! `Arc`, `Mutex` and the atomics are what a body shares with its host.
+//! Transition functions may run on another thread and the net itself must
+//! stay `Send + Sync`, so the bound is on the function, not on the net that
+//! holds it.
+//! `Arc`, `Mutex` and the atomics are what a function shares with its host.
 
 use std::rc::Rc;
 

@@ -1,5 +1,5 @@
 //! A `Param` stands in the input tuple like an arc, anywhere in it, and the
-//! body takes the parameter's type by value.
+//! transition function takes the parameter's type by value.
 
 use petritype::{Lent, NetBuilder, Param, TakeArc};
 

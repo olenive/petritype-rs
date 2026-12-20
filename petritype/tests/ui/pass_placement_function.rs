@@ -1,11 +1,12 @@
 //! The DESIGN §4.5 coloured-balls shape, with the corrections the
 //! implementation made to the sketch there: `placement_function` wraps the
-//! *body* rather than the `TransitionBuilder` (by the time `transition()`
-//! returns, the body's return type has been erased, and the placement
-//! function is handed exactly what the body returns), it is named, and a
-//! `Placement` is built from its one constructor,
-//! `Placement::new().along(&arc, token)`, each output arc named by the
-//! handle taken from it, or from a struct of outputs by the field.
+//! *transition function* rather than the `TransitionBuilder` (by the time
+//! `transition()` returns, the transition function's return type has been
+//! erased, and the placement function is handed exactly what the transition
+//! function returns), it is named, and a `Placement` is built from its one
+//! constructor, `Placement::new().along(&arc, token)`, each output arc
+//! named by the handle taken from it, or from a struct of outputs by the
+//! field.
 
 use petritype::{Lent, NetBuilder, OutputArc, Outputs, Placement, PlacementFunction, TakeArc};
 
@@ -70,7 +71,8 @@ fn main() {
     );
 
     // A struct of outputs gives the handle of each field's arc, by the
-    // field; the body returns a pair, which the function is handed whole.
+    // field; the transition function returns a pair, which the placement
+    // function is handed whole.
     let sorted = SortedArcs {
         ball: red,
         offcuts: OutputArc::new(offcuts).at_most_any(),
@@ -86,8 +88,8 @@ fn main() {
             }),
     );
 
-    // A fallible body composes too: the function takes what is inside the
-    // `Ok`, and an `Err` never reaches it.
+    // A fallible transition function composes too: the placement function
+    // takes what is inside the `Ok`, and an `Err` never reaches it.
     let trimmed = offcuts.named("offcuts");
     let to_offcuts = trimmed.arc_ref();
     b.transition(

@@ -1,6 +1,6 @@
-//! A take that declares a list hands the body a list of its tokens, and a
-//! read that declares one a list of borrows: one token is not what it
-//! gives.
+//! A take that declares a list hands the transition function a list of its
+//! tokens, and a read that declares one a list of borrows: one token is not
+//! what it gives.
 
 use petritype::{NetBuilder, ReadArc, TakeArc};
 

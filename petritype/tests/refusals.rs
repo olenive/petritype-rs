@@ -3,11 +3,12 @@
 //! not, with every place and transition named by its name alone and every
 //! net as the caller writes it, given what the failure knew of the net
 //! (`NetMention`): the nets a refusal names by id when the firing held
-//! them, the net a failure or a choice a body passed on was in, and none
-//! for a net the body built. What it is written from lies beside the event,
-//! never in it. `NetError::message_naming` and `CommandError::message_naming`
-//! word an error with the caller's names for its nets, and `SelectionFailed`
-//! says the nested id of the net that chose, and words itself the same way.
+//! them, the net a failure or a choice a transition function passed on was
+//! in, and none for a net the function built. What it is written from lies
+//! beside the event, never in it. `NetError::message_naming` and
+//! `CommandError::message_naming` word an error with the caller's names for
+//! its nets, and `SelectionFailed` says the nested id of the net that
+//! chose, and words itself the same way.
 
 use petritype::{
     EncapsulatedRefusal, Event, Guard, Lent, Net, NetBuilder, NetError, NetId, NetMention, Offered,
@@ -38,32 +39,32 @@ fn first<R>(net: &mut Net, place: &str, f: impl FnOnce(&mut Net) -> R) -> R {
         .expect("a place of nets")
 }
 
-/// What a body does with the net it is lent.
-type Body = fn(&Lent<Net>) -> Result<(), NetError>;
+/// What a transition function does with the net it is lent.
+type Act = fn(&Lent<Net>) -> Result<(), NetError>;
 
 /// The words of a refusal, given how it writes the net it names.
 type Words<'a> = &'a dyn Fn(&str) -> String;
 
-/// An exposed net whose `Use` lends its body `held` through a take arc
-/// that reaches no place, and whose body does `body` with it and passes it
-/// on.
-fn field(held: Net, body: Body) -> Net {
-    field_with(held, body)
+/// An exposed net whose `Use` lends its transition function `held` through
+/// a take arc that reaches no place, and whose function does `act` with
+/// it and passes it on.
+fn field(held: Net, act: Act) -> Net {
+    field_with(held, act)
 }
 
-/// [`field`], for a body with an error of its own type.
+/// [`field`], for a transition function with an error of its own type.
 fn field_with<E: std::error::Error + Send + Sync + 'static>(
     held: Net,
-    body: fn(&Lent<Net>) -> Result<(), E>,
+    act: fn(&Lent<Net>) -> Result<(), E>,
 ) -> Net {
-    field_reaching(held, Vec::new(), body)
+    field_reaching(held, Vec::new(), act)
 }
 
 /// [`field_with`], its take arc reaching `reach`.
 fn field_reaching<E: std::error::Error + Send + Sync + 'static>(
     held: Net,
     reach: Vec<petritype::Reach>,
-    body: fn(&Lent<Net>) -> Result<(), E>,
+    act: fn(&Lent<Net>) -> Result<(), E>,
 ) -> Net {
     let mut b = NetBuilder::new();
     let orders = b.place::<u32>("Orders");
@@ -80,14 +81,15 @@ fn field_reaching<E: std::error::Error + Send + Sync + 'static>(
         ),
         (field.named("field").passing_on("field"),),
         move |_: Lent<u32>, net: Lent<Net>| -> Result<(PassOn<Net>,), E> {
-            body(&net)?;
+            act(&net)?;
             Ok((net.pass_on(),))
         },
     );
     b.build().expect("a field")
 }
 
-/// Puts a token into `place` of the net a body is lent, as its firing lands.
+/// Puts a token into `place` of the net a transition function is lent, as
+/// its firing lands.
 fn put(net: &Lent<Net>, place: &str) -> Result<(), NetError> {
     let place = net.place_ref::<String>(place).expect("the place");
     net.net().put(place, "x".to_owned())
@@ -162,12 +164,12 @@ fn a_refusal_names_the_nets_the_firing_held_by_id() {
              .reaching([\"Inbox\"]), beside any place the arc names already"
         )
     };
-    let cases: [(Net, Body, Words<'_>); 2] = [
+    let cases: [(Net, Act, Words<'_>); 2] = [
         (post(false), |net| put(net, "Ledger"), &not_a_port),
         (post(false), |net| put(net, "Inbox"), &undeclared),
     ];
-    for (held, body, said) in cases {
-        let mut net = field(held, body);
+    for (held, act, said) in cases {
+        let mut net = field(held, act);
         net.record_events(true);
         let named = id_in(&mut net, "Field");
         assert_eq!(fail_use(&mut net), [said(&known(named))]);
@@ -175,7 +177,7 @@ fn a_refusal_names_the_nets_the_firing_held_by_id() {
 }
 
 #[test]
-fn a_net_the_body_built_is_known_by_its_name_alone() {
+fn a_net_the_transition_function_built_is_known_by_its_name_alone() {
     let mut net = field(post(false), |_| {
         let mut built = post(false);
         let ledger = built.place_ref::<String>("Ledger").expect("the place");
@@ -191,7 +193,7 @@ fn a_net_the_body_built_is_known_by_its_name_alone() {
 }
 
 #[test]
-fn an_error_of_the_body_s_own_keeps_its_words_and_names_no_net() {
+fn an_error_of_the_transition_function_s_own_keeps_its_words_and_names_no_net() {
     #[derive(Debug)]
     struct Jammed;
     impl std::fmt::Display for Jammed {
@@ -297,10 +299,10 @@ fn a_failure_s_event_carries_nothing_more_when_written_out() {
     );
 }
 
-// ----- an error a body returns, and a failure it passes on ---------------------------
+// ----- an error a transition function returns, and a failure it passes on ------------
 
 #[test]
-fn a_library_error_a_body_returns_names_each_place_and_transition_alone() {
+fn a_library_error_a_transition_function_returns_names_each_place_and_transition_alone() {
     fn ledger() -> Net {
         let mut b = NetBuilder::new();
         let ledger = b.place::<String>("Ledger");
@@ -315,7 +317,7 @@ fn a_library_error_a_body_returns_names_each_place_and_transition_alone() {
         let _ = ledger;
         b.build().expect("a ledger")
     }
-    let cases: [(Net, Body, &str); 3] = [
+    let cases: [(Net, Act, &str); 3] = [
         (
             ledger(),
             |net| {
@@ -329,8 +331,8 @@ fn a_library_error_a_body_returns_names_each_place_and_transition_alone() {
         (
             ledger(),
             |_| {
-                // A scope on a subnet place is opened on a net the body
-                // has to itself: one it built.
+                // A scope on a subnet place is opened on a net the
+                // transition function has to itself: one it built.
                 let mut built = ledger();
                 let ledger = built.place_named("Ledger").expect("Ledger");
                 built.subnet_scope(ledger, |_| ())
@@ -355,16 +357,16 @@ fn a_library_error_a_body_returns_names_each_place_and_transition_alone() {
             "transition \"Turn\" is not enabled: no binding",
         ),
     ];
-    for (held, body, said) in cases {
-        // The arc names the place the first body removes from, and states
-        // a removal there.
+    for (held, act, said) in cases {
+        // The arc names the place the first transition function removes
+        // from, and states a removal there.
         let reach = vec![petritype::Reach::new("Ledger").removes_at_most_any()];
-        let mut net = field_reaching(held, reach, body);
+        let mut net = field_reaching(held, reach, act);
         net.record_events(true);
         assert_eq!(fail_use(&mut net), [said]);
     }
 
-    // The engine's own refusal of what a body made.
+    // The engine's own refusal of what a transition function made.
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let uploads = b.place::<u32>("Uploads");
@@ -392,7 +394,7 @@ fn a_library_error_a_body_returns_names_each_place_and_transition_alone() {
 
 #[cfg(feature = "serde")]
 #[test]
-fn an_error_of_the_json_route_a_body_returns_names_its_place_alone() {
+fn an_error_of_the_json_route_a_transition_function_returns_names_its_place_alone() {
     fn ledger() -> Net {
         let mut b = NetBuilder::new();
         let ledger = b.place::<String>("Ledger");
@@ -400,7 +402,8 @@ fn an_error_of_the_json_route_a_body_returns_names_its_place_alone() {
         b.exposed();
         b.build().expect("a ledger")
     }
-    // The JSON route writes a net the body has to itself: one it built.
+    // The JSON route writes a net the transition function has to itself:
+    // one it built.
     let mut net = field_with(ledger(), |_| {
         ledger()
             .apply_json(petritype::JsonCommand::Extend {
@@ -736,9 +739,10 @@ fn an_error_of_the_json_route_names_its_place_alone_and_keeps_its_display() {
     );
 }
 
-/// A net a body builds: `Yard`, a subnet place whose subnet's `Turn` is in
-/// flight, launched and not landed, as nothing lands it until a call of
-/// the subnet's does, and an import into the net refused for it.
+/// A net a transition function builds: `Yard`, a subnet place whose
+/// subnet's `Turn` is in flight, launched and not landed, as nothing lands
+/// it until a call of the subnet's does, and an import into the net refused
+/// for it.
 #[cfg(feature = "serde")]
 fn import_into_a_net_in_flight() -> Result<(), petritype::CommandError> {
     a_net_with_a_subnet_in_flight()

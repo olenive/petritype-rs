@@ -628,7 +628,7 @@ fn the_concurrent_drivers_follow_the_rule() {
         assert_eq!(
             desk_todo(&c),
             [left],
-            "{stepping:?}: outer bodies airborne or not, the worker has its turns"
+            "{stepping:?}: outer functions airborne or not, the worker has its turns"
         );
     }
 

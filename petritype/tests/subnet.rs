@@ -190,8 +190,8 @@ fn failure(error: NetError) -> FiringFailed {
     }
 }
 
-/// A capacity of two threads, so that a body held at a gate leaves a
-/// thread for another.
+/// A capacity of two threads, so that a transition function held at a gate
+/// leaves a thread for another.
 const TWO: Launch = Launch {
     threads: NonZeroUsize::new(2),
     wait: false,
@@ -478,7 +478,7 @@ fn a_take_and_an_arc_back_change_a_token_in_the_port() {
 }
 
 #[test]
-fn one_body_may_hold_tokens_of_two_ports_and_a_place_of_its_own_at_once() {
+fn one_transition_function_may_hold_tokens_of_two_ports_and_a_place_of_its_own_at_once() {
     let mut w = world(false, &[hero("Ada", "Knight")]);
     w.b.seed(w.door, [hero("Bo", "Mage")]);
     w.b.seed(w.hall, [hero("Cy", "Rogue")]);
@@ -874,7 +874,7 @@ fn a_failed_outer_firing_puts_back_what_it_took_from_two_ports() {
     let (lobby, hall) = (ids(&net, w.lobby.id()), ids(&net, w.hall.id()));
     net.drain_events().for_each(drop);
 
-    let failed = fire(&mut net, "Ambush").expect_err("the body fails");
+    let failed = fire(&mut net, "Ambush").expect_err("the function fails");
     assert!(matches!(failed, NetError::FiringFailed(_)));
     assert_eq!(
         ids(&net, w.lobby.id()),
@@ -942,7 +942,7 @@ fn a_failed_outer_firing_puts_nothing_into_a_port() {
     let mut net = w.b.build().expect("a world");
     net.record_events(true);
     let before = ids(&net, w.lobby.id());
-    fire(&mut net, "Stumble In").expect_err("the body fails");
+    fire(&mut net, "Stumble In").expect_err("the function fails");
     assert_eq!(ids(&net, w.lobby.id()), before, "nothing delivered");
     assert_eq!(net.count(w.door.id()), 1, "and Bo is back at the door");
     same_from_both(&net, w.lobby, w.level, w.inner.0);
@@ -955,8 +955,8 @@ fn a_failed_outer_firing_puts_nothing_into_a_port() {
 
 // ----- launched and landed in separate calls, and the in-flight rule --------------
 //
-// Each body here that must stay in flight waits at a gate until the test
-// opens it.
+// Each transition function here that must stay in flight waits at a gate
+// until the test opens it.
 
 #[test]
 fn a_firing_in_flight_on_a_port_holds_its_subnet_still() {
@@ -1162,8 +1162,8 @@ fn outer_transitions_read_a_port_right_while_another_is_in_flight_on_it() {
     assert_eq!(names(&net, w.gone.id()), ["Bo", "Ada"]);
 }
 
-/// Each body fails once the test opens its gate: both are in flight at
-/// once, and the first fails first.
+/// Each transition function fails once the test opens its gate: both are in
+/// flight at once, and the first fails first.
 #[test]
 fn two_restoring_firings_in_flight_on_one_port_both_put_back() {
     let mut w = world(false, &[hero("Ada", "Knight"), hero("Bo", "Mage")]);

@@ -1,8 +1,8 @@
-//! A body runs on another thread unless its transition is declared inline,
-//! in every way of firing where a body runs: `fire`, `step`, a press, an
-//! unnamed `fire` that fires inside a net, and the drivers. The definition
-//! says which. (This crate's unit tests run a body by hand, in
-//! `src/firing/launch.rs`.)
+//! A transition function runs on another thread unless its transition is
+//! declared inline, in every way of firing where a function runs: `fire`,
+//! `step`, a press, an unnamed `fire` that fires inside a net, and the
+//! drivers. The definition says which. (This crate's unit tests run a
+//! function by hand, in `src/firing/launch.rs`.)
 
 use std::sync::{Arc, Mutex};
 use std::thread::{self, ThreadId};
@@ -11,11 +11,12 @@ use petritype::control::{Control, Pressed, Value};
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{Firing, Lent, Net, NetBuilder, PlaceRef, Runs, TakeArc, TransitionId};
 
-/// Where each body ran, in the order they ran.
+/// Where each transition function ran, in the order they ran.
 type Seen = Arc<Mutex<Vec<ThreadId>>>;
 
-/// `Inbox -Work-> Out`, with `tokens` in the inbox, inline or not, its body
-/// writing down the thread it ran on; and a control `work` that fires it.
+/// `Inbox -Work-> Out`, with `tokens` in the inbox, inline or not, its
+/// transition function writing down the thread it ran on; and a control
+/// `work` that fires it.
 fn worker(tokens: u32, inline: bool) -> (Net, TransitionId, PlaceRef<u32>, Seen) {
     let seen = Seen::default();
     let mut b = NetBuilder::new();
@@ -63,10 +64,11 @@ fn press_landed(net: &mut Net, control: &str) {
     landed(net, &[firing]);
 }
 
-/// Every body of `seen` ran on the caller's thread, or none did.
+/// Every transition function of `seen` ran on the caller's thread, or none
+/// did.
 fn ran_here(seen: &Seen, count: usize) -> bool {
     let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), count, "every body ran");
+    assert_eq!(seen.len(), count, "every function ran");
     let here = thread::current().id();
     assert!(
         seen.iter().all(|id| *id == here) || seen.iter().all(|id| *id != here),
@@ -76,7 +78,7 @@ fn ran_here(seen: &Seen, count: usize) -> bool {
 }
 
 #[test]
-fn fire_step_and_press_run_a_body_on_another_thread_unless_inline() {
+fn fire_step_and_press_run_a_transition_function_on_another_thread_unless_inline() {
     for inline in [false, true] {
         let (mut net, work, out, seen) = worker(3, inline);
         fire_landed(&mut net, work);
@@ -89,10 +91,10 @@ fn fire_step_and_press_run_a_body_on_another_thread_unless_inline() {
     }
 }
 
-/// An unnamed `fire` whose turn falls to a net inside runs the inner body
-/// as that net would, and lands it within the call.
+/// An unnamed `fire` whose turn falls to a net inside runs the inner
+/// transition function as that net would, and lands it within the call.
 #[test]
-fn an_unnamed_fire_runs_an_inner_body_on_another_thread_unless_inline() {
+fn an_unnamed_fire_runs_an_inner_transition_function_on_another_thread_unless_inline() {
     for inline in [false, true] {
         let (inner, _, inner_out, seen) = worker(3, inline);
         let mut b = NetBuilder::new();
@@ -118,7 +120,7 @@ fn an_unnamed_fire_runs_an_inner_body_on_another_thread_unless_inline() {
 }
 
 #[test]
-fn the_sequential_driver_runs_a_body_on_another_thread_unless_inline() {
+fn the_sequential_driver_runs_a_transition_function_on_another_thread_unless_inline() {
     for inline in [false, true] {
         let (mut net, _, out, seen) = worker(3, inline);
         let summary = drivers::run(&mut net, Mode::Sequential, Limits::default()).unwrap();
@@ -128,10 +130,10 @@ fn the_sequential_driver_runs_a_body_on_another_thread_unless_inline() {
     }
 }
 
-/// The concurrent driver runs an inline body on its own thread as it
-/// launches, and any other on its workers.
+/// The concurrent driver runs an inline transition function on its own
+/// thread as it launches, and any other on its workers.
 #[test]
-fn the_concurrent_driver_runs_an_inline_body_on_its_own_thread() {
+fn the_concurrent_driver_runs_an_inline_transition_function_on_its_own_thread() {
     for inline in [false, true] {
         let (mut net, _, out, seen) = worker(3, inline);
         let summary = drivers::run(&mut net, Mode::Concurrent, Limits::default()).unwrap();
@@ -141,7 +143,7 @@ fn the_concurrent_driver_runs_an_inline_body_on_its_own_thread() {
     }
 }
 
-/// A thread for a body, named `kiln`.
+/// A thread for a transition function, named `kiln`.
 fn kiln_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
     thread::Builder::new()
         .name("kiln".into())
@@ -149,13 +151,14 @@ fn kiln_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
         .map(drop)
 }
 
-/// No thread for a body.
+/// No thread for a transition function.
 fn no_thread(_: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
     Err(std::io::Error::other("no threads here"))
 }
 
 /// `Inbox -Name-> Out`, with `tokens` in the inbox, `Name` putting out the
-/// name of the thread its body ran on; and a control `name` that fires it.
+/// name of the thread its transition function ran on; and a control `name`
+/// that fires it.
 fn namer(tokens: u32) -> (Net, TransitionId, PlaceRef<String>) {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
@@ -173,10 +176,10 @@ fn namer(tokens: u32) -> (Net, TransitionId, PlaceRef<String>) {
     (b.build().expect("one transition"), name, out)
 }
 
-/// A net's thread starter starts the thread each body that is not inline
-/// runs on, in every way of firing that launches in the net.
+/// A net's thread starter starts the thread each transition function that
+/// is not inline runs on, in every way of firing that launches in the net.
 #[test]
-fn a_nets_thread_starter_starts_the_thread_each_body_runs_on() {
+fn a_nets_thread_starter_starts_the_thread_each_transition_function_runs_on() {
     let (mut net, name, out) = namer(4);
     net.set_thread_starter(kiln_thread);
     fire_landed(&mut net, name);
@@ -199,10 +202,11 @@ fn names(net: &Net, out: PlaceRef<String>) -> Vec<String> {
         .collect()
 }
 
-/// Where a net's thread starter can start no thread and no body of the net
-/// is in flight on one, each launch of a body that is not inline is refused
-/// before it takes anything: no token moves, nothing is counted and no
-/// firing id is spent. An inline body still runs.
+/// Where a net's thread starter can start no thread and no transition
+/// function of the net is in flight on one, each launch of a function that
+/// is not inline is refused before it takes anything: no token moves,
+/// nothing is counted and no firing id is spent. An inline function still
+/// runs.
 #[test]
 fn a_thread_starter_that_refuses_refuses_each_launch_before_it_takes_anything() {
     use petritype::drivers::DriverError;
@@ -230,7 +234,7 @@ fn a_thread_starter_that_refuses_refuses_each_launch_before_it_takes_anything() 
     ));
     assert_eq!(net.count(out.id()), 0);
     assert_eq!((net.counts(), net.next_firing_id()), (counts, next));
-    assert!(seen.lock().unwrap().is_empty(), "no body ran");
+    assert!(seen.lock().unwrap().is_empty(), "no function ran");
 
     // An unnamed fire of a net around it: the inner net's starter refuses.
     let mut b = NetBuilder::new();
@@ -259,7 +263,7 @@ fn a_thread_starter_that_refuses_refuses_each_launch_before_it_takes_anything() 
     let (mut net, work, out, _) = worker(1, true);
     net.set_thread_starter(no_thread);
     fire_landed(&mut net, work);
-    assert_eq!(net.count(out.id()), 1, "an inline body needs no thread");
+    assert_eq!(net.count(out.id()), 1, "an inline function needs no thread");
 }
 
 /// A fire refused for want of a thread leaves its token where it was.

@@ -9,13 +9,14 @@
 //!
 //! 1. **Subnet places & port windows (`subnet_windows_and_deep_lifecycle`)**:
 //!    Outer net with a subnet place wired through port windows (with `capacity`
-//!    and `minimum`), mixing outer/inner inline & gated threaded bodies,
-//!    `waits_for_launch`, `tries` + `wait_between_tries`, `net_time_deadline`,
-//!    `InhibitorArc` on a port, shared `ManualTime`, `Stepping` changes,
-//!    `subnet_scope`, `fire_with(None, ...)`, `catch_up_deep`, and
-//!    `cancel_in_flight`. Verifies port-window sync (`lift_ports`), rule 5
-//!    subnet-hold enforcement, place limits, `InFlightSummary`, event-log
-//!    completeness/uniqueness, and kept answers.
+//!    and `minimum`), mixing outer/inner inline & gated threaded functions,
+//!    `waits_for_launch`, `tries` + `wait_between_tries`,
+//!    `net_time_deadline`, `InhibitorArc` on a port, shared `ManualTime`,
+//!    `Stepping` changes, `subnet_scope`, `fire_with(None, ...)`,
+//!    `catch_up_deep`, and `cancel_in_flight`. Verifies port-window sync
+//!    (`lift_ports`), rule 5 subnet-hold enforcement, place limits,
+//!    `InFlightSummary`, event-log completeness/uniqueness, and kept
+//!    answers.
 //! 2. **Carried nets, busy-token propagation & reaches (`carried_nets_reaches_and_busy_tokens`)**:
 //!    Outer net holding `Nested` carrier tokens with inner inline, gated
 //!    threaded, reserved, read-holding, and between-tries transitions, sharing a
@@ -51,13 +52,14 @@ use petritype::{
 use crate::common::{config, start_time};
 use crate::support::gate::PATIENCE;
 
-/// Launch capacity large enough for all concurrent gated bodies in a test case.
+/// Launch capacity large enough for all concurrent gated calls in a test
+/// case.
 const ROOM: Launch = Launch {
     threads: NonZeroUsize::new(16),
     wait: false,
 };
 
-// ----- controlled body errors ------------------------------------------------
+// ----- controlled transition function errors ---------------------------------
 
 #[derive(Debug, Clone)]
 struct PlannedFailure(&'static str);
@@ -71,12 +73,12 @@ impl std::fmt::Display for PlannedFailure {
 impl std::error::Error for PlannedFailure {}
 
 #[derive(Debug)]
-enum ReachBodyError {
+enum ReachFunctionError {
     Planned(&'static str),
     Net(NetError),
 }
 
-impl std::fmt::Display for ReachBodyError {
+impl std::fmt::Display for ReachFunctionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Planned(msg) => f.write_str(msg),
@@ -85,9 +87,9 @@ impl std::fmt::Display for ReachBodyError {
     }
 }
 
-impl std::error::Error for ReachBodyError {}
+impl std::error::Error for ReachFunctionError {}
 
-impl From<NetError> for ReachBodyError {
+impl From<NetError> for ReachFunctionError {
     fn from(err: NetError) -> Self {
         Self::Net(err)
     }
@@ -96,7 +98,7 @@ impl From<NetError> for ReachBodyError {
 // ----- deterministic channel gate hub with RAII cleanup ----------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BodyAction {
+enum FunctionAction {
     Succeed,
     Fail,
 }
@@ -113,13 +115,13 @@ struct HubState {
     arrived: usize,
     active_threads: usize,
     waiting: Vec<WaitingTicket>,
-    released: BTreeMap<u64, BodyAction>,
+    released: BTreeMap<u64, FunctionAction>,
     shutdown: bool,
 }
 
-/// Coordinates outer and inner gated threaded bodies deterministically without
-/// wall-clock sleeps. Always paired with [`GateGuard`] so every parked thread
-/// is unblocked and drained even on test failure or panic.
+/// Coordinates outer and inner gated threaded functions deterministically
+/// without wall-clock sleeps. Always paired with [`GateGuard`] so every
+/// parked thread is unblocked and drained even on test failure or panic.
 #[derive(Default)]
 struct GateHub {
     state: Mutex<HubState>,
@@ -147,14 +149,14 @@ impl GateHub {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn park(self: &Arc<Self>, is_outer: bool) -> BodyAction {
+    fn park(self: &Arc<Self>, is_outer: bool) -> FunctionAction {
         let mut s = self.lock();
         s.active_threads += 1;
         let _exit = ThreadExitGuard {
             hub: Arc::clone(self),
         };
         if s.shutdown {
-            return BodyAction::Fail;
+            return FunctionAction::Fail;
         }
         let ticket = s.next_ticket;
         s.next_ticket += 1;
@@ -172,7 +174,7 @@ impl GateHub {
             !waited.timed_out(),
             "GateHub ticket {ticket} never released"
         );
-        s.released.remove(&ticket).unwrap_or(BodyAction::Fail)
+        s.released.remove(&ticket).unwrap_or(FunctionAction::Fail)
     }
 
     fn wait_arrived(&self, expected: usize) {
@@ -185,14 +187,14 @@ impl GateHub {
         drop(s);
         assert!(
             !waited.timed_out(),
-            "expected {expected} threaded bodies to arrive at GateHub, got {got}"
+            "expected {expected} threaded functions to arrive at GateHub, got {got}"
         );
     }
 
     fn release_matching(
         &self,
         slot: usize,
-        action: BodyAction,
+        action: FunctionAction,
         mut filter: impl FnMut(&WaitingTicket) -> bool,
     ) -> bool {
         let mut s = self.lock();
@@ -212,7 +214,7 @@ impl GateHub {
         true
     }
 
-    fn release_all(&self, action: BodyAction) -> usize {
+    fn release_all(&self, action: FunctionAction) -> usize {
         let mut s = self.lock();
         let mut count = 0;
         for entry in std::mem::take(&mut s.waiting) {
@@ -229,7 +231,7 @@ impl GateHub {
         let mut s = self.lock();
         s.shutdown = true;
         for entry in std::mem::take(&mut s.waiting) {
-            s.released.insert(entry.ticket, BodyAction::Fail);
+            s.released.insert(entry.ticket, FunctionAction::Fail);
         }
         self.changed.notify_all();
         let _ = self
@@ -255,8 +257,8 @@ impl Drop for GateGuard {
 }
 
 /// Shared `wake_on_return` channel attached to the outer net and every inner
-/// net so we can deterministically wait for released bodies to deliver their
-/// results before calling `catch_up_deep` or `cancel_in_flight`.
+/// net so we can deterministically wait for released functions to deliver
+/// their results before calling `catch_up_deep` or `cancel_in_flight`.
 struct ReturnChannel {
     tx: Sender<()>,
     rx: Receiver<()>,
@@ -278,7 +280,7 @@ impl ReturnChannel {
     fn wait_one(&self) {
         self.rx
             .recv_timeout(PATIENCE)
-            .expect("released body returns and notifies wake_on_return");
+            .expect("released function returns and notifies wake_on_return");
     }
 
     fn wait_n(&self, count: usize) {
@@ -516,9 +518,9 @@ impl DeepAudit {
     }
 
     /// Processes all drained events from `outer`, waits for any newly spawned
-    /// threaded bodies to reach `hub`, and returns the exact set of firings
-    /// that ended (`Landed` or `Failed`) in this step along with a flag for
-    /// whether each was an inner `Cancelled` failure.
+    /// threaded functions to reach `hub`, and returns the exact set of
+    /// firings that ended (`Landed` or `Failed`) in this step along with a
+    /// flag for whether each was an inner `Cancelled` failure.
     fn process_events(
         &mut self,
         outer: &mut Net,
@@ -930,8 +932,8 @@ fn build_subnet_fixture(hub: &Arc<GateHub>, returns: &ReturnChannel) -> SubnetFi
             (),
             move |_: &u32| -> Result<(), PlannedFailure> {
                 match h_read.park(false) {
-                    BodyAction::Succeed => Ok(()),
-                    BodyAction::Fail => Err(PlannedFailure("inner read fail")),
+                    FunctionAction::Succeed => Ok(()),
+                    FunctionAction::Fail => Err(PlannedFailure("inner read fail")),
                 }
             },
         )
@@ -947,8 +949,8 @@ fn build_subnet_fixture(hub: &Arc<GateHub>, returns: &ReturnChannel) -> SubnetFi
             (port_out.named("x").passing_on("x"),),
             move |x: Lent<u32>, _info: FiringInfo| -> Result<(PassOn<u32>,), PlannedFailure> {
                 match h_work.park(false) {
-                    BodyAction::Succeed => Ok((x.pass_on(),)),
-                    BodyAction::Fail => Err(PlannedFailure("inner work fail")),
+                    FunctionAction::Succeed => Ok((x.pass_on(),)),
+                    FunctionAction::Fail => Err(PlannedFailure("inner work fail")),
                 }
             },
         )
@@ -1030,8 +1032,8 @@ fn build_subnet_fixture(hub: &Arc<GateHub>, returns: &ReturnChannel) -> SubnetFi
             (win_in.named("x").passing_on("x"),),
             move |x: Lent<u32>, _info: FiringInfo| -> Result<(PassOn<u32>,), PlannedFailure> {
                 match h_feed.park(true) {
-                    BodyAction::Succeed => Ok((x.pass_on(),)),
-                    BodyAction::Fail => Err(PlannedFailure("outer feed fail")),
+                    FunctionAction::Succeed => Ok((x.pass_on(),)),
+                    FunctionAction::Fail => Err(PlannedFailure("outer feed fail")),
                 }
             },
         )
@@ -1060,8 +1062,8 @@ fn build_subnet_fixture(hub: &Arc<GateHub>, returns: &ReturnChannel) -> SubnetFi
             (sink.named("x").passing_on("x"),),
             move |x: Lent<u32>, _info: FiringInfo| -> Result<(PassOn<u32>,), PlannedFailure> {
                 match h_drain.park(true) {
-                    BodyAction::Succeed => Ok((x.pass_on(),)),
-                    BodyAction::Fail => Err(PlannedFailure("outer drain fail")),
+                    FunctionAction::Succeed => Ok((x.pass_on(),)),
+                    FunctionAction::Fail => Err(PlannedFailure("outer drain fail")),
                 }
             },
         )
@@ -1077,8 +1079,8 @@ fn build_subnet_fixture(hub: &Arc<GateHub>, returns: &ReturnChannel) -> SubnetFi
             (sink.named("x").passing_on("x"),),
             move |x: Lent<u32>, _info: FiringInfo| -> Result<(PassOn<u32>,), PlannedFailure> {
                 match h_inhib.park(true) {
-                    BodyAction::Succeed => Ok((x.pass_on(),)),
-                    BodyAction::Fail => Err(PlannedFailure("outer inhibit fail")),
+                    FunctionAction::Succeed => Ok((x.pass_on(),)),
+                    FunctionAction::Fail => Err(PlannedFailure("outer inhibit fail")),
                 }
             },
         )
@@ -1383,9 +1385,9 @@ fn run_subnet_case(ops: Vec<SubnetOp>) -> Result<(), TestCaseError> {
             }
             SubnetOp::ReleaseOuter { slot, fail } => {
                 let action = if fail {
-                    BodyAction::Fail
+                    FunctionAction::Fail
                 } else {
-                    BodyAction::Succeed
+                    FunctionAction::Succeed
                 };
                 if hub.release_matching(slot as usize, action, |w| w.is_outer) {
                     returns.wait_one();
@@ -1393,9 +1395,9 @@ fn run_subnet_case(ops: Vec<SubnetOp>) -> Result<(), TestCaseError> {
             }
             SubnetOp::ReleaseInner { slot, fail } => {
                 let action = if fail {
-                    BodyAction::Fail
+                    FunctionAction::Fail
                 } else {
-                    BodyAction::Succeed
+                    FunctionAction::Succeed
                 };
                 if hub.release_matching(slot as usize, action, |w| !w.is_outer) {
                     returns.wait_one();
@@ -1534,7 +1536,7 @@ fn run_subnet_case(ops: Vec<SubnetOp>) -> Result<(), TestCaseError> {
         Some(&cancelled),
         "final cancel_in_flight",
     )?;
-    let released = hub.release_all(BodyAction::Succeed);
+    let released = hub.release_all(FunctionAction::Succeed);
     returns.wait_n(released);
     let caught = f.outer.catch_up_deep();
     check_subnet_invariants(
@@ -1738,8 +1740,8 @@ fn build_carrier(
             (notes.named("x").passing_on("x"),),
             move |x: Lent<u32>, _info: FiringInfo| -> Result<(PassOn<u32>,), PlannedFailure> {
                 match h_work.park(false) {
-                    BodyAction::Succeed => Ok((x.pass_on(),)),
-                    BodyAction::Fail => Err(PlannedFailure("carried work fail")),
+                    FunctionAction::Succeed => Ok((x.pass_on(),)),
+                    FunctionAction::Fail => Err(PlannedFailure("carried work fail")),
                 }
             },
         )
@@ -1758,8 +1760,8 @@ fn build_carrier(
             (),
             move |_: &u32, _info: FiringInfo| -> Result<(), PlannedFailure> {
                 match h_read.park(false) {
-                    BodyAction::Succeed => Ok(()),
-                    BodyAction::Fail => Err(PlannedFailure("carried read fail")),
+                    FunctionAction::Succeed => Ok(()),
+                    FunctionAction::Fail => Err(PlannedFailure("carried read fail")),
                 }
             },
         )
@@ -1837,13 +1839,14 @@ struct CarriedFixture {
     inner_meta: HashMap<NetId, CarriedInnerIds>,
     next_tag: u32,
     audit: DeepAudit,
-    /// Shared error slot recording any violation detected inside `ReachWrite`'s body.
-    reach_body_violation: Arc<Mutex<Option<String>>>,
+    /// Shared error slot recording any violation detected inside
+    /// `ReachWrite`'s transition function.
+    reach_function_violation: Arc<Mutex<Option<String>>>,
 }
 
 fn build_carried_fixture(hub: &Arc<GateHub>, returns: &ReturnChannel) -> CarriedFixture {
     let hand = ManualTime::new(start_time());
-    let reach_body_violation: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let reach_function_violation: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
     let mut threaded = HashSet::new();
     let mut inner_meta = HashMap::new();
@@ -1885,8 +1888,8 @@ fn build_carried_fixture(hub: &Arc<GateHub>, returns: &ReturnChannel) -> Carried
                   _info: FiringInfo|
                   -> Result<(PassOn<Carrier>,), PlannedFailure> {
                 match h_pass.park(true) {
-                    BodyAction::Succeed => Ok((c.pass_on(),)),
-                    BodyAction::Fail => Err(PlannedFailure("pass_on fail")),
+                    FunctionAction::Succeed => Ok((c.pass_on(),)),
+                    FunctionAction::Fail => Err(PlannedFailure("pass_on fail")),
                 }
             },
         )
@@ -1923,8 +1926,8 @@ fn build_carried_fixture(hub: &Arc<GateHub>, returns: &ReturnChannel) -> Carried
             (),
             move |_: &Carrier, _info: FiringInfo| -> Result<(), PlannedFailure> {
                 match h_read.park(true) {
-                    BodyAction::Succeed => Ok(()),
-                    BodyAction::Fail => Err(PlannedFailure("read carrier fail")),
+                    FunctionAction::Succeed => Ok(()),
+                    FunctionAction::Fail => Err(PlannedFailure("read carrier fail")),
                 }
             },
         )
@@ -1933,10 +1936,10 @@ fn build_carried_fixture(hub: &Arc<GateHub>, returns: &ReturnChannel) -> Carried
         .id();
 
     // 5. ReachWrite: reserves room for 2 in capacity-3 Bay, checks held room
-    //    and inner enabling inside the body (exercising `forget_held` when the
-    //    hold lapses even if 0 tokens are written!).
+    //    and inner enabling inside the transition function (exercising
+    //    `forget_held` when the hold lapses even if 0 tokens are written!).
     let h_rw = Arc::clone(hub);
-    let viol = Arc::clone(&reach_body_violation);
+    let viol = Arc::clone(&reach_function_violation);
     let reach_write = b
         .transition(
             "ReachWrite",
@@ -1951,7 +1954,7 @@ fn build_carried_fixture(hub: &Arc<GateHub>, returns: &ReturnChannel) -> Carried
             move |c: Lent<Carrier>,
                   write_count: u32,
                   _info: FiringInfo|
-                  -> Result<(PassOn<Carrier>,), ReachBodyError> {
+                  -> Result<(PassOn<Carrier>,), ReachFunctionError> {
                 {
                     let nets = c.nets();
                     let cabin = &nets[0].1;
@@ -1959,7 +1962,7 @@ fn build_carried_fixture(hub: &Arc<GateHub>, returns: &ReturnChannel) -> Carried
                     let holding = cabin.holding(bay.id());
                     if holding.coming < 2 || holding.held > 3 {
                         *viol.lock().unwrap_or_else(PoisonError::into_inner) = Some(format!(
-                            "ReachWrite body saw invalid Bay holding: {holding:?}"
+                            "ReachWrite function saw invalid Bay holding: {holding:?}"
                         ));
                     }
                     // Populate cabin's kept answers under active held_room!
@@ -1975,8 +1978,8 @@ fn build_carried_fixture(hub: &Arc<GateHub>, returns: &ReturnChannel) -> Carried
                     }
                 }
                 match h_rw.park(true) {
-                    BodyAction::Fail => return Err(ReachBodyError::Planned("reach_write fail")),
-                    BodyAction::Succeed => {}
+                    FunctionAction::Fail => return Err(ReachFunctionError::Planned("reach_write fail")),
+                    FunctionAction::Succeed => {}
                 }
                 {
                     let nets = c.nets();
@@ -2160,7 +2163,7 @@ fn build_carried_fixture(hub: &Arc<GateHub>, returns: &ReturnChannel) -> Carried
         inner_meta,
         next_tag: 3,
         audit,
-        reach_body_violation,
+        reach_function_violation,
     }
 }
 
@@ -2250,9 +2253,10 @@ fn check_carried_invariants(
     ended_returns: Option<&[Firing]>,
     label: &str,
 ) -> Result<(), TestCaseError> {
-    // 0. Check no invariant violation occurred inside ReachWrite's body.
+    // 0. Check no invariant violation occurred inside ReachWrite's
+    //    transition function.
     if let Some(msg) = f
-        .reach_body_violation
+        .reach_function_violation
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
@@ -2347,11 +2351,11 @@ fn check_carried_invariants(
     }
 
     // 3. Exact busy-token & reach eligibility oracle against live enabling_degree.
-    //    While any abandoned body (outer or inner) is still running or unswept,
-    //    it may still hold an `Arc` share of a carrier token or an inner Bay
-    //    token (`is_read == true`), so exact equality holds whenever no abandoned
-    //    bodies remain anywhere in the tree, and soundness (`actual => expected`)
-    //    always holds.
+    //    While any abandoned transition function (outer or inner) is still
+    //    running or unswept, it may still hold an `Arc` share of a carrier
+    //    token or an inner Bay token (`is_read == true`), so exact equality
+    //    holds whenever no abandoned functions remain anywhere in the tree,
+    //    and soundness (`actual => expected`) always holds.
     let no_abandoned = f.outer.in_flight_summary().abandoned == 0;
     let auto_room = |t: TransitionId, cap: usize| outer_active_count(&f.outer, t) < cap;
     let check_elig = |actual: bool, expected: bool, name: &str| -> Result<(), TestCaseError> {
@@ -2590,9 +2594,9 @@ fn run_carried_case(ops: Vec<CarriedOp>) -> Result<(), TestCaseError> {
             }
             CarriedOp::ReleaseOuter { slot, fail } => {
                 let action = if fail {
-                    BodyAction::Fail
+                    FunctionAction::Fail
                 } else {
-                    BodyAction::Succeed
+                    FunctionAction::Succeed
                 };
                 if hub.release_matching(slot as usize, action, |w| w.is_outer) {
                     returns.wait_one();
@@ -2600,9 +2604,9 @@ fn run_carried_case(ops: Vec<CarriedOp>) -> Result<(), TestCaseError> {
             }
             CarriedOp::ReleaseInner { slot, fail } => {
                 let action = if fail {
-                    BodyAction::Fail
+                    FunctionAction::Fail
                 } else {
-                    BodyAction::Succeed
+                    FunctionAction::Succeed
                 };
                 if hub.release_matching(slot as usize, action, |w| !w.is_outer) {
                     returns.wait_one();
@@ -2690,7 +2694,8 @@ fn run_carried_case(ops: Vec<CarriedOp>) -> Result<(), TestCaseError> {
                 // Outer net itself has nothing in flight, reserved, or between tries,
                 // and nothing in flight remains at any depth. Inside carried nets,
                 // reserved/between-tries firings are cancelled too unless an abandoned
-                // outer body still holds a reference to that carrier token.
+                // outer transition function still holds a reference to that
+                // carrier token.
                 let os = f.outer.in_flight_summary();
                 prop_assert_eq!(os.in_flight, 0, "{}: post-cancel in_flight != 0", label);
                 prop_assert!(
@@ -2743,11 +2748,12 @@ fn run_carried_case(ops: Vec<CarriedOp>) -> Result<(), TestCaseError> {
         Some(&cancelled),
         "final cancel_in_flight",
     )?;
-    let released = hub.release_all(BodyAction::Succeed);
+    let released = hub.release_all(FunctionAction::Succeed);
     returns.wait_n(released);
-    // Now that abandoned outer bodies have dropped their references to carriers,
-    // a second cancel_in_flight cancels any inner reserved/between-tries firings
-    // that stood inside those carriers while the abandoned bodies ran.
+    // Now that abandoned outer functions have dropped their references to
+    // carriers, a second cancel_in_flight cancels any inner
+    // reserved/between-tries firings that stood inside those carriers while
+    // the abandoned functions ran.
     let cancelled_after = f.outer.cancel_in_flight();
     check_carried_invariants(
         &mut f,

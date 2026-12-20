@@ -1,9 +1,9 @@
 //! A run goes by rounds: launch, land what has come home in the order
-//! launched, then the program's own `each_round`. An inline body runs as it
-//! launches and lands with the others, so a net that can always fire makes
-//! one move a round; a round that changes nothing is followed by a wait on
-//! events, never on a fixed time; and `pace` slows the rounds without
-//! changing their order.
+//! launched, then the program's own `each_round`. An inline transition
+//! function runs as it launches and lands with the others, so a net that
+//! can always fire makes one move a round; a round that changes nothing is
+//! followed by a wait on events, never on a fixed time; and `pace` slows
+//! the rounds without changing their order.
 
 use std::sync::Mutex;
 use std::sync::mpsc;
@@ -66,10 +66,10 @@ fn a_net_that_can_always_fire_makes_one_move_a_round() {
     }
 }
 
-/// What an inline body puts out is not seen by later steps of its round:
-/// `Pass` launches in the round after `Make` lands.
+/// What an inline transition function puts out is not seen by later steps
+/// of its round: `Pass` launches in the round after `Make` lands.
 #[test]
-fn what_an_inline_body_puts_out_is_seen_in_the_next_round() {
+fn what_an_inline_transition_function_puts_out_is_seen_in_the_next_round() {
     for mode in MODES {
         let mut b = NetBuilder::new();
         let raw = b.place::<u32>("Raw");

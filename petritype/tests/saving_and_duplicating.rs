@@ -482,8 +482,9 @@ fn restoring_says_what_is_wrong() {
         .expect("an unknown field is ignored, not refused");
 }
 
-/// `Counter`: `Todo -> Work -> Done`, and `Bad -> Fail -> Done`, whose body
-/// refuses each token. Work arrives at `Todo` and `Bad`, its ports.
+/// `Counter`: `Todo -> Work -> Done`, and `Bad -> Fail -> Done`, whose
+/// transition function refuses each token. Work arrives at `Todo` and
+/// `Bad`, its ports.
 fn counter() -> Templates {
     #[derive(Debug)]
     struct Refused;
@@ -544,7 +545,7 @@ fn a_save_keeps_landed_and_failed_and_a_restored_or_duplicated_net_has_launched_
     net.put(bad, 9);
     net.fire_and_wait(work).unwrap();
     net.fire_and_wait(work).unwrap();
-    assert!(net.fire_and_wait(fail).is_err(), "the body refuses");
+    assert!(net.fire_and_wait(fail).is_err(), "the function refuses");
     // In flight when saved: a save holds only landed work. Nothing lands
     // until a call on the net.
     let flying = net.fire(work).unwrap().expect("named");

@@ -33,8 +33,8 @@ fn level() -> Net {
 }
 
 /// The world: `Door`, holding 7, and `Enter`, which moves it into the
-/// level's lobby: reserved, or in flight with its body held at `gate`. The
-/// control `add` puts 9 into the lobby.
+/// level's lobby: reserved, or in flight with its transition function held
+/// at `gate`. The control `add` puts 9 into the lobby.
 fn world(reserved: bool, gate: &Gate) -> (Net, SubnetRef, TransitionId) {
     let mut b = NetBuilder::new();
     let door = b.place::<u32>("Door");

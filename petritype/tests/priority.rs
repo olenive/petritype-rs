@@ -18,8 +18,8 @@ use support::Waiting;
 use support::gate::{Gate, PATIENCE, Returns};
 
 /// `Low` and `High`, each taking from a place of its own holding one
-/// token, `High` at priority 1, its body waiting at the gate that comes
-/// with the net.
+/// token, `High` at priority 1, its transition function waiting at the gate
+/// that comes with the net.
 fn low_and_high() -> (Net, TransitionId, TransitionId, Gate) {
     let gate = Gate::new();
     let high_gate = gate.clone();
@@ -122,8 +122,8 @@ fn a_firing_keeps_the_priority_of_its_launch_and_holds_lower_ones_back_in_flight
 }
 
 /// `First` and `Second` at priority 2.5, then `Low`, each taking from a
-/// place of its own holding one token, each body waiting at the one gate
-/// that comes with the net.
+/// place of its own holding one token, each transition function waiting at
+/// the one gate that comes with the net.
 fn two_above_low() -> (Net, [TransitionId; 3], Gate) {
     let gate = Gate::new();
     let mut b = NetBuilder::new();
@@ -174,7 +174,7 @@ fn an_outranked_transition_is_told_the_first_firable_and_else_the_earliest_firin
     gate.open();
 
     let (mut net, [first, second, low], gate) = two_above_low();
-    // Two threads, for two bodies in flight at once.
+    // Two threads, for two functions in flight at once.
     let two = Launch {
         threads: std::num::NonZeroUsize::new(2),
         wait: false,
@@ -304,9 +304,9 @@ struct Squad {
     size: u32,
 }
 
-/// Roll-call: `Call the Roll` reads a squad, its body waiting at the gate
-/// that comes with the net, `Dismiss` takes one at the squad's size as
-/// its priority, and `Inspect`, at 0, takes a note.
+/// Roll-call: `Call the Roll` reads a squad, its transition function
+/// waiting at the gate that comes with the net, `Dismiss` takes one at the
+/// squad's size as its priority, and `Inspect`, at 0, takes a note.
 fn roll_call() -> (Net, TransitionId, TransitionId, TransitionId, Gate) {
     let gate = Gate::new();
     let roll_gate = gate.clone();
@@ -868,10 +868,10 @@ fn threads(n: usize) -> Mode {
     }
 }
 
-/// `High`'s body may return at once: a launch phase passes over the net
-/// again after each pass that launched, and a firing lands only in the land
-/// phase after it, so the pass after High's launch sees it in flight
-/// however soon its body returns.
+/// `High`'s transition function may return at once: a launch phase passes
+/// over the net again after each pass that launched, and a firing lands
+/// only in the land phase after it, so the pass after High's launch sees it
+/// in flight however soon its function returns.
 #[test]
 fn a_concurrent_run_launches_nothing_lower_while_a_higher_firing_is_in_flight() {
     let mut b = NetBuilder::new();
@@ -951,8 +951,8 @@ fn a_launch_lets_nothing_into_the_step_it_was_made_in_and_the_next_starts_at_onc
     );
 }
 
-/// What keeps a ship's bodies restless: how many of them are running, how
-/// many have started in all, and whether they have been let go.
+/// What keeps a ship's functions restless: how many of them are running,
+/// how many have started in all, and whether they have been let go.
 #[derive(Default)]
 struct Deck {
     state: Mutex<DeckState>,
@@ -971,9 +971,9 @@ impl Deck {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A ship body: it returns only while another ship body is running, so
-    /// that from the first one on a ship firing is always in flight, until
-    /// the deck is let go.
+    /// A ship transition function: it returns only while another ship
+    /// function is running, so that from the first one on a ship firing is
+    /// always in flight, until the deck is let go.
     fn sail(&self) {
         let mut state = self.state();
         state.running += 1;
@@ -988,7 +988,8 @@ impl Deck {
         self.changed.notify_all();
     }
 
-    /// Waits until a ship body has started: the ship is under way.
+    /// Waits until a ship transition function has started: the ship is
+    /// under way.
     fn under_way(&self) {
         let state = self.state();
         let (state, waited) = self
@@ -999,7 +1000,8 @@ impl Deck {
         assert!(!waited.timed_out(), "the ship never set sail");
     }
 
-    /// Lets every ship body return as it pleases, now and from now on.
+    /// Lets every ship transition function return as it pleases, now and
+    /// from now on.
     fn let_go(&self) {
         self.state().let_go = true;
         self.changed.notify_all();
@@ -1007,9 +1009,9 @@ impl Deck {
 }
 
 /// A ship that never rests: `Fore` and `Aft` each take their place's one
-/// token and put it back, each body returning only while the other side's
-/// is running ([`Deck::sail`]), so that whenever one lands the other is in
-/// flight, until the deck is let go.
+/// token and put it back, each transition function returning only while the
+/// other side's is running ([`Deck::sail`]), so that whenever one lands the
+/// other is in flight, until the deck is let go.
 fn restless_ship(deck: &Arc<Deck>) -> Net {
     let mut b = NetBuilder::new();
     for name in ["Fore", "Aft"] {

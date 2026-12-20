@@ -320,7 +320,8 @@ fn switch_on_and_switch_off_work_the_switch() {
 // ----- a firing, a launch and a cancel ------------------------------------
 
 /// `Inbox -> Ship -> Out`, `Ship` waiting for its launch and handing its
-/// body the launch value, two at a time; `Inbox`, a port, holds 1, 2 and 3.
+/// transition function the launch value, two at a time; `Inbox`, a port,
+/// holds 1, 2 and 3.
 fn shipping() -> (Net, PlaceRef<u32>, PlaceRef<(u32, String)>, TransitionId) {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");

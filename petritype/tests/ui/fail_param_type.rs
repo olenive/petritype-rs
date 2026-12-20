@@ -1,4 +1,5 @@
-//! A body parameter whose type is not the one its `Param` position declares.
+//! A transition function parameter whose type is not the one its `Param`
+//! position declares.
 
 use petritype::{Lent, NetBuilder, Param, TakeArc};
 

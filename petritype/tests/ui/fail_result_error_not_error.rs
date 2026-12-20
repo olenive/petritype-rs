@@ -1,5 +1,5 @@
-//! A body that returns `Result<_, E>` where `E` does not implement
-//! `std::error::Error`.
+//! A transition function that returns `Result<_, E>` where `E` does not
+//! implement `std::error::Error`.
 //!
 //! A `Result` always means failure, and a failure has to be reportable: the
 //! engine erases `E` to `Box<dyn Error + Send + Sync>` for the event log.

@@ -1,9 +1,10 @@
-//! `Net::wake_on_return`: a function the net calls on a body's thread each
-//! time the body of a firing it launched returns, its own or one it
-//! launched in a net inside it, a function the engine abandoned among
-//! them, once the result is with the net. It only tells: nothing lands
-//! until the program calls the net. One function per net, a later one
-//! replacing it for the bodies in flight too, and
+//! `Net::wake_on_return`: a function the net calls on a transition
+//! function's thread each time the transition function of a firing it
+//! launched returns, its own or one it launched in a net inside it, a
+//! function the engine abandoned among them, once the result is with the
+//! net. It only tells: nothing lands until the program calls the net. One
+//! function per net, a later one replacing it for the calls in flight too,
+//! and
 //! `clear_wake_on_return` taking it off.
 
 use std::num::NonZeroUsize;
@@ -19,12 +20,13 @@ use petritype::{
 mod support;
 use support::gate::{Gate, Returns};
 
-/// A limit a body held at a gate runs past. Its function is abandoned
-/// whether or not its thread has called it by then.
+/// A limit a transition function held at a gate runs past. Its function is
+/// abandoned whether or not its thread has called it by then.
 const LIMIT: Duration = Duration::from_millis(100);
 
-/// `Inbox -Work-> Out`, `tokens` in the inbox, `Work`'s body passing
-/// `gate` first, with the real-time limit `limit` when one is given.
+/// `Inbox -Work-> Out`, `tokens` in the inbox, `Work`'s transition function
+/// passing `gate` first, with the real-time limit `limit` when one is
+/// given.
 fn work(gate: &Gate, tokens: u32, limit: Option<Duration>) -> (Net, TransitionId, PlaceRef<u32>) {
     let gate = gate.clone();
     let mut b = NetBuilder::new();
@@ -85,7 +87,7 @@ fn a_return_wakes_the_program_and_the_catch_up_that_follows_lands_it() {
 }
 
 #[test]
-fn a_later_function_replaces_the_first_for_a_body_in_flight() {
+fn a_later_function_replaces_the_first_for_a_transition_function_in_flight() {
     let gate = Gate::new();
     let (mut net, work, _) = work(&gate, 1, None);
     let (first, held) = sentinel();
@@ -95,12 +97,12 @@ fn a_later_function_replaces_the_first_for_a_body_in_flight() {
     let firing = net.fire(work).unwrap().expect("named");
     assert!(
         held.upgrade().is_some(),
-        "the net and its body hold the first"
+        "the net and its transition function hold the first"
     );
     let returns = Returns::of(&mut net);
     assert!(
         held.upgrade().is_none(),
-        "the first is let go of, by the body in flight too"
+        "the first is let go of, by the transition function in flight too"
     );
 
     gate.open();
@@ -121,7 +123,7 @@ fn a_cleared_function_is_let_go_of_at_once_and_no_return_calls_anything() {
     net.clear_wake_on_return();
     assert!(
         held.upgrade().is_none(),
-        "let go of by the net and by the body in flight: nothing can call it"
+        "let go of by the net and by the transition function in flight: nothing can call it"
     );
     gate.open();
     assert!(net.wait(&[firing]).unwrap()[0].landed());
@@ -212,8 +214,8 @@ fn a_firing_inside_that_runs_out_of_time_wakes_the_outer_net_as_its_function_ret
     );
 }
 
-/// A net that has no function runs its bodies on a crew's one
-/// worker, each one returning before the next is handed over.
+/// A net that has no function runs its transition functions on a crew's
+/// one worker, each one returning before the next is handed over.
 #[test]
 fn a_net_with_no_function_runs_as_before() {
     let gate = Gate::new();

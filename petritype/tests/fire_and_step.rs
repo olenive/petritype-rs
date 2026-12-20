@@ -1,7 +1,7 @@
 //! The calls a program launches with: `fire` and `step` return at launch, the
-//! result of a body that has returned waits with the net until a call lands it,
-//! `wait` and `catch_up` land, the capacity in threads and the hold apply to
-//! every launch, and a refusal says why.
+//! result of a transition function that has returned waits with the net
+//! until a call lands it, `wait` and `catch_up` land, the capacity in
+//! threads and the hold apply to every launch, and a refusal says why.
 
 use std::num::NonZeroUsize;
 
@@ -28,8 +28,8 @@ fn capped(n: usize) -> Launch {
     }
 }
 
-/// A transition `name` taking a `u32` from `from` into `to`, its body on a
-/// thread held at `held`.
+/// A transition `name` taking a `u32` from `from` into `to`, its transition
+/// function on a thread held at `held`.
 fn gated(
     b: &mut NetBuilder,
     name: &str,
@@ -74,8 +74,8 @@ fn launched_and_ended(net: &mut Net) -> Vec<(&'static str, TransitionId)> {
 // ----- returning at launch, and landing at a call --------------------------
 
 /// A named `fire` returns at launch with the firing, its tokens taken; the
-/// body returns on its thread and its result waits with the net, which
-/// does not change until a call lands it.
+/// transition function returns on its thread and its result waits with the
+/// net, which does not change until a call lands it.
 #[test]
 fn a_fire_returns_at_launch_and_the_result_waits_for_a_call() {
     let gate = Gate::new();
@@ -96,7 +96,8 @@ fn a_fire_returns_at_launch_and_the_result_waits_for_a_call() {
 
     gate.open();
     returns.next();
-    // The body has returned, and nothing has called the net since.
+    // The transition function has returned, and nothing has called the net
+    // since.
     assert_eq!((net.count(out.id()), net.in_flight()), (0, vec![work]));
     assert!(firing.outcome().is_none(), "its result waits with the net");
 
@@ -405,8 +406,8 @@ fn a_step_is_a_maximal_step_of_the_nets_own_transitions() {
     );
 }
 
-/// An inline body runs within a `fire`'s launch and lands before it
-/// returns.
+/// An inline transition function runs within a `fire`'s launch and lands
+/// before it returns.
 #[test]
 fn an_inline_fire_lands_before_it_returns() {
     let mut b = NetBuilder::new();
@@ -430,13 +431,13 @@ fn an_inline_fire_lands_before_it_returns() {
 
 // ----- the capacity in threads --------------------------------------------
 
-/// What is in use is the net's, whoever launched it: a body a `fire`
-/// started fills a capacity of one for the next `fire`, which is refused
-/// waiting for a thread, for a `step`, which launches only what needs no
-/// thread, and for an unnamed `fire`, to which a transition that does not
-/// fit is firable, holds lower ones back, and is not offered.
+/// What is in use is the net's, whoever launched it: a transition function
+/// a `fire` started fills a capacity of one for the next `fire`, which is
+/// refused waiting for a thread, for a `step`, which launches only what
+/// needs no thread, and for an unnamed `fire`, to which a transition that
+/// does not fit is firable, holds lower ones back, and is not offered.
 #[test]
-fn the_capacity_counts_every_body_on_a_thread_whoever_launched_it() {
+fn the_capacity_counts_every_function_on_a_thread_whoever_launched_it() {
     let gate = Gate::new();
 
     let held = gate.clone();
@@ -469,7 +470,7 @@ fn the_capacity_counts_every_body_on_a_thread_whoever_launched_it() {
         (waiting.transition, waiting.cap.get(), waiting.refused),
         (bee, 1, false)
     );
-    assert_eq!(waiting.in_use.values().sum::<u64>(), 1, "A's body");
+    assert_eq!(waiting.in_use.values().sum::<u64>(), 1, "A's function");
     assert_eq!(
         net.fire_with(None, capped(1)).unwrap(),
         None,
@@ -491,10 +492,10 @@ fn the_capacity_counts_every_body_on_a_thread_whoever_launched_it() {
     net.wait(&[two]).unwrap();
 }
 
-/// A net counts the bodies of the nets inside it: one launched in a net
+/// A net counts the functions of the nets inside it: one launched in a net
 /// inside fills the capacity of a `fire` of the net around.
 #[test]
-fn the_capacity_counts_the_bodies_of_the_nets_inside() {
+fn the_capacity_counts_the_functions_of_the_nets_inside() {
     let gate = Gate::new();
 
     let held = gate.clone();
@@ -545,10 +546,10 @@ fn no_thread(_: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
     Err(std::io::Error::other("no threads here"))
 }
 
-/// Where the system refuses a thread below the cap: with a body of the net
-/// in flight on one it is the cap reached, and with none it is
-/// `ThreadUnavailable`; a `step` that launched before the refusal keeps
-/// what it launched and hands it back.
+/// Where the system refuses a thread below the cap: with a transition
+/// function of the net in flight on one it is the cap reached, and with
+/// none it is `ThreadUnavailable`; a `step` that launched before the
+/// refusal keeps what it launched and hands it back.
 #[test]
 fn a_thread_the_system_refuses_is_a_wait_or_an_error() {
     let gate = Gate::new();
@@ -669,7 +670,8 @@ fn a_choice_refused_a_thread_is_the_next_one_offered() {
 /// A named fire is refused with the first reason that applies: an unknown
 /// transition before a function still running; and a transition not
 /// enabled says why. The real-time limit counts on a source moved by hand,
-/// once the body has started, so that no machine is too busy for it.
+/// once the transition function has started, so that no machine is too busy
+/// for it.
 #[test]
 fn a_refusal_gives_the_first_reason_and_says_why_it_is_not_enabled() {
     const LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -716,8 +718,8 @@ fn a_refusal_gives_the_first_reason_and_says_why_it_is_not_enabled() {
         NotEnabledReason::SwitchedOff { reserved: None }
     );
 
-    // Its limit passes once its body has started: it fails, and its
-    // function runs on, abandoned.
+    // Its limit passes once its transition function has started: it fails,
+    // and its function runs on, abandoned.
     gate.arrivals(1);
     hand.move_on(LIMIT);
     assert_eq!(
@@ -740,8 +742,8 @@ fn a_refusal_gives_the_first_reason_and_says_why_it_is_not_enabled() {
 }
 
 /// A press of a fire control is a fire: it returns at launch with the
-/// firing, its body's failure is the firing's, and a transition that cannot
-/// launch is refused with the reason.
+/// firing, its transition function's failure is the firing's, and a
+/// transition that cannot launch is refused with the reason.
 #[test]
 fn a_press_is_a_fire() {
     let gate = Gate::new();
@@ -941,7 +943,7 @@ fn a_net_held_still_launches_nothing_until_the_net_around_lets_it_go() {
 /// Who reads the bay's token while `Eat` waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reader {
-    /// `Look`, launched, its body held at its gate.
+    /// `Look`, launched, its transition function held at its gate.
     Launched,
     /// `Look`, reserved, waiting for its launch.
     Reserved,

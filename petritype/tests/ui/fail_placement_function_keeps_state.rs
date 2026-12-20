@@ -1,8 +1,9 @@
 //! A placement function that changes what it captured, which makes it
 //! `FnMut`.
 //!
-//! It runs with the body, wherever the body runs, and keeps no state between
-//! firings for the same reasons: it is `Fn` too.
+//! It runs with the transition function, wherever the transition function
+//! runs, and keeps no state between firings for the same reasons: it is
+//! `Fn` too.
 
 use petritype::{Lent, NetBuilder, Placement, PlacementFunction, TakeArc};
 

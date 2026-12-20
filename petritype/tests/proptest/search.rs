@@ -836,13 +836,14 @@ struct OracleOutputArc {
     /// The input arc whose tokens it passes on, all of them; `None` for an
     /// arc of new tokens.
     passes_on: Option<usize>,
-    /// Whether the body gives it exactly its most, so that where the tokens
-    /// arrive is known.
+    /// Whether the transition function gives it exactly its most, so that
+    /// where the tokens arrive is known.
     exact: bool,
 }
 
 impl OracleOutputArc {
-    /// An arc of new tokens whose body may give fewer than its most.
+    /// An arc of new tokens whose transition function may give fewer than
+    /// its most.
     fn new(place: usize, most: OracleOutputMost) -> OracleOutputArc {
         OracleOutputArc {
             place,
@@ -2272,8 +2273,8 @@ proptest! {
         };
         let a0 = take(p0, w0, 0);
         macro_rules! weighted {
-            ($a1:expr, $a2:expr, $body:expr) => {{
-                let mut tb = b.transition("Weighted", (a0, $a1, $a2), (), $body);
+            ($a1:expr, $a2:expr, $function:expr) => {{
+                let mut tb = b.transition("Weighted", (a0, $a1, $a2), (), $function);
                 tb.inline().auto_concurrency(auto_concurrency);
                 attach_guards(&mut tb, &[], &guards, &names, &shapes, "w");
                 tb.id()
@@ -2666,8 +2667,8 @@ proptest! {
         }
         let loop_arc = || p0.named("back").at_least(0).at_most(self_loop_most);
         macro_rules! limited {
-            ($a1:expr, $outputs:expr, $body:expr) => {{
-                let mut tb = b.transition("Limited", (a0, $a1), $outputs, $body);
+            ($a1:expr, $outputs:expr, $function:expr) => {{
+                let mut tb = b.transition("Limited", (a0, $a1), $outputs, $function);
                 tb.inline().auto_concurrency(auto_concurrency);
                 attach_guards(&mut tb, &[], &guards, &names, &shapes, "lim");
                 tb.id()
@@ -2837,30 +2838,30 @@ proptest! {
         let moved = dest_place.named("moved");
         let interleave = interleave && extra_out != 0;
         macro_rules! drain {
-            ($second:expr, $outputs:expr, $body:expr) => {
-                b.transition("Drain", (reset_arc, $second), $outputs, $body)
+            ($second:expr, $outputs:expr, $function:expr) => {
+                b.transition("Drain", (reset_arc, $second), $outputs, $function)
                     .inline()
                     .auto_concurrency(auto_concurrency)
                     .id()
             };
         }
-        // Two output arcs, their tokens given by `$body` as a pair of lists,
-        // landing arc by arc, or, with `interleave`, by a placement function
-        // that lists them in turn.
+        // Two output arcs, their tokens given by `$function` as a pair of
+        // lists, landing arc by arc, or, with `interleave`, by a placement
+        // function that lists them in turn.
         macro_rules! drain_two {
-            ($second:expr, ($first_out:expr, $second_out:expr), $body:expr, $given:ty) => {{
+            ($second:expr, ($first_out:expr, $second_out:expr), $function:expr, $given:ty) => {{
                 let (first_out, second_out) = ($first_out, $second_out);
                 if interleave {
                     let (to_first, to_second) = (first_out.arc_ref(), second_out.arc_ref());
                     drain!(
                         $second,
                         (first_out, second_out),
-                        ($body).placement_function("in_turn", move |(firsts, seconds): $given| {
+                        ($function).placement_function("in_turn", move |(firsts, seconds): $given| {
                             in_turn((&to_first, firsts), (&to_second, seconds))
                         })
                     )
                 } else {
-                    drain!($second, (first_out, second_out), $body)
+                    drain!($second, (first_out, second_out), $function)
                 }
             }};
         }
@@ -3526,8 +3527,8 @@ proptest! {
                 .named("survey")
         });
         macro_rules! batch {
-            ($arcs:expr, $body:expr) => {{
-                let mut tb = b.transition("Batch", $arcs, (), $body);
+            ($arcs:expr, $function:expr) => {{
+                let mut tb = b.transition("Batch", $arcs, (), $function);
                 tb.inline()
                     .auto_concurrency(auto_concurrency)
                     .batch_at_least(batch_min);

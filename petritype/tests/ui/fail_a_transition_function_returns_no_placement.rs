@@ -1,8 +1,8 @@
-//! A body that returns a `Placement` itself.
+//! A transition function that returns a `Placement` itself.
 //!
-//! Only a placement function answers a `Placement`: the body returns a value
-//! and the placement function, declared on it by name, is handed that value.
-//! The message says so, naming `placement_function`.
+//! Only a placement function answers a `Placement`: the transition function
+//! returns a value and the placement function, declared on it by name, is
+//! handed that value. The message says so, naming `placement_function`.
 
 use petritype::{Lent, NetBuilder, Placement, TakeArc};
 

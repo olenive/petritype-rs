@@ -229,9 +229,9 @@ fn a_subnet_under_a_firing_on_its_ports_is_out_of_reach_of_an_import() {
 // ----- A firing of any net inside -------------------------------------------
 
 /// A worker: `Todo`, holding 1, and `Done`, with `Work` between them, whose
-/// firings wait for their launch with `reserved`; its body runs on a thread
-/// of its own and returns at once, its firing in flight until it is waited
-/// for.
+/// firings wait for their launch with `reserved`; its transition function
+/// runs on a thread of its own and returns at once, its firing in flight
+/// until it is waited for.
 fn worker(reserved: bool) -> Net {
     let mut b = NetBuilder::new();
     let todo = b.place::<u32>("Todo");
@@ -475,8 +475,9 @@ fn an_import_waits_for_a_firing_of_any_net_inside() {
 
                 match settle {
                     Settle::Cancel => {
-                        // A body that has returned lands as the cancel
-                        // catches up; a reservation is cancelled.
+                        // A transition function that has returned lands as
+                        // the cancel catches up; a reservation is
+                        // cancelled.
                         let ended = net.cancel_in_flight();
                         assert_eq!(ended.len(), 1, "{case}: {ended:?}");
                         let outcome = ended[0].outcome().expect("ended");

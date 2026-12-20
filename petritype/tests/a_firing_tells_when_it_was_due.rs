@@ -1,10 +1,11 @@
 //! The firing of a timed transition tells `due_at`, the due instant it was
 //! chosen for, wherever it tells when it was reserved or launched: its
 //! events, the firings reserved and in flight, what a `fire` hands back and
-//! what a body may ask for. An untimed transition's firing tells none. On a
-//! clock that stands still `due_at` is the instant it was chosen; on one
-//! that moves, earlier by as much as the firing was late. A late firing is
-//! chosen once, and its transition starts again at the reading then.
+//! what a transition function may ask for. An untimed transition's firing
+//! tells none. On a clock that stands still `due_at` is the instant it was
+//! chosen; on one that moves, earlier by as much as the firing was late. A
+//! late firing is chosen once, and its transition starts again at the
+//! reading then.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -26,14 +27,14 @@ fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
-/// What the bodies of a net saw of their firings: the due instant each was
-/// handed, by the name of its transition.
+/// What the functions of a net saw of their firings: the due instant each
+/// was handed, by the name of its transition.
 type Seen = Arc<Mutex<Vec<(&'static str, Option<SystemTime>)>>>;
 
 /// A net going by `clock`: `Send`, due ten seconds after its start, its
-/// body held at `gate`; `Hold`, due ten seconds after its start, which
-/// waits for its launch; and `Post`, untimed. Each body tells what its
-/// firing says of its due instant.
+/// transition function held at `gate`; `Hold`, due ten seconds after its
+/// start, which waits for its launch; and `Post`, untimed. Each function
+/// tells what its firing says of its due instant.
 fn post_office(clock: Clock, gate: &Gate) -> (Net, [TransitionId; 3], Seen) {
     let seen: Seen = Arc::default();
     let mut b = NetBuilder::new();
@@ -149,7 +150,7 @@ fn a_firing_tells_its_due_instant_wherever_it_tells_its_launch() {
     assert_eq!(
         seen,
         [("Hold", due), ("Post", None), ("Send", due)],
-        "what each body was handed"
+        "what each function was handed"
     );
 }
 

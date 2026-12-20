@@ -1,7 +1,7 @@
 error[E0277]: only an arc that takes has a reach
-  --> tests/ui/fail_reach_where_no_take.rs:10:35
+  --> tests/ui/fail_reach_where_no_take.rs:11:35
    |
-10 |     let _ = ReadArc::new(garages).reaching(["Bay"]);
+11 |     let _ = ReadArc::new(garages).reaching(["Bay"]);
    |                                   ^^^^^^^^ this arc does not take
    |
    = help: the trait `petritype::sealed::ReachOnTake` is not implemented for `ReadArc<petritype::Net>`
@@ -21,9 +21,9 @@ note: required by a bound in `ReadArc::<T>::reaching`
    = note: this error originates in the macro `no_reaching` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: only an arc that takes has a reach
-  --> tests/ui/fail_reach_where_no_take.rs:11:37
+  --> tests/ui/fail_reach_where_no_take.rs:12:37
    |
-11 |     let _ = SurveyArc::new(garages).reaching(["Bay"]);
+12 |     let _ = SurveyArc::new(garages).reaching(["Bay"]);
    |                                     ^^^^^^^^ this arc does not take
    |
    = help: the trait `petritype::sealed::ReachOnTake` is not implemented for `SurveyArc<petritype::Net>`
@@ -43,9 +43,9 @@ note: required by a bound in `SurveyArc::<T>::reaching`
    = note: this error originates in the macro `no_reaching` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: only an arc that takes has a reach
-  --> tests/ui/fail_reach_where_no_take.rs:12:46
+  --> tests/ui/fail_reach_where_no_take.rs:13:46
    |
-12 |     let _ = ReadArc::new(garages).list_of(2).reaching(["Bay"]);
+13 |     let _ = ReadArc::new(garages).list_of(2).reaching(["Bay"]);
    |                                              ^^^^^^^^ this arc does not take
    |
    = help: the trait `petritype::sealed::ReachOnTake` is not implemented for `ListOf<ReadArc<petritype::Net>>`
@@ -61,9 +61,9 @@ note: required by a bound in `ListOf::<ReadArc<T>>::reaching`
    |               ^^^^^^^^^^^ required by this bound in `ListOf::<ReadArc<T>>::reaching`
 
 error[E0277]: only an arc that takes has a reach
-  --> tests/ui/fail_reach_where_no_take.rs:13:40
+  --> tests/ui/fail_reach_where_no_take.rs:14:40
    |
-13 |     let _ = InhibitorArc::new(garages).reaching(["Bay"]);
+14 |     let _ = InhibitorArc::new(garages).reaching(["Bay"]);
    |                                        ^^^^^^^^ this arc does not take
    |
    = help: the trait `petritype::sealed::ReachOnTake` is not implemented for `InhibitorArc<petritype::Net>`

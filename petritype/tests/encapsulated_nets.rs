@@ -1,22 +1,23 @@
 //! Integration tests for encapsulated nets (DESIGN §6.9): every net takes tokens
 //! from outside it only at its ports, unless it declares itself exposed, and
-//! an encapsulated net shields the nets inside it from the program. A body
-//! writes into the net of a token it takes through the loan, which has no knobs;
-//! a body held to its arc's reach is in `tests/reaches.rs`.
+//! an encapsulated net shields the nets inside it from the program. A
+//! transition function writes into the net of a token it takes through the
+//! loan, which has no knobs; a function held to its arc's reach is in
+//! `tests/reaches.rs`.
 //!
-//! One test, or a few, per line of the rule: who is outside (a body by each
-//! arc kind that takes a token's net, the program by each method,
+//! One test, or a few, per line of the rule: who is outside (a function by
+//! each arc kind that takes a token's net, the program by each method,
 //! `nested_scope`, `subnet_scope`, an erased `Command`), a net two levels
-//! down, an exposed net, a net with no port, a window of a net a body holds,
-//! the nets inside an encapsulated net, and each thing that stays allowed
-//! (reading, stepping, the whole-state acts, the program's knobs and firing
-//! by name, a net's own control, its seeds and its own firings), and a
-//! token a firing uses up, which is held by nothing when it drops. The
-//! Python cases Rust cannot express are those of a net reached outside the
-//! scopes: a net put into a place's list directly, one held in flight by a
-//! body, one whose outer net is gone, a subnet swapped for another, and a
-//! copy made by `deepcopy` or `pickle`. The runner's `inject` is tested in
-//! `petritype-runner`.
+//! down, an exposed net, a net with no port, a window of a net a function
+//! holds, the nets inside an encapsulated net, and each thing that stays
+//! allowed (reading, stepping, the whole-state acts, the program's knobs
+//! and firing by name, a net's own control, its seeds and its own firings),
+//! and a token a firing uses up, which is held by nothing when it drops.
+//! The Python cases Rust cannot express are those of a net reached outside
+//! the scopes: a net put into a place's list directly, one held in flight
+//! by a function, one whose outer net is gone, a subnet swapped for
+//! another, and a copy made by `deepcopy` or `pickle`. The runner's
+//! `inject` is tested in `petritype-runner`.
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -96,8 +97,9 @@ fn order(unit: &mut Net) {
     unit.put(orders, "Advance".to_owned());
 }
 
-/// [`order`] into a net a body took: the write lands with the firing, and
-/// a refusal fails the firing whatever the body makes of it.
+/// [`order`] into a net a transition function took: the write lands with
+/// the firing, and a refusal fails the firing whatever the function makes
+/// of it.
 fn order_carried(unit: &CarriedNet<'_>) {
     let _ = unit.put(place(unit, "Orders In"), "Advance".to_owned());
 }
@@ -795,7 +797,7 @@ fn a_net_two_levels_down_is_under_its_own_rule_whoever_reaches_it() {
     assert!(matches!(refused, Err(NetError::EncapsulatedNet { .. })));
 }
 
-// ----- a body, by each arc kind that takes a token's net --------------------
+// ----- a transition function, by each arc kind that takes a token's net -----
 
 /// Fires the field's own transition once and gives back how it went: the
 /// unit inside has nothing to fire.
@@ -814,7 +816,7 @@ fn failed_encapsulated(result: Result<Option<TransitionId>, NetError>) -> Firing
 }
 
 #[test]
-fn a_take_arc_body_reaches_the_same_net_under_the_same_rule() {
+fn a_transition_function_through_a_take_arc_reaches_the_same_net_under_the_same_rule() {
     type Write = fn(&CarriedNet<'_>);
     for (write, lands) in [
         (order_carried as Write, true),
@@ -839,7 +841,8 @@ fn a_take_arc_body_reaches_the_same_net_under_the_same_rule() {
         } else {
             failed_encapsulated(result);
             // The unit is back in its place after the failure, with its
-            // net as it was: the order the body wrote first did not land.
+            // net as it was: the order the transition function wrote first
+            // did not land.
             assert_eq!(net.count(field), 1);
             assert_eq!(strings(front(&net), "Orders In"), Vec::<String>::new());
         }
@@ -847,7 +850,7 @@ fn a_take_arc_body_reaches_the_same_net_under_the_same_rule() {
 }
 
 #[test]
-fn the_body_of_a_take_arc_with_a_filter_is_held_to_the_ports() {
+fn the_transition_function_through_a_take_arc_with_a_filter_is_held_to_the_ports() {
     type Write = fn(&CarriedNet<'_>);
     for (write, lands) in [
         (order_carried as Write, true),
@@ -877,14 +880,14 @@ fn the_body_of_a_take_arc_with_a_filter_is_held_to_the_ports() {
 }
 
 #[test]
-fn the_body_of_a_reset_arc_with_a_least_or_none_is_held_to_the_ports() {
+fn the_transition_function_through_a_reset_arc_with_a_least_or_none_is_held_to_the_ports() {
     for no_least in [false, true] {
         type Write = fn(&CarriedNet<'_>);
         for (write, lands) in [
             (order_carried as Write, true),
             (order_then_note_carried, false),
         ] {
-            let body = move |units: Vec<Lent<Net>>| {
+            let function = move |units: Vec<Lent<Net>>| {
                 units.iter().for_each(|unit| write(&unit.net()));
                 (units.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),)
             };
@@ -895,7 +898,7 @@ fn the_body_of_a_reset_arc_with_a_least_or_none_is_held_to_the_ports() {
                         "Reach",
                         (arc,),
                         (field.named("field").passing_on("field"),),
-                        body,
+                        function,
                     );
                 } else {
                     let arc = ResetArc::new(field)
@@ -906,7 +909,7 @@ fn the_body_of_a_reset_arc_with_a_least_or_none_is_held_to_the_ports() {
                         "Reach",
                         (arc,),
                         (field.named("field").passing_on("field"),),
-                        body,
+                        function,
                     );
                 }
             });
@@ -922,7 +925,7 @@ fn the_body_of_a_reset_arc_with_a_least_or_none_is_held_to_the_ports() {
 }
 
 #[test]
-fn a_read_arc_body_reads_an_encapsulated_net_s_private_places() {
+fn a_transition_function_through_a_read_arc_reads_an_encapsulated_net_s_private_places() {
     let mut b = NetBuilder::new();
     let orders = b.place::<String>("Orders In");
     let notes = b.place::<String>("Notes");
@@ -947,7 +950,7 @@ fn a_read_arc_body_reads_an_encapsulated_net_s_private_places() {
 }
 
 #[test]
-fn a_body_that_drops_the_refusal_fails_all_the_same() {
+fn a_transition_function_that_drops_the_refusal_fails_all_the_same() {
     let mut net = field_of(unit(), |b, field| {
         b.transition(
             "Reach",
@@ -1028,7 +1031,7 @@ fn a_failed_firing_restores_what_any_failure_restores_and_logs_the_refusal() {
     assert_eq!(
         kind,
         FailureKind::TransitionFunction,
-        "the body broke the rule, which is found when it returns: a failure of the body, not of its result"
+        "the function broke the rule, which is found when it returns: a failure of the function, not of its result"
     );
 }
 
@@ -2088,7 +2091,7 @@ fn a_refused_write_after_the_limit_is_told_in_the_caller_s_words() {
 }
 
 #[test]
-fn a_body_on_another_thread_is_held_to_the_ports() {
+fn a_transition_function_on_another_thread_is_held_to_the_ports() {
     let mut net = field_of(unit(), |b, field| {
         let arc = TakeArc::new(field).reaching(["Orders In"]).named("field");
         b.transition(
@@ -2148,8 +2151,9 @@ fn the_program_keeps_every_knob_and_firing_by_name_on_a_net_that_marks_no_port()
 
 #[test]
 fn the_program_keeps_the_events_the_net_s_choice_and_its_step() {
-    // On a net no body holds, at the top level and lent from inside an
-    // encapsulated net, which shields it from writes and not from these.
+    // On a net no transition function holds, at the top level and lent from
+    // inside an encapsulated net, which shields it from writes and not from
+    // these.
     for shielded in [false, true] {
         let mut ours = unit_seeded(true, false, 3);
         let mut field = field_of(unit_seeded(true, false, 3), |_, _| {});
@@ -2418,7 +2422,8 @@ fn a_failed_firing_puts_its_token_back_held_by_nothing() {
     assert_eq!(*found.lock().unwrap(), [DROPPED]);
 }
 
-/// A yard whose `Take` crushes the wreck it takes, its body held at `gate`.
+/// A yard whose `Take` crushes the wreck it takes, its transition function
+/// held at `gate`.
 fn held_yard<T: Nested + fmt::Debug>(wreck: T, gate: &Gate) -> Net {
     let held = gate.clone();
     let mut b = NetBuilder::new();
@@ -2440,8 +2445,9 @@ fn held_yard<T: Nested + fmt::Debug>(wreck: T, gate: &Gate) -> Net {
 /// A firing that outlives its net holds the token it took, and when its
 /// result is let go of, its hold on the token's net ends before the token
 /// drops, so the token's `Drop` works its net as the program may: whether
-/// the handle goes first and the body's return lets go of the result, or
-/// the body returns first and the result waits with the handle.
+/// the handle goes first and the transition function's return lets go of
+/// the result, or the function returns first and the result waits with the
+/// handle.
 #[test]
 fn a_firing_that_outlives_its_net_ends_its_hold_before_it_drops_the_token() {
     for handle_first in [false, true] {
@@ -2508,8 +2514,8 @@ fn a_token_its_firing_passes_on_is_not_dropped() {
 // ----- a carried net runs on its own turns -----------------------------------
 
 /// A workshop: `Orders In`, its port, seeded with 1 to 6, `Cut` from there
-/// to `Cut`, and `Sand` from there to `Done`, whose bodies the concurrent
-/// driver runs on threads.
+/// to `Cut`, and `Sand` from there to `Done`, whose functions the
+/// concurrent driver runs on threads.
 fn workshop() -> Net {
     let mut b = NetBuilder::new();
     let orders = b.place::<u32>("Orders In");
@@ -2534,7 +2540,8 @@ fn workshop() -> Net {
 
 /// What a workshop's `Done` holds, in order, once it has run in `mode`,
 /// passed on by a take arc and run on its own turns in the field's run,
-/// since a carried net fires on its own turn, never in a body's.
+/// since a carried net fires on its own turn, never in a transition
+/// function's.
 fn driven(mode: Mode) -> Vec<u32> {
     let mut b = NetBuilder::new();
     let go = b.place::<u32>("Go");
@@ -2574,10 +2581,10 @@ fn a_carried_net_runs_in_either_mode_with_the_same_marking() {
     assert_eq!(driven(Mode::Concurrent), sequential);
 }
 
-// ----- a body puts out a token with a new net for one it took -----------------
+// ----- a transition function puts out a token with a new net for one it took ---
 
 #[test]
-fn a_body_that_puts_out_a_net_it_built_for_one_it_took_has_made_a_new_net() {
+fn a_transition_function_that_puts_out_a_net_it_built_for_one_it_took_has_made_a_new_net() {
     let mut net = field_of(unit(), |b, field| {
         b.transition(
             "Reach",
@@ -2587,7 +2594,7 @@ fn a_body_that_puts_out_a_net_it_built_for_one_it_took_has_made_a_new_net() {
                 let mut fresh = unit();
                 fresh
                     .set_param("speed", Speed(6))
-                    .expect("a net the body built is its own");
+                    .expect("a net the function built is its own");
                 (fresh,)
             },
         );
@@ -2672,7 +2679,7 @@ fn rounds(depot: &Net) -> Vec<NetId> {
 }
 
 #[test]
-fn a_new_net_in_a_token_a_body_puts_out_is_told_as_a_new_net() {
+fn a_new_net_in_a_token_a_transition_function_puts_out_is_told_as_a_new_net() {
     let mut net = depot();
     net.record_events(true);
     let couriers = net.place_named("Couriers").expect("Couriers");
@@ -2752,7 +2759,7 @@ fn a_new_net_in_a_token_a_body_puts_out_is_told_as_a_new_net() {
     assert_eq!(strings(carried, "Ledger"), ["Parcel"]);
 }
 
-// ----- a net a body holds, and the nets inside it ----------------------------
+// ----- a net a transition function holds, and the nets inside it -------------
 
 /// A post: `Inbox`, a port unless `port` is false, and `Ledger`, its own
 /// place, starting with `ledger`; a `Speed` parameter. Declared exposed when
@@ -2793,7 +2800,8 @@ fn put_at(net: &mut Net, place: &str) -> Result<petritype::TokenId, NetError> {
     net.try_put(place, "Letter".to_owned())
 }
 
-/// Puts `"Letter"` at `place` of a net a body took, as the firing lands.
+/// Puts `"Letter"` at `place` of a net a transition function took, as the
+/// firing lands.
 fn put_carried(net: &CarriedNet<'_>, place: &str) -> Result<(), NetError> {
     let place = net.place_ref::<String>(place).expect("a place of strings");
     net.put(place, "Letter".to_owned())
@@ -2839,8 +2847,9 @@ fn why(error: &NetError) -> (EncapsulatedRefusal, Option<String>, String) {
 
 /// An office around `unit`: `Letters` holding one letter, `Posts` holding
 /// the unit (passive), `Done`, and `Use`, which takes the letter and the
-/// unit through a take arc reaching `reach`; the body does `act` to the
-/// unit and passes both on. Declared exposed when `exposed` is.
+/// unit through a take arc reaching `reach`; the transition function does
+/// `act` to the unit and passes both on. Declared exposed when `exposed`
+/// is.
 fn office(unit: Net, reach: &[&str], act: fn(&CarriedNet<'_>), exposed: bool) -> Net {
     let mut b = NetBuilder::new();
     let letters = b.place::<String>("Letters");
@@ -2873,7 +2882,7 @@ fn office(unit: Net, reach: &[&str], act: fn(&CarriedNet<'_>), exposed: bool) ->
 
 /// The refusal the one firing of `net` failed with.
 fn failure(net: &mut Net) -> (EncapsulatedRefusal, Option<String>, String) {
-    let failed = failed_with(net.step_one().expect_err("the body is refused"));
+    let failed = failed_with(net.step_one().expect_err("the function is refused"));
     why(refusal(&failed))
 }
 
@@ -2939,8 +2948,8 @@ fn branch_office(branch: Net, exposed: bool) -> Net {
 }
 
 #[test]
-fn a_body_reads_the_subnet_of_a_net_it_holds_and_the_program_is_shielded_from_it() {
-    // The body reads the subnet, through the loan.
+fn a_function_reads_the_subnet_of_a_net_it_holds_and_the_program_is_shielded_from_it() {
+    // The transition function reads the subnet, through the loan.
     let mut net = office(
         branch_office(post(), false),
         &[],
@@ -2974,9 +2983,9 @@ fn a_body_reads_the_subnet_of_a_net_it_holds_and_the_program_is_shielded_from_it
     assert_eq!(strings(branch, "Inbox"), ["Letter"]);
 }
 
-/// A body's write through a window of a net it holds, the window named in
-/// its arc's reach, lands only where the held net and the subnet behind
-/// the window are both exposed.
+/// A transition function's write through a window of a net it holds, the
+/// window named in its arc's reach, lands only where the held net and the
+/// subnet behind the window are both exposed.
 #[test]
 fn a_window_through_a_held_net_reaches_no_encapsulated_subnet() {
     let write = |unit: &CarriedNet<'_>| {
@@ -2989,7 +2998,7 @@ fn a_window_through_a_held_net_reaches_no_encapsulated_subnet() {
     let mut net = office(branch_office(post(), false), &["Inbox"], write, false);
     assert_eq!(failure(&mut net).0, EncapsulatedRefusal::NotAPort);
     // An exposed held net: the window leads into the encapsulated post, a net inside
-    // the one the body holds, named with its port.
+    // the one the transition function holds, named with its port.
     let branch = post();
     let branch_name = name(&branch);
     let mut net = office(branch_office(branch, true), &["Inbox"], write, false);
@@ -3019,7 +3028,7 @@ fn a_window_through_a_held_net_reaches_no_encapsulated_subnet() {
     assert_eq!(
         failure(&mut net).0,
         EncapsulatedRefusal::Deeper,
-        "the body as before"
+        "the function as before"
     );
     in_token(&mut net, "Posts", |unit| {
         let window = unit
@@ -3028,7 +3037,8 @@ fn a_window_through_a_held_net_reaches_no_encapsulated_subnet() {
         unit.try_put(window, "From the program".to_owned())
     })
     .expect("every net around is exposed");
-    // An exposed subnet of an exposed held net takes the body's write.
+    // An exposed subnet of an exposed held net takes the transition
+    // function's write.
     let mut net = office(
         branch_office(post_of(true, true, &[]), true),
         &["Inbox"],
@@ -3041,7 +3051,7 @@ fn a_window_through_a_held_net_reaches_no_encapsulated_subnet() {
 }
 
 #[test]
-fn a_net_that_marks_no_port_takes_no_token_from_a_body_whatever_its_arc_names() {
+fn a_net_that_marks_no_port_takes_no_token_from_a_function_whatever_its_arc_names() {
     let acts: [fn(&CarriedNet<'_>); 2] = [
         |unit| {
             let _ = put_carried(unit, "Inbox");
@@ -3066,12 +3076,12 @@ fn a_net_that_marks_no_port_takes_no_token_from_a_body_whatever_its_arc_names() 
     }
 }
 
-/// An exposed net takes a body's write at any place its arc's reach names,
-/// a port or not, and refuses it at a place the reach does not name, as an
-/// encapsulated net refuses one at a port the reach does not name: the
-/// firing fails, and nothing lands.
+/// An exposed net takes a transition function's write at any place its
+/// arc's reach names, a port or not, and refuses it at a place the reach
+/// does not name, as an encapsulated net refuses one at a port the reach
+/// does not name: the firing fails, and nothing lands.
 #[test]
-fn an_exposed_net_takes_the_body_s_write_at_any_place_its_arc_names_and_nowhere_else() {
+fn an_exposed_net_takes_the_function_s_write_at_any_place_its_arc_names_and_nowhere_else() {
     type Put = fn(&CarriedNet<'_>);
     let cases: [(&str, &str, Put, Put); 2] = [
         (
@@ -3446,10 +3456,11 @@ fn a_net_a_firing_moves_into_another_net_is_judged_by_that_net() {
 }
 
 #[test]
-fn a_body_whose_arc_names_the_port_writes_the_net_it_holds_inside_an_encapsulated_net() {
+fn a_function_whose_arc_names_the_port_writes_the_net_it_holds_inside_an_encapsulated_net() {
     // The office is carried by a token of an encapsulated top, and its `Use` fires
-    // as a deep step of the top: the body is held to its arc's reach, not
-    // to the nets around, while the program is refused at the same port.
+    // as a deep step of the top: the transition function is held to its
+    // arc's reach, not to the nets around, while the program is refused at
+    // the same port.
     let office = office(
         post(),
         &["Inbox"],
@@ -3509,9 +3520,10 @@ fn the_engine_s_own_deposit_into_a_subnet_s_port_lands_in_a_deep_step_too() {
 }
 
 #[test]
-fn a_body_writes_the_ports_of_a_net_it_built_and_inside_it_only_if_it_built_it_exposed() {
+fn a_function_writes_the_ports_of_a_net_it_built_and_inside_it_only_if_it_built_it_exposed() {
     /// A builder: `Orders` holding one order, `Built` (passive), and
-    /// `Build`, whose body builds a sorting office and writes it.
+    /// `Build`, whose transition function builds a sorting office and
+    /// writes it.
     fn builder(exposed: bool, reach: &'static str) -> Net {
         let mut b = NetBuilder::new();
         let orders = b.place::<String>("Orders");
@@ -3568,7 +3580,7 @@ fn a_body_writes_the_ports_of_a_net_it_built_and_inside_it_only_if_it_built_it_e
 }
 
 #[test]
-fn a_body_that_reaches_a_net_by_a_closure_is_outside_the_nets_around_it_as_the_program_is() {
+fn a_function_that_reaches_a_net_by_a_closure_is_outside_the_nets_around_it_as_the_program_is() {
     use std::sync::{Arc, Mutex};
     for exposed in [false, true] {
         let office = Arc::new(Mutex::new(sorting_office(exposed)));
@@ -3606,7 +3618,7 @@ fn a_body_that_reaches_a_net_by_a_closure_is_outside_the_nets_around_it_as_the_p
 }
 
 #[test]
-fn a_new_net_a_body_puts_out_for_one_it_took_is_shielded_as_the_old_one_was() {
+fn a_new_net_a_function_puts_out_for_one_it_took_is_shielded_as_the_old_one_was() {
     let mut b = NetBuilder::new();
     let posts = b.place_nested::<Net>("Posts");
     b.seed(posts, [post()]);
@@ -3701,7 +3713,7 @@ mod imports {
     }
 
     #[test]
-    fn a_body_that_does_not_hold_the_net_is_refused_the_import_as_the_program_is() {
+    fn a_function_that_does_not_hold_the_net_is_refused_the_import_as_the_program_is() {
         use std::sync::{Arc, Mutex};
         let office = Arc::new(Mutex::new(sorting_office(false)));
         let held = Arc::clone(&office);

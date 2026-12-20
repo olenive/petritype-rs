@@ -6,9 +6,9 @@
 //! launch's own search made again with what each binding found would take
 //! set aside, over the tokens free now, up to what auto-concurrency allows.
 //!
-//! A firing stays in flight until a call that lands lands it, so a body
-//! whose firing must stay in flight across a `fire` or a `wait` waits at a
-//! gate until the test lets it through.
+//! A firing stays in flight until a call that lands lands it, so a
+//! transition function whose firing must stay in flight across a `fire` or
+//! a `wait` waits at a gate until the test lets it through.
 
 use std::num::NonZeroUsize;
 
@@ -21,8 +21,8 @@ use petritype::{
 mod support;
 use support::gate::Gate;
 
-/// Room for every body a test here holds in flight at once: no test here
-/// is about the capacity in threads.
+/// Room for every transition function a test here holds in flight at once:
+/// no test here is about the capacity in threads.
 const ROOM: Launch = Launch {
     threads: NonZeroUsize::new(8),
     wait: false,
@@ -200,8 +200,8 @@ fn up_to_its_auto_concurrency_firings_are_in_flight_and_each_lands_as_itself() {
     assert_eq!(net.transition_counts(cook).landed, 2);
 }
 
-/// Two firings of one transition read one token at once: both bodies wait
-/// at the gate until both have launched.
+/// Two firings of one transition read one token at once: both functions
+/// wait at the gate until both have launched.
 #[test]
 fn two_firings_of_one_transition_may_read_one_token() {
     let gate = Gate::new();
@@ -244,8 +244,8 @@ fn two_firings_of_one_transition_may_read_one_token() {
 }
 
 /// What a firing in flight holds counts against the degree until it lands,
-/// whether its body has returned or not: the degree and a switch land
-/// nothing.
+/// whether its transition function has returned or not: the degree and a
+/// switch land nothing.
 #[test]
 fn the_degree_counts_the_bindings_launches_would_find() {
     // A weight of two: five socks make two pairs, whatever room is left.
@@ -311,8 +311,8 @@ fn the_degree_counts_the_bindings_launches_would_find() {
 
 /// While every token it would take is being read, a transition is enabled
 /// at degree 0, waiting for a free token, and the net's choice passes it
-/// over: `Look`'s body waits at the gate, so that its firings are in flight
-/// across the fires that follow.
+/// over: `Look`'s transition function waits at the gate, so that its
+/// firings are in flight across the fires that follow.
 #[test]
 fn a_transition_whose_tokens_are_all_being_read_waits_for_a_free_token_at_degree_zero() {
     let gate = Gate::new();

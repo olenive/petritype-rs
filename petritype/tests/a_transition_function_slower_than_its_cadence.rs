@@ -1,18 +1,18 @@
-//! "A body slower than its cadence", one of the two tests the rules of a
-//! net's clock ask of both libraries, in their words.
+//! "A transition function slower than its cadence", one of the two tests
+//! the rules of a net's clock ask of both libraries, in their words.
 //!
-//! Given `Ping`, timed every 10 seconds, auto-concurrency 1, its body held
-//! open by a gate. When, repeatedly, time moves to the due time, the net
-//! steps, time moves on 25 seconds, and the gate opens: then each firing
-//! launches at its own due time, 30 seconds after the last. Two grid points
-//! in three pass while it is in flight and were never due, since the
+//! Given `Ping`, timed every 10 seconds, auto-concurrency 1, its function
+//! held open by a gate. When, repeatedly, time moves to the due time, the
+//! net steps, time moves on 25 seconds, and the gate opens: then each
+//! firing launches at its own due time, 30 seconds after the last. Two grid
+//! points in three pass while it is in flight and were never due, since the
 //! transition was not enabled; nothing is called late and nothing piles up.
 //! With auto-concurrency 3 the same net keeps every grid point.
 //!
 //! The clock runs at rate 1 over a `ManualTime` the test moves by hand, so
 //! that it moves without a sleep; each `step` is one look, and the firing
 //! whose gate opened is waited for, which lands it. With auto-concurrency 3
-//! each step states a capacity of three threads, so that three bodies can
+//! each step states a capacity of three threads, so that three calls can
 //! be in flight at once.
 
 use std::num::NonZeroUsize;
@@ -33,7 +33,7 @@ fn secs(n: u64) -> Duration {
 }
 
 /// `Ping`, every 10 seconds, up to `auto_concurrency` firings at once,
-/// each body held at its own gate, in turn.
+/// each transition function held at its own gate, in turn.
 fn ping(auto_concurrency: u32, gates: &[Gate]) -> (Net, ManualTime, TransitionId) {
     let hand = ManualTime::new(nine());
     let turn = InTurn::new(gates);
@@ -54,7 +54,7 @@ fn move_to(net: &Net, hand: &ManualTime, at: SystemTime) {
 }
 
 #[test]
-fn a_body_slower_than_its_cadence() {
+fn a_transition_function_slower_than_its_cadence() {
     let gates: Vec<Gate> = (0..6).map(|_| Gate::new()).collect();
     let (mut net, hand, ping) = ping(1, &gates);
     let mut launches = Vec::new();
@@ -103,8 +103,8 @@ fn with_auto_concurrency_3_it_keeps_every_grid_point() {
             || net.next_due().expect("Ping is due"),
             |last| *last + secs(10),
         );
-        // Each body returns 25 seconds after its launch: what returns
-        // before the next grid point lands then.
+        // Each transition function returns 25 seconds after its launch:
+        // what returns before the next grid point lands then.
         while let Some(&(ref firing, gate)) = flying.first() {
             let back = firing.launched_at().unwrap() + secs(25);
             if back > due {

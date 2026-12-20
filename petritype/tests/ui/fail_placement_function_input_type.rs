@@ -1,8 +1,10 @@
-//! A placement function whose parameter is not what the body returns.
+//! A placement function whose parameter is not what the transition function
+//! returns.
 //!
 //! The two halves are composed before `transition()` sees them, so the
 //! mismatch is between `make_a_ball`'s return type and the closure's
-//! parameter type, and it is reported where the body is declared.
+//! parameter type, and it is reported where the transition function is
+//! declared.
 //!
 //! Every type in the declaration is this crate's own, so that the expected
 //! message does not depend on how rustc chooses to spell a standard-library

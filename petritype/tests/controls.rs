@@ -641,11 +641,11 @@ fn fire_fires_or_says_why_not() {
     );
 }
 
-/// A press of a fire control whose body fails is not refused: the press
-/// fired, and the failure is the firing's outcome, in the log as for any
-/// firing.
+/// A press of a fire control whose transition function fails is not
+/// refused: the press fired, and the failure is the firing's outcome, in
+/// the log as for any firing.
 #[test]
-fn a_fire_whose_body_fails_has_the_failure_as_its_outcome() {
+fn a_fire_whose_transition_function_fails_has_the_failure_as_its_outcome() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
@@ -667,7 +667,7 @@ fn a_fire_whose_body_fails_has_the_failure_as_its_outcome() {
     };
     assert_eq!(firing.transition(), fail);
     let outcomes = net.wait(&[firing]).unwrap();
-    let failed = outcomes[0].failure().expect("the body failed");
+    let failed = outcomes[0].failure().expect("the function failed");
     assert_eq!(failed.kind, FailureKind::TransitionFunction);
     assert_eq!(failed.error.to_string(), "no");
     assert_eq!(net.count(inbox.id()), 1, "its token back where it was");
@@ -732,11 +732,12 @@ fn press_with_fires_as_its_launch_says_and_no_other_press_minds_it() {
 }
 
 /// A fire control's press is judged against the capacity in threads its
-/// launch states: with one thread, and a body holding it, the press is
-/// refused as waiting for a thread and takes nothing; once that body has
-/// landed, the press fires, and with `wait` hands back its firing ended.
+/// launch states: with one thread, and a transition function holding it,
+/// the press is refused as waiting for a thread and takes nothing; once
+/// that function has landed, the press fires, and with `wait` hands back
+/// its firing ended.
 #[test]
-fn press_with_one_thread_is_refused_while_a_body_holds_it() {
+fn press_with_one_thread_is_refused_while_a_transition_function_holds_it() {
     let gate = Gate::new();
     let held = gate.clone();
     let mut b = NetBuilder::new();

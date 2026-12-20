@@ -37,14 +37,16 @@ impl Ball {
 }
 
 /// The domain function, which knows nothing about places. Every test that
-/// composes a placement function after a body uses this one, unchanged.
+/// composes a placement function after a transition function uses this one,
+/// unchanged.
 fn make_a_ball(color: Lent<'_, String>) -> Ball {
     Ball {
         color: (*color).clone(),
     }
 }
 
-/// A body's failure, erased into [`petritype::FiringFailed`] by the engine.
+/// A transition function's failure, erased into [`petritype::FiringFailed`]
+/// by the engine.
 #[derive(Debug)]
 struct Refused;
 
@@ -155,7 +157,10 @@ fn an_unchanged_domain_function_is_placed_by_the_function_after_it() {
     let mut net = b.build().expect("a placement needs no routing table");
 
     for _ in 0..3 {
-        assert_eq!(net.step_one().expect("this body cannot fail"), Some(make));
+        assert_eq!(
+            net.step_one().expect("this function cannot fail"),
+            Some(make)
+        );
     }
     assert_eq!(colors(&net, red.id()), ["red"]);
     assert_eq!(colors(&net, blue.id()), ["blue"]);
@@ -164,7 +169,7 @@ fn an_unchanged_domain_function_is_placed_by_the_function_after_it() {
 }
 
 #[test]
-fn a_fallible_body_lands_its_ok_and_fails_on_its_err() {
+fn a_fallible_transition_function_lands_its_ok_and_fails_on_its_err() {
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
 
@@ -269,7 +274,7 @@ fn paint_a_ball(color: Lent<'_, String>) -> Ball {
     make_a_ball(color)
 }
 
-/// `Paint` holding `color`, and `Make a Ball`, whose body is
+/// `Paint` holding `color`, and `Make a Ball`, whose transition function is
 /// [`paint_a_ball`], returning its ball plainly or in an `Ok` where
 /// `fallible`, and whose placement function panics for a chartreuse ball.
 fn painting(color: &str, fallible: bool, inline: bool) -> (Net, PlaceRef<String>, TransitionId) {
@@ -314,9 +319,10 @@ fn painting(color: &str, fallible: bool, inline: bool) -> (Net, PlaceRef<String>
 }
 
 /// A panic of the placement function fails the firing of its own kind, its
-/// paint back, and one of the body before it of the body's, wherever the
-/// two run, for a body that returns its ball plainly and one that returns
-/// it in an `Ok`.
+/// paint back, and one of the transition function before it of the
+/// transition function's kind, wherever the two run, for a transition
+/// function that returns its ball plainly and one that returns it in an
+/// `Ok`.
 #[test]
 fn a_panic_of_the_placement_function_fails_the_firing_of_its_own_kind() {
     let ways = [
@@ -408,7 +414,7 @@ fn push_fans_one_batch_out_over_several_arcs() {
     );
     let mut net = b.build().expect("a placement needs no routing table");
 
-    net.step_one().expect("this body cannot fail");
+    net.step_one().expect("this function cannot fail");
     assert_eq!(colors(&net, red.id()), ["red", "red"]);
     assert_eq!(colors(&net, blue.id()), ["blue"]);
     assert_eq!(colors(&net, other.id()), ["teal"]);
@@ -437,7 +443,7 @@ fn several_tokens_along_one_arc_land_in_order_with_fresh_ids() {
     let mut net = b.build().expect("a placement needs no routing table");
 
     let consumed: Vec<TokenId> = net.tokens(inbox.id()).map(|(id, _)| id).collect();
-    net.step_one().expect("this body cannot fail");
+    net.step_one().expect("this function cannot fail");
 
     assert_eq!(values::<u32>(&net, out.id()), [0, 1, 2]);
     let landed: Vec<TokenId> = net.tokens(out.id()).map(|(id, _)| id).collect();
@@ -485,7 +491,7 @@ fn tokens_land_in_the_order_of_the_list_whatever_the_order_of_the_arcs() {
     let mut net = b.build().expect("a placement needs no routing table");
     net.record_events(true);
 
-    net.step_one().expect("this body cannot fail");
+    net.step_one().expect("this function cannot fail");
 
     let dealt: Vec<Vec<u32>> = places
         .iter()
@@ -588,7 +594,7 @@ fn landed_names_the_arc_and_the_place_of_each_placed_token_in_the_order_of_the_l
     net.record_events(true);
 
     let consumed = ids(&net, inbox.id());
-    net.step_one().expect("this body cannot fail");
+    net.step_one().expect("this function cannot fail");
 
     assert_eq!(colors(&net, red.id()), ["red"]);
     assert_eq!(colors(&net, blue.id()), ["blue", "navy"]);
@@ -839,13 +845,13 @@ enum Faults {
     Nothing,
 }
 
-/// `Weigh` takes x from `X` and y from `Y`, and its body passes both on;
-/// its output arcs `a`, passing x on into `X`, and `b`, passing y on into
-/// `Y`, are declared in that order. Of two pairs at fault, an arc that is
-/// not the transition's is found first, in the order of the list; then a
-/// token along an arc that does not pass it on, in the order of the list;
-/// then the number each arc allows, arc by arc as declared. The firing
-/// fails and x and y are back.
+/// `Weigh` takes x from `X` and y from `Y`, and its transition function
+/// passes both on; its output arcs `a`, passing x on into `X`, and `b`,
+/// passing y on into `Y`, are declared in that order. Of two pairs at
+/// fault, an arc that is not the transition's is found first, in the order
+/// of the list; then a token along an arc that does not pass it on, in the
+/// order of the list; then the number each arc allows, arc by arc as
+/// declared. The firing fails and x and y are back.
 #[test]
 fn of_two_pairs_at_fault_the_one_named_is_found_in_a_fixed_order() {
     for faults in [
@@ -961,7 +967,7 @@ fn a_placement_may_name_the_same_arc_twice_and_repeat_a_type() {
     );
     let mut net = b.build().expect("same-typed output places are the point");
 
-    net.step_one().expect("this body cannot fail");
+    net.step_one().expect("this function cannot fail");
     assert_eq!(colors(&net, red.id()), ["crimson", "scarlet"]);
     assert_eq!(
         net.count(blue.id()),
@@ -1154,8 +1160,8 @@ fn a_placement_function_s_name_is_refused_as_a_guard_s_would_be() {
     );
 }
 
-/// What the body of [`split_by`]'s `Split` returns to its placement
-/// function, on a thread or async.
+/// What the transition function of [`split_by`]'s `Split` returns to its
+/// placement function, on a thread or async.
 #[derive(Clone, Copy, Debug)]
 enum Returns {
     Placement,
@@ -1165,8 +1171,9 @@ enum Returns {
     Value,
 }
 
-/// `Split`, whose body returns as `returns` says and whose placement
-/// function hands on the `Placement` it is handed, or places the value.
+/// `Split`, whose transition function returns as `returns` says and whose
+/// placement function hands on the `Placement` it is handed, or places the
+/// value.
 fn split_by(returns: Returns) -> Result<Net, BuildError> {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
@@ -1234,13 +1241,13 @@ fn split_by(returns: Returns) -> Result<Net, BuildError> {
     b.build()
 }
 
-/// Only a placement function gives a `Placement`: a body that returns one
-/// to a placement function that takes it is refused when the net is built,
-/// on a thread or async, on its own or in an `Ok`, and the message says
-/// what to do. The body that returns the value, placed by the function,
-/// builds and fires.
+/// Only a placement function gives a `Placement`: a transition function
+/// that returns one to a placement function that takes it is refused when
+/// the net is built, on a thread or async, on its own or in an `Ok`, and
+/// the message says what to do. The transition function that returns the
+/// value, placed by the placement function, builds and fires.
 #[test]
-fn a_body_that_returns_a_placement_to_its_placement_function_is_refused() {
+fn a_transition_function_that_returns_a_placement_to_its_placement_function_is_refused() {
     for returns in [
         Returns::Placement,
         Returns::PlacementInOk,
@@ -1263,7 +1270,7 @@ fn a_body_that_returns_a_placement_to_its_placement_function_is_refused() {
         );
     }
 
-    let mut net = split_by(Returns::Value).expect("the value, placed by the function");
+    let mut net = split_by(Returns::Value).expect("the value, placed by the placement function");
     assert!(net.step_one().expect("Split fires").is_some());
     assert_eq!(net.counts().landed, 1);
 }

@@ -1,11 +1,11 @@
-//! A body hands back a note, what its firing meant, by calling
-//! `FiringInfo::note` with a text, on a thread or inline alike: one note for
-//! a firing, a later text replacing an earlier one and an empty text
-//! clearing it. It is told only with the firing's landing, on its
+//! A transition function hands back a note, what its firing meant, by
+//! calling `FiringInfo::note` with a text, on a thread or inline alike: one
+//! note for a firing, a later text replacing an earlier one and an empty
+//! text clearing it. It is told only with the firing's landing, on its
 //! `Event::Landed` and in its `Outcome::Landed`, which `fire`, `step` and
 //! `launch` hand back; a firing that fails tells none, and a note set once
-//! the body has returned or the firing is abandoned is dropped. It is no
-//! part of the marking.
+//! the function has returned or the firing is abandoned is dropped. It is
+//! no part of the marking.
 
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -45,7 +45,7 @@ fn failure_of(firing: &Firing) -> FailureKind {
 }
 
 #[test]
-fn a_body_on_a_thread_or_inline_sets_the_note_its_landing_tells() {
+fn a_transition_function_on_a_thread_or_inline_sets_the_note_its_landing_tells() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
@@ -186,8 +186,8 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// A body that fails, panics, or returns what cannot be placed tells no
-/// note, though it set one.
+/// A transition function that fails, panics, or returns what cannot be
+/// placed tells no note, though it set one.
 #[test]
 fn a_firing_that_fails_tells_no_note() {
     let mut b = NetBuilder::new();
@@ -220,7 +220,7 @@ fn a_firing_that_fails_tells_no_note() {
             (out.named("out"),),
             |_: Lent<u32>, firing: FiringInfo| -> (u32,) {
                 firing.note("panicked");
-                panic!("the body gives up")
+                panic!("the function gives up")
             },
         )
         .id();
@@ -271,10 +271,11 @@ fn a_firing_that_fails_tells_no_note() {
     );
 }
 
-/// A note set once the body has returned, by a copy of its firing it kept,
-/// is dropped: the landing tells the note the body set while it ran.
+/// A note set once the transition function has returned, by a copy of its
+/// firing it kept, is dropped: the landing tells the note the function set
+/// while it ran.
 #[test]
-fn a_note_set_after_the_body_returned_is_dropped() {
+fn a_note_set_after_the_transition_function_returned_is_dropped() {
     let kept: Arc<Mutex<Option<FiringInfo>>> = Arc::default();
     let keep = Arc::clone(&kept);
     let mut b = NetBuilder::new();
@@ -302,7 +303,7 @@ fn a_note_set_after_the_body_returned_is_dropped() {
         .lock()
         .unwrap()
         .take()
-        .expect("the body kept its firing");
+        .expect("the function kept its firing");
     late.note("too late");
     net.wait(std::slice::from_ref(&firing)).unwrap();
 
@@ -357,9 +358,9 @@ fn a_note_set_by_an_abandoned_function_is_dropped_without_an_error() {
     assert_eq!(net.count(out.id()), 0);
 }
 
-/// Two nets alike but for the note their body sets save the same marking,
-/// while that body is in flight and once it has landed: a save holds no
-/// note.
+/// Two nets alike but for the note their transition function sets save the
+/// same marking, while that function is in flight and once it has landed: a
+/// save holds no note.
 #[cfg(feature = "serde")]
 #[test]
 fn a_note_is_no_part_of_the_marking() {

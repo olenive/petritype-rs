@@ -98,11 +98,11 @@ type Served = (
     String,
 );
 
-/// The body of `Serve`, one parameter per input position in declaration
-/// order. The shelves are surveyed, so it works out which of them the order
-/// *would* empty by striking items off its own lists of the tokens it was
-/// lent; the shelves themselves are left as they were. An item no shelf
-/// holds fails the firing.
+/// The transition function of `Serve`, one parameter per input position in
+/// declaration order. The shelves are surveyed, so it works out which of
+/// them the order *would* empty by striking items off its own lists of the
+/// tokens it was lent; the shelves themselves are left as they were. An
+/// item no shelf holds fails the firing.
 #[allow(clippy::too_many_arguments)]
 fn serve(
     order: Lent<Order>,
@@ -379,10 +379,10 @@ fn serve_waits_for_an_order_however_full_the_shelves() {
     assert!(!net.is_enabled(till.serve), "the till is closed");
 }
 
-/// An order for something no shelf holds fails the body. `Serve` restores
-/// what it took, which is the order and nothing else: the marker was read
-/// and the shelves surveyed, so neither lost a token, and no output place
-/// gained one.
+/// An order for something no shelf holds fails the transition function.
+/// `Serve` restores what it took, which is the order and nothing else: the
+/// marker was read and the shelves surveyed, so neither lost a token, and
+/// no output place gained one.
 #[test]
 fn a_failing_serve_restores_the_order_and_nothing_else() {
     let (mut net, till) = till();
@@ -458,7 +458,7 @@ fn a_failing_serve_restores_the_order_and_nothing_else() {
 /// the read and the eleven surveys), and one is the price list, which
 /// is an input of the transition but not an arc of the net (DESIGN §10),
 /// so it is listed under `params` instead. Its thirteen outputs are thirteen
-/// output arcs, in the order of the tuple the body returns.
+/// output arcs, in the order of the tuple the transition function returns.
 #[test]
 fn the_topology_lists_every_input_and_output_in_order() {
     let (net, till) = till();
@@ -529,9 +529,9 @@ fn the_topology_lists_every_input_and_output_in_order() {
 
 // ----- the cap ------------------------------------------------------------------
 
-/// Sixteen take arcs in, sixteen places out, and a body that returns a
-/// sixteen-tuple by position, reversed, so that every position past twelve
-/// has to land where it was declared.
+/// Sixteen take arcs in, sixteen places out, and a transition function that
+/// returns a sixteen-tuple by position, reversed, so that every position
+/// past twelve has to land where it was declared.
 #[test]
 fn sixteen_in_and_sixteen_out_fire_once() {
     let mut b = NetBuilder::new();

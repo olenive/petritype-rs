@@ -1,8 +1,8 @@
 //! What an output arc declares: how many tokens one firing produces along
 //! it, and whose. Refused when the net is built where the declaration
-//! cannot be kept to, or the body's type does not fit it; checked again as
-//! each firing lands, a firing that does not keep to it failing with its
-//! tokens put back.
+//! cannot be kept to, or the transition function's type does not fit it;
+//! checked again as each firing lands, a firing that does not keep to it
+//! failing with its tokens put back.
 
 use petritype::{
     ArcInfo, AtMost, BuildError, CarryOn, FailureKind, Inputs, Lent, Nested, Net, NetBuilder,
@@ -15,8 +15,9 @@ use support::Waiting;
 
 // ----- refused when the net is built ------------------------------------------
 
-/// A net of one transition taking one `u32` from `In` as `n`, its body
-/// returning a new token for one output arc declared by `declare`.
+/// A net of one transition taking one `u32` from `In` as `n`, its
+/// transition function returning a new token for one output arc declared by
+/// `declare`.
 fn one_out(declare: impl FnOnce(PlaceRef<u32>) -> OutputArc<u32>) -> Result<Net, BuildError> {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("In");
@@ -260,7 +261,8 @@ fn does_not_fit(result: Result<Net, BuildError>) -> String {
 }
 
 /// A net whose transition takes one token as `n` and every token of
-/// `Rest` as `rest`, its body returning `value` for its one output arc.
+/// `Rest` as `rest`, its transition function returning `value` for its one
+/// output arc.
 macro_rules! fits {
     ($declare:expr, |$n:ident, $rest:ident| $value:expr) => {{
         let mut b = NetBuilder::new();
@@ -434,7 +436,7 @@ struct Answer {
 /// declares what its arc carries as an unnamed [`OutputArc`].
 #[test]
 fn a_field_declares_its_arc_unnamed_and_is_checked_against_its_type() {
-    let body = |t: Taken<'_>| Answer {
+    let function = |t: Taken<'_>| Answer {
         log: vec![format!("{}", *t.n)],
         maybe: Some(t.n.pass_on()),
     };
@@ -448,7 +450,7 @@ fn a_field_declares_its_arc_unnamed_and_is_checked_against_its_type() {
             n: TakeArc::new(inbox),
         },),
         AnswerArcs { maybe, log },
-        body,
+        function,
     );
     match b.build() {
         Err(BuildError::OutputDoesNotFit { arc, .. }) => assert_eq!(arc, "maybe"),
@@ -469,7 +471,7 @@ fn a_field_declares_its_arc_unnamed_and_is_checked_against_its_type() {
             maybe: OutputArc::new(maybe).passing_on("n").at_least(0),
             log: OutputArc::new(log).count(1),
         },
-        body,
+        function,
     );
     let mut net = b.build().expect("each field declares what it carries");
     let arcs: Vec<_> = net
@@ -630,10 +632,10 @@ enum Answered {
     Nothing,
 }
 
-/// A routed body's count is checked as it lands: a unit variant produces
-/// no token, which an arc of one does not allow.
+/// A routed transition function's count is checked as it lands: a unit
+/// variant produces no token, which an arc of one does not allow.
 #[test]
-fn a_routed_body_that_produces_nothing_along_an_arc_of_one_fails() {
+fn a_routed_transition_function_that_produces_nothing_along_an_arc_of_one_fails() {
     let net = |at_most_one: bool| {
         let mut b = NetBuilder::new();
         let inbox = b.place::<u32>("In");
@@ -658,7 +660,7 @@ fn a_routed_body_that_produces_nothing_along_an_arc_of_one_fails() {
         );
         (
             b.build()
-                .expect("a routed body's count is not told by its type"),
+                .expect("a routed function's count is not told by its type"),
             inbox.id(),
             out.id(),
         )
@@ -738,7 +740,7 @@ fn an_arc_that_passes_on_carries_only_what_its_input_arc_took() {
 }
 
 /// A token is passed on along no arc that does not declare it, whatever
-/// form the body returns it in.
+/// form the transition function returns it in.
 #[test]
 fn a_token_passed_on_along_an_arc_that_does_not_declare_it_fails() {
     let mut b = NetBuilder::new();
@@ -794,8 +796,9 @@ fn next(van: &Van) -> Van {
     }
 }
 
-/// A net that takes one van from `Vans` as `van`, its body returning
-/// `value` for its one output arc to `Loaded`, declared by `declare`.
+/// A net that takes one van from `Vans` as `van`, its transition function
+/// returning `value` for its one output arc to `Loaded`, declared by
+/// `declare`.
 macro_rules! load {
     ($declare:expr, |$van:ident| $value:expr) => {{
         let mut b = NetBuilder::new();

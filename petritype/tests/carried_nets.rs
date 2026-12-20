@@ -1,11 +1,11 @@
-//! A token that carries a net, taken by a body (`dev-docs/API_MODEL.md`,
-//! "Firing"; DESIGN §6.9): the body reads the net and writes at the ports
-//! its arc reaches through a `CarriedNet`, and its writes land
-//! with its firing, checked with its outputs, all or nothing; a token the
-//! firing took, a net included, is moved into a port whose reach passes on
-//! its arc; a carrier's own data changes by a new token that carries its nets
-//! on, built round stand-ins; and the net fires on its own turn, never while
-//! its token is lent.
+//! A token that carries a net, taken by a transition function
+//! (`dev-docs/API_MODEL.md`, "Firing"; DESIGN §6.9): the function reads the
+//! net and writes at the ports its arc reaches through a `CarriedNet`, and
+//! its writes land with its firing, checked with its outputs, all or
+//! nothing; a token the firing took, a net included, is moved into a port
+//! whose reach passes on its arc; a carrier's own data changes by a new
+//! token that carries its nets on, built round stand-ins; and the net fires
+//! on its own turn, never while its token is lent.
 
 use petritype::{
     Event, FailureKind, FiringFailed, KeyRefused, Lent, Nested, Net, NetBuilder, NetError, NetId,
@@ -16,7 +16,7 @@ mod support;
 use support::Waiting;
 use support::gate::Gate;
 
-/// The error a failing body returns.
+/// The error a failing transition function returns.
 #[derive(Debug)]
 struct Broken;
 
@@ -118,7 +118,7 @@ enum Write {
     MoveNet,
 }
 
-/// How a [`Work::Fails`] body fails.
+/// How a [`Work::Fails`] transition function fails.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Failure {
     Err,
@@ -225,7 +225,7 @@ fn town(work: Work) -> (Net, Town) {
                             Failure::Err => {
                                 return Err(NetError::NoSuchPlace { place: bay.id() });
                             }
-                            Failure::Panic => panic!("the body broke"),
+                            Failure::Panic => panic!("the function broke"),
                         }
                     }
                     Work::BadOutput => {
@@ -298,11 +298,12 @@ fn as_built(net: &Net, town: Town) -> AsBuilt {
     }
 }
 
-/// The body's writes land with its firing, in the order it made them, and
-/// it does not see them: the bay still counts one, with the old car in it,
-/// after it put one in and took one out. The removal lends it the old car.
+/// The transition function's writes land with its firing, in the order it
+/// made them, and it does not see them: the bay still counts one, with the
+/// old car in it, after it put one in and took one out. The removal lends
+/// it the old car.
 #[test]
-fn writes_land_with_the_firing_and_the_body_does_not_see_its_own() {
+fn writes_land_with_the_firing_and_the_transition_function_does_not_see_its_own() {
     let (mut net, town) = town(Work::Swap);
     net.record_events(true);
     let garage_id = ids(&net, town.garages);
@@ -343,7 +344,8 @@ fn writes_land_with_the_firing_and_the_body_does_not_see_its_own() {
 
 /// A token the firing took is moved into a port whose reach passes on its
 /// arc, and takes an id of that net; a net keeps its own id, and lands with what
-/// the body wrote into it, both in flight with the one firing.
+/// the transition function wrote into it, both in flight with the one
+/// firing.
 #[test]
 fn a_loan_and_a_net_moved_into_ports_take_ids_there_and_the_net_keeps_its_own() {
     let (mut net, town) = town(Work::Park);
@@ -374,11 +376,11 @@ fn a_loan_and_a_net_moved_into_ports_take_ids_there_and_the_net_keeps_its_own() 
     assert_eq!(garage.count(lot), 1);
 }
 
-/// A body that fails, by an `Err` or a panic, after a put, a removal, a
-/// loan moved in or a net moved in, leaves every net as it was and every
-/// token where it was, with its id.
+/// A transition function that fails, by an `Err` or a panic, after a put, a
+/// removal, a loan moved in or a net moved in, leaves every net as it was
+/// and every token where it was, with its id.
 #[test]
-fn a_failed_or_panicking_body_leaves_the_carried_net_untouched() {
+fn a_failed_or_panicking_transition_function_leaves_the_carried_net_untouched() {
     for write in [Write::Put, Write::Remove, Write::MoveLoan, Write::MoveNet] {
         for failure in [Failure::Err, Failure::Panic] {
             let (mut net, town) = town(Work::Fails(write, failure));
@@ -421,7 +423,7 @@ fn a_bad_output_cancels_the_writes_and_a_bad_write_the_outputs() {
 }
 
 /// A token removed twice, and a stand-in put into a port, fail the firing,
-/// though the body dropped what told it.
+/// though the transition function dropped what told it.
 #[test]
 fn a_removal_twice_and_a_stand_in_put_into_a_port_fail_the_firing() {
     let (mut net, twice) = town(Work::RemoveTwice);
@@ -468,7 +470,7 @@ impl Nested for Twins {
     }
 }
 
-/// What a body carrying twins on puts in the new token.
+/// What a transition function carrying twins on puts in the new token.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Round {
     /// A stand-in for each net.
@@ -679,9 +681,10 @@ fn a_token_carried_on_into_one_with_fewer_nets_fails_the_firing() {
 
 // ----- a carried net fires on its own turn -------------------------------------------
 
-/// While a body holds a loan of the token, its net takes no turn: the run
-/// passes over it, and it fires once the firing has landed. The body waits
-/// at a gate, so the firing is in flight for as long as the test needs.
+/// While a transition function holds a loan of the token, its net takes no
+/// turn: the run passes over it, and it fires once the firing has landed.
+/// The function waits at a gate, so the firing is in flight for as long as
+/// the test needs.
 #[test]
 fn a_carried_net_takes_no_turn_while_its_token_is_lent() {
     let mut inner = NetBuilder::new();
@@ -733,10 +736,11 @@ fn a_carried_net_takes_no_turn_while_its_token_is_lent() {
     assert_eq!(unit.count(unit.place_named("Done").unwrap()), 1);
 }
 
-/// A body that took a token with a reach writes into its net, but a
-/// failure of the body's own keeps a `Broken` and nothing lands.
+/// A transition function that took a token with a reach writes into its
+/// net, but a failure of the function's own keeps a `Broken` and nothing
+/// lands.
 #[test]
-fn a_body_error_of_its_own_type_after_a_write_lands_nothing() {
+fn a_transition_function_s_error_of_its_own_type_after_a_write_lands_nothing() {
     let mut b = NetBuilder::new();
     let units = b.place_nested::<Net>("Units");
     b.seed(units, [bus()]);

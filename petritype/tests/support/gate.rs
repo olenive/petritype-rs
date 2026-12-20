@@ -1,12 +1,12 @@
-//! What holds a body and what hears it return: a [`Gate`] a body waits at
-//! until the test opens it, which keeps its firing in flight across the
-//! calls that would land it, gates taken [`InTurn`], and [`Returns`], which
-//! hears each body of a net return through `Net::wake_on_return`; a
-//! [`Deadline`] for a run that would otherwise wait for good; and
-//! [`within_patience`], for a call that waits to be told by another
-//! thread, with [`patiently`] for one on a net and [`meet`] at a barrier.
-//! None of them sleeps or polls; each gives up after [`PATIENCE`], so that
-//! a test that fails does so rather than hang.
+//! What holds a transition function and what hears it return: a [`Gate`] a
+//! function waits at until the test opens it, which keeps its firing in
+//! flight across the calls that would land it, gates taken [`InTurn`], and
+//! [`Returns`], which hears each function of a net return through
+//! `Net::wake_on_return`; a [`Deadline`] for a run that would otherwise
+//! wait for good; and [`within_patience`], for a call that waits to be told
+//! by another thread, with [`patiently`] for one on a net and [`meet`] at a
+//! barrier. None of them sleeps or polls; each gives up after [`PATIENCE`],
+//! so that a test that fails does so rather than hang.
 
 use std::panic::resume_unwind;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,12 +18,12 @@ use std::time::Duration;
 use petritype::drivers::RunSignal;
 use petritype::{Net, NetBuilder};
 
-/// How long a body waits at a gate, or a test for a body, before it gives
-/// up: far longer than any of them takes.
+/// How long a transition function waits at a gate, or a test for a
+/// function, before it gives up: far longer than any of them takes.
 pub const PATIENCE: Duration = Duration::from_secs(20);
 
-/// A gate bodies wait at until the test opens it, for good. Its clones are
-/// the same gate, one for each body that waits there.
+/// A gate functions wait at until the test opens it, for good. Its clones
+/// are the same gate, one for each transition function that waits there.
 #[derive(Clone, Default)]
 pub struct Gate(Arc<Shared>);
 
@@ -36,7 +36,8 @@ struct Shared {
 #[derive(Default)]
 struct State {
     open: bool,
-    /// How many bodies have come to the gate, whether or not they passed.
+    /// How many functions have come to the gate, whether or not they
+    /// passed.
     arrived: usize,
 }
 
@@ -45,7 +46,8 @@ impl Gate {
         Gate::default()
     }
 
-    /// A gate open from the start: for a body that need not be held.
+    /// A gate open from the start: for a transition function that need not
+    /// be held.
     pub fn opened() -> Gate {
         let gate = Gate::new();
         gate.open();
@@ -56,11 +58,11 @@ impl Gate {
         self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What a body calls: waits until the gate is open.
+    /// What a transition function calls: waits until the gate is open.
     ///
     /// # Panics
     ///
-    /// When it is still shut after [`PATIENCE`]: a panicking body fails
+    /// When it is still shut after [`PATIENCE`]: a panicking function fails
     /// its firing.
     pub fn pass(&self) {
         let mut state = self.state();
@@ -75,38 +77,38 @@ impl Gate {
         assert!(!waited.timed_out(), "the test never opened the gate");
     }
 
-    /// Opens the gate for good: every body waiting there goes on, and every
-    /// one that comes later passes at once.
+    /// Opens the gate for good: every transition function waiting there
+    /// goes on, and every one that comes later passes at once.
     pub fn open(&self) {
         self.state().open = true;
         self.0.changed.notify_all();
     }
 
-    /// Waits until `bodies` bodies in all have come to the gate: for a test
-    /// that must know a body has started.
+    /// Waits until `calls` calls in all have come to the gate: for
+    /// a test that must know a transition function has started.
     ///
     /// # Panics
     ///
     /// When fewer have come after [`PATIENCE`].
-    pub fn arrivals(&self, bodies: usize) {
+    pub fn arrivals(&self, calls: usize) {
         let state = self.state();
         let (state, waited) = self
             .0
             .changed
-            .wait_timeout_while(state, PATIENCE, |state| state.arrived < bodies)
+            .wait_timeout_while(state, PATIENCE, |state| state.arrived < calls)
             .unwrap_or_else(PoisonError::into_inner);
         let arrived = state.arrived;
         drop(state);
         assert!(
             !waited.timed_out(),
-            "{arrived} of {bodies} bodies came to the gate"
+            "{arrived} of {calls} calls came to the gate"
         );
     }
 }
 
-/// Gates the bodies that call it come to in turn, the first body at the
-/// first gate and so on: for bodies of one transition the test lets
-/// through one at a time. Its clones share the turn.
+/// Gates the functions that call it come to in turn, the first transition
+/// function at the first gate and so on: for functions of one transition
+/// the test lets through one at a time. Its clones share the turn.
 #[derive(Clone)]
 pub struct InTurn(Arc<(Vec<Gate>, AtomicUsize)>);
 
@@ -115,25 +117,25 @@ impl InTurn {
         InTurn(Arc::new((gates.to_vec(), AtomicUsize::new(0))))
     }
 
-    /// What a body calls: waits at the next gate.
+    /// What a transition function calls: waits at the next gate.
     ///
     /// # Panics
     ///
-    /// For a body past the last gate, or as [`Gate::pass`] does.
+    /// For a function past the last gate, or as [`Gate::pass`] does.
     pub fn pass(&self) {
         let (gates, next) = &*self.0;
         gates[next.fetch_add(1, Ordering::SeqCst)].pass();
     }
 }
 
-/// The returns of the bodies of a net's firings, heard through
-/// `Net::wake_on_return`: one for each body that returned, a function the
-/// engine abandoned included, once its result is with the net.
+/// The returns of the functions of a net's firings, heard through
+/// `Net::wake_on_return`: one for each transition function that returned, a
+/// function the engine abandoned included, once its result is with the net.
 pub struct Returns(Receiver<()>);
 
 impl Returns {
-    /// Has `net` tell this of each body's return, in place of what it told
-    /// before.
+    /// Has `net` tell this of each transition function's return, in place
+    /// of what it told before.
     pub fn of(net: &mut Net) -> Returns {
         let (tell, heard) = mpsc::channel();
         net.wake_on_return(move || {
@@ -151,12 +153,12 @@ impl Returns {
     pub fn next(&self) {
         self.0
             .recv_timeout(PATIENCE)
-            .expect("a body returns, and the net says so");
+            .expect("a function returns, and the net says so");
     }
 
-    /// Waits for the next `bodies` returns.
-    pub fn take(&self, bodies: usize) {
-        for _ in 0..bodies {
+    /// Waits for the next `calls` returns.
+    pub fn take(&self, calls: usize) {
+        for _ in 0..calls {
             self.next();
         }
     }

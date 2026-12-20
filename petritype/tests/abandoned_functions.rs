@@ -1,11 +1,11 @@
-//! A body that runs past its real-time limit cannot be stopped: it is
-//! abandoned, runs on, and its writes are refused. Until
-//! it returns, the net it ran in, every net around it and every net inside
+//! A transition function that runs past its real-time limit cannot be
+//! stopped: it is abandoned, runs on, and its writes are refused. Until it
+//! returns, the net it ran in, every net around it and every net inside
 //! them launch nothing; reads and puts work. A reset, which builds a new
 //! net, does not lift that. Its return is logged as `FunctionReturned` at
 //! the net's next call that changes it.
 //!
-//! A body that runs past its limit here waits at a gate until the test
+//! A function that runs past its limit here waits at a gate until the test
 //! opens it, so that it runs on for as long as the test needs.
 
 use std::sync::mpsc;
@@ -343,7 +343,7 @@ fn a_rebuilt_net_keeps_the_refusal_until_the_function_returns() {
         .expect("launches again");
 }
 
-/// The garage a body writes into, through its port `Bay`.
+/// The garage a transition function writes into, through its port `Bay`.
 fn garage() -> Net {
     let mut b = NetBuilder::new();
     let bay = b.place::<String>("Bay");
@@ -351,10 +351,10 @@ fn garage() -> Net {
     b.build().unwrap()
 }
 
-/// A body that runs past its limit and then writes into the net it took is
-/// refused, as its result is.
+/// A transition function that runs past its limit and then writes into the
+/// net it took is refused, as its result is.
 #[test]
-fn a_write_by_an_abandoned_body_is_refused() {
+fn a_write_by_an_abandoned_transition_function_is_refused() {
     let (told, heard) = mpsc::channel();
     let gate = Gate::new();
     let held = gate.clone();
@@ -400,12 +400,12 @@ fn a_write_by_an_abandoned_body_is_refused() {
     );
 }
 
-/// A write by an abandoned body says why its firing was abandoned, as the
-/// firing's failure does: past its real-time limit, past its deadline, or
-/// cancelled; and past its real-time limit before any call has noticed,
-/// the firing then failing by that limit.
+/// A write by an abandoned transition function says why its firing was
+/// abandoned, as the firing's failure does: past its real-time limit, past
+/// its deadline, or cancelled; and past its real-time limit before any call
+/// has noticed, the firing then failing by that limit.
 #[test]
-fn a_write_by_an_abandoned_body_says_why_it_was_abandoned() {
+fn a_write_by_an_abandoned_transition_function_says_why_it_was_abandoned() {
     for (how, kind, why) in [
         (
             "limit",
@@ -567,7 +567,7 @@ fn an_abandoned_function_gives_back_the_room_it_reserved_in_a_net_as_its_firing_
     assert_eq!(
         own(&net),
         (0, 1),
-        "the room is back as the firing fails, though the body runs on"
+        "the room is back as the firing fails, though the function runs on"
     );
     let holders: Vec<TransitionId> = net
         .net_held_by(bus_id)

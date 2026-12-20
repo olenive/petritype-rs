@@ -1,7 +1,7 @@
 //! What a program reads of the capacity in threads between its calls:
 //! `Net::threads`, the capacity the last call that launched stated;
-//! `Net::threads_in_use`, the bodies on threads that have not returned, in
-//! the net and the nets inside it, by their `per_thread`; and
+//! `Net::threads_in_use`, the functions on threads that have not returned,
+//! in the net and the nets inside it, by their `per_thread`; and
 //! `Net::is_waiting_for_thread`, a transition firable and able to launch
 //! but for a thread.
 
@@ -27,8 +27,8 @@ fn capped(threads: usize) -> Launch {
 /// machine.
 const DEFAULT: NonZeroUsize = NonZeroUsize::new(16).expect("16 is not 0");
 
-/// A transition `name` taking a `u32` from `from` into `to`, its body
-/// passing `gate` first.
+/// A transition `name` taking a `u32` from `from` into `to`, its transition
+/// function passing `gate` first.
 fn gated(
     b: &mut NetBuilder,
     name: &str,
@@ -161,12 +161,12 @@ fn every_call_that_states_no_capacity_takes_sixteen_threads() {
     }
 }
 
-/// Each body on a thread that has not returned counts at its transition's
-/// `per_thread`, in this net and in a token's net inside it; an inline
-/// body counts nowhere; a body that has returned frees its share before
-/// any call lands it.
+/// Each transition function on a thread that has not returned counts at its
+/// transition's `per_thread`, in this net and in a token's net inside it;
+/// an inline function counts nowhere; a function that has returned frees
+/// its share before any call lands it.
 #[test]
-fn threads_in_use_counts_the_bodies_on_threads_here_and_inside_by_their_share() {
+fn threads_in_use_counts_the_functions_on_threads_here_and_inside_by_their_share() {
     let gate = Gate::new();
     let mut inner = NetBuilder::new();
     let todo = inner.place::<u32>("Todo");
@@ -228,7 +228,7 @@ fn threads_in_use_counts_the_bodies_on_threads_here_and_inside_by_their_share() 
     let inline = net.fire_with(quick, room).unwrap().expect("named");
     assert!(
         inline.outcome().is_some(),
-        "an inline body has run and landed"
+        "an inline function has run and landed"
     );
     firings.push(inline);
     assert_eq!(
@@ -242,17 +242,17 @@ fn threads_in_use_counts_the_bodies_on_threads_here_and_inside_by_their_share() 
     returns.take(4);
     assert!(
         net.threads_in_use().is_empty(),
-        "every body has returned, nothing landed yet"
+        "every function has returned, nothing landed yet"
     );
     assert_eq!(net.in_flight(), [whole, half], "landed by no call yet");
     net.wait(&firings).unwrap();
 }
 
 /// A transition is waiting for a thread while it is firable and able to
-/// launch and its body would take the net past the capacity of the last
-/// call that launched; an inline transition, and one that is not enabled,
-/// never are. A body that returns frees its thread before any call lands
-/// it.
+/// launch and its transition function would take the net past the capacity
+/// of the last call that launched; an inline transition, and one that is
+/// not enabled, never are. A function that returns frees its thread before
+/// any call lands it.
 #[test]
 fn a_transition_waits_for_a_thread_while_the_capacity_is_full() {
     let gate = Gate::new();
@@ -288,7 +288,7 @@ fn a_transition_waits_for_a_thread_while_the_capacity_is_full() {
     assert!(net.is_waiting_for_thread(second), "the one thread is taken");
     assert!(
         !net.is_waiting_for_thread(inline),
-        "an inline body needs none"
+        "an inline function needs none"
     );
     assert!(!net.is_waiting_for_thread(starved), "not enabled");
     assert!(!net.is_waiting_for_thread(first), "in flight, not enabled");
@@ -301,7 +301,7 @@ fn a_transition_waits_for_a_thread_while_the_capacity_is_full() {
     returns.next();
     assert!(
         !net.is_waiting_for_thread(second),
-        "the thread is free once the body has returned, landed or not"
+        "the thread is free once the function has returned, landed or not"
     );
     assert_eq!(net.in_flight(), [first]);
     net.wait(&[held]).unwrap();

@@ -36,8 +36,8 @@ fn two_lightest<'a>(crates: &[&'a Crate]) -> Vec<&'a Crate> {
     lightest
 }
 
-/// A survey arc with a filter over all lends the body what the filter
-/// returned, oldest first, and leaves every crate where it is.
+/// A survey arc with a filter over all lends the transition function what
+/// the filter returned, oldest first, and leaves every crate where it is.
 #[test]
 fn a_survey_arc_lends_what_its_filter_over_all_returns_oldest_first() {
     let mut b = NetBuilder::new();

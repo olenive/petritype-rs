@@ -2,10 +2,10 @@
 //! alone: each firing with its launch and its tokens, a token a firing took
 //! read where the net keeps it, the firings that hold a token or a net,
 //! what outranks a transition, an abandoned function's why and since when,
-//! a body's write told with its firing, the words of a firing out of time,
-//! a function of a replaced net listed whatever the new net has, and the
-//! summary a heartbeat tells. None of these readings asks a guard, a key or
-//! a priority function of its own.
+//! a transition function's write told with its firing, the words of a
+//! firing out of time, a function of a replaced net listed whatever the new
+//! net has, and the summary a heartbeat tells. None of these readings asks
+//! a guard, a key or a priority function of its own.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,15 +21,16 @@ mod support;
 use support::Waiting;
 use support::gate::{Gate, Returns};
 
-/// Room for every body a test here holds at once.
+/// Room for every transition function a test here holds at once.
 const ROOM: Launch = Launch {
     threads: std::num::NonZeroUsize::new(8),
     wait: false,
 };
 
 /// `Receiving -Sort-> Sorted`, `Sort` reading `Rates` too, up to two
-/// firings in flight, each body waiting at `gate`. `Receiving` is keyed by
-/// the parcel's weight, its key function counting its calls in `keyed`.
+/// firings in flight, each transition function waiting at `gate`.
+/// `Receiving` is keyed by the parcel's weight, its key function counting
+/// its calls in `keyed`.
 struct Sorting {
     net: Net,
     sort: TransitionId,
@@ -348,10 +349,10 @@ fn an_abandoned_function_holds_what_its_firing_read_and_put_back_until_it_return
     assert!(net.token_held_by(receiving.id(), parcel).is_empty());
 }
 
-/// `Jobs -Work-> Done`, `Work`'s body asking for its firing and doing what
-/// `body` does with it, its real-time limit `limit`.
+/// `Jobs -Work-> Done`, `Work`'s transition function asking for its firing
+/// and doing what `function` does with it, its real-time limit `limit`.
 fn timed(
-    body: impl Fn(&FiringInfo) + Send + Sync + 'static,
+    function: impl Fn(&FiringInfo) + Send + Sync + 'static,
     limit: Duration,
 ) -> (Net, TransitionId) {
     let mut b = NetBuilder::new();
@@ -364,7 +365,7 @@ fn timed(
             (TakeArc::new(jobs).named("job"), AskFiring),
             (done.named("done").passing_on("job"),),
             move |job: Lent<u32>, firing: FiringInfo| {
-                body(&firing);
+                function(&firing);
                 (job.pass_on(),)
             },
         )
@@ -375,8 +376,8 @@ fn timed(
 
 /// The failure of a firing out of time says whether its function was
 /// abandoned, in the Python library's words, and its `Failed` says so with
-/// `abandoned`: true for a body still held when its time was up, false for
-/// one that came back late, which leaves nothing running.
+/// `abandoned`: true for a transition function still held when its time was
+/// up, false for one that came back late, which leaves nothing running.
 #[test]
 fn a_firing_out_of_time_says_whether_its_function_was_abandoned() {
     let gate = Gate::new();
@@ -412,7 +413,8 @@ fn a_firing_out_of_time_says_whether_its_function_was_abandoned() {
     assert_eq!(net.abandoned()[0].kind, FailureKind::TimedOut);
     gate.open();
 
-    // A body that waits until its time is up and then returns: late.
+    // A transition function that waits until its time is up and then
+    // returns: late.
     let (mut net, work) = timed(
         |firing| {
             while !firing.real_time_left().is_zero() {
@@ -777,8 +779,9 @@ fn an_abandoned_function_holds_the_nets_its_tokens_carry() {
 }
 
 /// `High` at priority 2 and `Low` at 0, each taking from a place of its
-/// own, its body waiting at `gate`; and `Odd`, whose priority function
-/// answers NaN, its own place empty until `odd` is put in.
+/// own, its transition function waiting at `gate`; and `Odd`, whose
+/// priority function answers NaN, its own place empty until `odd` is put
+/// in.
 fn ranked(
     gate: &Gate,
 ) -> (
@@ -945,12 +948,12 @@ fn the_readings_ask_no_function_of_their_own() {
     net.wait(&[firing]).expect("lands");
 }
 
-/// A body's write into a net its token carries is told, inside the net, as
-/// that firing's: its `Added` and `Removed` carry the firing's id, a firing
-/// of the net that holds the token, whose `Landed` follows. A program's
-/// write carries none.
+/// A transition function's write into a net its token carries is told,
+/// inside the net, as that firing's: its `Added` and `Removed` carry the
+/// firing's id, a firing of the net that holds the token, whose `Landed`
+/// follows. A program's write carries none.
 #[test]
-fn a_bodys_write_into_a_carried_net_is_told_with_its_firing() {
+fn a_transition_function_s_write_into_a_carried_net_is_told_with_its_firing() {
     let mut b = NetBuilder::new();
     let bay = b.place::<String>("Bay");
     b.port(bay);

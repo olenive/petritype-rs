@@ -1,9 +1,10 @@
-//! A reach entry states what its body removes from a place of a carried net
-//! as well as what it puts there. A removal the entry does not allow is
-//! refused as it is made; one short of its least fails the firing as it
-//! lands; the tokens to remove must be there at the firing's first moment;
-//! the room a firing reserves is the most put less the least removed; and a
-//! most of 0 for what is put is refused when the net is built.
+//! A reach entry states what its transition function removes from a place
+//! of a carried net as well as what it puts there. A removal the entry does
+//! not allow is refused as it is made; one short of its least fails the
+//! firing as it lands; the tokens to remove must be there at the firing's
+//! first moment; the room a firing reserves is the most put less the least
+//! removed; and a most of 0 for what is put is refused when the net is
+//! built.
 //!
 //! One test per example of the rules being built, by row: a taxi, whose
 //! ports are `Driver` (capacity 1), `Log` and `Seats` (capacity 4), stands
@@ -49,11 +50,11 @@ fn taxi(drivers: &[&str], log: usize, seats: usize, minimum: u32, rest: bool) ->
     b.build().expect("a taxi")
 }
 
-/// One write of the body, in order.
+/// One write of the transition function, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Act {
-    /// Removes the oldest token of the place named that the body has not
-    /// removed already.
+    /// Removes the oldest token of the place named that the transition
+    /// function has not removed already.
     Remove(&'static str),
     /// Removes from the first place named the oldest token of the second:
     /// a token the first does not hold, so that what refuses the removal
@@ -67,8 +68,8 @@ enum Act {
 
 /// The rank: `Rank` holding `taxis`, stepped by the program alone, `Depot`
 /// holding `"Bo"`, and `Change shift`, its taxi arc reaching `entries`,
-/// whose body makes `acts` in the taxi it takes and keeps what each was
-/// told, an `Err` in words.
+/// whose transition function makes `acts` in the taxi it takes and keeps
+/// what each was told, an `Err` in words.
 struct Rank {
     net: Net,
     rank: PlaceRef<Net>,
@@ -159,7 +160,7 @@ impl Rank {
             .collect()
     }
 
-    /// What each of the body's writes was told.
+    /// What each of the transition function's writes was told.
     fn told(&self) -> Vec<Result<(), String>> {
         self.told.lock().unwrap().clone()
     }
@@ -195,8 +196,8 @@ fn swap() -> Vec<Reach> {
 
 /// Row 1. The driver at a full `Driver` of capacity 1 is swapped in one
 /// firing: it needs no room, since it removes as many as it puts, and the
-/// body removes first. Before, the entry reserved room for one more and the
-/// transition was never enabled.
+/// transition function removes first. Before, the entry reserved room for
+/// one more and the transition was never enabled.
 #[test]
 fn a_full_place_s_token_is_swapped_in_one_firing() {
     let ann = taxi(&["Ann"], 0, 0, 0, false);
@@ -236,10 +237,11 @@ fn a_put_before_the_removal_is_refused_over_capacity() {
     assert_eq!(rank.strings(id, "Driver"), ["Ann"]);
 }
 
-/// Row 3. A body that removes nothing where the entry removes exactly 1,
-/// and puts nothing, fails its firing as it lands, the removal named.
+/// Row 3. A transition function that removes nothing where the entry
+/// removes exactly 1, and puts nothing, fails its firing as it lands, the
+/// removal named.
 #[test]
-fn a_body_that_removes_fewer_than_the_exact_number_fails_as_it_lands() {
+fn a_transition_function_that_removes_fewer_than_the_exact_number_fails_as_it_lands() {
     let ann = taxi(&["Ann"], 0, 0, 0, false);
     let id = ann.id();
     let mut rank = rank(vec![ann], swap(), &[]);
@@ -436,8 +438,8 @@ fn a_swap_passes_over_a_taxi_with_nothing_to_remove() {
 }
 
 /// Row 9. An entry that removes 1 and states no put sends the driver home:
-/// it lands with `Driver` empty. It puts nothing, so a body that also puts
-/// is refused as the put is made.
+/// it lands with `Driver` empty. It puts nothing, so a transition function
+/// that also puts is refused as the put is made.
 #[test]
 fn a_removal_alone_puts_nothing() {
     let entries = || vec![Reach::new("Driver").removes(1)];
@@ -484,8 +486,9 @@ fn a_removal_alone_puts_nothing() {
 
 /// Row 10. An entry that puts at most 2 into `Seats` and removes at least 1
 /// needs room for 1: a full taxi is passed over for want of it, and one
-/// holding 3 is taken with 1 reserved. A body that removes 1 and then puts
-/// 2 lands; one that puts 2 first is refused at the second put.
+/// holding 3 is taken with 1 reserved. A transition function that removes 1
+/// and then puts 2 lands; one that puts 2 first is refused at the second
+/// put.
 #[test]
 fn the_room_reserved_is_the_most_put_less_the_least_removed() {
     let entries = || vec![Reach::new("Seats").at_most(2).removes_at_least(1)];
@@ -562,8 +565,8 @@ fn the_room_reserved_is_the_most_put_less_the_least_removed() {
 }
 
 /// Row 11. A `Driver` with a minimum of 1 is swapped all the same: the
-/// minimum is judged as the firing lands, on the whole of the body's writes
-/// there.
+/// minimum is judged as the firing lands, on the whole of the transition
+/// function's writes there.
 #[test]
 fn a_swap_keeps_the_minimum_judged_as_it_lands() {
     let ann = taxi(&["Ann"], 0, 0, 1, false);
@@ -577,8 +580,9 @@ fn a_swap_keeps_the_minimum_judged_as_it_lands() {
 /// `Driver`. The taxi is not in use to `Change shift`, which passes every
 /// taxi it takes on; what holds it back is the take: the taxi is passed
 /// over, since a token a firing of its net took is not there to remove.
-/// Were the least 0, the taxi would be taken and the body's removal of Ann
-/// refused as it is made, Ann being out with the inner firing.
+/// Were the least 0, the taxi would be taken and the transition function's
+/// removal of Ann refused as it is made, Ann being out with the inner
+/// firing.
 #[test]
 fn a_token_out_with_an_inner_firing_is_not_there_to_remove() {
     let reserve = |rank: &mut Rank| {
@@ -598,8 +602,9 @@ fn a_token_out_with_an_inner_firing_is_not_there_to_remove() {
         Some(NotEnabledReason::NoBinding)
     );
 
-    // With a least of 0 the taxi is taken, and the body's removal of Ann,
-    // by the id she had in `Driver`, is refused as it is made.
+    // With a least of 0 the taxi is taken, and the transition function's
+    // removal of Ann, by the id she had in `Driver`, is refused as it is
+    // made.
     let ann = taxi(&["Ann"], 0, 0, 0, true);
     let id = ann.id();
     let driver = ann.place_named("Driver").unwrap();
@@ -725,10 +730,11 @@ fn a_removal_no_firing_can_keep_to_and_a_most_of_0_are_refused_at_build() {
     }
 }
 
-/// Row 14. An arc of every rider whose tokens the body moves into `Seats`,
-/// the entry's number following that arc, takes no more than the room
-/// there and the least the entry removes: with 3 of 4 seats taken and a
-/// least of 1 removed, at most 2 riders, the rest left behind and told.
+/// Row 14. An arc of every rider whose tokens the transition function moves
+/// into `Seats`, the entry's number following that arc, takes no more than
+/// the room there and the least the entry removes: with 3 of 4 seats taken
+/// and a least of 1 removed, at most 2 riders, the rest left behind and
+/// told.
 #[test]
 fn an_arc_of_all_an_entry_follows_takes_the_room_and_the_least_removed() {
     let three = taxi(&[], 0, 3, 0, false);

@@ -358,9 +358,9 @@ fn a_launch_and_a_landing_ask_only_the_transitions_on_their_places() {
     assert_eq!(each_asked(&counts), [0, 1, 0], "the landing reaches B");
 }
 
-/// `Reader` reads the token in `S` for as long as its body is held;
-/// `Taker` would take it. The launch and the landing each ask `Taker`
-/// again, and nothing between does.
+/// `Reader` reads the token in `S` for as long as its transition function
+/// is held; `Taker` would take it. The launch and the landing each ask
+/// `Taker` again, and nothing between does.
 #[test]
 fn a_token_read_by_a_firing_asks_its_place_at_the_launch_and_the_landing() {
     let (count, seen) = counter();

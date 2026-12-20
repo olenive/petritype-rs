@@ -19,7 +19,7 @@ mod support;
 use support::Waiting;
 use support::gate::{Gate, Returns};
 
-/// Room for every body a test here holds at once.
+/// Room for every transition function a test here holds at once.
 const ROOM: Launch = Launch {
     threads: NonZeroUsize::new(8),
     wait: false,
@@ -36,7 +36,7 @@ struct Fixture {
 }
 
 /// `Inbox -Work-> Out`, `tokens` in the inbox, up to two firings of `Work`
-/// in flight at once, each body passing `gate` first.
+/// in flight at once, each transition function passing `gate` first.
 fn fixture(gate: &Gate, tokens: u32) -> Fixture {
     let gate = gate.clone();
     let mut b = NetBuilder::new();
@@ -219,10 +219,10 @@ fn a_function_still_running_is_abandoned_until_it_returns() {
     assert_eq!(net.count(out.id()), 1);
 }
 
-/// A body that returned in time has a result that waits with the net; a
-/// cancel lands it first, as every call of the net does, and hands it back
-/// with its outcome among what it ended. Only what is still in flight then
-/// is cancelled.
+/// A transition function that returned in time has a result that waits with
+/// the net; a cancel lands it first, as every call of the net does, and
+/// hands it back with its outcome among what it ended. Only what is still
+/// in flight then is cancelled.
 #[test]
 fn a_result_that_came_back_and_waits_lands_before_the_cancel() {
     let gate = Gate::new();
@@ -394,14 +394,14 @@ fn a_new_net_takes_on_the_functions_of_firings_still_in_flight_in_the_old() {
     let done = b.place::<u32>("Done");
     b.seed(desk, [inner.net]);
     b.seed(spare, [1]);
-    let gate_for_body = gate.clone();
+    let gate_for_function = gate.clone();
     let work = b
         .transition(
             "Work",
             (TakeArc::new(spare).named("spare"),),
             (done.named("done").passing_on("spare"),),
             move |n: Lent<u32>| {
-                gate_for_body.pass();
+                gate_for_function.pass();
                 (n.pass_on(),)
             },
         )

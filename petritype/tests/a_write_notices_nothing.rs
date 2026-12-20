@@ -7,7 +7,8 @@
 //! write changes nothing; a load is refused while the firing is in flight.
 //!
 //! Real time is a `ManualTime` the test moves, and the net's clock follows
-//! it, so nothing sleeps; a gate holds each body until the test opens it.
+//! it, so nothing sleeps; a gate holds each transition function until the
+//! test opens it.
 
 use std::time::{Duration, SystemTime};
 
@@ -20,7 +21,8 @@ use petritype::{
 mod support;
 use support::gate::Gate;
 
-/// A launch that hands a body to a thread and does not wait for it.
+/// A launch that hands a transition function to a thread and does not wait
+/// for it.
 const ROOM: Launch = Launch {
     threads: std::num::NonZeroUsize::new(4),
     wait: false,
@@ -68,12 +70,12 @@ struct Kitchen {
 }
 
 /// The kitchen, `Orders` holding `orders` and at most `capacity`, its
-/// clock following `hand`; `Cook` runs past `limit`, its body held at
-/// `gate`. A parameter `burners`, a control `order` that puts a 9 into
-/// `Orders`, a control `look` whose function gives no command and is
-/// refused unless it finds a firing in flight, and, with `inside`, a nested place `Desks` and a subnet place
-/// `Room`. Every place is serializable, for a load, where the crate has
-/// serde.
+/// clock following `hand`; `Cook` runs past `limit`, its transition
+/// function held at `gate`. A parameter `burners`, a control `order` that
+/// puts a 9 into `Orders`, a control `look` whose function gives no command
+/// and is refused unless it finds a firing in flight, and, with `inside`, a
+/// nested place `Desks` and a subnet place `Room`. Every place is
+/// serializable, for a load, where the crate has serde.
 fn kitchen(limit: Limit, orders: &[u32], capacity: u32, inside: bool) -> Kitchen {
     let hand = ManualTime::new(start());
     let gate = Gate::new();
@@ -136,9 +138,9 @@ fn kitchen(limit: Limit, orders: &[u32], capacity: u32, inside: bool) -> Kitchen
     }
 }
 
-/// [`kitchen`] with `Cook` launched on the oldest order, its body started
-/// and held, and six seconds moved on: past the limit `limit` names, and
-/// before any other. What the launch logged is drained.
+/// [`kitchen`] with `Cook` launched on the oldest order, its transition
+/// function started and held, and six seconds moved on: past the limit
+/// `limit` names, and before any other. What the launch logged is drained.
 fn overdue(limit: Limit, orders: &[u32], capacity: u32, inside: bool) -> (Kitchen, Firing) {
     let mut k = kitchen(limit, orders, capacity, inside);
     k.net.record_events(true);

@@ -1,9 +1,9 @@
 //! A token's nets are known by their names, so a token whose `Nested::nets`
 //! gives one name to two of its nets is refused wherever it enters a place:
-//! a put, a command, a firing's output, a body's put into a net it holds, a
-//! load, and the initial marking (`BuildError::NetsShareName`). `nets` is
-//! the designer's code and is asked again each time the token enters a
-//! place, of what it says then.
+//! a put, a command, a firing's output, a transition function's put into a
+//! net it holds, a load, and the initial marking
+//! (`BuildError::NetsShareName`). `nets` is the designer's code and is
+//! asked again each time the token enters a place, of what it says then.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -122,10 +122,10 @@ fn a_firing_whose_output_s_nets_share_a_name_fails() {
     assert_eq!(net.count(orders.id()), 1, "its token is back");
 }
 
-/// A body's put of such a token into a net its token carries is refused as
-/// it is made, and fails the firing.
+/// A transition function's put of such a token into a net its token carries
+/// is refused as it is made, and fails the firing.
 #[test]
-fn a_body_s_put_of_a_token_whose_nets_share_a_name_is_refused() {
+fn a_transition_function_s_put_of_a_token_whose_nets_share_a_name_is_refused() {
     let mut inner = NetBuilder::new();
     let pairs = inner.place_nested::<Pair>("Pairs");
     inner.port(pairs);

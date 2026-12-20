@@ -137,7 +137,9 @@ Drawn: `waits for launch` in the transition's box.
     try is due there, and a fire that waits for its end, do as a run
     does. Where an abandoned function's return is told, it tells what the
     function failed with once abandoned; a write refused only because it
-    was abandoned, which it went on from, is not told again.
+    was abandoned, which it went on from, is not told again, nor is one
+    refused for its own fault once its firing had ended, the write of an
+    ended firing.
 
 Drawn: `10 per thread` in the transition's box, where not 1.
 
@@ -154,7 +156,8 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     told after it. Its real-time limit, its deadline and a cancel go
     first, whenever a call looks, and the earlier of the function's
     failures follows; a failing wait between tries goes first too
-    (`time.md` 23).
+    (`time.md` 23), and so does a copy that fails as a later try launches,
+    the try that failed before it told after it.
 21. A failed firing lands nothing. Every token it took goes back to its
     place with its id, where it stood in order of arrival.
 22. A failure is the firing's outcome, not an error of a fire, step,

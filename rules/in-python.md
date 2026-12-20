@@ -171,4 +171,11 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     until its task ends or its loop closes. A function that raises
     `CancelledError` itself is stopped by something other than the
     library; anything else it raises as it is stopped is its failure
-    (`firing.md` 19, 20).
+    (`firing.md` 19, 20). What no firing catches, `SystemExit`,
+    `KeyboardInterrupt` or another `BaseException` that is no `Exception`,
+    an async function's cancellation aside, fails the firing of the
+    transition function or placement function that raised it as cancelled
+    in its own words, whatever tries remain, or after its limit where it
+    ended past it; an inline function's then goes on out of the call that
+    ran it, and asyncio sends an async one's `SystemExit` or
+    `KeyboardInterrupt` out of the event loop.

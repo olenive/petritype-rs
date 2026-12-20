@@ -206,6 +206,9 @@ struct Phase {
     /// The engine abandoned the firing first as it was cancelled or
     /// dropped, not at a limit: what a write it refuses says.
     cancelled: bool,
+    /// The function failed as it returned late, or its placement function
+    /// did, and gave no result: what its limit's words say.
+    failed_late: bool,
 }
 
 impl Phase {
@@ -504,14 +507,16 @@ impl BodyWatch {
         name: String,
         abandoned: bool,
     ) -> (FailureKind, BoxedError) {
-        let (begun, stopped) = {
+        let (begun, stopped, raised) = {
             let phase = self.phase();
             let begun = abandoned || phase.started;
             // An async function the engine stopped before it returned, its
             // code not running on.
             let stopped =
                 !abandoned && phase.started && phase.returned.is_none() && self.is_async();
-            (begun, stopped)
+            // One that failed as it returned late, whichever call looks.
+            let raised = !abandoned && phase.failed_late;
+            (begun, stopped, raised)
         };
         match self.limit_reached() {
             Limit::RealTime => (
@@ -524,6 +529,7 @@ impl BodyWatch {
                     begun,
                     abandoned,
                     stopped,
+                    raised,
                 }),
             ),
             Limit::Deadline => (
@@ -538,6 +544,7 @@ impl BodyWatch {
                     begun,
                     abandoned,
                     stopped,
+                    raised,
                 }),
             ),
         }
@@ -618,6 +625,12 @@ impl BodyWatch {
             if late.is_none() {
                 (outcome, refusal)
             } else {
+                // Its own failure, or its placement function's, as it
+                // returned late, which its limit says.
+                phase.failed_late = matches!(
+                    &outcome,
+                    ErasedOutcome::Err(error) if !error.is::<DeadlineFailed>()
+                ) || matches!(&outcome, ErasedOutcome::PlacementPanicked(_));
                 let nets = refusal.as_ref().and(hold.and_then(Hold::refused_nets));
                 let outcome = match refusal {
                     Some(refusal) => ErasedOutcome::Refused(Box::new((refusal, outcome))),

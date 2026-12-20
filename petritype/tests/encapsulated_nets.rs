@@ -1842,12 +1842,16 @@ fn refusal_after(failed: &FiringFailed) -> String {
 }
 
 /// Ended past its limit, the firing is told by the limit, then the refused
-/// write; a failure of the function's own after both is told by neither.
+/// write; a failure of the function's own after both is told by neither,
+/// but the limit says it failed late.
 #[test]
 fn a_refused_write_is_told_after_the_limit_its_function_then_ran_past() {
     for runs in [Runs::Thread, Runs::Inline] {
         for limit in [Limit::TimedOut, Limit::DeadlinePassed] {
-            for then in [Then::Files, Then::Errs] {
+            for (then, late) in [
+                (Then::Files, ": it ended late, and its result is refused"),
+                (Then::Errs, ": it failed late"),
+            ] {
                 let case = format!("{runs:?}, {limit:?}, {then:?}");
                 let mut o = overrun(runs, limit, then, 1);
                 let firing = o.ended_late(runs);
@@ -1857,13 +1861,7 @@ fn a_refused_write_is_told_after_the_limit_its_function_then_ran_past() {
                     .expect("failed")
                     .clone();
                 assert_eq!(failed.kind, limit.kind(), "{case}: the limit sets the kind");
-                assert!(
-                    failed
-                        .error
-                        .to_string()
-                        .ends_with(": it ended late, and its result is refused"),
-                    "{case}: {failed}"
-                );
+                assert!(failed.error.to_string().ends_with(late), "{case}: {failed}");
                 let both = refusal_after(&failed);
                 assert_eq!(failed.error_text(), both, "{case}");
                 assert!(!both.contains("the pen broke"), "{case}: {both}");

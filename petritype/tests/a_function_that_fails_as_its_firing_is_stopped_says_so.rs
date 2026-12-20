@@ -327,13 +327,14 @@ fn a_function_that_ends_past_its_limit_is_told_by_the_limit_then_its_own_failure
                 let firing = c.ended(runs, limit);
                 let failed = failure(&firing);
                 assert_eq!(failed.kind, limit.kind(), "{case}: the limit sets the kind");
-                assert!(
-                    failed
-                        .error
-                        .to_string()
-                        .ends_with(": it ended late, and its result is refused"),
-                    "{case}: {failed}"
-                );
+                // A function that failed failed late; one that returned
+                // ended late.
+                let late = if ends == Ends::Returns {
+                    ": it ended late, and its result is refused"
+                } else {
+                    ": it failed late"
+                };
+                assert!(failed.error.to_string().ends_with(late), "{case}: {failed}");
                 let later = ends.later();
                 assert_eq!(
                     failed
@@ -402,8 +403,8 @@ fn a_function_on_a_thread_that_raises_past_its_limit_is_told_alike_whenever_a_ca
             .collect();
         let both = |firing: petritype::FiringId| {
             format!(
-                "firing {firing} of transition 'Dry' ran past its real_time_limit of 5 s: it ended \
-                 late, and its result is refused; then its transition function failed: {CRACKED}"
+                "firing {firing} of transition 'Dry' ran past its real_time_limit of 5 s: it failed \
+                 late; then its transition function failed: {CRACKED}"
             )
         };
         let (first, second) = (firings[0].id(), firings[1].id());

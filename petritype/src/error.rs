@@ -3298,12 +3298,15 @@ fn thread_words(
 }
 
 /// The end of the words of a [`TimedOut`] or a [`DeadlinePassed`]: what
-/// became of the firing's body.
-fn body_after_its_time(begun: bool, abandoned: bool, stopped: bool) -> &'static str {
+/// became of the firing's body, and, for one that ended late, whether it
+/// failed, `raised`, or gave a result, which is refused.
+fn body_after_its_time(begun: bool, abandoned: bool, stopped: bool, raised: bool) -> &'static str {
     if abandoned {
         "its function still runs, abandoned, and no net launches beside it until it returns"
     } else if stopped {
         "its async function was stopped, and nothing runs on"
+    } else if raised {
+        "it failed late"
     } else if begun {
         "it ended late, and its result is refused"
     } else {
@@ -3317,15 +3320,16 @@ fn body_after_its_time(begun: bool, abandoned: bool, stopped: bool) -> &'static 
 /// what became of its body, in the Python library's words: `firing 3 of
 /// transition 'Glaze' ran past its real_time_limit of 0.05 s: its function
 /// still runs, abandoned, and no net launches beside it until it returns`,
-/// `...: it ended late, and its result is refused`, or `...: its body had
-/// not begun, and never runs`.
+/// `...: it ended late, and its result is refused`, `...: it failed late`
+/// for a function that failed as it returned late, or whose placement
+/// function did, or `...: its body had not begun, and never runs`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(
     "firing {firing} of transition {} ran past its real_time_limit of {} s: {}",
     python_repr(.name),
     seconds_g(*.limit),
-    body_after_its_time(*.begun, *.abandoned, *.stopped)
+    body_after_its_time(*.begun, *.abandoned, *.stopped, *.raised)
 )]
 pub struct TimedOut {
     /// The firing that ran out of time.
@@ -3348,6 +3352,9 @@ pub struct TimedOut {
     /// returned, between the steps of its task, so that nothing runs on:
     /// what the words say.
     pub(crate) stopped: bool,
+    /// Whether its function, or its placement function, failed as it
+    /// returned late, and gave no result: what the words say.
+    pub(crate) raised: bool,
 }
 
 /// What a firing that had not landed when its net's clock read its
@@ -3357,15 +3364,15 @@ pub struct TimedOut {
 /// worded as a [`TimedOut`] is: `firing 3 of transition 'Glaze' ran past
 /// its net_time_deadline of 2027-01-15T09:05:00.000Z: its function still
 /// runs, abandoned, and no net launches beside it until it returns`, `...:
-/// it ended late, and its result is refused`, or `...: its body had not
-/// begun, and never runs`.
+/// it ended late, and its result is refused`, `...: it failed late`, or
+/// `...: its body had not begun, and never runs`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(
     "firing {firing} of transition {} ran past its net_time_deadline of {}: {}",
     python_repr(.name),
     crate::clock::written(*.deadline_at),
-    body_after_its_time(*.begun, *.abandoned, *.stopped)
+    body_after_its_time(*.begun, *.abandoned, *.stopped, *.raised)
 )]
 pub struct DeadlinePassed {
     /// The firing that ran past its deadline.
@@ -3389,6 +3396,9 @@ pub struct DeadlinePassed {
     /// returned, between the steps of its task, so that nothing runs on:
     /// what the words say.
     pub(crate) stopped: bool,
+    /// Whether its function, or its placement function, failed as it
+    /// returned late, and gave no result: what the words say.
+    pub(crate) raised: bool,
 }
 
 /// What a firing fails with at its launch when its transition's

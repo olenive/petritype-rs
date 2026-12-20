@@ -906,6 +906,34 @@ impl Net {
         }
     }
 
+    /// Tells the return of every function abandoned in a net inside this
+    /// one, at any depth, that has returned, in that net
+    /// ([`tell_returned`](Net::tell_returned)), what each net logged lifted
+    /// into the net around it on the way back up: what a call that lands
+    /// deep records before it judges the capacity in threads, so that a
+    /// share no call inside would free is free. A net in a passive place is
+    /// told as any is; one in a token a firing reads or took is passed
+    /// over, its net held.
+    pub(crate) fn tell_returned_within(&mut self) {
+        let mut returned = Vec::new();
+        self.each_net_within(&mut |step, inner| {
+            if inner
+                .summary()
+                .abandoned
+                .iter()
+                .any(|each| each.watch.released())
+            {
+                returned.push(Level { step, id: inner.id });
+            }
+        });
+        for level in returned {
+            let _ = self.within_way(std::slice::from_ref(&level), |inner: &mut Net, _: &[_]| {
+                inner.tell_returned();
+                inner.tell_returned_within();
+            });
+        }
+    }
+
     /// Lists the function of the firing `firing` of `transition`, which
     /// has not returned, as abandoned, with the net's share of each token it
     /// reads: the tokens stay in use, and a function on a thread counts
@@ -1109,7 +1137,10 @@ impl Net {
     /// ([`FunctionStillRunning`](crate::FunctionStillRunning)). Each is
     /// dropped from the list, and [`Event::FunctionReturned`] logged, at
     /// the net's first call that launches, lands, waits or cancels after the
-    /// function returned ([`catch_up`](Net::catch_up) among them).
+    /// function returned ([`catch_up`](Net::catch_up) among them), or at
+    /// the first call of a net around it that records returns at any depth:
+    /// [`catch_up_deep`](Net::catch_up_deep), an unnamed
+    /// [`fire`](Net::fire), a [`wait`](Net::wait) and a run.
     pub fn abandoned(&self) -> Vec<Abandoned> {
         self.abandoned
             .iter()

@@ -216,7 +216,10 @@ impl Net {
     /// [`path`](Firing::path). `Ok(None)` when nothing could fire, which is
     /// not an error. It is refused only for what stops the whole net, an
     /// abandoned function not yet returned or a hold, and for a choice that
-    /// cannot be made ([`NetError::SelectionFailed`]).
+    /// cannot be made ([`NetError::SelectionFailed`]). Before it chooses it
+    /// tells the return of every function abandoned in a net inside, at any
+    /// depth, that has returned, a passive place's included, so that each
+    /// choice is judged with the shares those free.
     ///
     /// A transition that [waits for its launch](crate::TransitionBuilder::waits_for_launch)
     /// is reserved rather than launched, needing no thread, and the
@@ -708,7 +711,10 @@ impl Net {
     ///
     /// Meanwhile it lands every firing of this net whose transition
     /// function returns, in the order the firings were launched, and fails
-    /// every one whose time is up, as it comes. A firing that has ended
+    /// every one whose time is up, as it comes; and it tells the return of
+    /// each function abandoned in a net inside, at any depth, that has
+    /// returned, so that a try due here is not kept waiting for a share no
+    /// call would free. A firing that has ended
     /// already, here or anywhere, answers at once. It waits on the
     /// functions' return and the firings' limits, never polling: a firing's
     /// limit bounds the wait, unless its transition is inline, whose
@@ -750,6 +756,10 @@ impl Net {
         loop {
             self.land_returned();
             self.sweep_firings();
+            // A return of a function abandoned inside frees the share a try
+            // here may need, which no return of this net's would tell the
+            // wait.
+            self.tell_returned_within();
             self.launch_tries_here();
             // A reserved firing is not waited for: nothing in the wait could
             // launch it; nor one between tries on a clock that stands still,
@@ -1103,8 +1113,10 @@ impl Net {
     /// ([`Event::FunctionReturned`](crate::Event::FunctionReturned)). So it
     /// changes only at a call on a net, never as a function returns: one
     /// that has returned holds its share until a call lands its result,
-    /// and in a net inside, a call of that net. An inline or async
-    /// transition function uses none.
+    /// and in a net inside, a call of that net; an abandoned one inside
+    /// until a call of that net, or one around it that records returns at
+    /// any depth ([`abandoned`](Net::abandoned)), tells its return. An
+    /// inline or async transition function uses none.
     pub fn threads_in_use(&self) -> BTreeMap<NonZeroU32, u64> {
         self.in_use_deep()
     }

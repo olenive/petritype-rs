@@ -664,3 +664,114 @@ fn without_a_thread_inside_the_net_s_choice_is_refused_and_a_run_stops() {
         "{stopped}"
     );
 }
+
+/// A net whose place `Desk`, inner-first, holds a kiln, its `Dry` held at
+/// `gate` and of the real-time limit [`LIMIT`], and whose own `Other`
+/// takes the one token of `OtherIn` at once: each on a thread, real time
+/// read from `hand`.
+fn office(gate: &Gate, hand: &ManualTime) -> Result<Net, LoadError> {
+    let mut kiln = NetBuilder::new();
+    let rack = kiln.place::<String>("Rack");
+    let shelf = kiln.place::<String>("Shelf");
+    kiln.seed(rack, ["Teapot".to_owned()]);
+    let gate = gate.clone();
+    kiln.transition(
+        "Dry",
+        (TakeArc::new(rack).named("pot"),),
+        (shelf.named("pot").passing_on("pot"),),
+        move |pot: Lent<String>| {
+            gate.pass();
+            (pot.pass_on(),)
+        },
+    )
+    .real_time_limit(LIMIT);
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    let desk = b.place_nested::<Net>("Desk");
+    let other_in = b.place::<u32>("OtherIn");
+    let out = b.place::<u32>("Out");
+    b.seed(desk, [kiln.build()?]);
+    b.seed(other_in, [1]);
+    b.transition(
+        "Other",
+        (TakeArc::new(other_in).named("job"),),
+        (out.named("done"),),
+        |job: Lent<u32>| (*job,),
+    );
+    Ok(b.build()?)
+}
+
+/// The runner's wake tells the return of a function abandoned in a net
+/// inside, whose only work it is, and frees its share of the capacity.
+/// Loaded with one thread, an unnamed `fire` runs `Dry` in the net at
+/// `Desk` within the request, past its real-time limit, so that it fails
+/// and its function runs on, holding the thread. Once the function
+/// returns, the wake its return brings tells `function_returned` there,
+/// with nothing in use, and `Other` launches.
+#[test]
+fn the_wake_tells_the_return_of_a_function_abandoned_inside() {
+    let gate = Gate::new();
+    let hand = ManualTime::new(UNIX_EPOCH + Duration::from_secs(1_893_456_000));
+    let (held, read) = (gate.clone(), hand.clone());
+    let mut owner = Owner::new(
+        vec![NetEntry::new("office", move |_: &Params| {
+            office(&held, &read)
+        })],
+        Default::default(),
+        Duration::from_secs(30),
+    );
+    let wakes = Wakes::of(&mut owner);
+    let mut next = 0;
+    let mut send = |owner: &mut Owner, method: &str, params: Value| {
+        next += 1;
+        lines(owner.handle(Input::Request(Request {
+            id: next.to_string(),
+            method: method.into(),
+            params,
+        })))
+    };
+    let loaded = send(&mut owner, "load", json!({"net": "office", "threads": 1}));
+    assert_eq!(loaded.last().unwrap()["result"]["status"], "loaded");
+
+    // Real time passes the limit once `Dry`'s function has begun, while the
+    // fire runs it within the request.
+    let (arrived, moved) = (gate.clone(), hand.clone());
+    let timer = thread::spawn(move || {
+        arrived.arrivals(1);
+        moved.move_on(LIMIT);
+    });
+    let fired = send(&mut owner, "fire", json!({}));
+    timer.join().unwrap();
+    let failed = fired
+        .iter()
+        .find(|line| line["method"] == "nested" && line["params"]["event"]["method"] == "failed")
+        .unwrap_or_else(|| panic!("Dry failed inside: {fired:#?}"));
+    assert_eq!(failed["params"]["event"]["params"]["kind"], "timed_out");
+    assert_eq!(failed["params"]["event"]["params"]["abandoned"], true);
+    let refused = send(&mut owner, "fire", json!({"transition": "Other"}));
+    assert_eq!(
+        refused[0]["error"]["code"], "function_still_running",
+        "{refused:#?}"
+    );
+
+    wakes.all_taken();
+    gate.open();
+    wakes.take(1);
+    let woken = lines(owner.handle(Input::Returned));
+    assert!(
+        woken.iter().any(|line| line["method"] == "nested"
+            && line["params"]["event"]["method"] == "function_returned"),
+        "the wake tells the return inside: {woken:#?}"
+    );
+    let state = send(&mut owner, "get_state", json!({}));
+    assert_eq!(
+        state[0]["result"]["capacity"]["in_use"],
+        json!([]),
+        "{state:#?}"
+    );
+    let launched = send(&mut owner, "fire", json!({"transition": "Other"}));
+    assert_eq!(
+        launched[0]["method"], "launched",
+        "Other launches on the thread the return freed: {launched:#?}"
+    );
+}

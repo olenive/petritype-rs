@@ -809,3 +809,186 @@ fn an_unnamed_fire_that_tells_a_return_inside_launches_on_the_thread_it_frees() 
     let abandoned = inside(&mut net, desk, |inner| inner.abandoned().len());
     assert_eq!(abandoned, 0, "the fire told the return inside");
 }
+
+/// How many returns of functions abandoned in a net inside the net told
+/// since it was last asked.
+fn returns_told_inside(net: &mut Net) -> usize {
+    net.drain_events()
+        .filter(|event| {
+            matches!(event, Event::Nested { event, .. }
+                if matches!(**event, Event::FunctionReturned { .. }))
+        })
+        .count()
+}
+
+/// A deep catch-up enters a net whose only work is a function the engine
+/// abandoned, and tells its return there, as it enters one with a firing in
+/// flight or between tries. With one thread, `Work`'s function, abandoned in
+/// the net at `Desk`, has returned, its return not yet told: the net around
+/// holds the thread, and a fire that names `Other`, which records nothing
+/// inside, is refused for want of it. The deep catch-up tells the return,
+/// and the thread is free.
+#[test]
+fn a_deep_catch_up_tells_the_return_of_a_function_abandoned_inside() {
+    let Office {
+        mut net,
+        desk,
+        work,
+        other,
+        gate,
+        ..
+    } = office();
+    net.record_events(true);
+    inside(&mut net, desk, |inner| {
+        inner.fire_with(work, capped(1)).unwrap().expect("named");
+    });
+    let returns = Returns::of(&mut net);
+    gate.arrivals(1);
+    inside(&mut net, desk, Net::cancel_in_flight);
+    gate.open();
+    returns.next();
+    returns_told_inside(&mut net);
+    assert_eq!(net.threads_in_use(), one_at(1), "its return not yet told");
+    assert_eq!(net.in_flight_summary().abandoned, 1);
+    assert_eq!(waiting(net.fire_with(other, capped(1))), (other, vec![1]));
+
+    assert_eq!(net.catch_up_deep(), [], "no firing ended");
+    assert_eq!(returns_told_inside(&mut net), 1, "the return, told inside");
+    assert!(net.threads_in_use().is_empty());
+    assert_eq!(net.in_flight_summary().abandoned, 0);
+    let abandoned = inside(&mut net, desk, |inner| inner.abandoned().len());
+    assert_eq!(abandoned, 0);
+    let launched = net.fire_with(other, capped(1)).unwrap().expect("named");
+    net.wait(&[launched]).unwrap();
+}
+
+/// A wait for a firing whose try is due tells the return of a function
+/// abandoned inside that holds the thread the try needs, and then launches
+/// the try, as a run does: a wait is woken only by this net's own returns
+/// and limits, so a share held by a return no call records would keep it
+/// waiting for good. With one thread, `Charge`'s second try is due, and
+/// `Work`'s function, abandoned in the net at `Desk`, has returned, its
+/// return not yet told. The wait is bounded only to catch a wait that never
+/// ends.
+#[test]
+fn a_wait_for_a_try_tells_the_return_of_a_function_abandoned_inside_that_holds_its_thread() {
+    let gate = Gate::new();
+    let mut inner = NetBuilder::new();
+    let todo = inner.place::<u32>("Todo");
+    let done = inner.place::<u32>("Done");
+    inner.seed(todo, [1]);
+    let work = gated(&mut inner, "Work", todo, done, &gate);
+    let inner = inner.build().unwrap();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let desk = b.place_nested::<Net>("Desk");
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    b.seed(desk, [inner]);
+    b.seed(orders, [1]);
+    let calls = AtomicBool::new(false);
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid").passing_on("order"),),
+            move |order: Lent<u32>| -> Result<(PassOn<u32>,), Declined> {
+                if calls.swap(true, Ordering::SeqCst) {
+                    Ok((order.pass_on(),))
+                } else {
+                    Err(Declined)
+                }
+            },
+        )
+        .tries(2)
+        .id();
+    let mut net = b.build().unwrap();
+    let charging = net.fire_with(charge, capped(1)).unwrap().expect("named");
+    net.wait(std::slice::from_ref(&charging)).unwrap();
+    assert!(charging.is_between_tries(), "its first call declined");
+    inside(&mut net, desk, |inner| {
+        inner.fire_with(work, capped(1)).unwrap().expect("named");
+    });
+    let returns = Returns::of(&mut net);
+    gate.arrivals(1);
+    inside(&mut net, desk, Net::cancel_in_flight);
+    gate.open();
+    returns.next();
+    net.advance().unwrap();
+    assert_eq!(net.threads_in_use(), one_at(1), "its return not yet told");
+
+    let waiting_for = charging.clone();
+    let waited = support::gate::patiently("the wait for Charge's try", &mut net, move |net| {
+        net.wait(std::slice::from_ref(&waiting_for))
+    });
+    assert!(waited.is_ok(), "{waited:?}");
+    assert!(landed(&charging), "its second call charged");
+    let abandoned = inside(&mut net, desk, |inner| inner.abandoned().len());
+    assert_eq!(abandoned, 0, "the wait told the return inside");
+    assert!(net.threads_in_use().is_empty());
+}
+
+/// [`office`], its place `Desk` passive, and `Work`'s function, abandoned in
+/// the net at `Desk`, returned, its return not yet told: the thread it
+/// holds is the tree's one.
+fn office_with_a_return_untold_in_a_passive_net() -> Office {
+    let mut office = office();
+    let (net, desk, work, gate) = (&mut office.net, office.desk, office.work, &office.gate);
+    net.set_stepping(desk.id(), petritype::Stepping::Passive)
+        .unwrap();
+    inside(net, desk, |inner| {
+        inner.fire_with(work, capped(1)).unwrap().expect("named");
+    });
+    let returns = Returns::of(net);
+    gate.arrivals(1);
+    inside(net, desk, Net::cancel_in_flight);
+    gate.open();
+    returns.next();
+    net.clear_wake_on_return();
+    assert_eq!(net.threads_in_use(), one_at(1), "its return not yet told");
+    office
+}
+
+/// An unnamed fire tells the return of a function abandoned in any net
+/// inside, before it judges a choice, a passive place's net included, which
+/// no deep step enters: with one thread, it then launches `Other` on the
+/// thread the return frees.
+#[test]
+fn an_unnamed_fire_tells_a_return_in_a_passive_place_s_net_before_it_chooses() {
+    let Office {
+        mut net,
+        desk,
+        other,
+        ..
+    } = office_with_a_return_untold_in_a_passive_net();
+    let fired = net.fire_with(None, capped(1)).unwrap();
+    assert_eq!(fired.map(|firing| firing.transition()), Some(other));
+    let abandoned = inside(&mut net, desk, |inner| inner.abandoned().len());
+    assert_eq!(abandoned, 0, "the fire told the return inside");
+}
+
+/// A run tells the return of a function abandoned in any net inside before
+/// its round launches, a passive place's net included, which its passes
+/// never enter: with one thread, `Other` fires on the thread the return
+/// frees, and the run comes to rest with it landed.
+#[test]
+fn a_run_tells_a_return_in_a_passive_place_s_net_before_it_launches() {
+    for mode in [
+        Mode::Sequential,
+        Mode::ConcurrentWith {
+            threads: NonZeroUsize::MIN,
+        },
+    ] {
+        let Office {
+            mut net,
+            desk,
+            other_in,
+            ..
+        } = office_with_a_return_untold_in_a_passive_net();
+        let ran = drivers::run(&mut net, mode, drivers::Limits::default()).unwrap();
+        assert!(ran.quiesced, "{mode:?}: {ran:?}");
+        assert_eq!(net.count(other_in.id()), 0, "{mode:?}: Other fired");
+        let abandoned = inside(&mut net, desk, |inner| inner.abandoned().len());
+        assert_eq!(abandoned, 0, "{mode:?}: the run told the return inside");
+    }
+}

@@ -1322,9 +1322,14 @@ impl Net {
         // Before the walk, so that the tokens a dropped firing took are
         // back and its transition free for every part; and nothing
         // launches while a function the engine abandoned has not returned.
-        // A return the sweep tells frees its share of the step's capacity.
+        // A return the sweep tells frees its share of the step's capacity,
+        // and at the net asked, so does each return of a function abandoned
+        // in a net inside, at any depth, whether or not the step enters it.
         let before = self.in_use_deep();
         self.sweep_firings();
+        if watch.path.is_empty() {
+            self.tell_returned_within();
+        }
         let after = self.in_use_deep();
         if before != after {
             watch.capacity.recount(&before, &after);

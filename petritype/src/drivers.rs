@@ -142,7 +142,10 @@
 //! due in the tree, or else is one firing, launched and landed. So the
 //! order of events follows the net's logic, not the clock, but for which
 //! transition function comes home first, and a net runs as fast as the
-//! machine lets it unless a [`run_indefinitely`] is given a `pace`.
+//! machine lets it unless a [`run_indefinitely`] is given a `pace`. A round
+//! of either mode first tells the return of each function the engine
+//! abandoned anywhere in the tree that has returned, a passive place's net
+//! included, so that what it launches is judged with the share that frees.
 //!
 //! Readers overlap. Any number of firings in flight may read one token, and an
 //! arc that takes passes over a token being read for the oldest free one. A
@@ -1265,8 +1268,10 @@ fn sequential_round(
         return Ok((landed, Fired::Stop));
     }
     // Before the fuse looks at what is enabled, as the step would; and a
-    // function found returned is told and left out.
+    // function found returned, here or in any net inside, is told and left
+    // out.
     net.sweep_firings();
+    net.tell_returned_within();
     // The selector is deliberately not consulted: an enabled net with a
     // spent fuse counts as attempting to fire, as in Python's `_check_fuse`,
     // and so does an inner net with something enabled, but for a transition
@@ -1785,6 +1790,7 @@ fn launch_phase(
 /// is the error the run stops with.
 fn may_launch(net: &mut Net, crew: &Crew, ending: &mut Ending) -> bool {
     net.sweep_firings();
+    net.tell_returned_within();
     match net.run_blocked() {
         None => true,
         // Each belongs to a transition switched off when its firing fails:

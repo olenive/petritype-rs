@@ -587,9 +587,11 @@ impl Walk {
 
 impl Net {
     /// [`catch_up`](Net::catch_up) in this net and in every net inside it,
-    /// at any depth, that has a firing in flight or between tries: each
-    /// lands what has returned, fails what is out of time and launches the
-    /// tries due there, but in a net held still and the nets inside it,
+    /// at any depth, that has a firing in flight or between tries or lists
+    /// a function the engine abandoned: each lands what has returned, tells
+    /// the return of each abandoned function that has returned, fails what
+    /// is out of time and launches the tries due there, but in a net held
+    /// still and the nets inside it,
     /// which launch nothing new, and nowhere while a function the engine
     /// abandoned runs in the tree, or in a net around it that lent it
     /// ([`function_still_running`](Net::function_still_running)), one a net
@@ -661,7 +663,7 @@ impl Net {
         let mut inside = Vec::new();
         self.each_net_within(&mut |step, inner| {
             let summary = inner.summary();
-            if summary.flights > 0 || summary.between_tries > 0 {
+            if summary.flights > 0 || summary.between_tries > 0 || !summary.abandoned.is_empty() {
                 let still = held || self.holds_still(&step, inner.id, &walk.above);
                 inside.push((crate::deep::Level { step, id: inner.id }, still));
             }

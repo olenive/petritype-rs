@@ -797,7 +797,7 @@ fn parameters_are_a_last_label_line_of_their_names_in_angle_brackets() {
     assert!(
         line.ends_with(
             "label=\"Fetch\\n<api_token, cfgs>\", tooltip=\"Fetch: the transition's name\\n\
-             <api_token, cfgs>: parameters the body reads\"];"
+             <api_token, cfgs>: parameters the transition function reads\"];"
         ),
         "the names, in the body's order: {line}",
     );
@@ -898,7 +898,7 @@ fn auto_concurrency_above_one_is_drawn_straight_after_the_name() {
             r#"label="Cook\n×3\n[open]\n<rush>", tooltip="Cook: the transition's name\n"#,
             r#"×3: auto-concurrency, up to 3 firings in flight at once\n"#,
             r#"[open]: guard, which must pass for the transition to be enabled\n"#,
-            r#"<rush>: parameters the body reads"];"#,
+            r#"<rush>: parameters the transition function reads"];"#,
         )),
         "{text}"
     );
@@ -919,7 +919,7 @@ fn auto_concurrency_above_one_is_drawn_straight_after_the_name() {
             "xlink:title=\"Cook: the transition&#39;s name&#10;\
              ×3: auto&#45;concurrency, up to 3 firings in flight at once&#10;\
              [open]: guard, which must pass for the transition to be enabled&#10;\
-             &lt;rush&gt;: parameters the body reads\""
+             &lt;rush&gt;: parameters the transition function reads\""
         ),
         "{svg}"
     );
@@ -966,7 +966,7 @@ fn a_placement_function_is_drawn_by_its_name_after_the_guard() {
             r#"[open]: guard, which must pass for the transition to be enabled\n"#,
             r#"placement route: placement function, which says along which output arc each token "#,
             r#"goes and in what order they land\n"#,
-            r#"<rush>: parameters the body reads"];"#,
+            r#"<rush>: parameters the transition function reads"];"#,
         )),
         "{text}"
     );
@@ -1004,7 +1004,8 @@ fn per_thread_is_drawn_after_the_auto_concurrency_and_before_the_priority() {
             r#"label="Fetch\n×3\n10 per thread\npriority 5", "#,
             r#"tooltip="Fetch: the transition's name\n"#,
             r#"×3: auto-concurrency, up to 3 firings in flight at once\n"#,
-            r#"10 per thread: 10 of its bodies are counted for each thread of the capacity, "#,
+            r#"10 per thread: 10 calls of its transition function are counted for each thread of "#,
+            r#"the capacity, "#,
             r#"each running on a thread of its own\n"#,
             r#"priority 5: holds back transitions of lower priority in this net"];"#,
         )),
@@ -2583,7 +2584,7 @@ fn waiting_for_launch_is_a_row_after_reading_external_state() {
              tooltip=\"{name}: the transition's name\\n\
              reads external state: a clerk: its guard, a filter or its priority reads what \
              the net does not hold, so the net asks again rather than keeping the answer\
-             {tooltip}\\n<rush>: parameters the body reads\"];"
+             {tooltip}\\n<rush>: parameters the transition function reads\"];"
         )
     };
     let plain = lines_for(&text, "t0")[0];
@@ -2594,7 +2595,7 @@ fn waiting_for_launch_is_a_row_after_reading_external_state() {
             "Approve",
             "\\nwaits for launch",
             "\\nwaits for launch: a firing chosen is reserved, its tokens taken, \
-             and its body runs once it is launched",
+             and its transition function runs once it is launched",
         )),
         "{approve}"
     );

@@ -144,20 +144,20 @@ pub struct NetBuilder {
     /// `transitions`, and `None` for the transitions that had nothing to
     /// resolve.
     ///
-    /// Routing itself lives in the erased body, which captured the table it
-    /// resolved; only the complaint has to wait, because
-    /// [`transition`](NetBuilder::transition) is infallible and
+    /// Routing itself lives in the erased transition function, which
+    /// captured the table it resolved; only the complaint has to wait,
+    /// because [`transition`](NetBuilder::transition) is infallible and
     /// [`build`](NetBuilder::build) is where a wiring mistake is reported.
-    /// It stays on the builder rather than on the transition so that the net
-    /// carries nothing that was only ever a question at build time.
+    /// It stays on the builder rather than on the transition so that the
+    /// net carries nothing that was only ever a question at build time.
     routing: Vec<Option<RoutingProblem>>,
     /// One entry per transition, beside `routing`: what each output arc
     /// declares, as written, checked and resolved by
     /// [`build`](NetBuilder::build).
     declared: Vec<Vec<crate::arc::Declared>>,
-    /// One entry per transition, beside `routing`: what the body's type
-    /// tells of each output arc's tokens, empty where it tells nothing per
-    /// arc.
+    /// One entry per transition, beside `routing`: what the transition
+    /// function's type tells of each output arc's tokens, empty where it
+    /// tells nothing per arc.
     shapes: Vec<Vec<crate::transition_fn::Shape>>,
     /// One entry per call of [`param`](NetBuilder::param) or
     /// [`serializable_param`](NetBuilder::serializable_param), in the order
@@ -290,9 +290,9 @@ impl NetBuilder {
     ///
     /// The bound is the universal token bound: `Debug` for labels, `Clone` for
     /// snapshots (never called unless something asks for one), `Send + Sync`
-    /// because bodies may run on another thread and the net may live in a
-    /// `Resource`, and `'static` because tokens are owned values, not borrows.
-    /// A type that cannot be cloned goes in a
+    /// because transition functions may run on another thread and the net
+    /// may live in a `Resource`, and `'static` because tokens are owned
+    /// values, not borrows. A type that cannot be cloned goes in a
     /// [`place_no_clone`](NetBuilder::place_no_clone).
     ///
     /// The returned [`PlaceRef<T>`] is `Copy`: hold it in a local and use it
@@ -339,9 +339,9 @@ impl NetBuilder {
     /// copies the place's tokens with `Nested::duplicate`, which rebuilds their
     /// inner nets from templates. A [`TakeArc`](crate::TakeArc) that
     /// [reaches](crate::TakeArc::reaching) an inner net's ports is the way an
-    /// outer body writes into it ([`Lent::nets`](crate::Lent::nets)), its
-    /// writes landing with its firing, and a [`ReadArc`](crate::ReadArc) the
-    /// way it looks at one.
+    /// outer transition function writes into it
+    /// ([`Lent::nets`](crate::Lent::nets)), its writes landing with its
+    /// firing, and a [`ReadArc`](crate::ReadArc) the way it looks at one.
     ///
     /// With the `serde` feature, marking the place `serializable` as any
     /// other (the token type deriving `Serialize` and `Deserialize`, its
@@ -398,14 +398,16 @@ impl NetBuilder {
     ///
     /// **Every net is encapsulated** unless it is declared [exposed](NetBuilder::exposed)
     /// ([`Net::is_encapsulated`]): from outside it, tokens are put, taken, removed,
-    /// replaced or set only at its ports, whoever writes: a body of a net around it
-    /// holding this net as a token, at the ports its arc reaches, the program, a runner's
-    /// `inject`. Anything else is
-    /// [`NetError::EncapsulatedNet`](crate::NetError::EncapsulatedNet), and a net that
-    /// marks no port takes no token from outside at all. Its own transitions, its
-    /// controls' commands and the tokens it is [seeded](NetBuilder::seed) with are
-    /// inside. A write that should land is put right in one of three ways: mark its place
-    /// as a port, start the net with the token in its definition, or declare the net
+    /// replaced or set only at its ports, whoever writes: a transition
+    /// function of a net around it holding this net as a token, at the
+    /// ports its arc reaches, the program, a runner's `inject`. Anything
+    /// else is
+    /// [`NetError::EncapsulatedNet`](crate::NetError::EncapsulatedNet), and
+    /// a net that marks no port takes no token from outside at all. Its own
+    /// transitions, its controls' commands and the tokens it is
+    /// [seeded](NetBuilder::seed) with are inside. A write that should land
+    /// is put right in one of three ways: mark its place as a port, start
+    /// the net with the token in its definition, or declare the net
     /// exposed.
     ///
     /// ```
@@ -707,12 +709,13 @@ impl NetBuilder {
     /// the place holds the larger of what it took there and what it may
     /// produce, not the sum. A caller's write that would take it over its
     /// capacity is refused ([`NetError::PlaceFull`](crate::NetError::PlaceFull)),
-    /// and so is a body's write into a net its token carries. An output arc
-    /// into it must declare a most: a range with none is refused when the
-    /// net is built.
+    /// and so is a transition function's write into a net its token
+    /// carries. An output arc into it must declare a most: a range with
+    /// none is refused when the net is built.
     ///
     /// Not to be confused with the capacity in threads a run gives its
-    /// bodies: this is a place's, and fixed in the net's definition.
+    /// transition functions: this is a place's, and fixed in the net's
+    /// definition.
     ///
     /// ```
     /// use petritype::{Launch, Lent, NetBuilder, TakeArc};
@@ -768,10 +771,10 @@ impl NetBuilder {
     /// it has reached it never drops below. The minimum is a limit on
     /// taking, not a promise of what the place holds. A caller's removal,
     /// clear or replacement that would leave fewer is refused
-    /// ([`NetError::BelowMinimum`](crate::NetError::BelowMinimum)); a body's
-    /// writes into a net its token carries that would leave fewer fail its
-    /// firing as it lands, judged on the whole for each place; a marking
-    /// loaded is restored as saved.
+    /// ([`NetError::BelowMinimum`](crate::NetError::BelowMinimum)); a
+    /// transition function's writes into a net its token carries that would
+    /// leave fewer fail its firing as it lands, judged on the whole for
+    /// each place; a marking loaded is restored as saved.
     ///
     /// ```
     /// use petritype::{Launch, Lent, NetBuilder, TakeArc};
@@ -885,7 +888,7 @@ impl NetBuilder {
     /// in it as a token is put in fails the firing that lands the token, or
     /// refuses the put ([`NetError::KeyRefused`](crate::NetError::KeyRefused));
     /// elsewhere it runs inside the net's own bookkeeping, where a panic is
-    /// not caught as a body's is.
+    /// not caught as a transition function's is.
     ///
     /// # Errors
     ///
@@ -1189,12 +1192,13 @@ impl NetBuilder {
     /// A parameter is a run-varying value a transition needs but that is not
     /// a token: an API key, a tuning constant, the configuration of this
     /// run. A transition asks for it by name with
-    /// [`Param::<T>::named(name)`](crate::Param), and its body is handed a
-    /// clone; a [guard](crate::Guard) that names it is handed a reference,
-    /// whether the body takes it or not; and, when its type is a
-    /// [key type](crate::KeyType), a standard filter compares a key with it
-    /// in place of a fixed value ([`Parameter`](crate::Parameter)). Giving
-    /// one is setup, not change: it emits nothing and moves no counter, and
+    /// [`Param::<T>::named(name)`](crate::Param), and its transition
+    /// function is handed a clone; a [guard](crate::Guard) that names it is
+    /// handed a reference, whether the transition function takes it or not;
+    /// and, when its type is a [key type](crate::KeyType), a standard
+    /// filter compares a key with it in place of a fixed value
+    /// ([`Parameter`](crate::Parameter)). Giving one is setup, not change:
+    /// it emits nothing and moves no counter, and
     /// [`Net::set_param`](crate::Net::set_param) is how it is replaced once
     /// the net runs.
     ///
@@ -1355,18 +1359,18 @@ impl NetBuilder {
     ///     },
     /// )
     /// .id();
-    /// # b.build().expect("the declarations fit the body");
+    /// # b.build().expect("the declarations fit the transition function");
     /// ```
     ///
     /// The three type-checked relationships are:
     ///
-    /// - one body parameter per input, of the type that input produces
-    ///   ([`InputArc`](crate::InputArc)), which for an arc depends on how
-    ///   it reads its place, and for a
+    /// - one transition function parameter per input, of the type that
+    ///   input produces ([`InputArc`](crate::InputArc)), which for an arc
+    ///   depends on how it reads its place, and for a
     ///   [`Param<T>`](crate::Param), which reads no place at all, is `T`;
     /// - one returned element per output arc, holding one token, zero or one,
-    ///   or many ([`IntoTokens`](crate::IntoTokens)), unless the body
-    ///   returns a value that is not a tuple, which is
+    ///   or many ([`IntoTokens`](crate::IntoTokens)), unless the transition
+    ///   function returns a value that is not a tuple, which is
     ///   [routed](crate::RoutedOutput) by type instead, in which case the
     ///   order of the outputs does not matter;
     /// - the return value as a whole is the outputs, or a `Result` of them
@@ -1378,12 +1382,13 @@ impl NetBuilder {
     /// what each firing returns when it lands: above, each parcel is passed
     /// on to heavy or to light, and the count may be none.
     ///
-    /// The body may be a closure, a function by name, or either of those with
-    /// a placement function composed after it by
+    /// The transition function may be a closure, a function by name, or
+    /// either of those with a placement function composed after it by
     /// [`placement_function`](crate::PlacementFunction::placement_function),
-    /// in which case the body may return any type, which the function is
-    /// handed, and the [`Placement`](crate::Placement) it answers names its
-    /// output arcs itself and is checked when its tokens land.
+    /// in which case the transition function may return any type, which the
+    /// placement function is handed, and the
+    /// [`Placement`](crate::Placement) it answers names its output arcs
+    /// itself and is checked when its tokens land.
     ///
     /// Annotate the closure's parameter types. Inference through the arity
     /// traits is not reliable, and the annotation doubles as documentation of
@@ -1409,8 +1414,8 @@ impl NetBuilder {
     {
         let shapes = <F as TransitionFnSealed<Arcs, Outputs, Marker>>::shapes();
         let placement = TransitionFnSealed::placement_function(&function);
-        // Wrapping the body also resolves its routing, if it has any; the
-        // problem it may find is kept until `build`.
+        // Wrapping the transition function also resolves its routing, if it
+        // has any; the problem it may find is kept until `build`.
         let (function, problem) = TransitionFnSealed::into_erased(function);
         self.declare(
             name.into(),
@@ -1531,8 +1536,8 @@ impl NetBuilder {
         let mut cancels_reserved = Vec::with_capacity(described.len());
         let mut params = Vec::new();
         let mut param_names = Vec::new();
-        // The tuple is the body's parameter list, so its order has to
-        // survive the split into arcs and parameters.
+        // The tuple is the transition function's parameter list, so its
+        // order has to survive the split into arcs and parameters.
         let mut args = Vec::with_capacity(described.len());
         for spec in described {
             match spec {
@@ -1670,9 +1675,9 @@ impl NetBuilder {
     /// none of its own with
     /// [`TransitionBuilder::real_time_limit`](crate::TransitionBuilder::real_time_limit):
     /// the real time one of its firings may take, from its launch until its
-    /// body returns. Without it,
-    /// [`DEFAULT_REAL_TIME_LIMIT`](crate::DEFAULT_REAL_TIME_LIMIT). So a game sets half a
-    /// millisecond once.
+    /// transition function returns. Without it,
+    /// [`DEFAULT_REAL_TIME_LIMIT`](crate::DEFAULT_REAL_TIME_LIMIT). So a
+    /// game sets half a millisecond once.
     ///
     /// ```
     /// use std::time::Duration;
@@ -1827,12 +1832,12 @@ impl NetBuilder {
     /// those of the nets inside it, which stay under their own rule; but an
     /// encapsulated net shields the nets inside it, so the program writes a net
     /// inside this one only when every net around it is declared exposed. It
-    /// exposes the places, not the controls: a body that holds the net is still
-    /// refused its parameters, switches, tie-break, stepping rules, selector,
-    /// controls and firing by name. It is part of the definition, read with
-    /// [`Net::is_exposed`]: a duplicate or a restored net keeps it, a saved
-    /// marking does not carry it, and a runner shows it on the net's topology as
-    /// `exposed: true`.
+    /// exposes the places, not the controls: a transition function that
+    /// holds the net is still refused its parameters, switches, tie-break,
+    /// stepping rules, selector, controls and firing by name. It is part of
+    /// the definition, read with [`Net::is_exposed`]: a duplicate or a
+    /// restored net keeps it, a saved marking does not carry it, and a
+    /// runner shows it on the net's topology as `exposed: true`.
     ///
     /// ```
     /// use petritype::NetBuilder;
@@ -1858,12 +1863,12 @@ impl NetBuilder {
     /// back an equivalent starting state, so a tool may offer to reset it.
     ///
     /// A [`Net`] cannot be cloned, so a reset can only be a rebuild, and
-    /// only the author knows whether a rebuild is a true reset: bodies that
-    /// write files, call out over a network, draw random numbers or keep
-    /// global state are not undone by building a new net. Tools that reset
-    /// (the Bevy visualiser's Reset button) check
-    /// [`Net::is_resettable`] and refuse a net that was not declared. Off by
-    /// default.
+    /// only the author knows whether a rebuild is a true reset: transition
+    /// functions that write files, call out over a network, draw random
+    /// numbers or keep global state are not undone by building a new net.
+    /// Tools that reset (the Bevy visualiser's Reset button) check
+    /// [`Net::is_resettable`] and refuse a net that was not declared. Off
+    /// by default.
     pub fn resettable(&mut self) -> &mut Self {
         self.resettable = true;
         self
@@ -2053,7 +2058,7 @@ impl NetBuilder {
     /// read as it does; this is how it reaches back in.
     /// Adds an inhibitor arc to a transition already declared, after its
     /// other input arcs: [`TransitionBuilder::inhibitor`]. It fills no
-    /// argument of the body, so `args` is left as it is.
+    /// argument of the transition function, so `args` is left as it is.
     pub(crate) fn record_inhibitor(
         &mut self,
         id: TransitionId,

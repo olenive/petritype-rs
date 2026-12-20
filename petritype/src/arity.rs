@@ -3,12 +3,13 @@
 //!
 //! Input arity and output arity are both capped at 16, as in DESIGN §5: where
 //! Bevy's `IntoSystem` and axum's handlers stop. The cap exists because each
-//! arity costs an impl per trait, thirteen impls in all across the arc, body
-//! and output macros. It is 16 rather than 12 because a game's busiest
-//! transitions need fourteen to sixteen inputs and thirteen to fifteen
-//! outputs, and every way of staying under twelve hid something the net was
-//! built to show. The four arities above 12 cost about a tenth of a second
-//! on a full recompile of the crate: 1.41 s against 1.32 s at 12.
+//! arity costs an impl per trait, thirteen impls in all across the arc,
+//! transition function and output macros. It is 16 rather than 12 because a
+//! game's busiest transitions need fourteen to sixteen inputs and thirteen
+//! to fifteen outputs, and every way of staying under twelve hid something
+//! the net was built to show. The four arities above 12 cost about a tenth
+//! of a second on a full recompile of the crate: 1.41 s against 1.32 s at
+//! 12.
 
 /// Invokes `$m` once per arity from 0 to 16, with one `(type, value, index)`
 /// triple per element.

@@ -1,19 +1,20 @@
-//! The placement function: a designer's function, composed after a body,
-//! that says what goes along which output arc of the transition, and in what
-//! order.
+//! The placement function: a designer's function, composed after a
+//! transition function, that says what goes along which output arc of the
+//! transition, and in what order.
 //!
 //! Results by position, by name or by type decide everything before the net
 //! runs, which is what makes them checkable, and what makes them unable to
 //! answer "which of these three *same-typed* arcs does *this* value go
 //! along?", or "in what order do the tokens of two arcs into one place
-//! arrive?". A placement function answers both. It is handed what the body
-//! returned and nothing else, and answers a [`Placement`]: an ordered list of
-//! typed `(arc, token)` pairs, built from that value. An arc is named by its
-//! handle, an [`OutputArcRef`], taken from the arc as it is declared.
+//! arrive?". A placement function answers both. It is handed what the
+//! transition function returned and nothing else, and answers a
+//! [`Placement`]: an ordered list of typed `(arc, token)` pairs, built from
+//! that value. An arc is named by its handle, an [`OutputArcRef`], taken
+//! from the arc as it is declared.
 //!
-//! The body stays a domain function, with no arc in sight, and the
-//! placement function is written beside the net, under a name that the wire
-//! and a drawing show:
+//! The transition function stays a domain function, with no arc in sight,
+//! and the placement function is written beside the net, under a name that
+//! the wire and a drawing show:
 //!
 //! ```
 //! use petritype::{Launch, Lent, NetBuilder, Placement, PlacementFunction, TakeArc};
@@ -63,9 +64,10 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! A body never answers a `Placement` itself: only a placement function
-//! does. A body that returns one does not compile, and one that returns one
-//! to its placement function is refused when the net is built
+//! A transition function never answers a `Placement` itself: only a
+//! placement function does. A transition function that returns one does not
+//! compile, and one that returns one to its placement function is refused
+//! when the net is built
 //! ([`BuildError::TransitionFunctionGivesPlacement`](crate::BuildError::TransitionFunctionGivesPlacement)).
 //!
 //! # What is checked, and when
@@ -152,8 +154,8 @@ impl Placement {
     /// Adds one token for one output arc, after those already added, and
     /// hands the placement back, so that pairs chain:
     /// `Placement::new().along(&red, ball).along(&count, 1)`. The token is a
-    /// new one, or one the body was lent and passes on, `.along(&red,
-    /// ball.pass_on())`, along an arc that declares
+    /// new one, or one the transition function was lent and passes on,
+    /// `.along(&red, ball.pass_on())`, along an arc that declares
     /// [`passing_on`](crate::OutputArc::passing_on): anything that makes an
     /// [`Out<T>`].
     ///
@@ -233,19 +235,19 @@ impl fmt::Debug for Addressed<'_> {
     }
 }
 
-/// Composes a placement function after a body, so that the body stays a
-/// plain domain function.
+/// Composes a placement function after a transition function, so that it
+/// stays a plain domain function.
 ///
-/// Implemented for every type, without bounds: what may be a body and what
-/// may be a placement function is decided by
-/// [`NetBuilder::transition`](crate::NetBuilder::transition), where the arcs
-/// and the output arcs are known, and saying it twice would only move the
-/// error message further from the mistake.
+/// Implemented for every type, without bounds: what may be a transition
+/// function and what may be a placement function is decided by
+/// [`NetBuilder::transition`](crate::NetBuilder::transition), where the
+/// arcs and the output arcs are known, and saying it twice would only move
+/// the error message further from the mistake.
 ///
-/// It wraps the body, before `transition()` ever sees it, because what the
-/// body returns is what the function is handed: an option on the transition,
-/// `b.transition(..).placement_function(..)`, would come too late, the
-/// body's return type erased by then.
+/// It wraps the transition function, before `transition()` ever sees it,
+/// because what it returns is what the placement function is handed: an
+/// option on the transition, `b.transition(..).placement_function(..)`,
+/// would come too late, its return type erased by then.
 ///
 /// ```
 /// # use petritype::{Lent, NetBuilder, Placement, PlacementFunction, TakeArc};
@@ -269,16 +271,20 @@ impl fmt::Debug for Addressed<'_> {
 /// );
 /// ```
 pub trait PlacementFunction: Sized {
-    /// Runs `f`, named `name`, on whatever this body returns, and lands the
-    /// [`Placement`] it answers as the transition's outputs.
+    /// Runs `f`, named `name`, on whatever this transition function
+    /// returns, and lands the [`Placement`] it answers as the transition's
+    /// outputs.
     ///
-    /// `f` sees the body's result and nothing else (not the inputs, not the
-    /// net), and it runs with the body, wherever the body runs, while the
-    /// firing is in flight: its time counts under the real-time limit and
-    /// its panic is the body's. It answers a `Placement` and nothing else.
+    /// `f` sees the transition function's result and nothing else (not the
+    /// inputs, not the net), and it runs with the transition function,
+    /// wherever that runs, while the firing is in flight: its time counts
+    /// under the real-time limit, and its panic fails the firing, of kind
+    /// [`PlacementFunction`](crate::FailureKind::PlacementFunction). It
+    /// answers a `Placement` and nothing else.
     ///
-    /// A body that returns `Result<R, E>` is composed too: `f` takes the `R`,
-    /// and an `Err` fails the firing without calling `f` at all.
+    /// A transition function that returns `Result<R, E>` is composed too:
+    /// `f` takes the `R`, and an `Err` fails the firing without calling `f`
+    /// at all.
     ///
     /// The name is what the wire and a drawing show of it, and one name
     /// stands for one function in a net, guards and filters included
@@ -298,15 +304,16 @@ pub trait PlacementFunction: Sized {
 
 impl<F> PlacementFunction for F {}
 
-/// A body with a [placement function](PlacementFunction) composed after it:
-/// what [`placement_function`](PlacementFunction::placement_function)
-/// returns, and itself a transition body.
+/// A transition function with a [placement function](PlacementFunction)
+/// composed after it: what
+/// [`placement_function`](PlacementFunction::placement_function) returns,
+/// and itself a transition function.
 ///
-/// The pair is a body of the same arity as the one inside it (the wrapper
-/// changes only what becomes of the *return* value), so
-/// [`NetBuilder::transition`](crate::NetBuilder::transition) takes it wherever
-/// it takes a closure. The [`TransitionFn`](crate::TransitionFn) impls
-/// live beside the plain ones, so that one arity macro writes both.
+/// The pair is a transition function of the same arity as the one inside it
+/// (the wrapper changes only what becomes of the *return* value), so
+/// [`NetBuilder::transition`](crate::NetBuilder::transition) takes it
+/// wherever it takes a closure. The [`TransitionFn`](crate::TransitionFn)
+/// impls live beside the plain ones, so that one arity macro writes both.
 pub struct WithPlacementFunction<F, G> {
     /// The domain function, called with one argument per input arc.
     pub(crate) function: F,
@@ -340,8 +347,8 @@ impl<F, G> fmt::Debug for WithPlacementFunction<F, G> {
 /// this transition may send a token along. They are found as the firing
 /// lands, *before* any of its tokens are written, so a placement with a good
 /// pair and a bad one writes neither, and the first bad pair in the list is
-/// the one named. The firing then fails exactly as a body returning `Err`
-/// does: the tokens it took are back in their places, an
+/// the one named. The firing then fails exactly as a transition function
+/// returning `Err` does: the tokens it took are back in their places, an
 /// [`Event::Failed`](crate::Event::Failed) records them, and the error is
 /// the [`source`](std::error::Error::source) of the
 /// [`FiringFailed`](crate::FiringFailed) in the firing's

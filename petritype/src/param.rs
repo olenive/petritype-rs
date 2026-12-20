@@ -5,10 +5,10 @@
 //! with `SetParam`, without adding a node to the diagram. A net parameter is
 //! the same in Rust: a value with a name, given with
 //! [`NetBuilder::param`](crate::NetBuilder::param), asked for by a
-//! transition with [`Param<T>`], which hands the body a **clone** of the
-//! net's current value, and, when its type is a [key type](crate::KeyType)
-//! or an `Option` of one, named by a standard filter in place of a fixed
-//! value ([`Parameter`](crate::Parameter)).
+//! transition with [`Param<T>`], which hands the transition function a
+//! **clone** of the net's current value, and, when its type is a [key
+//! type](crate::KeyType) or an `Option` of one, named by a standard filter
+//! in place of a fixed value ([`Parameter`](crate::Parameter)).
 //!
 //! ```
 //! # use petritype::{Lent, NetBuilder, Param, TakeArc};
@@ -50,9 +50,9 @@ use crate::place::{FromJsonFn, ToJsonFn};
 use crate::sealed::ArcSealed;
 use crate::wiring::Extract;
 
-/// One input position of a transition that is not a place: the body is handed
-/// a clone of the net's current value of the parameter named here, of type
-/// `T`.
+/// One input position of a transition that is not a place: the transition
+/// function is handed a clone of the net's current value of the parameter
+/// named here, of type `T`.
 ///
 /// Written `Param::<T>::named("scale")` in an input tuple, beside the arcs:
 ///
@@ -78,13 +78,13 @@ use crate::wiring::Extract;
 /// and one of another type a
 /// [`BuildError::ParamTypeMismatch`](crate::BuildError::ParamTypeMismatch).
 ///
-/// # What the body receives
+/// # What the transition function receives
 ///
-/// A clone, taken when the firing is launched. The body may run on another
-/// thread and cannot borrow the net, and a
+/// A clone, taken when the firing is launched. The transition function may
+/// run on another thread and cannot borrow the net, and a
 /// [`set_param`](crate::Net::set_param) between the launch and the landing
-/// must not change what an airborne body is working with. A parameter with
-/// heavy fields puts them in an `Arc`, as a token does.
+/// must not change what an airborne function is working with. A
+/// parameter with heavy fields puts them in an `Arc`, as a token does.
 ///
 /// # Bounds
 ///
@@ -169,8 +169,8 @@ impl<'a, T: Clone + Send + Sync + 'static> Extract<'a, T> for Param<T> {
 }
 
 /// One parameter as the net holds it: its name, its value erased, the
-/// cloner that copies it for a body and, under `serde`, the codecs that let
-/// a JSON command replace it.
+/// cloner that copies it for a transition function and, under `serde`, the
+/// codecs that let a JSON command replace it.
 ///
 /// The same hand-rolled vtable idea as [`PlaceMeta`](crate::place::PlaceMeta),
 /// and the same functions ([`clone_of`](crate::place::clone_of),
@@ -190,8 +190,8 @@ pub(crate) struct ParamSlot {
     /// The current value. Replaced whole by
     /// [`Net::set_param`](crate::Net::set_param).
     pub(crate) value: ErasedToken,
-    /// `clone_of::<T>`: what the launch hands the body, and what a
-    /// [`Snapshot`](crate::Snapshot) takes a copy with.
+    /// `clone_of::<T>`: what the launch hands the transition function, and
+    /// what a [`Snapshot`](crate::Snapshot) takes a copy with.
     pub(crate) clone: CloneFn,
     /// `to_json_of::<T>`, for a parameter given with
     /// [`serializable_param`](crate::NetBuilder::serializable_param):
@@ -238,8 +238,8 @@ impl ParamSlot {
         }
     }
 
-    /// A copy of the current value, for a body about to run or for a
-    /// [`Snapshot`](crate::Snapshot).
+    /// A copy of the current value, for a transition function about to run
+    /// or for a [`Snapshot`](crate::Snapshot).
     pub(crate) fn clone_value(&self) -> ErasedToken {
         (self.clone)(&*self.value)
     }

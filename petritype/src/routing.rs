@@ -2,11 +2,12 @@
 //! arc its type fits.
 //!
 //! The positional form in [`crate::IntoTokens`] matches a tuple's elements to
-//! output arcs by order. The routed form matches them by **type**: a body returns one value,
-//! and each payload inside it goes along the one output arc whose place
-//! holds that payload's type. The order the outputs were declared in does not
-//! matter, and a two-way answer is a two-variant enum rather than a tuple of
-//! `Option`s where exactly one is `Some`.
+//! output arcs by order. The routed form matches them by **type**: a
+//! transition function returns one value, and each payload inside it goes
+//! along the one output arc whose place holds that payload's type. The
+//! order the outputs were declared in does not matter, and a two-way answer
+//! is a two-variant enum rather than a tuple of `Option`s where exactly one
+//! is `Some`.
 //!
 //! ```
 //! use petritype::{Launch, Lent, NetBuilder, Routed, TakeArc};

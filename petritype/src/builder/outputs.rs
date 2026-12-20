@@ -1,10 +1,10 @@
 //! What [`build`](super::NetBuilder::build) checks of each output arc's
 //! declaration, and of each entry of an input arc's reach, which declares
-//! what its body puts in a carried net in the same words: how many tokens
-//! it carries, and whose, against its transition's input arcs and, for an
-//! output arc, the body's type; and the forms the net keeps of it. An entry
-//! of a reach states what its body removes there too, in an input arc's
-//! words, checked on its own.
+//! what its transition function puts in a carried net in the same words:
+//! how many tokens it carries, and whose, against its transition's input
+//! arcs and, for an output arc, the function's type; and the forms the net
+//! keeps of it. An entry of a reach states what its function removes there
+//! too, in an input arc's words, checked on its own.
 
 use crate::arc::{AtMost, Declared, Does, Exact, OutputCount};
 use crate::error::BuildError;
@@ -27,9 +27,9 @@ type Fixed = (Option<u32>, Option<u32>);
 
 /// Checks each output arc of `slot` in order, and gives the forms the net
 /// keeps of them: the first arc that declares what no firing can keep to,
-/// names an arc that does not take, or does not fit what the body's type
-/// gives, is refused. `shapes` is empty for a body whose type tells
-/// nothing per arc.
+/// names an arc that does not take, or does not fit what the transition
+/// function's type gives, is refused. `shapes` is empty for a function
+/// whose type tells nothing per arc.
 pub(super) fn resolve(
     slot: &TransitionSlot,
     declared: &[Declared],
@@ -204,9 +204,9 @@ impl Arc<'_> {
         )))
     }
 
-    /// What a reach states of what its body removes, checked on its own:
-    /// an exact number of 1 or more alone, or a range whose most, a number,
-    /// is 1 or more and not below its least.
+    /// What a reach states of what its transition function removes, checked
+    /// on its own: an exact number of 1 or more alone, or a range whose
+    /// most, a number, is 1 or more and not below its least.
     fn removal(&self, declared: &DeclaredRemoval) -> Result<(), BuildError> {
         if declared.exactly.is_some() && (declared.at_least.is_some() || declared.at_most.is_some())
         {
@@ -258,7 +258,8 @@ impl Arc<'_> {
             )));
         }
         // An output arc that never carries a token is no arc; an entry whose
-        // body puts no token there states only what it removes.
+        // transition function puts no token there states only what it
+        // removes.
         if declared.at_most == Some(AtMost::Number(0)) {
             return Err(self.invalid(String::from(match self.reach {
                 None => {
@@ -428,8 +429,8 @@ impl Arc<'_> {
         }
     }
 
-    /// Whether the body's type for this arc fits what it declares, where
-    /// the type tells.
+    /// Whether the transition function's type for this arc fits what it
+    /// declares, where the type tells.
     fn fits(
         &self,
         declared: &Declared,

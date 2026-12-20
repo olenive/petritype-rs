@@ -15,15 +15,15 @@
 //! name is, and checked when the net is built
 //! ([`BuildError::GuardRefused`](crate::BuildError::GuardRefused)):
 //!
-//! | the name is | the body is handed | the guard is handed |
+//! | the name is | the transition function is handed | the guard is handed |
 //! |---|---|---|
 //! | a [`TakeArc`](crate::TakeArc) or [`ReadArc`](crate::ReadArc) | `Lent<T>`, `&T` | `&T` |
 //! | a [`TakeArc::list_of`](crate::TakeArc::list_of), [`ReadArc::list_of`](crate::ReadArc::list_of), a list of 1 included, [`ResetArc`](crate::ResetArc) or [`SurveyArc`](crate::SurveyArc) | `Vec<Lent<T>>` or `Vec<&T>` | `&[&T]`, oldest first |
 //! | a parameter of the net, [`NetBuilder::param`](crate::NetBuilder::param) | `T`, if it takes [`Param<T>`](crate::Param) | `&T` |
 //!
 //! An arc inside a wiring of `#[derive(Inputs)]` is named by its field, as
-//! the body names it. The number of names and the function's arity agree
-//! when the program compiles.
+//! the transition function names it. The number of names and the function's
+//! arity agree when the program compiles.
 //!
 //! A guard gives the same answer for the same inputs: it reads no clock and
 //! nothing outside what it is handed, which is stated rather than enforced.
@@ -122,15 +122,15 @@ impl Guard {
     ///
     /// The engine pairs through the key index: of the two arcs, the one
     /// declared later is looked up by the value of the earlier one's token.
-    /// Both arcs hand the body one token; on a transition that
-    /// [fires in batches](crate::TransitionBuilder::batch), each time pairs
-    /// one token, so an arc that takes and declares `list_of(1)` pairs with
-    /// another such arc, or with a read arc of one token, which declares no
-    /// list. Each is the only arc of the
-    /// transition on its place; an arc is paired on or paired from, never
-    /// both. A key with a fraction is refused, and so are two keys of
-    /// different kinds; a token that lacks its key pairs with nothing, not
-    /// even with another that lacks one. See
+    /// Both arcs hand the transition function one token; on a transition
+    /// that [fires in batches](crate::TransitionBuilder::batch), each time
+    /// pairs one token, so an arc that takes and declares `list_of(1)`
+    /// pairs with another such arc, or with a read arc of one token, which
+    /// declares no list. Each is the only arc of the transition on its
+    /// place; an arc is paired on or paired from, never both. A key with a
+    /// fraction is refused, and so are two keys of different kinds; a token
+    /// that lacks its key pairs with nothing, not even with another that
+    /// lacks one. See
     /// [`BuildError::GuardRefused`](crate::BuildError::GuardRefused).
     pub fn same_key<A, B, C, D>(first: (A, B), second: (C, D)) -> Guard
     where

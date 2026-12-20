@@ -166,25 +166,24 @@ impl NetBuilder {
     /// firing can keep to,
     /// [`BuildError::OutputNamesNoTakingArc`] for an
     /// input arc named that is not one of its arcs that take, and
-    /// [`BuildError::OutputDoesNotFit`] where the body's type gives another
-    /// number of tokens, or new tokens to an arc that passes on; and last,
-    /// its arcs against their places' capacities, for what would leave the
-    /// transition never enabled: input arc by input arc,
-    /// [`BuildError::InvalidCount`] for a read arc of more than its place's
-    /// capacity, or a take arc of more than the capacity less the place's
-    /// minimum, alone or with the take arcs before it on that place, and
-    /// [`BuildError::InvalidAtLeast`] for a survey arc whose least is above
-    /// the capacity, or a reset arc whose least is above the capacity less
-    /// the minimum; and then output arc by output arc,
+    /// [`BuildError::OutputDoesNotFit`] where the transition function's
+    /// type gives another number of tokens, or new tokens to an arc that
+    /// passes on; and last, its arcs against their places' capacities, for
+    /// what would leave the transition never enabled: input arc by input
+    /// arc, [`BuildError::InvalidCount`] for a read arc of more than its
+    /// place's capacity, or a take arc of more than the capacity less the
+    /// place's minimum, alone or with the take arcs before it on that
+    /// place, and [`BuildError::InvalidAtLeast`] for a survey arc whose
+    /// least is above the capacity, or a reset arc whose least is above the
+    /// capacity less the minimum; and then output arc by output arc,
     /// [`BuildError::InvalidOutputCount`] for an arc into a place with a
     /// capacity that has no most, or an exact count or a most above the
-    /// capacity: a number, as many as an input arc that takes a number above
-    /// it, or as many as a reset arc whose least is above it, which no
-    /// firing could reserve room for; and then, place by place, the same for
-    /// its output arcs into one place whose mosts are above the capacity
-    /// together, the first declared of them named. An inhibitor arc is not
-    /// judged against a capacity.
-    /// Then, over the net,
+    /// capacity: a number, as many as an input arc that takes a number
+    /// above it, or as many as a reset arc whose least is above it, which
+    /// no firing could reserve room for; and then, place by place, the same
+    /// for its output arcs into one place whose mosts are above the
+    /// capacity together, the first declared of them named. An inhibitor
+    /// arc is not judged against a capacity. Then, over the net,
     /// [`BuildError::StandardFunctionName`] for a designer's filter, guard
     /// or placement function named as a standard function is, and
     /// [`BuildError::DuplicateFunctionName`] if two different designer's
@@ -212,7 +211,7 @@ impl NetBuilder {
     /// [`BuildError::InvalidClockRate`] and
     /// [`BuildError::InvalidClockStart`] for the net's clock.
     ///
-    /// Then, for the first transition whose body
+    /// Then, for the first transition whose function
     /// [routes](crate::RoutedOutput) its outputs by type and cannot,
     /// [`BuildError::UnroutableOutput`], [`BuildError::AmbiguousOutput`] or
     /// [`BuildError::UnreachableOutput`].
@@ -375,7 +374,8 @@ impl NetBuilder {
             // A reach is declared by an arc that takes, into the nets a
             // place's tokens carry, so a place that holds none has nothing
             // to reach, and a name is not empty. Each entry declares what the
-            // body puts there as an output arc does, checked as one is.
+            // transition function puts there as an output arc does, checked
+            // as one is.
             for (((place, kind), name), reach) in slot
                 .inputs
                 .iter()
@@ -898,8 +898,8 @@ impl NetBuilder {
                 transition: slot.name.clone(),
             });
         }
-        // Per thread: at least one body shares a thread, and an inline body,
-        // which uses none, shares none.
+        // Per thread: at least one transition function shares a thread, and
+        // an inline function, which uses none, shares none.
         for slot in &self.transitions {
             if slot.per_thread == 0 {
                 return Err(BuildError::InvalidPerThread {
@@ -925,9 +925,9 @@ impl NetBuilder {
         // Routing last: a net whose transitions are not yet distinct or
         // whose arcs are wrong has a more basic problem to report first.
         // Each transition resolved its own table when it was declared, and
-        // a body with a placement function said whether it returns a
-        // `Placement`; this is where the index an output arc was known by
-        // becomes its name and its place's.
+        // a transition function with a placement function said whether it
+        // returns a `Placement`; this is where the index an output arc was
+        // known by becomes its name and its place's.
         for (index, problem) in self.routing.iter().enumerate() {
             let Some(problem) = problem else {
                 continue;

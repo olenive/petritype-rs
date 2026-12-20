@@ -1,25 +1,28 @@
-//! Bodies and outputs: the traits that let one `transition()` call accept a
-//! closure of any shape, and check it against the declared arcs and places.
+//! Transition functions and outputs: the traits that let one `transition()`
+//! call accept a closure of any shape, and check it against the declared
+//! arcs and places.
 //!
 //! Three questions have to be answered at compile time:
 //!
-//! 1. Do the body's parameters match the input arcs? Answered by
-//!    [`TransitionFn`], implemented for every arity from 0 to 16.
-//! 2. Does what the body returns match the output arcs? Answered by
-//!    [`PositionalOutputs`], return position by return position, with
-//!    [`IntoTokens`] deciding how many tokens one position is worth; a
-//!    struct bound **by name** to the struct of outputs `#[derive(Outputs)]`
-//!    generated for it, field by field, with [`Accepts`] deciding what may
-//!    go where; or [`RoutedOutput`](crate::RoutedOutput), payload type by
-//!    payload type.
+//! 1. Do the transition function's parameters match the input arcs?
+//!    Answered by [`TransitionFn`], implemented for every arity from 0 to
+//!    16.
+//! 2. Does what the transition function returns match the output arcs?
+//!    Answered by [`PositionalOutputs`], return position by return
+//!    position, with [`IntoTokens`] deciding how many tokens one position
+//!    is worth; a struct bound **by name** to the struct of outputs
+//!    `#[derive(Outputs)]` generated for it, field by field, with
+//!    [`Accepts`] deciding what may go where; or
+//!    [`RoutedOutput`](crate::RoutedOutput), payload type by payload type.
 //! 3. Is the return value an outcome at all? Answered by [`IntoOutcome`],
 //!    which also recognises `Result` as failure rather than as data.
 //!
-//! A body with a [placement function](crate::PlacementFunction) composed
-//! after it answers none of question 2: it may return any type, which the
-//! function is handed, and the [`Placement`] the function answers names its
-//! output arcs itself and is checked when its tokens land. The pair is a
-//! body too, and the impls for it are written by the same arity macro.
+//! A transition function with a [placement
+//! function](crate::PlacementFunction) composed after it answers none of
+//! question 2: it may return any type, which the placement function is
+//! handed, and the [`Placement`] it answers names its output arcs itself
+//! and is checked when its tokens land. The pair is a transition function
+//! too, and the impls for it are written by the same arity macro.
 //!
 //! The answers are wrapped, once, into an
 //! [`ErasedFn`](crate::erased::ErasedFn) at declaration time, so firing
@@ -49,11 +52,11 @@ use crate::wiring::{Emit, NamedOutputs};
 pub mod marker {
     //! Type-level tags that tell the output forms apart.
     //!
-    //! A transition body may return its outputs in more than one form, and
-    //! the compiler picks the right reading by picking an impl. Two impls for
-    //! the same return type would overlap, so each form carries a tag in the
-    //! `Marker` parameter of [`IntoOutcome`](super::IntoOutcome) and
-    //! [`TransitionFn`](super::TransitionFn), the trick Bevy's
+    //! A transition function may return its outputs in more than one form,
+    //! and the compiler picks the right reading by picking an impl. Two
+    //! impls for the same return type would overlap, so each form carries a
+    //! tag in the `Marker` parameter of [`IntoOutcome`](super::IntoOutcome)
+    //! and [`TransitionFn`](super::TransitionFn), the trick Bevy's
     //! `IntoSystem` and axum's `Handler` use for the same reason.
     //!
     //! You never name these types: the compiler infers them. They are public
@@ -61,52 +64,58 @@ pub mod marker {
 
     use std::marker::PhantomData;
 
-    /// The body returned a tuple: element *i* goes to output arc *i*.
+    /// The transition function returned a tuple: element *i* goes to output
+    /// arc *i*.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Positional;
 
-    /// The body returned one value to be routed by type: each payload goes
-    /// along the output arc its type fits, whatever order the outputs were
-    /// declared in. See [`RoutedOutput`](crate::RoutedOutput).
+    /// The transition function returned one value to be routed by type:
+    /// each payload goes along the output arc its type fits, whatever order
+    /// the outputs were declared in. See
+    /// [`RoutedOutput`](crate::RoutedOutput).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Routed;
 
-    /// The body returned a struct wired by name: each field goes to the
-    /// output the struct of outputs `#[derive(Outputs)]` generated for it
-    /// wires to the same name. See [`Accepts`](crate::Accepts).
+    /// The transition function returned a struct wired by name: each field
+    /// goes to the output the struct of outputs `#[derive(Outputs)]`
+    /// generated for it wires to the same name. See
+    /// [`Accepts`](crate::Accepts).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Named;
 
-    /// The body returned `Result<O, E>`, where `O` is itself an outcome in
-    /// the form `M`. Failure wraps any other form rather than replacing it.
+    /// The transition function returned `Result<O, E>`, where `O` is itself
+    /// an outcome in the form `M`. Failure wraps any other form rather than
+    /// replacing it.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Failing<M>(PhantomData<fn() -> M>);
 
     /// A [placement function](crate::PlacementFunction) composed after the
-    /// body: the outputs are the [`Placement`](crate::Placement) it
-    /// answers, whatever the body returned.
+    /// transition function: the outputs are the
+    /// [`Placement`](crate::Placement) it answers, whatever the transition
+    /// function returned.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Placed;
 
-    /// A placement function composed after a body that returns its result
-    /// directly.
+    /// A placement function composed after a transition function that
+    /// returns its result directly.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Plain;
 
-    /// A placement function composed after a body that returns
-    /// `Result<R, E>`: the function takes the `R`, and an `Err` fails the
-    /// firing without calling it.
+    /// A placement function composed after a transition function that
+    /// returns `Result<R, E>`: the placement function takes the `R`, and an
+    /// `Err` fails the firing without calling it.
     ///
     /// The tag is what keeps the two wrapper impls apart: they differ only
-    /// in the shape of the body's return type, which no where-clause of the
-    /// other could rule in.
+    /// in the shape of the transition function's return type, which no
+    /// where-clause of the other could rule in.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Fallible;
 }
 
-/// What the type of a body's value for one output arc tells of its tokens,
-/// read when the net is built to refuse an arc whose declaration that type
-/// cannot keep to: how many it holds, and whether every one is new.
+/// What the type of a transition function's value for one output arc tells
+/// of its tokens, read when the net is built to refuse an arc whose
+/// declaration that type cannot keep to: how many it holds, and whether
+/// every one is new.
 ///
 /// Hidden: the engine's own reading of [`IntoTokens`], nameable only so
 /// that the trait may carry it.
@@ -136,7 +145,8 @@ pub(crate) enum Holds {
 /// type tells: [`Shape`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
-    /// Every one is new: a token the body made, or one carried on.
+    /// Every one is new: a token the transition function made, or one
+    /// carried on.
     New,
     /// Every one is a token the firing took, passed on.
     PassedOn,
@@ -156,7 +166,8 @@ impl Shape {
     }
 }
 
-/// How many tokens a body's value for one positional output arc is worth.
+/// How many tokens a transition function's value for one positional output
+/// arc is worth.
 ///
 /// For an output arc to a place of type `T`, the value may be:
 ///
@@ -229,7 +240,7 @@ impl<T> IntoTokens<T> for Vec<T> {
     }
 }
 
-/// A token passed on: one token, the one the body was lent.
+/// A token passed on: one token, the one the transition function was lent.
 impl<T> IntoTokens<T> for PassOn<T> {
     const SHAPE: Shape = Shape::of(Holds::One, Kind::PassedOn);
 
@@ -249,8 +260,8 @@ impl<T> IntoTokens<T> for Option<PassOn<T>> {
     }
 }
 
-/// Tokens passed on, in order: part of a list the body was lent, or all of
-/// it.
+/// Tokens passed on, in order: part of a list the transition function was
+/// lent, or all of it.
 impl<T> IntoTokens<T> for Vec<PassOn<T>> {
     const SHAPE: Shape = Shape::of(Holds::Several, Kind::PassedOn);
 
@@ -261,7 +272,8 @@ impl<T> IntoTokens<T> for Vec<PassOn<T>> {
     }
 }
 
-/// A new token that carries on the nets of the one the body was lent.
+/// A new token that carries on the nets of the one the transition function
+/// was lent.
 impl<T> IntoTokens<T> for CarryOn<T> {
     const SHAPE: Shape = Shape::of(Holds::One, Kind::New);
 
@@ -328,14 +340,14 @@ impl<T> IntoTokens<T> for Vec<Out<T>> {
 /// struct of outputs wired by name: a transition's outputs.
 ///
 /// The tuple is positional, so its order is the order of the return
-/// positions in what the body returns. A single output still needs the
-/// trailing comma: `(count.named("count"),)`.
+/// positions in what the transition function returns. A single output still
+/// needs the trailing comma: `(count.named("count"),)`.
 ///
 /// The struct is the one `#[derive(Outputs)]` generates for a struct the
-/// body returns: the same field names, each wired to a place that
-/// [`Accepts`] that field's type, the field naming the arc. It is the whole
-/// of the outputs, never a position inside a tuple, and its fields are the
-/// transition's output arcs in field order.
+/// transition function returns: the same field names, each wired to a place
+/// that [`Accepts`] that field's type, the field naming the arc. It is the
+/// whole of the outputs, never a position inside a tuple, and its fields
+/// are the transition's output arcs in field order.
 #[diagnostic::on_unimplemented(
     message = "a transition's outputs must be a tuple of output arcs",
     label = "not a tuple of output arcs",
@@ -347,9 +359,9 @@ impl<T> IntoTokens<T> for Vec<Out<T>> {
 )]
 pub trait OutputPlaces: PlaceTupleSealed {}
 
-/// An output that can take a field of type `V` of a struct a body returns:
-/// the bound on every field of the struct of outputs `#[derive(Outputs)]`
-/// generates.
+/// An output that can take a field of type `V` of a struct a transition
+/// function returns: the bound on every field of the struct of outputs
+/// `#[derive(Outputs)]` generates.
 ///
 /// In a struct of outputs a field is a place handle, for an arc that
 /// declares nothing, or an [`OutputArc::new`] with what the arc declares,
@@ -488,8 +500,8 @@ impl<T: Send + Sync + 'static, V: IntoTokens<T>> AcceptsSealed<V> for OutputArc<
 #[diagnostic::do_not_recommend]
 impl<T: Send + Sync + 'static, V: IntoTokens<T>> Accepts<V> for OutputArc<T, ()> {}
 
-/// What a body returns when its outputs are positional: a tuple with one
-/// element per output arc.
+/// What a transition function returns when its outputs are positional: a
+/// tuple with one element per output arc.
 ///
 /// Element *i* must be [`IntoTokens`] for output arc *i*'s token type, which is
 /// what makes a wrong order between differently-typed places a compile error.
@@ -506,10 +518,10 @@ impl<T: Send + Sync + 'static, V: IntoTokens<T>> Accepts<V> for OutputArc<T, ()>
 )]
 pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
 
-/// What a transition body may return.
+/// What a transition function may return.
 ///
 /// One of the output forms, or `Result<Outputs, E>` of one. A `Result` always
-/// means failure, never routing: a body that wants to send a
+/// means failure, never routing: a transition function that wants to send a
 /// value to one place or another returns data that says so, not an `Err`.
 ///
 /// The three forms are told apart by the return type, and the outputs:
@@ -525,9 +537,9 @@ pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
 ///   tuple.
 ///
 /// A [`Placement`] is none of them: only a
-/// [placement function](crate::PlacementFunction) answers one, and a body
-/// that returns one does not compile, or, beside a placement function, is
-/// refused when the net is built.
+/// [placement function](crate::PlacementFunction) answers one, and a
+/// transition function that returns one does not compile, or, beside a
+/// placement function, is refused when the net is built.
 ///
 /// # How the output forms plug in
 ///
@@ -542,11 +554,11 @@ pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
 /// where a tuple is. `Result` needs no new impl for any of them:
 /// [`marker::Failing<M>`] carries the inner form's tag.
 ///
-/// A body wrapped with
+/// A transition function wrapped with
 /// [`placement_function`](crate::PlacementFunction::placement_function)
-/// adds nothing here: the wrapper is a *body* whose outputs are the
-/// placement its function answers, so what the body inside returns need not
-/// be an outcome at all.
+/// adds nothing here: the wrapper is a *transition function* whose outputs
+/// are the placement its placement function answers, so what the function
+/// inside returns need not be an outcome at all.
 #[diagnostic::on_unimplemented(
     message = "a transition function must return its outputs, or a `Result` of them",
     label = "`{Self}` is not a transition outcome",
@@ -587,9 +599,9 @@ impl<Outputs, O: PositionalOutputs<Outputs>> OutcomeSealed<Outputs, marker::Posi
 
 impl<Outputs, O: PositionalOutputs<Outputs>> IntoOutcome<Outputs, marker::Positional> for O {}
 
-/// The routed form: the payload types of what the body returns are matched
-/// against the types of the output places, and each emitted payload is tagged
-/// with the index that match gave it.
+/// The routed form: the payload types of what the transition function
+/// returns are matched against the types of the output places, and each
+/// emitted payload is tagged with the index that match gave it.
 ///
 /// No overlap with the positional impl above, although both are written for a
 /// bare `O`: the marker differs, and nothing implements both
@@ -676,7 +688,8 @@ where
         match self {
             Ok(outputs) => OutcomeSealed::into_outcome(outputs, routes),
             // Erased here, at the arc of the typed API, so that the engine
-            // and the event log speak one error type whatever bodies return.
+            // and the event log speak one error type whatever transition
+            // functions return.
             Err(error) => ErasedOutcome::Err(Box::new(error)),
         }
     }
@@ -689,24 +702,26 @@ where
 {
 }
 
-/// A closure that can be a transition's body, given those input arcs and
+/// A closure that can be a transition function, given those input arcs and
 /// those output places.
 ///
 /// Implemented for every `Fn` of arity 0 to 16 whose parameters are what
-/// the arcs produce and whose return value is an [`IntoOutcome`]. The body
-/// is `Fn`, so it keeps no state between firings: what must be remembered
-/// is a token, which a save holds and a drawing shows. It may still hold
-/// what is not the net's state, such as a connection or a cache, behind a
-/// lock or an atomic. It is `Send + Sync + 'static`, because it may run on
-/// another thread and the net itself must stay `Send + Sync`.
+/// the arcs produce and whose return value is an [`IntoOutcome`]. The
+/// transition function is `Fn`, so it keeps no state between firings: what
+/// must be remembered is a token, which a save holds and a drawing shows.
+/// It may still hold what is not the net's state, such as a connection or a
+/// cache, behind a lock or an atomic. It is `Send + Sync + 'static`,
+/// because it may run on another thread and the net itself must stay `Send
+/// + Sync`.
 ///
 /// It is also implemented for such a closure with a
 /// [placement function](crate::PlacementFunction) composed after it: a
-/// [`WithPlacementFunction`], which is a body of the same arity whose outputs
-/// are the [`Placement`] the *function* answers. The function takes the
-/// body's result, of any type, or, when the body returns `Result<R, E>`, the
-/// `R` inside an `Ok`. A body whose result is itself a `Placement` is
-/// refused when the net is built
+/// [`WithPlacementFunction`], which is a transition function of the same
+/// arity whose outputs are the [`Placement`] the *function* answers. The
+/// function takes the transition function's result, of any type, or, when
+/// the transition function returns `Result<R, E>`, the `R` inside an `Ok`.
+/// A transition function whose result is itself a `Placement` is refused
+/// when the net is built
 /// ([`BuildError::TransitionFunctionGivesPlacement`](crate::BuildError::TransitionFunctionGivesPlacement)).
 ///
 /// `Marker` is inferred; see [`marker`].
@@ -726,22 +741,24 @@ where
 )]
 pub trait TransitionFn<Arcs, Outputs, Marker>: TransitionFnSealed<Arcs, Outputs, Marker> {}
 
-/// [`RoutingProblem::TransitionFunctionGivesPlacement`] where `R`, what a body with a
-/// placement function returns, is a [`Placement`]: only a placement function
-/// gives one. A bound cannot refuse one type and accept every other, so the
-/// type is compared here and the net refused when it is built.
+/// [`RoutingProblem::TransitionFunctionGivesPlacement`] where `R`, what a
+/// transition function with a placement function returns, is a
+/// [`Placement`]: only a placement function gives one. A bound cannot
+/// refuse one type and accept every other, so the type is compared here and
+/// the net refused when it is built.
 fn gives_placement<R: 'static>() -> Option<RoutingProblem> {
     (TypeId::of::<R>() == TypeId::of::<Placement>())
         .then_some(RoutingProblem::TransitionFunctionGivesPlacement)
 }
 
-/// What the placement function `place` answers for `value`, what the body
-/// returned, as the firing's outcome. Its panic is caught here, within the
-/// catch around the body, so that the firing fails of the placement
-/// function's kind wherever the two run: inline, on a thread, in a run's
-/// worker or in an async function's task. [`AssertUnwindSafe`] for the
-/// body's reason: the function is `Fn` and keeps no state between firings,
-/// and `value` is owned here and dropped with the unwind.
+/// What the placement function `place` answers for `value`, what the
+/// transition function returned, as the firing's outcome. Its panic is
+/// caught here, within the catch around the transition function, so that
+/// the firing fails of the placement function's kind wherever the two run:
+/// inline, on a thread, in a run's worker or in an async function's task.
+/// [`AssertUnwindSafe`] for the transition function's reason: the function
+/// is `Fn` and keeps no state between firings, and `value` is owned here
+/// and dropped with the unwind.
 ///
 /// [`AssertUnwindSafe`]: std::panic::AssertUnwindSafe
 fn placed<R, G: Fn(R) -> Placement>(place: &G, value: R) -> ErasedOutcome {
@@ -754,26 +771,28 @@ fn placed<R, G: Fn(R) -> Placement>(place: &G, value: R) -> ErasedOutcome {
 /// The heart of declaring a transition: three impls per input arity.
 /// They cover a bare closure, and a closure with a
 /// [placement function](crate::PlacementFunction) composed after it, whose
-/// body returns its result either directly or in a `Result`.
+/// transition function returns its result either directly or in a `Result`.
 ///
-/// The marker is `(M, R)` for a bare body (the outcome form and the body's
-/// return type), because an impl may not leave a type parameter to be pinned
-/// by a where clause alone, and `R` appears only in the `Fn` bound. Putting
-/// it in the marker constrains it and costs nothing: the compiler infers the
-/// whole marker at the call site.
+/// The marker is `(M, R)` for a bare transition function (the outcome form
+/// and the transition function's return type), because an impl may not
+/// leave a type parameter to be pinned by a where clause alone, and `R`
+/// appears only in the `Fn` bound. Putting it in the marker constrains it
+/// and costs nothing: the compiler infers the whole marker at the call
+/// site.
 ///
 /// The wrapped forms need the same trick, so their marker is
-/// `(marker::Placed, R, tag)`: `R` is what the body returns, and the tag is
-/// [`marker::Plain`] or [`marker::Fallible`]. The two tags exist because the
-/// impls differ only in the *shape* of `R` (`R` against `Result<R, E>`),
-/// which coherence cannot see, since a `Result` is a perfectly good `R`.
-/// With different tags the impls cannot overlap, and at a call site the
-/// compiler discards whichever one the placement function's own parameter
-/// type contradicts: a function taking `Ball` rules out the fallible reading
-/// of a body returning `Ball`, and a function taking `Ball` after a body
-/// returning `Result<Ball, E>` rules out the plain one. That is also why the
-/// crate asks for annotated closure parameters: an unannotated `|ball|`
-/// leaves nothing to choose by.
+/// `(marker::Placed, R, tag)`: `R` is what the transition function returns,
+/// and the tag is [`marker::Plain`] or [`marker::Fallible`]. The two tags
+/// exist because the impls differ only in the *shape* of `R` (`R` against
+/// `Result<R, E>`), which coherence cannot see, since a `Result` is a
+/// perfectly good `R`. With different tags the impls cannot overlap, and at
+/// a call site the compiler discards whichever one the placement function's
+/// own parameter type contradicts: a function taking `Ball` rules out the
+/// fallible reading of a transition function returning `Ball`, and a
+/// function taking `Ball` after a transition function returning
+/// `Result<Ball, E>` rules out the plain one. That is also why the crate
+/// asks for annotated closure parameters: an unannotated `|ball|` leaves
+/// nothing to choose by.
 macro_rules! impl_transition_fn {
     ($(($t:ident, $r:ident, $i:tt)),*) => {
         impl<F, R, M, Outputs, $($t,)*> TransitionFnSealed<($($t,)*), Outputs, (M, R)> for F
@@ -820,7 +839,8 @@ macro_rules! impl_transition_fn {
         {
         }
 
-        // ----- the same body, with a placement function after it ----------
+        // ----- the same transition function, with a placement function
+        // after it ----------
 
         impl<F, G, R, Outputs, $($t,)*>
             TransitionFnSealed<($($t,)*), Outputs, (marker::Placed, R, marker::Plain)>
@@ -840,7 +860,8 @@ macro_rules! impl_transition_fn {
                     let returned = (self.function)($(<$t as ArcSealed>::extract(&mut cursor),)*);
                     cursor.finish();
                     // Both halves run in flight, so the placement runs
-                    // wherever the body ran (off-thread in concurrent mode).
+                    // wherever the transition function ran (off-thread in
+                    // concurrent mode).
                     placed(&self.place, returned)
                 });
                 (erased, gives_placement::<R>())
@@ -962,7 +983,7 @@ pub trait AsyncTransitionFn<Arcs, Outputs, Marker>:
 /// The async twin of [`impl_transition_fn`]: three impls per input arity, a bare
 /// closure and a closure with a placement function after it, plain or
 /// fallible. The future's type and its output are in the marker,
-/// as the body's return type is in [`impl_transition_fn`]'s.
+/// as the transition function's return type is in [`impl_transition_fn`]'s.
 macro_rules! impl_async_transition_fn {
     ($(($t:ident, $r:ident, $i:tt)),*) => {
         impl<F, Fut, R, M, Outputs, $($t,)*>
@@ -1194,8 +1215,9 @@ macro_rules! impl_outputs {
 
 for_each_arity!(impl_outputs);
 
-/// What the tests below hand a body, and read off what it returns, without
-/// a net: tokens taken by a firing, and the new tokens of an outcome.
+/// What the tests below hand a transition function, and read off what it
+/// returns, without a net: tokens taken by a firing, and the new tokens of
+/// an outcome.
 #[cfg(test)]
 pub(crate) mod handed {
     use crate::erased::{ErasedInput, ErasedOutput, TakenToken};

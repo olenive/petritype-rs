@@ -33,9 +33,9 @@ use crate::erased::{
 use crate::ids::{NetId, PlaceId};
 use crate::transition_fn::Shape;
 
-/// The engine half of [`InputArc`](crate::InputArc): what the body
-/// parameter for this input position is, how to take it out of the erased
-/// inputs, and which arcs the position says it is.
+/// The engine half of [`InputArc`](crate::InputArc): what the transition
+/// function parameter for this input position is, how to take it out of the
+/// erased inputs, and which arcs the position says it is.
 ///
 /// One position may wire several arcs: it describes as many as it has and
 /// takes the same number of erased inputs back, in the same order. The arcs
@@ -53,8 +53,8 @@ use crate::transition_fn::Shape;
             the transition, `.inhibitor(InhibitorArc::new(p).named(\"none_waiting\"))`"
 )]
 pub trait ArcSealed {
-    /// The body parameter this input produces, for a body called with tokens
-    /// that live for `'a`.
+    /// The transition function parameter this input produces, for a
+    /// function called with tokens that live for `'a`.
     ///
     /// A generic associated type, because the arcs that lend tokens lend
     /// them for the duration of one call: the read arcs produce `&'a T` or
@@ -162,7 +162,7 @@ pub trait FilterAllOnAll {}
 pub trait ArcTupleSealed {
     /// Appends one [`InputSpec`] per arc of every input position, in tuple
     /// order, so the builder can check the stamps, record the wiring, and
-    /// keep the order the body's arguments are taken in.
+    /// keep the order the transition function's arguments are taken in.
     fn describe(&self, out: &mut Vec<InputSpec>);
 }
 
@@ -232,7 +232,7 @@ pub trait PositionalSealed<Out> {
 }
 
 /// The engine half of [`IntoOutcome`](crate::IntoOutcome): turning whatever
-/// the body returned into the one shape the engine lands.
+/// the transition function returned into the one shape the engine lands.
 pub trait OutcomeSealed<Out, M> {
     /// Resolves this output form against those output places, once, when the
     /// transition is declared.
@@ -250,18 +250,18 @@ pub trait OutcomeSealed<Out, M> {
     /// built; empty for a form whose type tells nothing per arc.
     fn shapes() -> Vec<Shape>;
 
-    /// Consumes the body's return value, sending each token along the output
-    /// arc the form says it belongs to.
+    /// Consumes the transition function's return value, sending each token
+    /// along the output arc the form says it belongs to.
     fn into_outcome(self, routes: &RouteTable) -> ErasedOutcome;
 }
 
 /// The engine half of [`TransitionFn`](crate::TransitionFn): wrapping a
-/// typed body into an erased one.
+/// typed transition function into an erased one.
 pub trait TransitionFnSealed<E, O, M> {
-    /// Wraps this body, once, at declaration time. The wrapper extracts one
-    /// argument per input position, each from as many erased inputs as the
-    /// position described arcs, calls the body, and converts what it
-    /// returns.
+    /// Wraps this transition function, once, at declaration time. The
+    /// wrapper extracts one argument per input position, each from as many
+    /// erased inputs as the position described arcs, calls the function,
+    /// and converts what it returns.
     ///
     /// The routing table is resolved here too, where the return type and the
     /// output places are both in scope, and captured by the wrapper, which
@@ -275,8 +275,9 @@ pub trait TransitionFnSealed<E, O, M> {
     fn shapes() -> Vec<Shape>;
 
     /// The name of the [placement function](crate::PlacementFunction)
-    /// composed after this body, with the function's type, which tells two
-    /// functions of one name apart; `None` for a body without one.
+    /// composed after this transition function, with that function's type,
+    /// which tells two functions of one name apart; `None` for a transition
+    /// function without one.
     fn placement_function(&self) -> Option<(String, TypeId)> {
         None
     }

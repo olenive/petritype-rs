@@ -4039,6 +4039,7 @@ fn later_words(kind: crate::event::FailureKind) -> &'static str {
         FailureKind::PlacementFunction => "its placement function failed",
         FailureKind::Unplaced => "its result could not be placed",
         FailureKind::NetFunction => "a function the net is given failed",
+        FailureKind::ParameterCopy => "a copy of a net parameter it reads failed",
         FailureKind::Cancelled => "it was cancelled",
         FailureKind::TimedOut => "it ran past its real-time limit",
         FailureKind::DeadlinePassed => "it passed its deadline",

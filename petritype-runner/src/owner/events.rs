@@ -802,6 +802,7 @@ fn wire_kind(kind: FailureKind) -> protocol::FailureKind {
         FailureKind::TransitionFunction => protocol::FailureKind::TransitionFunction,
         FailureKind::PlacementFunction => protocol::FailureKind::PlacementFunction,
         FailureKind::NetFunction => protocol::FailureKind::NetFunction,
+        FailureKind::ParameterCopy => protocol::FailureKind::ParameterCopy,
         FailureKind::Unplaced => protocol::FailureKind::Unplaced,
         FailureKind::Cancelled => protocol::FailureKind::Cancelled,
         FailureKind::TimedOut => protocol::FailureKind::TimedOut,

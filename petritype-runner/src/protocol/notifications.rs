@@ -726,6 +726,10 @@ pub enum FailureKind {
     /// Python net's failure, its tries handed copies, where a Rust net's
     /// are handed the tokens themselves.
     TokenCopy,
+    /// A copy of a net parameter the transition's function reads failed as
+    /// a later try launched: a Rust net's failure, which a Python net never
+    /// tells.
+    ParameterCopy,
     /// What the body returned could not be placed: `"result"` on the wire.
     #[serde(rename = "result")]
     Unplaced,
@@ -1159,32 +1163,43 @@ mod tests {
     }
 
     /// A Python net's failure of kind `token_copy`, a copy of a token that
-    /// failed as a later try launched, reads as that kind, not as a word
-    /// this version does not know, on a `failed` and on a firing's entry in
-    /// an answer, and is written back as read.
+    /// failed as a later try launched, and a Rust net's of kind
+    /// `parameter_copy`, a copy of a net parameter that failed so, each read
+    /// as that kind, not as a word this version does not know, on a
+    /// `failed` and on a firing's entry in an answer, and are written back
+    /// as read.
     #[test]
-    fn a_token_copy_failure_reads_as_its_own_kind() {
-        let line = "{\"method\":\"failed\",\"params\":{\"firing\":3,\"transition\":\"Polish\",\
-                    \"kind\":\"token_copy\",\"error\":\"RuntimeError: the coat would not copy\",\
-                    \"put_back\":[{\"arc\":\"pot\",\"place\":\"Rough\",\"id\":\"2\"}],\
-                    \"marking_version\":11,\"running\":false}}";
-        let failed: Notification = serde_json::from_str(line).unwrap();
-        assert!(
-            matches!(
-                &failed,
-                Notification::Failed {
-                    kind: FailureKind::TokenCopy,
-                    ..
-                }
+    fn a_copy_failure_reads_as_its_own_kind() {
+        for (word, kind, error) in [
+            (
+                "token_copy",
+                FailureKind::TokenCopy,
+                "RuntimeError: the coat would not copy",
             ),
-            "{failed:?}"
-        );
-        assert_eq!(failed.to_line().unwrap(), line, "written as read");
-        let entry = json!({"firing": 3, "transition": "Polish", "status": "failed",
-                           "kind": "token_copy", "error": "RuntimeError: the coat would not copy"});
-        let fired: crate::protocol::Fired = serde_json::from_value(entry.clone()).unwrap();
-        assert_eq!(fired.kind, Some(FailureKind::TokenCopy));
-        assert_eq!(to_value(&fired), entry, "written as read");
+            (
+                "parameter_copy",
+                FailureKind::ParameterCopy,
+                "panicked: the glaze recipe would not copy",
+            ),
+        ] {
+            let line = format!(
+                "{{\"method\":\"failed\",\"params\":{{\"firing\":3,\"transition\":\"Polish\",\
+                 \"kind\":\"{word}\",\"error\":\"{error}\",\
+                 \"put_back\":[{{\"arc\":\"pot\",\"place\":\"Rough\",\"id\":\"2\"}}],\
+                 \"marking_version\":11,\"running\":false}}}}"
+            );
+            let failed: Notification = serde_json::from_str(&line).unwrap();
+            assert!(
+                matches!(&failed, Notification::Failed { kind: read, .. } if *read == kind),
+                "{failed:?}"
+            );
+            assert_eq!(failed.to_line().unwrap(), line, "{word}: written as read");
+            let entry = json!({"firing": 3, "transition": "Polish", "status": "failed",
+                               "kind": word, "error": error});
+            let fired: crate::protocol::Fired = serde_json::from_value(entry.clone()).unwrap();
+            assert_eq!(fired.kind, Some(kind), "{word}");
+            assert_eq!(to_value(&fired), entry, "{word}: written as read");
+        }
     }
 
     #[test]
@@ -1463,6 +1478,7 @@ mod tests {
             (FailureKind::PlacementFunction, "placement_function"),
             (FailureKind::NetFunction, "net_function"),
             (FailureKind::TokenCopy, "token_copy"),
+            (FailureKind::ParameterCopy, "parameter_copy"),
             (FailureKind::Unplaced, "result"),
             (FailureKind::Cancelled, "cancelled"),
             (FailureKind::TimedOut, "timed_out"),

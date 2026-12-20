@@ -301,6 +301,7 @@ mod core_form {
         TransitionFunction,
         PlacementFunction,
         NetFunction,
+        ParameterCopy,
         #[serde(rename = "result")]
         Unplaced,
         Cancelled,
@@ -353,6 +354,7 @@ mod core_form {
             FailureKindData::TransitionFunction => FailureKind::TransitionFunction,
             FailureKindData::PlacementFunction => FailureKind::PlacementFunction,
             FailureKindData::NetFunction => FailureKind::NetFunction,
+            FailureKindData::ParameterCopy => FailureKind::ParameterCopy,
             FailureKindData::Unplaced => FailureKind::Unplaced,
             FailureKindData::Cancelled => FailureKind::Cancelled,
             FailureKindData::TimedOut => FailureKind::TimedOut,
@@ -2911,6 +2913,13 @@ mod tests {
                 transition,
                 kind: FailureKind::NetFunction,
                 error: "its wait failed".to_owned(),
+                put_back: Vec::new(),
+            },
+            Entry::Failed {
+                firing,
+                transition,
+                kind: FailureKind::ParameterCopy,
+                error: "panicked: the recipe would not copy".to_owned(),
                 put_back: Vec::new(),
             },
             Entry::Failed {

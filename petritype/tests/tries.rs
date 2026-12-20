@@ -2873,3 +2873,205 @@ fn a_try_past_both_real_time_limit_and_net_time_deadline_ends_in_one_sweep() {
     );
     assert_eq!(net.count(orders.id()), 1);
 }
+
+/// A net parameter whose `Clone` panics once after `breaks` is set.
+#[derive(Debug)]
+struct Recipe {
+    breaks: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Clone for Recipe {
+    fn clone(&self) -> Recipe {
+        assert!(
+            !self.breaks.swap(false, Ordering::SeqCst),
+            "the recipe would not copy"
+        );
+        Recipe {
+            breaks: Arc::clone(&self.breaks),
+        }
+    }
+}
+
+/// `Till` whose `Charge` of 3 tries reads the parameter `recipe`, a
+/// [`Recipe`], and declines its first call, as it sets the recipe to break
+/// at its next copy: the copy the next try reads as it launches.
+fn brittle_till() -> Till {
+    let breaks = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let arm = Arc::clone(&breaks);
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [1]);
+    b.param("recipe", Recipe { breaks });
+    let calls = Arc::new(AtomicU32::new(0));
+    let counted = Arc::clone(&calls);
+    let charge = b
+        .transition(
+            "Charge",
+            (
+                TakeArc::new(orders).named("order"),
+                petritype::Param::<Recipe>::named("recipe"),
+            ),
+            (paid.named("paid"),),
+            move |order: Lent<u32>, _: Recipe| {
+                let call = counted.fetch_add(1, Ordering::SeqCst) + 1;
+                if call == 1 {
+                    arm.store(true, Ordering::SeqCst);
+                    return Err(Declined(call));
+                }
+                Ok((*order,))
+            },
+        )
+        .tries(3)
+        .id();
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    Till {
+        net,
+        orders,
+        paid,
+        charge,
+        calls,
+    }
+}
+
+/// What a firing whose parameter could not be copied for its next try
+/// fails with: of kind `parameter_copy`, the panic's words, and nothing
+/// after it.
+fn parameter_copy_failed(failed: &petritype::FiringFailed) {
+    assert_eq!(failed.kind, FailureKind::ParameterCopy);
+    assert_eq!(
+        failed
+            .error
+            .downcast_ref::<petritype::Panicked>()
+            .map(|panicked| panicked.message.as_str()),
+        Some("the recipe would not copy")
+    );
+    assert_eq!(failed.error_text(), "panicked: the recipe would not copy");
+    assert!(failed.later.is_none());
+}
+
+/// A firing between tries whose next try finds a net parameter's `Clone`
+/// panicking fails there, whatever tries remain: of kind `parameter_copy`,
+/// its order back, no try launched, and nothing panics out of the call that
+/// found the try due, whichever call it was. A call that launches goes on
+/// to launch what is enabled.
+#[test]
+fn a_parameter_copy_that_panics_as_a_try_launches_fails_the_firing() {
+    for how in ["fire", "step", "catch_up", "wait"] {
+        let mut till = brittle_till();
+        let firing = till.net.fire(till.charge).unwrap().unwrap();
+        assert!(
+            matches!(wait(&mut till.net, &firing), Waited::BetweenTries(_)),
+            "{how}"
+        );
+        till.net.advance().unwrap();
+        let ended: Vec<petritype::Firing> = match how {
+            "fire" => vec![till.net.fire(till.charge).unwrap().expect("named")],
+            "step" => till.net.step().unwrap(),
+            "catch_up" => till.net.catch_up(),
+            _ => till
+                .net
+                .wait(std::slice::from_ref(&firing))
+                .map(|_| Vec::new())
+                .unwrap(),
+        };
+        parameter_copy_failed(
+            firing
+                .outcome()
+                .and_then(Outcome::failure)
+                .unwrap_or_else(|| panic!("{how}: ended")),
+        );
+        assert!(till.net.firings_between_tries().is_empty(), "{how}");
+        let failed = "failed ParameterCopy (panicked: the recipe would not copy)";
+        let mut expected = vec![
+            "launched",
+            "try_failed 1 TransitionFunction (declined on call 1) next at 1000",
+            failed,
+        ];
+        let calls = match how {
+            // The order back, the call launches the firing it was asked for.
+            "fire" | "step" => {
+                assert_eq!(ended.len(), 1, "{how}");
+                assert_ne!(ended[0].id(), firing.id(), "{how}: a new firing");
+                assert!(wait(&mut till.net, &ended[0]).landed(), "{how}");
+                expected.extend(["launched", "landed"]);
+                assert_eq!(till.net.count(till.paid.id()), 1, "{how}");
+                2
+            }
+            "catch_up" => {
+                assert_eq!(ended, std::slice::from_ref(&firing), "{how}");
+                assert_eq!(
+                    till.net.count(till.orders.id()),
+                    1,
+                    "{how}: the order is back"
+                );
+                1
+            }
+            _ => {
+                assert_eq!(
+                    till.net.count(till.orders.id()),
+                    1,
+                    "{how}: the order is back"
+                );
+                1
+            }
+        };
+        assert_eq!(told(&mut till.net), expected, "{how}");
+        assert_eq!(till.net.transition_counts(till.charge).failed, 1, "{how}");
+        assert_eq!(
+            till.calls.load(Ordering::SeqCst),
+            calls,
+            "{how}: no try ran"
+        );
+    }
+}
+
+/// A run, in either mode, fails such a firing as the try was to launch,
+/// and ends with that failure, the order back.
+#[test]
+fn a_run_ends_with_a_parameter_copy_that_panics_as_a_try_launches() {
+    let limits = Limits {
+        until: Some(nine() + secs(60)),
+        ..Limits::default()
+    };
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let mut till = brittle_till();
+        let error = drivers::run(&mut till.net, mode, limits).unwrap_err();
+        let DriverError::FiringFailed { error, .. } = &error else {
+            panic!("{mode:?}: {error}");
+        };
+        parameter_copy_failed(error);
+        assert_eq!(
+            till.net.count(till.orders.id()),
+            1,
+            "{mode:?}: the order is back"
+        );
+        assert_eq!(
+            till.calls.load(Ordering::SeqCst),
+            1,
+            "{mode:?}: one try ran"
+        );
+        let words = told(&mut till.net);
+        assert_eq!(
+            words.last().map(String::as_str),
+            Some("failed ParameterCopy (panicked: the recipe would not copy)"),
+            "{mode:?}"
+        );
+        assert!(
+            !words.iter().any(|word| word.starts_with("try_launched")),
+            "{mode:?}: {words:?}"
+        );
+    }
+}
+
+/// The kind is written `parameter_copy` on the wire.
+#[cfg(feature = "serde")]
+#[test]
+fn a_parameter_copy_failure_is_written_parameter_copy() {
+    assert_eq!(
+        serde_json::to_value(FailureKind::ParameterCopy).unwrap(),
+        serde_json::json!("parameter_copy")
+    );
+}

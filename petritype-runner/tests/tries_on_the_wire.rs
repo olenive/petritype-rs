@@ -84,6 +84,61 @@ fn till(plan: &[bool], tries: u32, switched_off: bool) -> Result<Net, LoadError>
     Ok(b.build()?)
 }
 
+/// A net parameter whose `Clone` panics once after `breaks` is set.
+#[derive(Debug)]
+struct Recipe {
+    breaks: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Clone for Recipe {
+    fn clone(&self) -> Recipe {
+        assert!(
+            !self.breaks.swap(false, std::sync::atomic::Ordering::SeqCst),
+            "the recipe would not copy"
+        );
+        Recipe {
+            breaks: Arc::clone(&self.breaks),
+        }
+    }
+}
+
+/// `Orders -Charge-> Paid`, `Charge` inline, of 3 tries, reading the
+/// parameter `recipe`, and declining its first call as it sets the recipe
+/// to break at its next copy: the copy its next try reads as it launches.
+fn brittle_till() -> Result<Net, LoadError> {
+    let breaks = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let arm = Arc::clone(&breaks);
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    for place in [orders, paid] {
+        b.serializable(place);
+    }
+    b.port(orders);
+    b.seed(orders, [1]);
+    b.param("recipe", Recipe { breaks });
+    let calls = std::sync::atomic::AtomicU32::new(0);
+    b.transition(
+        "Charge",
+        (
+            TakeArc::new(orders).named("order"),
+            petritype::Param::<Recipe>::named("recipe"),
+        ),
+        (paid.named("paid"),),
+        move |order: Lent<u32>, _: Recipe| {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                arm.store(true, std::sync::atomic::Ordering::SeqCst);
+                return Err(Declined);
+            }
+            Ok((*order,))
+        },
+    )
+    .inline()
+    .tries(3);
+    Ok(b.build()?)
+}
+
 /// The real-time limit of `Dry` in `kiln`.
 const DRYING: Duration = Duration::from_millis(10);
 
@@ -163,6 +218,7 @@ impl H {
                     })
                 }),
                 NetEntry::new("polishing", |_| polishing()).hosting(Hosting::Continuous),
+                NetEntry::new("brittle-till", |_| brittle_till()),
             ],
             Default::default(),
             Duration::from_secs(30),
@@ -578,6 +634,44 @@ fn a_running_net_tries_again_and_carries_on() {
     let state = h.state();
     assert_eq!(state["running"], true);
     assert_eq!(state["transitions"]["Polish"]["switched_on"], false);
+}
+
+/// A try whose copy of a net parameter panics as it launches fails its
+/// firing there, whatever tries remain: `failed` of kind `parameter_copy`,
+/// the panic's words, the order put back, no `try_launched`, and the call
+/// that found the try due answers.
+#[test]
+fn a_parameter_copy_that_panics_as_a_try_launches_is_told_failed() {
+    let mut h = H::loading("brittle-till");
+    let lines = h.send("fire", json!({"transition": "Charge"}));
+    assert_eq!(
+        H::methods(&lines),
+        ["launched", "try_failed", "enabled", "result"]
+    );
+    h.send("advance", json!({}));
+    let lines = h.send("step", json!({}));
+    let methods = H::methods(&lines);
+    assert!(!methods.contains(&"try_launched".to_owned()), "{methods:?}");
+    let failed = &H::told(&lines, "failed")["params"];
+    assert_eq!(
+        (
+            &failed["firing"],
+            &failed["kind"],
+            &failed["error"],
+            &failed["put_back"]
+        ),
+        (
+            &json!(1),
+            &json!("parameter_copy"),
+            &json!("panicked: the recipe would not copy"),
+            &json!([{"arc": "order", "place": "Orders", "id": "0"}])
+        ),
+        "{lines:#?}"
+    );
+    assert!(lines.last().unwrap().get("result").is_some(), "{lines:#?}");
+    let charge = &h.state()["transitions"]["Charge"];
+    assert_eq!(charge["between_tries"], json!([]));
+    assert_eq!(charge["counts"]["failed"], 1, "{charge}");
 }
 
 /// The methods of the `nested` lines of `lines`, as their events name them.

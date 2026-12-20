@@ -277,7 +277,11 @@ impl Net {
     /// lent it; a walk down the tree does not call it in a net held still
     /// ([`Net::holds_still`]). An inline try runs here; the caller lands
     /// it. Each try launched is handed to `seats` ([`Seats::tried`]);
-    /// returns how many.
+    /// returns how many. A try whose copy of a net parameter panics fails
+    /// its firing here, whatever tries remain, of kind
+    /// [`ParameterCopy`](FailureKind::ParameterCopy), its tokens back, no
+    /// seat taken and nothing launched; the firing, ended, is handed to
+    /// `seats` ([`Seats::ended`]).
     pub(crate) fn launch_due_tries(&mut self, seats: &mut dyn Seats) -> usize {
         if !self.has_between_tries() {
             return 0;
@@ -297,6 +301,19 @@ impl Net {
             if !seats.can_start(self, transition) {
                 continue;
             }
+            // The parameters the try is handed, copied before a seat is
+            // taken: a copy that panics fails the firing, and an observer
+            // that panics as it is told does so once the firing has ended.
+            let params = match self.try_params(transition) {
+                Ok(params) => params,
+                Err(panicked) => {
+                    let (firing, told) = self
+                        .keeping_panics(|net| net.fail_try_unlaunched(id, transition, panicked));
+                    seats.ended(self, firing);
+                    resume(told);
+                    continue;
+                }
+            };
             let Ok(Some(seat)) = seats.seat(self, transition) else {
                 continue;
             };
@@ -304,7 +321,7 @@ impl Net {
             // An observer that panics at the launch does so once the try is
             // handed on.
             let (firing, told) = self.keeping_panics(|net| {
-                let launched = net.launch_try(transition, id, seat);
+                let launched = net.launch_try(transition, id, (seat, params));
                 launched.wake_if_none(wake.as_ref());
                 net.start(launched)
             });

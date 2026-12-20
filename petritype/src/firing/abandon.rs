@@ -82,6 +82,9 @@ enum Ending {
     /// Its try ran out of its real-time limit, and its wait between tries
     /// then failed: the wait leads, and the try follows it.
     TryThenWait(crate::error::WaitFailed),
+    /// Between tries, the copy of a net parameter its next try reads
+    /// panicked as that try was to launch.
+    ParameterCopy(crate::error::Panicked),
 }
 
 impl Net {
@@ -195,6 +198,19 @@ impl Net {
             }
         }
         Some(self.end_flight(id, transition, ending))
+    }
+
+    /// Ends firing `id` of `transition`, between tries, whose next try was
+    /// to launch when the copy of a net parameter it reads panicked, as
+    /// `panicked` says: of kind [`FailureKind::ParameterCopy`], whatever
+    /// tries remain, its tokens back. Its handle, ended.
+    pub(super) fn fail_try_unlaunched(
+        &mut self,
+        id: FiringId,
+        transition: TransitionId,
+        panicked: crate::error::Panicked,
+    ) -> Firing {
+        self.end_flight(id, transition, Ending::ParameterCopy(panicked))
     }
 
     /// Ends firing `id` of `transition` as past its deadline if it is now
@@ -323,6 +339,7 @@ impl Net {
             Ending::WaitFailed(failed) | Ending::TryThenWait(failed) => {
                 (FailureKind::NetFunction, Box::new(failed))
             }
+            Ending::ParameterCopy(panicked) => (FailureKind::ParameterCopy, Box::new(panicked)),
         };
         // Why its function is abandoned, if it runs on: why its firing
         // failed, but for a try out of time whose wait then failed, which
@@ -341,8 +358,9 @@ impl Net {
         let mut away = waiting.is_none() && !dropped;
         let came_to = match kind {
             // A wait that failed between tries follows no function but
-            // the try it was asked for.
-            FailureKind::NetFunction if !after_try => None,
+            // the try it was asked for, and a try whose parameter could not
+            // be copied follows none.
+            FailureKind::NetFunction | FailureKind::ParameterCopy if !after_try => None,
             _ => watch.take_came_to().or_else(|| {
                 let waiting = waiting?;
                 let nets = waiting.hold.as_deref().and_then(Hold::refused_nets);

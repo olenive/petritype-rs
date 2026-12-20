@@ -2111,7 +2111,8 @@ an encapsulated net.
   was, before the `Failed` event and without events of its own; nothing
   is cloned for it. `Failed.put_back` names them, and `kind` says which
   function failed (`TransitionFunction`, `PlacementFunction`, or
-  `NetFunction` for a deadline or a wait) or that its result could not be
+  `NetFunction` for a deadline or a wait), that a parameter's copy for a
+  later try panicked (`ParameterCopy`), or that its result could not be
   placed (`Unplaced`).
 - **Landing is all or nothing.** Every output and every write into a net
   the body reaches is checked, a `Placement`'s arc, a token passed
@@ -2251,7 +2252,7 @@ pub enum Event {
 }
 pub struct InputToken  { arc: usize, place: PlaceId, id: TokenId, does: Does }  // arc: position among the input arcs
 pub struct PlacedToken { arc: usize, place: PlaceId, id: TokenId }              // output arc, or the input arc for put_back
-pub enum FailureKind { TransitionFunction, PlacementFunction, NetFunction, Unplaced, Cancelled, TimedOut, DeadlinePassed } // transition function: Err, panic, a write a lent net refused; placement function: its panic; net function: a deadline at the launch or a wait between tries that failed; unplaced ("result"): the result could not be placed; cancelled: cancelled or dropped before it landed (§7); timed out: past its real-time limit; deadline passed: past its net-time deadline (§6.5)
+pub enum FailureKind { TransitionFunction, PlacementFunction, NetFunction, ParameterCopy, Unplaced, Cancelled, TimedOut, DeadlinePassed } // transition function: Err, panic, a write a lent net refused; placement function: its panic; net function: a deadline at the launch or a wait between tries that failed; parameter copy: a parameter's Clone panicked as a later try launched; unplaced ("result"): the result could not be placed; cancelled: cancelled or dropped before it landed (§7); timed out: past its real-time limit; deadline passed: past its net-time deadline (§6.5)
 ```
 
 Every firing, however it is made (`fire`, `step`, `launch`, a deep step's

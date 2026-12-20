@@ -583,23 +583,35 @@ impl Net {
             .collect()
     }
 
+    /// [`params_now`](Net::params_now) for the next try of a firing of
+    /// `transition`, a parameter's `Clone` that panics caught: what the try
+    /// is handed, or the panic, which fails the firing of kind
+    /// [`ParameterCopy`](crate::FailureKind::ParameterCopy). Nothing of the
+    /// net changes here.
+    pub(crate) fn try_params(
+        &self,
+        transition: TransitionId,
+    ) -> Result<Vec<(usize, Arg)>, crate::error::Panicked> {
+        let index = transition.0 as usize;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.params_now(index)))
+            .map_err(crate::error::Panicked::from_payload)
+    }
+
     /// The launch of the next try of firing `id` of `transition`, between
-    /// tries: its body handed the firing's tokens, its launch value and the
-    /// net's parameters as they are now, its real-time limit counting from
+    /// tries: its body handed the firing's tokens, its launch value and
+    /// `params`, the net's parameters as they are now
+    /// ([`try_params`](Net::try_params)), its real-time limit counting from
     /// here, its deadline the one worked out at its first launch, and its
     /// [`TryLaunched`](Event::TryLaunched) logged. Handed back on `seat`,
     /// for its caller to start; its priority holds lower transitions back
     /// from here. Nothing is counted: the firing was counted launched once.
-    /// A parameter's `Clone` runs first, and should it panic, the firing
-    /// stays between tries.
     pub(crate) fn launch_try(
         &mut self,
         transition: TransitionId,
         id: FiringId,
-        seat: Seat,
+        (seat, params): (Seat, Vec<(usize, Arg)>),
     ) -> Launched {
         let index = transition.0 as usize;
-        let params = self.params_now(index);
         let at = self.now();
         let wake = self.wake.clone();
         let flight = self.transitions[index]

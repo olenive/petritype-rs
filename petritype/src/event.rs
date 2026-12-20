@@ -521,6 +521,14 @@ pub enum FailureKind {
     /// ([`WaitFailed`](crate::WaitFailed)). Never tried again.
     /// `"net_function"` with serde.
     NetFunction,
+    /// The `Clone` of a net parameter the transition's function reads
+    /// panicked as a later try launched: the firing fails there, whatever
+    /// tries remain, its tokens back, and the try never launches. The
+    /// error is a [`Panicked`](crate::Panicked). At a firing's first launch
+    /// such a panic goes on out of the call that launches it: nothing is
+    /// taken, and a reserved firing stays reserved. `"parameter_copy"` with
+    /// serde.
+    ParameterCopy,
     /// The body returned, and what it returned could not be placed: a
     /// [`PlacementError`](crate::PlacementError) (an arc that is no
     /// output arc of the transition, a token of the wrong type), a

@@ -95,6 +95,10 @@ pub(crate) trait Seats {
     /// The next try of a firing between tries that `net` launched, its body
     /// started: no new firing.
     fn tried(&mut self, net: &Net, firing: Firing);
+    /// A firing between tries that `net` failed as its next try was to
+    /// launch, a parameter's copy having panicked: ended, nothing launched.
+    /// Its failure is told as any is, a run's listener hearing it.
+    fn ended(&mut self, _net: &Net, _firing: Firing) {}
     /// What a body launched in a net inside calls when it returns: that of
     /// the net the run or step was asked of.
     fn wake(&self) -> Option<&Wake> {
@@ -120,6 +124,8 @@ struct OwnSeats {
     launched: Vec<Firing>,
     /// The tries it launched of firings between tries.
     tried: Vec<Firing>,
+    /// The firings between tries it failed as their next try was to launch.
+    ended: Vec<Firing>,
     /// What a try it launches calls when its body returns, where its own
     /// net gives it nothing: that of the net a deep catch-up was asked of.
     wake: Option<Wake>,
@@ -164,6 +170,10 @@ impl Seats for OwnSeats {
 
     fn tried(&mut self, _net: &Net, firing: Firing) {
         self.tried.push(firing);
+    }
+
+    fn ended(&mut self, _net: &Net, firing: Firing) {
+        self.ended.push(firing);
     }
 
     fn wake(&self) -> Option<&Wake> {
@@ -449,6 +459,7 @@ impl Net {
             capacity,
             launched: Vec::new(),
             tried: Vec::new(),
+            ended: Vec::new(),
             wake: None,
             wait: launch.wait,
         };
@@ -970,6 +981,7 @@ impl Net {
             capacity,
             launched: Vec::new(),
             tried: Vec::new(),
+            ended: Vec::new(),
             wake: wake.cloned(),
             wait: false,
         };
@@ -979,6 +991,8 @@ impl Net {
         }
         loop {
             let count = self.launch_due_tries(&mut seats);
+            // A firing failed as its try was to launch has ended.
+            tried.append(&mut seats.ended);
             // An observer that panics as an inline try lands does so once it
             // has landed.
             let (now, told) = self.keeping_panics(|net| {

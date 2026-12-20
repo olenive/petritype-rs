@@ -30,11 +30,10 @@ use std::task::{Context, Poll, Waker};
 
 use crate::encapsulated::Hold;
 use crate::erased::{ErasedFuture, ErasedOutcome, Function, OwnedInputs};
-use crate::error::{LaterFailure, Panicked};
-use crate::event::FailureKind;
+use crate::error::Panicked;
 use crate::place::ErasedToken;
 
-use super::hand_over::{CameTo, Done, Job, Returned, Work, hand_on};
+use super::hand_over::{Done, Job, Returned, Work, hand_on};
 use super::{BodyWatch, Holding, owned_loans};
 
 /// What hands the task of an async function to the program's executor, or
@@ -238,13 +237,7 @@ impl Running {
             watch,
         } = self;
         if let Some(payload) = let_go_of(Some(Box::new(future))) {
-            watch.keep_came_to(CameTo {
-                later: LaterFailure::of(
-                    FailureKind::TransitionFunction,
-                    Box::new(Panicked::from_payload(payload)),
-                ),
-                nets: None,
-            });
+            watch.keep_stopped_failure(Arc::new(Panicked::from_payload(payload)));
         }
         let _ = let_go_of(Some(Box::new((hold, taken, reads, then))));
     }

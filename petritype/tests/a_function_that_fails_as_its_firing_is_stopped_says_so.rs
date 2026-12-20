@@ -344,6 +344,12 @@ fn a_function_that_ends_past_its_limit_is_told_by_the_limit_then_its_own_failure
                     later,
                     "{case}"
                 );
+                // What it failed with is the limit's source too.
+                assert_eq!(
+                    Error::source(&*failed.error).map(ToString::to_string),
+                    later.as_ref().map(|(_, said)| said.clone()),
+                    "{case}"
+                );
                 let both = after_the_limit(&failed, later.as_ref());
                 assert_eq!(failed.error_text(), both, "{case}");
                 assert_eq!(
@@ -575,6 +581,14 @@ fn an_async_function_whose_future_panics_as_it_is_stopped_is_told_after_the_stop
                 later,
                 "{case}"
             );
+            // A limit that stopped it keeps the panic as its source.
+            if kind != FailureKind::Cancelled {
+                assert_eq!(
+                    Error::source(&*failed.error).map(ToString::to_string),
+                    later.as_ref().map(|(_, said)| said.clone()),
+                    "{case}"
+                );
+            }
             let both = after_the_limit(&failed, later.as_ref());
             assert_eq!(failed.error_text(), both, "{case}");
             let told: Vec<(FailureKind, String, bool)> = net

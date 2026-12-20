@@ -553,7 +553,8 @@ fn a_firing_whose_function_returned_before_its_deadline_lands() {
 /// A body that ends when the clock reads its deadline or later fails the
 /// firing, `deadline_passed`, however it ends: returning, returning an
 /// error or panicking, on a thread or inline. Its result is refused, its
-/// tokens put back and nothing abandoned; the failure carries no cause.
+/// tokens put back and nothing abandoned; the failure's source is what the
+/// body failed with, and none for one that returned.
 /// Inline, the body moves the clock's source to its deadline and then
 /// ends; on a thread, the test moves it while the body waits at its gate,
 /// lets the body go, and the net looks once it has returned.
@@ -626,7 +627,19 @@ fn a_body_that_ends_at_its_deadline_fails_however_it_ends() {
                 .downcast_ref::<DeadlinePassed>()
                 .expect("a deadline passed");
             assert!(!passed.abandoned, "{case}");
-            assert!(std::error::Error::source(passed).is_none(), "{case}");
+            // What it failed with, if it failed, is the deadline's source.
+            let own = match ends {
+                Ends::Returns => None,
+                Ends::Errs => Some("refused"),
+                Ends::Panics => Some("panicked: late, and broken"),
+            };
+            assert_eq!(
+                std::error::Error::source(passed)
+                    .map(ToString::to_string)
+                    .as_deref(),
+                own,
+                "{case}"
+            );
             assert_eq!((count(&net, "Job"), count(&net, "Done")), (1, 0), "{case}");
             assert!(net.abandoned().is_empty(), "{case}");
         }

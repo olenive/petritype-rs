@@ -33,6 +33,9 @@ const BODY_THREAD: &str = "petritype call";
 /// A failure's error, erased.
 pub(crate) type BoxedError = Box<dyn std::error::Error + Send + Sync>;
 
+/// A failure's error, erased and shared.
+pub(crate) type SharedError = Arc<dyn std::error::Error + Send + Sync>;
+
 /// What a firing's body has done, shared by the firing, the net, the
 /// thread the body runs on and the body itself, should it
 /// [ask for its firing](crate::AskFiring): whether it started and
@@ -110,6 +113,12 @@ pub(crate) struct BodyWatch {
     /// abandoned it, and what they say, the nets named as the hold recorded
     /// them: what its late error is named by where it quotes them.
     refused_before: OnceLock<(String, Said)>,
+    /// The function's own failure, or its placement function's, as it
+    /// returned late, or a panic of an async function's future as the
+    /// engine stopped it: what the limit's words say, and the limit
+    /// error's [`source`](std::error::Error::source). Set under the lock of
+    /// the phase as it returned, or as the engine stopped it.
+    failed_late: OnceLock<SharedError>,
     /// What the function came to that a firing its limit or a cancel ends
     /// tells after that, as its later failure
     /// ([`FiringFailed::later`](crate::FiringFailed::later)): a write
@@ -206,9 +215,6 @@ struct Phase {
     /// The engine abandoned the firing first as it was cancelled or
     /// dropped, not at a limit: what a write it refuses says.
     cancelled: bool,
-    /// The function failed as it returned late, or its placement function
-    /// did, and gave no result: what its limit's words say.
-    failed_late: bool,
 }
 
 impl Phase {
@@ -257,6 +263,7 @@ impl BodyWatch {
             loans: Arc::new(()),
             late_error: OnceLock::new(),
             refused_before: OnceLock::new(),
+            failed_late: OnceLock::new(),
             came_to: Mutex::default(),
             hold: OnceLock::new(),
         }
@@ -507,16 +514,21 @@ impl BodyWatch {
         name: String,
         abandoned: bool,
     ) -> (FailureKind, BoxedError) {
-        let (begun, stopped, raised) = {
+        let (begun, stopped, failure) = {
             let phase = self.phase();
             let begun = abandoned || phase.started;
             // An async function the engine stopped before it returned, its
             // code not running on.
             let stopped =
                 !abandoned && phase.started && phase.returned.is_none() && self.is_async();
-            // One that failed as it returned late, whichever call looks.
-            let raised = !abandoned && phase.failed_late;
-            (begun, stopped, raised)
+            // What one that failed as it returned late, or was stopped,
+            // failed with, whichever call looks.
+            let failure = if abandoned {
+                None
+            } else {
+                self.failed_late.get().cloned()
+            };
+            (begun, stopped, failure)
         };
         match self.limit_reached() {
             Limit::RealTime => (
@@ -529,7 +541,7 @@ impl BodyWatch {
                     begun,
                     abandoned,
                     stopped,
-                    raised,
+                    failure,
                 }),
             ),
             Limit::Deadline => (
@@ -544,7 +556,7 @@ impl BodyWatch {
                     begun,
                     abandoned,
                     stopped,
-                    raised,
+                    failure,
                 }),
             ),
         }
@@ -625,19 +637,26 @@ impl BodyWatch {
             if late.is_none() {
                 (outcome, refusal)
             } else {
-                // Its own failure, or its placement function's, as it
-                // returned late, which its limit says.
-                phase.failed_late = matches!(
-                    &outcome,
-                    ErasedOutcome::Err(error) if !error.is::<DeadlineFailed>()
-                ) || matches!(&outcome, ErasedOutcome::PlacementPanicked(_));
                 let nets = refusal.as_ref().and(hold.and_then(Hold::refused_nets));
                 let outcome = match refusal {
                     Some(refusal) => ErasedOutcome::Refused(Box::new((refusal, outcome))),
                     None => outcome,
                 };
-                let (told, rest) = told_after(outcome);
+                let (told, mut rest) = told_after(outcome);
                 if let Some((later, refused)) = told {
+                    // Its own failure, or its placement function's, as it
+                    // returned late, which its limit says and keeps as its
+                    // source: the one told after it, or, after a refusal,
+                    // the one that follows the refusal, which is told no
+                    // more.
+                    let own = if refused {
+                        own_failure(&mut rest)
+                    } else {
+                        Some(Arc::clone(&later.error))
+                    };
+                    if let Some(own) = own {
+                        let _ = self.failed_late.set(own);
+                    }
                     let nets = if refused { nets } else { None };
                     self.keep_came_to(CameTo { later, nets });
                 }
@@ -645,6 +664,18 @@ impl BodyWatch {
             }
         };
         super::with_refusal(outcome, refusal)
+    }
+
+    /// Keeps `failure`, a panic of an async function's future as the
+    /// engine or its executor stopped it, as what it came to, of its
+    /// transition function, told after what ended its firing and the
+    /// source of a limit that did.
+    pub(crate) fn keep_stopped_failure(&self, failure: SharedError) {
+        let _ = self.failed_late.set(Arc::clone(&failure));
+        self.keep_came_to(CameTo {
+            later: LaterFailure::shared(FailureKind::TransitionFunction, failure),
+            nets: None,
+        });
     }
 
     /// Keeps `came_to` as what the function came to, unless something is
@@ -1103,6 +1134,20 @@ pub(crate) fn told_after(outcome: ErasedOutcome) -> (Option<(LaterFailure, bool)
             ErasedOutcome::Ok(Vec::new()),
         ),
         outcome @ (ErasedOutcome::Ok(_) | ErasedOutcome::Err(_)) => (None, outcome),
+    }
+}
+
+/// The function's own failure, or its placement function's, taken out of
+/// `rest`, what is left of its outcome once a refused write is told
+/// ([`told_after`]): `None` for a result, which stays.
+fn own_failure(rest: &mut ErasedOutcome) -> Option<SharedError> {
+    match std::mem::replace(rest, ErasedOutcome::Ok(Vec::new())) {
+        ErasedOutcome::Err(error) if !error.is::<DeadlineFailed>() => Some(Arc::from(error)),
+        ErasedOutcome::PlacementPanicked(panicked) => Some(Arc::new(panicked)),
+        other => {
+            *rest = other;
+            None
+        }
     }
 }
 

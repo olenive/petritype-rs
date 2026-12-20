@@ -3323,14 +3323,16 @@ fn body_after_its_time(begun: bool, abandoned: bool, stopped: bool, raised: bool
 /// `...: it ended late, and its result is refused`, `...: it failed late`
 /// for a function that failed as it returned late, or whose placement
 /// function did, or `...: its body had not begun, and never runs`.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+///
+/// Its [`source`](std::error::Error::source) is what the function failed
+/// with as it returned late, its own `Err` or panic or its placement
+/// function's panic, or a panic of an async function's future as the
+/// engine stopped it: also where the firing tells a write refused to the
+/// function after the limit, in its place ([`FiringFailed::later`]).
+/// `None` for a function that returned well, or runs on, abandoned. Equal
+/// where every field is and their sources say the same.
+#[derive(Debug, Clone)]
 #[non_exhaustive]
-#[error(
-    "firing {firing} of transition {} ran past its real_time_limit of {} s: {}",
-    python_repr(.name),
-    seconds_g(*.limit),
-    body_after_its_time(*.begun, *.abandoned, *.stopped, *.raised)
-)]
 pub struct TimedOut {
     /// The firing that ran out of time.
     pub firing: FiringId,
@@ -3352,9 +3354,10 @@ pub struct TimedOut {
     /// returned, between the steps of its task, so that nothing runs on:
     /// what the words say.
     pub(crate) stopped: bool,
-    /// Whether its function, or its placement function, failed as it
-    /// returned late, and gave no result: what the words say.
-    pub(crate) raised: bool,
+    /// What its function, or its placement function, failed with as it
+    /// returned late, or its async function's future as it was stopped:
+    /// its source.
+    pub(crate) failure: Option<std::sync::Arc<dyn std::error::Error + Send + Sync>>,
 }
 
 /// What a firing that had not landed when its net's clock read its
@@ -3365,15 +3368,10 @@ pub struct TimedOut {
 /// its net_time_deadline of 2027-01-15T09:05:00.000Z: its function still
 /// runs, abandoned, and no net launches beside it until it returns`, `...:
 /// it ended late, and its result is refused`, `...: it failed late`, or
-/// `...: its body had not begun, and never runs`.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// `...: its body had not begun, and never runs`. Its
+/// [`source`](std::error::Error::source) is a [`TimedOut`]'s.
+#[derive(Debug, Clone)]
 #[non_exhaustive]
-#[error(
-    "firing {firing} of transition {} ran past its net_time_deadline of {}: {}",
-    python_repr(.name),
-    crate::clock::written(*.deadline_at),
-    body_after_its_time(*.begun, *.abandoned, *.stopped, *.raised)
-)]
 pub struct DeadlinePassed {
     /// The firing that ran past its deadline.
     pub firing: FiringId,
@@ -3396,10 +3394,108 @@ pub struct DeadlinePassed {
     /// returned, between the steps of its task, so that nothing runs on:
     /// what the words say.
     pub(crate) stopped: bool,
-    /// Whether its function, or its placement function, failed as it
-    /// returned late, and gave no result: what the words say.
-    pub(crate) raised: bool,
+    /// What its function, or its placement function, failed with as it
+    /// returned late, or its async function's future as it was stopped:
+    /// its source.
+    pub(crate) failure: Option<std::sync::Arc<dyn std::error::Error + Send + Sync>>,
 }
+
+/// Whether two limit errors' sources say the same: what equality of a
+/// [`TimedOut`] or a [`DeadlinePassed`] asks of them.
+fn same_failure(
+    one: Option<&std::sync::Arc<dyn std::error::Error + Send + Sync>>,
+    other: Option<&std::sync::Arc<dyn std::error::Error + Send + Sync>>,
+) -> bool {
+    match (one, other) {
+        (None, None) => true,
+        (Some(one), Some(other)) => one.to_string() == other.to_string(),
+        _ => false,
+    }
+}
+
+impl std::fmt::Display for TimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "firing {} of transition {} ran past its real_time_limit of {} s: {}",
+            self.firing,
+            python_repr(&self.name),
+            seconds_g(self.limit),
+            body_after_its_time(
+                self.begun,
+                self.abandoned,
+                self.stopped,
+                self.failure.is_some()
+            )
+        )
+    }
+}
+
+/// The source of a limit error: what its function failed with, itself,
+/// for a caller to downcast.
+impl std::error::Error for TimedOut {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.failure
+            .as_deref()
+            .map(|failure| failure as &(dyn std::error::Error + 'static))
+    }
+}
+
+impl std::fmt::Display for DeadlinePassed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "firing {} of transition {} ran past its net_time_deadline of {}: {}",
+            self.firing,
+            python_repr(&self.name),
+            crate::clock::written(self.deadline_at),
+            body_after_its_time(
+                self.begun,
+                self.abandoned,
+                self.stopped,
+                self.failure.is_some()
+            )
+        )
+    }
+}
+
+/// As a [`TimedOut`]'s.
+impl std::error::Error for DeadlinePassed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.failure
+            .as_deref()
+            .map(|failure| failure as &(dyn std::error::Error + 'static))
+    }
+}
+
+impl PartialEq for TimedOut {
+    fn eq(&self, other: &TimedOut) -> bool {
+        (self.firing, self.transition, &self.name, self.limit)
+            == (other.firing, other.transition, &other.name, other.limit)
+            && (self.begun, self.abandoned, self.stopped)
+                == (other.begun, other.abandoned, other.stopped)
+            && same_failure(self.failure.as_ref(), other.failure.as_ref())
+    }
+}
+
+impl Eq for TimedOut {}
+
+impl PartialEq for DeadlinePassed {
+    fn eq(&self, other: &DeadlinePassed) -> bool {
+        (self.firing, self.transition, &self.name, self.deadline_at)
+            == (
+                other.firing,
+                other.transition,
+                &other.name,
+                other.deadline_at,
+            )
+            && (self.begun, self.abandoned, self.stopped)
+                == (other.begun, other.abandoned, other.stopped)
+            && same_failure(self.failure.as_ref(), other.failure.as_ref())
+    }
+}
+
+impl Eq for DeadlinePassed {}
 
 /// What a firing fails with at its launch when its transition's
 /// [net-time deadline](crate::TransitionBuilder::net_time_deadline) fails:
@@ -4045,6 +4141,20 @@ impl LaterFailure {
         LaterFailure {
             kind,
             error: std::sync::Arc::from(error),
+            later: None,
+            nets: None,
+        }
+    }
+
+    /// A later failure of `kind`, saying `error`, which is kept elsewhere
+    /// too.
+    pub(crate) fn shared(
+        kind: crate::event::FailureKind,
+        error: std::sync::Arc<dyn std::error::Error + Send + Sync>,
+    ) -> LaterFailure {
+        LaterFailure {
+            kind,
+            error,
             later: None,
             nets: None,
         }
@@ -5596,5 +5706,80 @@ fn batch_bounds_words(transition: &str, at_least: u32, at_most: Option<u32>) -> 
              batch_at_most({most}): no batch firing can keep to both"
         ),
         None => format!("transition {transition:?} declares a batch from {at_least} to any"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DeadlinePassed, TimedOut};
+    use crate::{FiringId, TransitionId};
+    use std::error::Error;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// A failure that says `text`.
+    fn says(text: &str) -> Arc<dyn Error + Send + Sync> {
+        Arc::new(std::io::Error::other(text.to_owned()))
+    }
+
+    /// A limit error's source is what its function failed with, itself;
+    /// two are equal where every field is and their sources say the same.
+    #[test]
+    fn a_limit_error_s_source_is_its_function_s_failure() {
+        let timed_out = |failure: Option<Arc<dyn Error + Send + Sync>>| TimedOut {
+            firing: FiringId(1),
+            transition: TransitionId::new(0),
+            name: "Dry".to_owned(),
+            limit: Duration::from_secs(5),
+            begun: true,
+            abandoned: false,
+            stopped: false,
+            failure,
+        };
+        let cracked = timed_out(Some(says("cracked")));
+        assert_eq!(
+            cracked.to_string(),
+            "firing 1 of transition 'Dry' ran past its real_time_limit of 5 s: it failed late"
+        );
+        assert_eq!(
+            cracked.source().map(ToString::to_string).as_deref(),
+            Some("cracked")
+        );
+        assert!(
+            cracked
+                .source()
+                .and_then(|source| source.downcast_ref::<std::io::Error>())
+                .is_some(),
+            "the failure itself, not a wrapper"
+        );
+        assert_eq!(cracked, cracked.clone());
+        assert_eq!(cracked, timed_out(Some(says("cracked"))));
+        assert_ne!(cracked, timed_out(Some(says("chipped"))));
+        assert_ne!(cracked, timed_out(None));
+        let returned = timed_out(None);
+        assert!(returned.source().is_none());
+        assert!(
+            returned
+                .to_string()
+                .ends_with(": it ended late, and its result is refused")
+        );
+
+        let passed = |failure| DeadlinePassed {
+            firing: FiringId(1),
+            transition: TransitionId::new(0),
+            name: "Dry".to_owned(),
+            deadline_at: crate::SystemTime::UNIX_EPOCH,
+            begun: true,
+            abandoned: false,
+            stopped: false,
+            failure,
+        };
+        let cracked = passed(Some(says("cracked")));
+        assert_eq!(
+            cracked.source().map(ToString::to_string).as_deref(),
+            Some("cracked")
+        );
+        assert_eq!(cracked, passed(Some(says("cracked"))));
+        assert_ne!(cracked, passed(None));
     }
 }

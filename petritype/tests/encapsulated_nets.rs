@@ -1843,7 +1843,7 @@ fn refusal_after(failed: &FiringFailed) -> String {
 
 /// Ended past its limit, the firing is told by the limit, then the refused
 /// write; a failure of the function's own after both is told by neither,
-/// but the limit says it failed late.
+/// but the limit says it failed late, and keeps it as its source.
 #[test]
 fn a_refused_write_is_told_after_the_limit_its_function_then_ran_past() {
     for runs in [Runs::Thread, Runs::Inline] {
@@ -1862,6 +1862,16 @@ fn a_refused_write_is_told_after_the_limit_its_function_then_ran_past() {
                     .clone();
                 assert_eq!(failed.kind, limit.kind(), "{case}: the limit sets the kind");
                 assert!(failed.error.to_string().ends_with(late), "{case}: {failed}");
+                let own = std::error::Error::source(&*failed.error);
+                if then == Then::Errs {
+                    let own = own.expect("its own failure is the limit's source");
+                    assert!(
+                        matches!(own.downcast_ref::<Filing>(), Some(Filing::PenBroke)),
+                        "{case}: {own}"
+                    );
+                } else {
+                    assert!(own.is_none(), "{case}: it returned well");
+                }
                 let both = refusal_after(&failed);
                 assert_eq!(failed.error_text(), both, "{case}");
                 assert!(!both.contains("the pen broke"), "{case}: {both}");

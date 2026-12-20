@@ -430,8 +430,8 @@ mod tests {
     /// they share.
     #[test]
     fn a_firing_landed_unseen_is_forgotten_and_its_sibling_kept() {
-        // The second order's body waits until the test lets it go, so that
-        // the first lands alone.
+        // The transition function's call for the second order waits until
+        // the test lets it go, so that the first lands alone.
         let (release, gate) = std::sync::mpsc::channel::<()>();
         let gate = std::sync::Mutex::new(gate);
         let mut b = NetBuilder::new();
@@ -453,7 +453,7 @@ mod tests {
             .auto_concurrency(2)
             .id();
         let mut net = b.build().unwrap();
-        // Room for both bodies at once.
+        // Room for both calls at once.
         let two = petritype::Launch {
             threads: std::num::NonZeroUsize::new(2),
             wait: false,
@@ -480,7 +480,11 @@ mod tests {
         reconcile(&mut flights, &mut room, &net);
         let left: Vec<FiringId> = flights.iter().map(|flight| flight.firing).collect();
         assert_eq!(left, [kept]);
-        assert_eq!(room.in_use(), [(1, 1)], "its body is counted out with it");
+        assert_eq!(
+            room.in_use(),
+            [(1, 1)],
+            "its function is counted out with it"
+        );
         release.send(()).unwrap();
         assert!(net.wait(&[second]).unwrap()[0].landed());
         reconcile(&mut flights, &mut room, &net);

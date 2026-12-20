@@ -24,8 +24,8 @@ use gate::{Wakes, settle};
 mod nets;
 
 /// An owner over some nets: ids `"1"`, `"2"`, ... in order, and each
-/// request followed while a firing is in flight, each body's return fed as
-/// the owner's wake tells it.
+/// request followed while a firing is in flight, each transition function's
+/// return fed as the owner's wake tells it.
 struct H {
     owner: Owner,
     wakes: Wakes,

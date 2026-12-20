@@ -6,8 +6,8 @@
 //! `launched`; why a transition is held back, `held_back`, in its state and
 //! its `enabled` entry; room reserved or freed at a port as a change of the
 //! port; and the refusals `place_full` and `below_minimum`. Every net here
-//! is built by hand; every body runs inline, so that a firing lands within
-//! the call that launches it.
+//! is built by hand; every transition function runs inline, so that a
+//! firing lands within the call that launches it.
 
 use std::time::Duration;
 

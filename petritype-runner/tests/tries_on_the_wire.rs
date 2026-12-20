@@ -8,8 +8,9 @@
 //! switched off when its firing fails.
 //!
 //! The clock is simulated and stands still, so that every instant is
-//! exact; a body that must run past its limit waits at a gate, and real
-//! time, a `ManualTime`, is moved past the limit once it has come there.
+//! exact; a transition function that must run past its limit waits at a
+//! gate, and real time, a `ManualTime`, is moved past the limit once it has
+//! come there.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -154,9 +155,9 @@ fn brittle_till() -> Result<Net, LoadError> {
 /// The real-time limit of `Dry` in `kiln`.
 const DRYING: Duration = Duration::from_millis(10);
 
-/// `Rack -Dry-> Shelf`, whose body waits at `gate`, with a real-time limit
-/// of 10 ms on `hand` and what `declare` declares on it; and
-/// `Clay -Pour-> Shelf`.
+/// `Rack -Dry-> Shelf`, whose transition function waits at `gate`, with a
+/// real-time limit of 10 ms on `hand` and what `declare` declares on it;
+/// and `Clay -Pour-> Shelf`.
 fn kiln(
     gate: &Gate,
     hand: &ManualTime,
@@ -275,9 +276,9 @@ impl H {
         lines(settle(&mut self.owner, &self.wakes, input, self.follow))
     }
 
-    /// Fires `Dry`, waits for its body to come to the gate, so that it has
-    /// begun, moves real time on to its limit, and feeds the tick that
-    /// fails its firing: the lines of both, in order.
+    /// Fires `Dry`, waits for its transition function to come to the gate,
+    /// so that it has begun, moves real time on to its limit, and feeds the
+    /// tick that fails its firing: the lines of both, in order.
     fn fire_dry_out_of_time(&mut self) -> Vec<Value> {
         let follow = std::mem::replace(&mut self.follow, false);
         let mut told = self.send("fire", json!({"transition": "Dry"}));
@@ -539,8 +540,8 @@ fn a_function_abandoned_before_its_wait_failed_is_listed_as_timed_out() {
     h.gate.open();
 }
 
-/// The lines the return of a body held at the gate causes, and those that
-/// follow.
+/// The lines the return of a transition function held at the gate causes,
+/// and those that follow.
 fn lines_of(h: &mut H) -> Vec<Value> {
     lines(settle(&mut h.owner, &h.wakes, Input::Returned, h.follow))
 }
@@ -852,10 +853,10 @@ fn a_try_inside_the_loaded_net_launches_at_the_runners_wake() {
         Some(Duration::from_secs(1)),
         "woken at the next try, not started"
     );
-    // The fire waited for the first try's body and landed its return. The
-    // body's thread tells of the return after handing over its result,
-    // which may be after the fire answered: waited for here, so that the
-    // next return heard is the second try's.
+    // The fire waited for the first try's transition function and landed
+    // its return. The function's thread tells of the return after handing
+    // over its result, which may be after the fire answered: waited for
+    // here, so that the next return heard is the second try's.
     wakes.take(1);
     hand.move_on(Duration::from_secs(1));
     let woken = lines(owner.handle(Input::Tick));
@@ -864,8 +865,8 @@ fn a_try_inside_the_loaded_net_launches_at_the_runners_wake() {
         Some("try_launched"),
         "{woken:#?}"
     );
-    // The try's body runs on a thread of its own; its return wakes the
-    // runner, which lands it in the net inside.
+    // The try's transition function runs on a thread of its own; its return
+    // wakes the runner, which lands it in the net inside.
     wakes.take(1);
     let landed = lines(owner.handle(Input::Returned));
     assert!(

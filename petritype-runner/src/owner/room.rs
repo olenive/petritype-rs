@@ -267,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_fits_while_the_shares_add_up_to_no_more_than_the_cap() {
+    fn a_call_fits_while_the_shares_add_up_to_no_more_than_the_cap() {
         assert!(within(1, &counts(&[(1, 1)])));
         assert!(!within(1, &counts(&[(1, 2)])));
         assert!(within(2, &counts(&[(1, 1), (2, 2)])), "1 + 2/2 = 2");

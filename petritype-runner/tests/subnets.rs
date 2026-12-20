@@ -30,9 +30,10 @@ use nets::levels_net::Hero;
 // ----- the harness -------------------------------------------------------------
 
 /// An owner over some nets: ids `"1"`, `"2"`, ... in order, and each
-/// request followed while a firing is in flight, each body's return fed as
-/// the owner's wake tells it, unless `follow` is off, for a test that holds
-/// a body at a gate and hears its return itself ([`H::let_go`]).
+/// request followed while a firing is in flight, each transition function's
+/// return fed as the owner's wake tells it, unless `follow` is off, for a
+/// test that holds a function at a gate and hears its return itself
+/// ([`H::let_go`]).
 struct H {
     owner: Owner,
     wakes: Wakes,
@@ -82,8 +83,8 @@ impl H {
         }))
     }
 
-    /// Opens `gate`, waits for the one body held there to return, and
-    /// feeds its return: the lines of its landing.
+    /// Opens `gate`, waits for the one transition function held there to
+    /// return, and feeds its return: the lines of its landing.
     fn let_go(&mut self, gate: &Gate) -> Vec<Value> {
         self.wakes.all_taken();
         gate.open();
@@ -224,10 +225,10 @@ fn loaded_exposed_levels() -> H {
 
 /// `booked-level`: an exposed world whose `Enter` takes Bo from `Door` into
 /// the `Lobby` port of `Level 1`, the template `Level`. With `reserved` it
-/// waits for its launch; otherwise its body runs on a thread, held at
-/// `gate`. Either way, while its firing is reserved or in flight it holds
-/// the level still. The control `add` puts a hero into the lobby by the
-/// pair, a press's write.
+/// waits for its launch; otherwise its transition function runs on a
+/// thread, held at `gate`. Either way, while its firing is reserved or in
+/// flight it holds the level still. The control `add` puts a hero into the
+/// lobby by the pair, a press's write.
 fn booked_level(reserved: bool, gate: Gate) -> impl Fn(&Params) -> Result<Net, LoadError> {
     move |_: &Params| {
         let mut b = NetBuilder::new();
@@ -1553,7 +1554,7 @@ fn a_change_is_told_once_by_the_net_through_which_it_was_made() {
     );
     // Walk In, told by the level alone, whose set empties while Walk In is
     // in flight. The world's `enabled` says only what its capacity in
-    // threads has in use, which counts the bodies of the nets inside it.
+    // threads has in use, which counts the functions of the nets inside it.
     let lines = h.send("fire", json!({"wait": true}));
     assert_eq!(
         sequence(&lines),
@@ -1762,7 +1763,10 @@ fn a_failed_firing_puts_back_into_the_port_and_names_the_pair() {
         json!({"Level": before + 1})
     );
     assert_eq!(failed[0]["firing"], 1);
-    assert_eq!(failed[0]["kind"], "transition_function", "the body refused");
+    assert_eq!(
+        failed[0]["kind"], "transition_function",
+        "the function refused"
+    );
     assert_eq!(
         failed[0]["put_back"],
         json!([{"arc": "lobby", "place": "Level", "port": "Lobby", "id": ada}])
@@ -1915,8 +1919,8 @@ fn gated_level() -> Result<Net, petritype::BuildError> {
 }
 
 /// `gated`: `Door` (Ada, Bram, Cato) `-Enter->` the `Lobby` port of the
-/// subnet place `Level 1`, `Enter`'s body waiting at `gate`; and `Level 2`,
-/// a subnet no transition touches.
+/// subnet place `Level 1`, `Enter`'s transition function waiting at `gate`;
+/// and `Level 2`, a subnet no transition touches.
 fn gated(gate: &Gate) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let door = b.place::<String>("Door");
@@ -1951,7 +1955,7 @@ fn a_subnet_is_read_at_once_while_an_outer_firing_on_its_port_is_in_flight() {
     assert_eq!(
         sequence(&lines),
         ["launched", "enabled", "result"],
-        "Enter answered at launch, its body held"
+        "Enter answered at launch, its function held"
     );
     let enabled = outer(&lines, "enabled")[0];
     assert_eq!(
@@ -2036,9 +2040,9 @@ fn alike(line: &str, ids: &[String]) -> String {
 
 /// `value` with each `duration_ms` in it, at any depth, made `"<ms>"`, and
 /// each `started_at`, `launched_at`, `last_progress_at` and clock's `now`
-/// `"<time>"`: the time a body took, when it launched, when a net last made
-/// progress and what its clock reads, read off real clocks, which two hosts
-/// never share.
+/// `"<time>"`: the time a transition function took, when it launched, when
+/// a net last made progress and what its clock reads, read off real clocks,
+/// which two hosts never share.
 fn timeless(value: &mut Value) {
     match value {
         Value::Object(map) => {

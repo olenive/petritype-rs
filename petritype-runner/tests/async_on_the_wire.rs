@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 )]
 mod nets;
 
-/// An owner of the workshop alone, and what tells it a body returned.
+/// An owner of the workshop alone, and what tells it a transition function
+/// returned.
 struct Wire {
     owner: Owner,
     returns: Receiver<()>,

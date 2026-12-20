@@ -1401,7 +1401,7 @@ mod tests {
     /// declares: what it does, no `list_of` for an arc of one token, a
     /// `list_of` of all with its least, 0 included, and its filter; an
     /// output that declares nothing with its name, its ends and a count of
-    /// 1, though its body returns a tuple.
+    /// 1, though its transition function returns a tuple.
     #[test]
     fn every_arc_goes_on_the_wire_as_it_is_declared() {
         use petritype::{Filter, NetBuilder, ReadArc, ResetArc, SurveyArc, TakeArc};
@@ -2012,10 +2012,10 @@ mod tests {
         assert!(!exact.ends_with("..."));
     }
 
-    /// A body wired by name goes on the wire as a tuple's does: one output
-    /// arc per field, named for it, in field order, with the place the field
-    /// is wired to and what the arc declares; and each field's token lands
-    /// there.
+    /// A transition function wired by name goes on the wire as a tuple's
+    /// does: one output arc per field, named for it, in field order, with
+    /// the place the field is wired to and what the arc declares; and each
+    /// field's token lands there.
     #[test]
     fn a_named_return_writes_its_arcs_by_field_name() {
         use serde_json::json;

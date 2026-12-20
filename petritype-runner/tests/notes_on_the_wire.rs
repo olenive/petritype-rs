@@ -1,9 +1,9 @@
-//! A body's note on the wire (PROTOCOL.md §5, §6.3, §8): `landed` carries
-//! `"note"`, a string, the key absent when the body set none; so does a
-//! landed firing's entry in the answer of `fire`, `step`, `launch` and
-//! `press`, and its entry in the log; and a landing in a net inside carries
-//! it in its nested line. Every body runs inline, so that it lands within
-//! the call that launches it.
+//! A transition function's note on the wire (PROTOCOL.md §5, §6.3, §8):
+//! `landed` carries `"note"`, a string, the key absent when the function
+//! set none; so does a landed firing's entry in the answer of `fire`,
+//! `step`, `launch` and `press`, and its entry in the log; and a landing in
+//! a net inside carries it in its nested line. Every function runs inline,
+//! so that it lands within the call that launches it.
 
 use std::time::Duration;
 
@@ -19,11 +19,11 @@ mod gate;
 
 use gate::{Wakes, settle};
 
-/// `Inbox [1, 2, 3, 5] -Sort-> Out`, whose body notes `sorted N` for an odd
-/// parcel and nothing for an even one; and `Held [9] -Release-> Out`, which
-/// waits for its launch and notes `held for the REASON` for a launch that
-/// hands it a text. The controls: `sort` fires `Sort`, and `release`
-/// launches `Release` with a text.
+/// `Inbox [1, 2, 3, 5] -Sort-> Out`, whose transition function notes
+/// `sorted N` for an odd parcel and nothing for an even one; and `Held [9]
+/// -Release-> Out`, which waits for its launch and notes `held for the
+/// REASON` for a launch that hands it a text. The controls: `sort` fires
+/// `Sort`, and `release` launches `Release` with a text.
 fn post(_: &Params) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
@@ -69,8 +69,8 @@ fn post(_: &Params) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
-/// A subnet place `Hub`, whose net is `Todo [7] -Work-> Done`, its body
-/// noting `worked inside`.
+/// A subnet place `Hub`, whose net is `Todo [7] -Work-> Done`, its
+/// transition function noting `worked inside`.
 fn hub(_: &Params) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let todo = b.place::<u32>("Todo");

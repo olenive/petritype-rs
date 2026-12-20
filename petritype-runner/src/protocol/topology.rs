@@ -2193,7 +2193,7 @@ mod tests {
     /// an output arc's words: read and written back as it was. An entry
     /// that is a name alone, or that declares a count and a range, half a
     /// range, a count of 0 or a most of 0, is refused. What it removes is
-    /// `a_reach_entry_tells_what_its_body_removes`.
+    /// `a_reach_entry_tells_what_its_transition_function_removes`.
     #[test]
     fn a_reach_entry_is_an_object_in_an_output_arc_s_words() {
         let place = json!([{"name": "Stop", "type_name": "Net", "serializable": false,
@@ -2275,15 +2275,15 @@ mod tests {
         }
     }
 
-    /// A reach entry tells what its body removes there, where it states it:
-    /// `removes`, an exact number, or `removes_at_least` and
-    /// `removes_at_most`, a number or `"any"`, read and written back beside
-    /// what it puts. An entry with no removal carries none of the three. A
-    /// removal of 0 or with a most of 0, both forms at once, half a range,
-    /// a least above a numeric most, or a most that follows an input arc is
-    /// refused, naming the entry.
+    /// A reach entry tells what its transition function removes there,
+    /// where it states it: `removes`, an exact number, or
+    /// `removes_at_least` and `removes_at_most`, a number or `"any"`, read
+    /// and written back beside what it puts. An entry with no removal
+    /// carries none of the three. A removal of 0 or with a most of 0, both
+    /// forms at once, half a range, a least above a numeric most, or a most
+    /// that follows an input arc is refused, naming the entry.
     #[test]
-    fn a_reach_entry_tells_what_its_body_removes() {
+    fn a_reach_entry_tells_what_its_transition_function_removes() {
         let place = json!([{"name": "Rank", "type_name": "Net", "serializable": false,
                             "nested": true, "stepping": "inner_first"}]);
         let arc = |reaches: Value| {

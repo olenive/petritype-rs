@@ -6,11 +6,11 @@
 //! place or a transition by its name alone, a transition with no name by
 //! its id. So does the text of a failed firing in `failed`, `nested`, the
 //! answer that names the firing, `execution_stopped` and the log, whether the runner, a control or the
-//! host program made the firing: a refusal a body met, or a library error
-//! it returned. So do a choice that could not be made, the loaded net's or
-//! an inner net's, and an `inject`'s answer. A sweep holds that none of
-//! these says the core's `NetId(7)`, or an id beside a name. The
-//! `encapsulated_net` answers of `inject` are `encapsulated_nets.rs`'s.
+//! host program made the firing: a refusal a transition function met, or a
+//! library error it returned. So do a choice that could not be made, the
+//! loaded net's or an inner net's, and an `inject`'s answer. A sweep holds
+//! that none of these says the core's `NetId(7)`, or an id beside a name.
+//! The `encapsulated_net` answers of `inject` are `encapsulated_nets.rs`'s.
 
 use std::time::Duration;
 
@@ -32,8 +32,8 @@ use gate::{Wakes, settle};
 // ----- the harness -------------------------------------------------------------
 
 /// An owner over [`entries`]: ids `"1"`, `"2"`, ... in order, each request
-/// followed while a firing is in flight, each body's return fed as the
-/// owner's wake tells it, and every tick asked for given.
+/// followed while a firing is in flight, each transition function's return
+/// fed as the owner's wake tells it, and every tick asked for given.
 struct H {
     owner: Owner,
     wakes: Wakes,
@@ -272,8 +272,8 @@ fn first<R>(net: &mut Net, place: &str, f: impl FnOnce(&mut Net) -> R) -> R {
         .expect("a place of nets")
 }
 
-/// What the body of `Use` writes into the net it holds, through its loan,
-/// or does with a net it builds.
+/// What the transition function of `Use` writes into the net it holds,
+/// through its loan, or does with a net it builds.
 #[derive(Clone, Copy)]
 enum Act {
     /// Puts into `Shots Out`, a port its arc does not name.
@@ -291,9 +291,9 @@ enum Act {
     BuildsImport,
 }
 
-/// An exposed net whose `Use` lends its body `held` through an arc naming
-/// `Orders In`, twice over (`Orders` holds two orders), and the body does
-/// `act`.
+/// An exposed net whose `Use` lends its transition function `held` through
+/// an arc naming `Orders In`, twice over (`Orders` holds two orders), and
+/// the function does `act`.
 fn field(act: Act, held: Net) -> Result<Net, LoadError> {
     holding(
         held,
@@ -352,20 +352,20 @@ fn field(act: Act, held: Net) -> Result<Net, LoadError> {
 
 /// An exposed net whose `Use` takes `held` through an arc naming
 /// `Orders In`, twice over (`Orders` holds two orders), lends it to its
-/// body, which does what `body` does, with an error of its own type, and
-/// passes it on to where it was.
+/// transition function, which does what `function` does, with an error of
+/// its own type, and passes it on to where it was.
 fn holding<E: std::error::Error + Send + Sync + 'static>(
     held: Net,
-    body: impl Fn(&str, &Lent<Net>) -> Result<(), E> + Send + Sync + 'static,
+    function: impl Fn(&str, &Lent<Net>) -> Result<(), E> + Send + Sync + 'static,
 ) -> Result<Net, LoadError> {
-    holding_reaching(held, vec!["Orders In".into()], body)
+    holding_reaching(held, vec!["Orders In".into()], function)
 }
 
 /// [`holding`], its arc's reach `reach` in place of `Orders In`.
 fn holding_reaching<E: std::error::Error + Send + Sync + 'static>(
     held: Net,
     reach: Vec<Reach>,
-    body: impl Fn(&str, &Lent<Net>) -> Result<(), E> + Send + Sync + 'static,
+    function: impl Fn(&str, &Lent<Net>) -> Result<(), E> + Send + Sync + 'static,
 ) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let orders = b.place::<String>("Orders");
@@ -383,7 +383,7 @@ fn holding_reaching<E: std::error::Error + Send + Sync + 'static>(
         ),
         (field.named("field").passing_on("field"),),
         move |order: Lent<String>, net: Lent<Net>| -> Result<(PassOn<Net>,), E> {
-            body(&order, &net)?;
+            function(&order, &net)?;
             Ok((net.pass_on(),))
         },
     );
@@ -401,7 +401,7 @@ fn depots() -> Result<Net, LoadError> {
 }
 
 /// An exposed net with an encapsulated post in `Sacks`, whose control `forge` fires
-/// `Forge`, a transition whose body is refused a write to the post's
+/// `Forge`, a transition whose function is refused a write to the post's
 /// `Ledger`.
 fn panel() -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
@@ -542,10 +542,11 @@ fn ledger() -> Result<Net, petritype::BuildError> {
     b.build()
 }
 
-/// What a body that holds a `ledger` does to it through its loan, or to a
-/// `ledger` it builds, failing with an error of the library's own. A body
-/// writes into the net it holds only through its loan, which has no JSON
-/// command and no subnet to open, so those are done on a net it builds.
+/// What a transition function that holds a `ledger` does to it through its
+/// loan, or to a `ledger` it builds, failing with an error of the library's
+/// own. A function writes into the net it holds only through its loan,
+/// which has no JSON command and no subnet to open, so those are done on a
+/// net it builds.
 fn on_ledger(act: &'static str) -> Result<Net, LoadError> {
     let extend = |place: &str, token: Value| {
         ledger()
@@ -559,7 +560,8 @@ fn on_ledger(act: &'static str) -> Result<Net, LoadError> {
     match act {
         "json" => holding(ledger()?, move |_, _| extend("Ledger", json!(7))),
         "notes" => holding(ledger()?, move |_, _| extend("Notes", json!("x"))),
-        // The arc names the place the body removes from, with a removal.
+        // The arc names the place the transition function removes from,
+        // with a removal.
         "no-token" => holding_reaching(
             ledger()?,
             vec![Reach::new("Ledger").removes_at_most_any()],
@@ -575,8 +577,9 @@ fn on_ledger(act: &'static str) -> Result<Net, LoadError> {
             let ledger = built.place_named("Ledger").expect("Ledger");
             built.subnet_scope(ledger, |_| ())
         }),
-        // An import into a net the body built, refused for a firing in
-        // flight in its subnet, which the error names by where it is.
+        // An import into a net the transition function built, refused for a
+        // firing in flight in its subnet, which the error names by where it
+        // is.
         "in-flight" => holding(ledger()?, |_, _| {
             let mut yard = NetBuilder::new();
             let spokes = yard.place::<u32>("Spokes");
@@ -633,12 +636,12 @@ fn weigh() -> Result<Net, LoadError> {
 
 fn entries() -> Vec<NetEntry> {
     vec![
-        NetEntry::new("body-json", |_| on_ledger("json")),
-        NetEntry::new("body-notes", |_| on_ledger("notes")),
-        NetEntry::new("body-no-token", |_| on_ledger("no-token")),
-        NetEntry::new("body-not-subnet", |_| on_ledger("not-subnet")),
-        NetEntry::new("body-not-enabled", |_| on_ledger("not-enabled")),
-        NetEntry::new("body-in-flight", |_| on_ledger("in-flight")),
+        NetEntry::new("function-json", |_| on_ledger("json")),
+        NetEntry::new("function-notes", |_| on_ledger("notes")),
+        NetEntry::new("function-no-token", |_| on_ledger("no-token")),
+        NetEntry::new("function-not-subnet", |_| on_ledger("not-subnet")),
+        NetEntry::new("function-not-enabled", |_| on_ledger("not-enabled")),
+        NetEntry::new("function-in-flight", |_| on_ledger("in-flight")),
         NetEntry::new("weigh", |_| weigh()),
         NetEntry::new("notes", |_| notes()),
         NetEntry::new("wheel", |_| Ok(wheel()?)),
@@ -693,10 +696,10 @@ fn six(text: &str) -> Vec<String> {
     vec![text.to_owned(); 6]
 }
 
-// ----- a body's failure ---------------------------------------------------------
+// ----- a transition function's failure ------------------------------------------
 
 #[test]
-fn a_body_s_refusal_names_the_net_it_holds_by_nested_id_or_by_template_and_nested_id() {
+fn a_function_s_refusal_names_the_net_it_holds_by_nested_id_or_by_template_and_nested_id() {
     for (name, sentence) in [
         ("undeclared", undeclared as fn(&str, &str) -> String),
         ("undeclared-unit", undeclared),
@@ -741,7 +744,7 @@ fn a_body_s_refusal_names_the_net_it_holds_by_nested_id_or_by_template_and_neste
 }
 
 #[test]
-fn a_body_s_refusal_deeper_in_the_net_it_holds_names_that_net() {
+fn a_transition_function_s_refusal_deeper_in_the_net_it_holds_names_that_net() {
     let mut h = H::loaded("deeper");
     let unit = held(&mut h);
     let aboard = h.result("get_state", json!({"nested_id": unit["nested_id"]}));
@@ -750,7 +753,7 @@ fn a_body_s_refusal_deeper_in_the_net_it_holds_names_that_net() {
 }
 
 #[test]
-fn a_net_a_body_built_is_named_as_a_net_that_is_not_loaded() {
+fn a_net_a_transition_function_built_is_named_as_a_net_that_is_not_loaded() {
     let bare = "a net that is not loaded";
     for (name, text) in [
         ("builds", put_outside("Ledger", bare)),
@@ -787,7 +790,7 @@ fn an_inner_firing_s_refusal_is_named_in_nested_failed_and_its_log_entry() {
 }
 
 #[test]
-fn a_hosted_net_s_failure_names_the_net_its_body_holds() {
+fn a_hosted_net_s_failure_names_the_net_its_transition_function_holds() {
     let net = field(Act::NotAPort, unit().expect("a unit")).expect("a field");
     let mut host = Host::new("hosted", net);
     let state = host.request(r#"{"id": "1", "method": "get_state"}"#);
@@ -862,31 +865,34 @@ fn a_choice_that_could_not_be_made_in_an_inner_net_names_it_and_its_transition_b
     }
 }
 
-// ----- a library error a body returns -----------------------------------------------
+// ----- a library error a transition function returns --------------------------------
 
 #[test]
-fn a_library_error_a_body_returns_names_each_place_and_transition_alone() {
+fn a_library_error_a_transition_function_returns_names_each_place_and_transition_alone() {
     for (name, text) in [
         (
-            "body-json",
+            "function-json",
             "place \"Ledger\": token does not parse as alloc::string::String: invalid type: \
              integer `7`, expected a string",
         ),
-        ("body-notes", "place \"Notes\" is not marked serializable"),
+        (
+            "function-notes",
+            "place \"Notes\" is not marked serializable",
+        ),
         // A token has no name, and keeps its id.
         (
-            "body-no-token",
+            "function-no-token",
             "place \"Ledger\" holds no token TokenId(99)",
         ),
-        ("body-not-subnet", "place \"Ledger\" holds no subnet"),
+        ("function-not-subnet", "place \"Ledger\" holds no subnet"),
         (
-            "body-not-enabled",
+            "function-not-enabled",
             "transition \"Turn\" is not enabled: no binding",
         ),
         // The subnet, named by a place id in the error's own words, is in a
-        // net the body built.
+        // net the transition function built.
         (
-            "body-in-flight",
+            "function-in-flight",
             "transition \"Turn\" inside a net that is not loaded is in flight",
         ),
         (

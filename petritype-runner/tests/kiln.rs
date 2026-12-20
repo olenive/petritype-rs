@@ -27,7 +27,7 @@ mod nets;
 
 // ----- the harness -----------------------------------------------------------------
 
-/// The kiln behind an `Owner`, loaded, and the returns of its bodies.
+/// The kiln behind an `Owner`, loaded, and the returns of its functions.
 struct H {
     owner: Owner,
     wakes: Wakes,
@@ -54,8 +54,8 @@ impl H {
         h
     }
 
-    /// The lines of a request, and those of each body's return while a
-    /// firing is in flight.
+    /// The lines of a request, and those of each transition function's
+    /// return while a firing is in flight.
     fn send(&mut self, method: &str, params: Value) -> Vec<Value> {
         self.next += 1;
         let request = Input::Request(Request {

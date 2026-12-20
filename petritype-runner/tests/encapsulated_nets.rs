@@ -4,10 +4,10 @@
 //! its ports, at the top level and by path, and lands at a port and in a net
 //! declared exposed, whose topology says `exposed: true`; inside an
 //! encapsulated net it answers `encapsulated_net` at any place of the nets
-//! inside, by path and by nested id alike, and a body's write at a port its
-//! arc does not name fails its firing; its message names each net as the
-//! wire does; and the `post-office` conformance net, firing by firing, as
-//! the nineteenth shared recorded fixture goes.
+//! inside, by path and by nested id alike, and a transition function's
+//! write at a port its arc does not name fails its firing; its message
+//! names each net as the wire does; and the `post-office` conformance net,
+//! firing by firing, as the nineteenth shared recorded fixture goes.
 
 use std::time::Duration;
 
@@ -34,8 +34,8 @@ mod nets;
 // ----- the harness -------------------------------------------------------------
 
 /// An owner over some nets: ids `"1"`, `"2"`, ... in order, and each
-/// request followed while a firing is in flight, each body's return fed as
-/// the owner's wake tells it.
+/// request followed while a firing is in flight, each transition function's
+/// return fed as the owner's wake tells it.
 struct H {
     owner: Owner,
     wakes: Wakes,
@@ -387,7 +387,7 @@ fn field(exposed: bool) -> Result<Net, LoadError> {
 }
 
 #[test]
-fn the_runner_fails_the_body_s_write_and_injects_at_the_same_port_inside_an_exposed_net_only() {
+fn the_runner_fails_the_write_and_injects_at_the_same_port_inside_an_exposed_net_only() {
     for exposed in [false, true] {
         let entries = vec![NetEntry::new("use", move |_| field(exposed))];
         let mut h = H::loaded(entries, "use");
@@ -780,14 +780,14 @@ fn the_post_office_delivers_at_a_port_refuses_an_inject_into_its_ledger_and_a_fo
                               "firable": false, "waiting_for_thread": false}}),
             &json!({"threads": 4, "in_use": [[1, 1]]})
         ),
-        "its one firing is in flight, its body on a thread"
+        "its one firing is in flight, its function on a thread"
     );
     let failed = &lines[2]["params"];
     assert_eq!(failed["firing"], 2);
     assert_eq!(failed["transition"], "Forge");
     assert_eq!(
         failed["kind"], "transition_function",
-        "a body that broke the rule on encapsulated nets failed itself, found when it returned"
+        "a function that broke the rule on encapsulated nets failed itself, found when it returned"
     );
     assert_eq!(
         failed["put_back"],

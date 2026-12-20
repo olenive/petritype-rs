@@ -41,7 +41,7 @@ fn doubler(_: &Params) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
-/// An owner over `doubler`, and the returns of its bodies.
+/// An owner over `doubler`, and the returns of its functions.
 struct Runner {
     owner: Owner,
     wakes: Wakes,
@@ -58,8 +58,8 @@ fn new_owner() -> Runner {
     Runner { owner, wakes }
 }
 
-/// The lines the owner writes for `request`, and those of each body's
-/// return while a firing is in flight.
+/// The lines the owner writes for `request`, and those of each transition
+/// function's return while a firing is in flight.
 fn lines(runner: &mut Runner, request: Value) -> Vec<Value> {
     let request = Request::parse(&request.to_string()).expect("a request");
     settle(

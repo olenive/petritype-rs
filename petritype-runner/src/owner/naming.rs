@@ -356,12 +356,13 @@ mod tests {
 
     use super::super::{Input, Outgoing, Owner};
 
-    /// How long the test waits for a body before it gives up.
+    /// How long the test waits for a transition function before it gives
+    /// up.
     const PATIENCE: Duration = Duration::from_secs(20);
 
     /// `Tower` holds a bare net with the port `In`; `Watch` reads it, its
-    /// body telling `started` it has started, then waiting until `go`
-    /// hears.
+    /// transition function telling `started` it has started, then waiting
+    /// until `go` hears.
     fn tower(
         started: &mpsc::Sender<()>,
         go: &Arc<Mutex<mpsc::Receiver<()>>>,
@@ -434,9 +435,9 @@ mod tests {
                 .expect("a nested id")
                 .to_owned();
         ask(&mut owner, "3", "fire", json!({"transition": "Watch"}));
-        // Cancelled once its body has started, so that its function runs
-        // on, abandoned.
-        starts.recv_timeout(PATIENCE).expect("the body starts");
+        // Cancelled once its transition function has started, so that its
+        // function runs on, abandoned.
+        starts.recv_timeout(PATIENCE).expect("the function starts");
         let loaded = owner.loaded.as_mut().expect("loaded");
         loaded.net.cancel_in_flight();
         assert_eq!(loaded.net.abandoned().len(), 1, "its function runs on");

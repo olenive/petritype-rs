@@ -49,7 +49,7 @@ fn pipeline(_: &Params) -> Result<Net, LoadError> {
     pipeline_at(None)
 }
 
-/// [`pipeline`], with the bodies of `Double` and `Tally` held at `gate`
+/// [`pipeline`], with the functions of `Double` and `Tally` held at `gate`
 /// when there is one.
 fn pipeline_at(gate: Option<Gate>) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
@@ -148,7 +148,8 @@ fn bumper(_: &Params) -> Result<Net, LoadError> {
     bumper_at(None)
 }
 
-/// [`bumper`], with the body of `Bump` held at `gate` when there is one.
+/// [`bumper`], with the transition function of `Bump` held at `gate` when
+/// there is one.
 fn bumper_at(gate: Option<Gate>) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let ticks = b.place::<u32>("Ticks");
@@ -222,9 +223,10 @@ fn still() -> Value {
 }
 
 /// An owner over some nets: ids `"1"`, `"2"`, ... in order, and each
-/// request followed while a firing is in flight, each body's return fed as
-/// the owner's wake tells it, unless `follow` is off, for a test that holds
-/// a body at a gate and hears its return itself ([`H::let_go`]).
+/// request followed while a firing is in flight, each transition function's
+/// return fed as the owner's wake tells it, unless `follow` is off, for a
+/// test that holds a function at a gate and hears its return itself
+/// ([`H::let_go`]).
 struct H {
     owner: Owner,
     status: StatusCell,
@@ -244,7 +246,7 @@ impl H {
     }
 
     /// An owner over `nets` that writes its status in `status`, which the
-    /// nets' bodies may hold a copy of.
+    /// nets' functions may hold a copy of.
     fn watched(nets: Vec<NetEntry>, status: StatusCell) -> H {
         let mut owner = Owner::new(nets, Arc::clone(&status), Duration::from_secs(30));
         let wakes = Wakes::of(&mut owner);
@@ -273,7 +275,7 @@ impl H {
     }
 
     /// [`loaded`](H::loaded), over `pipeline` and `bumper` with their
-    /// bodies held at `gate`, following no request: the test hears each
+    /// functions held at `gate`, following no request: the test hears each
     /// return itself.
     fn held_at(net: &str, gate: &Gate) -> H {
         let (pipeline, bumper) = (gate.clone(), gate.clone());
@@ -328,19 +330,21 @@ impl H {
         }))
     }
 
-    /// Opens `gate` for good, waits for the `bodies` held there to return,
-    /// and feeds their return: the lines of their landings. A body that
-    /// comes to the gate later passes at once, so a test that holds another
-    /// lets each through with [`let_one`](H::let_one).
-    fn let_go(&mut self, gate: &Gate, bodies: usize) -> Vec<Value> {
+    /// Opens `gate` for good, waits for the `calls` held there to
+    /// return, and feeds their return: the lines of their landings. A
+    /// transition function that comes to the gate later passes at once, so
+    /// a test that holds another lets each through with
+    /// [`let_one`](H::let_one).
+    fn let_go(&mut self, gate: &Gate, calls: usize) -> Vec<Value> {
         self.wakes.all_taken();
         gate.open();
-        self.wakes.take(bodies);
+        self.wakes.take(calls);
         self.feed(Input::Returned)
     }
 
-    /// Lets one body through `gate`, waits for it to return, and feeds its
-    /// return: the lines of its landing and of what follows it.
+    /// Lets one transition function through `gate`, waits for it to return,
+    /// and feeds its return: the lines of its landing and of what follows
+    /// it.
     fn let_one(&mut self, gate: &Gate) -> Vec<Value> {
         self.wakes.all_taken();
         gate.let_one();
@@ -391,7 +395,7 @@ impl H {
 ///
 /// In a net with no priorities every enabled transition is firable, so an
 /// entry is firable exactly when its degree is above 0 or it waits; and
-/// with four threads no body here waits for one.
+/// with four threads no transition function here waits for one.
 fn degree(enabling_degree: u32, waiting_for_free_token: bool) -> Value {
     json!({"enabling_degree": enabling_degree, "waiting_for_free_token": waiting_for_free_token,
            "firable": enabling_degree > 0 || waiting_for_free_token,
@@ -455,8 +459,8 @@ fn versions(lines: &[Value]) -> Vec<u64> {
 }
 
 /// Takes the `duration_ms` out of a notification's params or a log entry
-/// and returns it: the time a body took, read off a real clock, which a
-/// test bounds from below and never pins.
+/// and returns it: the time a transition function took, read off a real
+/// clock, which a test bounds from below and never pins.
 fn took(params: &mut Value) -> f64 {
     params
         .as_object_mut()
@@ -726,8 +730,8 @@ fn get_state_has_the_protocol_shape() {
         &json!({"name": "notes", "place": "Notes", "transition": "Tally",
                                   "direction": "in", "does": "read"})
     ));
-    // Two outputs of a body that returns a tuple: each arc by its name, as
-    // any output arc is.
+    // Two outputs of a transition function that returns a tuple: each arc
+    // by its name, as any output arc is.
     assert!(
         arcs.contains(&json!({"name": "mid", "place": "Mid", "transition": "Odd",
                                   "direction": "out", "count": 1}))
@@ -802,7 +806,7 @@ fn desk(_: &Params) -> Result<Net, LoadError> {
 /// `Serve` back on an empty place, and a firing lists what the reset arc
 /// took, nothing from an empty place, and nothing the survey read. The
 /// survey holds a share of each notice in the firing, so `Serve` runs off
-/// the owner's thread as every outer body does.
+/// the owner's thread as every outer transition function does.
 #[test]
 fn reset_and_survey_arcs_go_out_as_they_are_declared() {
     let mut h = H::over(vec![NetEntry::new("desk", desk)]);
@@ -1391,9 +1395,9 @@ fn a_fire_with_nothing_enabled_fires_nothing() {
     }
 }
 
-/// A body that reads runs off the owner's thread as every outer body does:
-/// `launched`, and the answer at launch while the body is held, then
-/// `landed` once it returns.
+/// A transition function that reads runs off the owner's thread as every
+/// outer function does: `launched`, and the answer at launch while the
+/// function is held, then `landed` once it returns.
 #[test]
 fn a_reading_firing_is_launched_and_landed_as_any_other() {
     let gate = Gate::new();
@@ -1416,7 +1420,7 @@ fn a_reading_firing_is_launched_and_landed_as_any_other() {
         json!({"transitions": {"Bump": degree(0, false)},
                "capacity": {"threads": 4, "in_use": [[1, 1]]},
                "marking_version": 1, "running": false}),
-        "the counter is out, and the body uses a thread"
+        "the counter is out, and the function uses a thread"
     );
     assert_eq!(
         lines[2]["result"],
@@ -1442,7 +1446,8 @@ fn a_reading_firing_is_launched_and_landed_as_any_other() {
     );
 }
 
-/// What the status cell held each time a body looked at it, in order.
+/// What the status cell held each time a transition function looked at it,
+/// in order.
 type Sightings = Arc<Mutex<Vec<InFlightNow>>>;
 
 /// The firing in flight longest, as `seen` names it: its transition, and
@@ -1453,14 +1458,14 @@ fn longest(seen: &InFlightNow) -> Option<(String, Option<InnerAddress>)> {
         .map(|longest| (longest.transition.clone(), longest.address.clone()))
 }
 
-/// A body's look at the status cell, written in `seen`.
+/// A transition function's look at the status cell, written in `seen`.
 fn look(status: &StatusCell, seen: &Sightings) -> impl Fn() + Clone + Send + Sync + 'static {
     let (status, seen) = (Arc::clone(status), Arc::clone(seen));
     move || seen.lock().unwrap().push(status.lock().unwrap().clone())
 }
 
-/// One thing to do, `Todo -<transition>-> Done`, whose body looks at the
-/// status cell and, when `fails`, then fails.
+/// One thing to do, `Todo -<transition>-> Done`, whose transition function
+/// looks at the status cell and, when `fails`, then fails.
 fn chore(transition: &str, look: impl Fn() + Send + Sync + 'static, fails: bool) -> Net {
     let mut b = NetBuilder::new();
     let todo = b.place::<u32>("Todo");
@@ -1478,15 +1483,15 @@ fn chore(transition: &str, look: impl Fn() + Send + Sync + 'static, fails: bool)
     b.build().expect("a chore")
 }
 
-/// The `watched` net, whose every body looks at the status cell: `Work` in
-/// the net on the `Desk`, `Climb` in the subnet `Level`, `Stow` in the
-/// subnet `Hold` of the ship on the `Quay`, all inner first, and the outer
-/// `Tally`, which reads `Count` through a read arc and looks once it has
-/// passed `gate`. With `fails`, `Work` fails.
+/// The `watched` net, whose every transition function looks at the status
+/// cell: `Work` in the net on the `Desk`, `Climb` in the subnet `Level`,
+/// `Stow` in the subnet `Hold` of the ship on the `Quay`, all inner first,
+/// and the outer `Tally`, which reads `Count` through a read arc and looks
+/// once it has passed `gate`. With `fails`, `Work` fails.
 ///
-/// A body of a net inside runs within the call that fires it, which names
-/// it before it starts; `Tally` runs on its own thread, named once its
-/// launch has been handled, so it waits at the gate to look after that.
+/// A function of a net inside runs within the call that fires it, which
+/// names it before it starts; `Tally` runs on its own thread, named once
+/// its launch has been handled, so it waits at the gate to look after that.
 fn watched(status: &StatusCell, seen: &Sightings, fails: bool, gate: &Gate) -> NetEntry {
     let look = look(status, seen);
     let gate = gate.clone();
@@ -1522,7 +1527,7 @@ fn watched(status: &StatusCell, seen: &Sightings, fails: bool, gate: &Gate) -> N
 }
 
 #[test]
-fn the_status_names_a_body_in_an_inner_net_with_its_address_while_it_runs() {
+fn the_status_names_a_transition_function_in_an_inner_net_with_its_address_while_it_runs() {
     let status = StatusCell::default();
     let seen = Sightings::default();
     let gate = Gate::new();
@@ -1534,24 +1539,24 @@ fn the_status_names_a_body_in_an_inner_net_with_its_address_while_it_runs() {
 
     for (n, transition) in ["Work", "Climb", "Stow"].into_iter().enumerate() {
         let lines = h.send("fire", json!({"wait": true}));
-        // The body ran on a thread of its own within the fire, which landed
-        // it. Its thread tells of the return after handing over its result,
-        // which may be after the fire answered: waited for here, so that the
-        // next return heard is Tally's.
+        // The transition function ran on a thread of its own within the
+        // fire, which landed it. Its thread tells of the return after
+        // handing over its result, which may be after the fire answered:
+        // waited for here, so that the next return heard is Tally's.
         h.wakes.take(1);
         let fired = answered(&lines);
         assert_eq!(fired["transition"], transition);
         let sightings = seen.lock().unwrap().clone();
-        assert_eq!(sightings.len(), n + 1, "one look per body");
+        assert_eq!(sightings.len(), n + 1, "one look per function");
         assert_eq!(
             (sightings[n].in_flight, sightings[n].abandoned),
             (1, 0),
             "its own firing, counted in the tree"
         );
-        let (name, address) = longest(&sightings[n]).expect("a body runs");
+        let (name, address) = longest(&sightings[n]).expect("a function runs");
         assert_eq!(name, transition);
         // The address the answer gives the same firing.
-        let address = address.expect("a body inside has an address");
+        let address = address.expect("a function inside has an address");
         assert_eq!(serde_json::to_value(&address.path).unwrap(), fired["path"]);
         assert_eq!(address.nested_id, fired["nested_id"]);
         assert_eq!(
@@ -1560,7 +1565,7 @@ fn the_status_names_a_body_in_an_inner_net_with_its_address_while_it_runs() {
             "nothing in flight once {transition} landed"
         );
     }
-    // The outer body: named from its launch until it lands.
+    // The outer transition function: named from its launch until it lands.
     h.follow = false;
     let lines = h.send("fire", json!({}));
     assert_eq!(answered(&lines)["transition"], "Tally");
@@ -1568,14 +1573,14 @@ fn the_status_names_a_body_in_an_inner_net_with_its_address_while_it_runs() {
     assert_eq!(
         longest(&h.status.lock().unwrap()),
         Some(("Tally".to_owned(), None)),
-        "a body of the loaded net has no address"
+        "a function of the loaded net has no address"
     );
     h.let_go(&gate, 1);
     let sightings = seen.lock().unwrap().clone();
     assert_eq!(
         longest(&sightings[3]),
         Some(("Tally".to_owned(), None)),
-        "the body sees itself named"
+        "the function sees itself named"
     );
     assert_eq!(
         *h.status.lock().unwrap(),
@@ -1594,7 +1599,7 @@ fn the_status_names_a_body_in_an_inner_net_with_its_address_while_it_runs() {
 }
 
 #[test]
-fn the_status_names_each_inner_body_of_a_run_and_is_clear_after_a_failure() {
+fn the_status_names_each_inner_transition_function_of_a_run_and_is_clear_after_a_failure() {
     let status = StatusCell::default();
     let seen = Sightings::default();
     let gate = Gate::new();
@@ -1610,9 +1615,9 @@ fn the_status_names_each_inner_body_of_a_run_and_is_clear_after_a_failure() {
         ["inside/Work", "inside/Climb", "inside/Stow", "Tally"],
         "the run's turns, inner first, up to Tally, held"
     );
-    // Each inner body ran on a thread of its own within its turn, which
-    // landed it. Their returns are told after, and are waited for here, so
-    // that the next return heard is Tally's.
+    // Each inner transition function ran on a thread of its own within its
+    // turn, which landed it. Their returns are told after, and are waited
+    // for here, so that the next return heard is Tally's.
     h.wakes.take(3);
     let lines = h.let_go(&gate, 1);
     assert_eq!(tags(&lines).last().unwrap(), "execution_stopped");
@@ -1621,7 +1626,7 @@ fn the_status_names_each_inner_body_of_a_run_and_is_clear_after_a_failure() {
         .unwrap()
         .iter()
         .map(|sighting| {
-            let (name, address) = longest(sighting).expect("a body runs");
+            let (name, address) = longest(sighting).expect("a function runs");
             (name, address.is_some())
         })
         .collect();
@@ -1637,7 +1642,8 @@ fn the_status_names_each_inner_body_of_a_run_and_is_clear_after_a_failure() {
     );
     assert_eq!(*h.status.lock().unwrap(), InFlightNow::default());
 
-    // A body that fails lands too, and the status is cleared.
+    // A transition function that fails lands too, and the status is
+    // cleared.
     let status = StatusCell::default();
     let seen = Sightings::default();
     let mut h = H::watched(
@@ -1705,11 +1711,11 @@ fn a_load_of_another_net_lists_the_old_function_and_tells_its_return() {
     assert_eq!(h.result("get_state", json!({}))["abandoned"], json!([]));
 }
 
-/// Every request is handled when it arrives, a body running or not: the
-/// reads see the marking as it stands, with the body's token taken, and a
-/// switch and a second firing are answered at once too.
+/// Every request is handled when it arrives, a transition function running
+/// or not: the reads see the marking as it stands, with the function's
+/// token taken, and a switch and a second firing are answered at once too.
 #[test]
-fn every_request_is_answered_while_a_body_runs() {
+fn every_request_is_answered_while_a_transition_function_runs() {
     let gate = Gate::new();
     let mut h = H::held_at("pipeline", &gate);
     let lines = h.send("fire", json!({})); // #2
@@ -1718,7 +1724,7 @@ fn every_request_is_answered_while_a_body_runs() {
     assert_eq!(
         longest(&h.status.lock().unwrap()),
         Some(("Double".into(), None)),
-        "a body of the loaded net has no inner address"
+        "a function of the loaded net has no inner address"
     );
 
     let s = h.result("get_state", json!({})); // #3
@@ -1754,12 +1760,12 @@ fn every_request_is_answered_while_a_body_runs() {
     assert_eq!(tags(&h.let_one(&gate)), ["landed", "enabled"]);
 }
 
-/// `reset` and `load` are done at once, a body in flight or not: the
-/// firing is cancelled, its token put back, and a new generation built;
-/// its function, which still runs, keeps every net that replaces the old
-/// one from launching until its return is told.
+/// `reset` and `load` are done at once, a transition function in flight or
+/// not: the firing is cancelled, its token put back, and a new generation
+/// built; its function, which still runs, keeps every net that replaces the
+/// old one from launching until its return is told.
 #[test]
-fn reset_and_load_cancel_a_body_in_flight_and_build_anew() {
+fn reset_and_load_cancel_a_firing_in_flight_and_build_anew() {
     let gate = Gate::new();
     let mut h = H::held_at("pipeline", &gate);
     assert_eq!(
@@ -1820,8 +1826,8 @@ fn start_runs_to_quiescence_and_stops() {
         lines[0]["result"],
         json!({"status": "started", "marking_version": 0, "running": true})
     );
-    // The whole run follows its answer: each body's return, and each
-    // tick the run asks for, fed as they come.
+    // The whole run follows its answer: each transition function's return,
+    // and each tick the run asks for, fed as they come.
     let all = lines;
     assert_eq!(tags(&all).last().unwrap(), "execution_stopped");
     let last = versions(&all).into_iter().max().unwrap();
@@ -1876,7 +1882,7 @@ fn a_run_of_reading_firings_launches_each_as_the_last_lands() {
     assert_eq!(tags(&lines), ["#2", "launched", "enabled"]);
     assert!(
         !h.owner.wants_tick(),
-        "a body is out; its landing comes next"
+        "a function is out; its landing comes next"
     );
     for _ in 0..2 {
         assert_eq!(
@@ -1893,7 +1899,7 @@ fn a_run_of_reading_firings_launches_each_as_the_last_lands() {
 }
 
 #[test]
-fn stop_is_answered_while_a_body_runs_and_the_body_lands_normally() {
+fn stop_is_answered_while_a_transition_function_runs_and_its_firing_lands_normally() {
     let gate = Gate::new();
     let mut h = H::held_at("pipeline", &gate);
     let lines = h.send("start", json!({}));
@@ -1934,7 +1940,7 @@ fn a_continuous_net_idles_once_per_spell() {
     assert_eq!(
         lines[6]["params"]["capacity"],
         json!({"threads": 4, "in_use": []}),
-        "the landing frees the body's thread"
+        "the landing frees the function's thread"
     );
     assert_eq!(lines.last().unwrap()["params"]["running"], true);
     assert!(h.tick().is_empty());
@@ -1944,7 +1950,7 @@ fn a_continuous_net_idles_once_per_spell() {
 }
 
 #[test]
-fn a_failing_body_stops_a_run() {
+fn a_failing_transition_function_stops_a_run() {
     let mut h = H::loaded("pipeline");
     for t in ["Double", "Tally"] {
         h.send("switch_off", json!({ "transition": t }));
@@ -2176,7 +2182,7 @@ fn a_failing_firing_is_answered_with_its_failure() {
     assert_eq!(failed["transition"], "Fail");
     assert_eq!(
         failed["kind"], "transition_function",
-        "the body returned an error"
+        "the function returned an error"
     );
     assert_eq!(
         failed["put_back"],
@@ -2225,8 +2231,8 @@ fn inject_adds_a_token_and_answers_with_its_id() {
 }
 
 /// `Jobs -Apply-> Done`, `Apply` reading the `Rule` and of
-/// auto-concurrency 2, its body held at `gate`, and `Change`, which takes
-/// the rule; three jobs.
+/// auto-concurrency 2, its transition function held at `gate`, and
+/// `Change`, which takes the rule; three jobs.
 fn workshop_rules(gate: Gate) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let rule = b.place::<u32>("Rule");
@@ -2256,7 +2262,7 @@ fn workshop_rules(gate: Gate) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
-/// A post office whose counter shares a thread among four bodies and
+/// A post office whose counter shares a thread among four calls and
 /// takes turns, with a subnet `Back Room` that has a selector of its own.
 fn post_office(_: &Params) -> Result<Net, LoadError> {
     let mut inner = NetBuilder::new();
@@ -2298,8 +2304,8 @@ fn post_office(_: &Params) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
-/// How a net settles a conflict, and how many of a transition's bodies
-/// are counted for each thread of the capacity, go out on its topology
+/// How a net settles a conflict, and how many calls of a transition's
+/// function are counted for each thread of the capacity, go out on its topology
 /// (PROTOCOL.md §5.1): the
 /// tie-break always, the selector's name where there is
 /// one, and a net inside a net with its own.
@@ -2487,7 +2493,7 @@ fn get_log_keeps_firings_by_names_with_seq_from_one() {
 }
 
 #[test]
-fn shutdown_answers_then_exits_even_with_a_body_airborne() {
+fn shutdown_answers_then_exits_even_with_a_transition_function_running() {
     let gate = Gate::new();
     let mut h = H::held_at("pipeline", &gate);
     assert_eq!(
@@ -2584,7 +2590,8 @@ fn depot(_: &Params) -> Result<Net, LoadError> {
     depot_at(None)
 }
 
-/// [`depot`], with the body of `Drive` held at `held` when there is one.
+/// [`depot`], with the transition function of `Drive` held at `held` when
+/// there is one.
 fn depot_at(held: Option<Gate>) -> Result<Net, LoadError> {
     let mut templates = Templates::new();
     templates.register("Bin", bin);
@@ -3147,8 +3154,8 @@ fn every_name_can_be_spelt_in_a_path() {
     );
 
     // A firing inside is told under the same path, the enabled set its
-    // launch left too, and the answer says so; its body's thread is the
-    // loaded net's to count.
+    // launch left too, and the answer says so; its transition function's
+    // thread is the loaded net's to count.
     let lines = h.send("fire", json!({"wait": true}));
     assert_eq!(
         tags(&lines),
@@ -3302,8 +3309,8 @@ fn an_inner_event_moves_its_own_net_s_version_and_not_the_outer_one() {
 }
 
 /// `lines` without the loaded net's `enabled` lines that tell nothing but
-/// its capacity, as a body inside takes a thread and gives it back; each
-/// one taken out is checked to be such.
+/// its capacity, as a transition function inside takes a thread and gives
+/// it back; each one taken out is checked to be such.
 fn but_capacity(lines: Vec<Value>) -> Vec<Value> {
     lines
         .into_iter()
@@ -3319,7 +3326,7 @@ fn but_capacity(lines: Vec<Value>) -> Vec<Value> {
 }
 
 /// The loaded net's capacity as an `enabled` tells it when nothing else
-/// changed: a body inside took a thread, or gave it back.
+/// changed: a transition function inside took a thread, or gave it back.
 fn capacity_told(in_use: Value, marking_version: &Value) -> Value {
     json!({"transitions": {}, "capacity": {"threads": 4, "in_use": in_use},
            "marking_version": marking_version, "running": false})
@@ -3333,9 +3340,9 @@ fn a_fire_fires_inside_when_the_outer_net_has_nothing() {
 
     let lines = h.send("fire", json!({"wait": true}));
     // Both moments of the inner firing, each in a `nested` line and each
-    // followed by the loaded net's capacity, which the body's thread moves,
-    // and its own net's enabled set: none while Move is in flight, then
-    // Move again.
+    // followed by the loaded net's capacity, which the transition
+    // function's thread moves, and its own net's enabled set: none while
+    // Move is in flight, then Move again.
     assert_eq!(
         tags(&lines),
         [
@@ -3372,7 +3379,7 @@ fn a_fire_fires_inside_when_the_outer_net_has_nothing() {
     let mut nested = lines[2]["params"].clone();
     assert!(
         took(&mut nested["event"]["params"]) >= 0.0,
-        "the time the body took"
+        "the time the function took"
     );
     assert_eq!(
         nested,
@@ -3605,7 +3612,7 @@ fn an_inner_enabled_set_follows_the_outer_one_and_only_when_it_changed() {
     assert_eq!(lines[2]["params"]["event"]["params"]["label"], "7");
     assert_eq!(
         lines[2]["params"]["event"]["params"]["firing"], lines[3]["params"]["firing"],
-        "the body's write is the landing firing's"
+        "the function's write is the landing firing's"
     );
     let produced = &lines[3]["params"]["produced"];
     assert_eq!(produced.as_array().map(Vec::len), Some(1), "{produced}");
@@ -3828,15 +3835,15 @@ fn a_run_fires_inner_nets_and_stops_only_when_nothing_is_enabled_anywhere() {
     );
 }
 
-/// A read addressed into a net that a body holds is answered at once
-/// (PROTOCOL.md §12.3): by its nested id it reaches the bin in the truck
-/// `Drive` took, as it was at the launch, at its version, and says which
-/// firing holds it; an inject by its nested id is `held_by_firing`, naming
-/// that firing; a path through the taken token names no net, since a path
-/// names a net as the marking stands; and an address that names nothing is
-/// `unknown_net` at once, whatever is in flight.
+/// A read addressed into a net that a transition function holds is answered
+/// at once (PROTOCOL.md §12.3): by its nested id it reaches the bin in the
+/// truck `Drive` took, as it was at the launch, at its version, and says
+/// which firing holds it; an inject by its nested id is `held_by_firing`,
+/// naming that firing; a path through the taken token names no net, since a
+/// path names a net as the marking stands; and an address that names
+/// nothing is `unknown_net` at once, whatever is in flight.
 #[test]
-fn a_read_of_a_net_whose_token_a_body_holds_is_answered_at_once() {
+fn a_read_of_a_net_whose_token_a_transition_function_holds_is_answered_at_once() {
     let gate = Gate::new();
     let drive = gate.clone();
     let mut h = H::over(vec![NetEntry::new("depot", move |_: &Params| {
@@ -4151,7 +4158,8 @@ fn zoo(_: &Params) -> Result<Net, LoadError> {
     zoo_at(None)
 }
 
-/// [`zoo`], with the body of `Move` held at `gate` when there is one.
+/// [`zoo`], with the transition function of `Move` held at `gate` when
+/// there is one.
 fn zoo_at(gate: Option<Gate>) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let pen = b.place::<Animal>("Pen");
@@ -4888,11 +4896,11 @@ fn a_failed_firing_tells_what_was_shown_and_shows_it_again() {
     assert_eq!(find(&lines, "failed")["kind"], "transition_function");
 }
 
-/// `set_filter`, like `query` and `distinct`, is answered while a body
-/// runs, and what is told after it goes through the filter it set: the
-/// landing of a firing launched before it too.
+/// `set_filter`, like `query` and `distinct`, is answered while a
+/// transition function runs, and what is told after it goes through the
+/// filter it set: the landing of a firing launched before it too.
 #[test]
-fn set_filter_and_query_are_answered_while_a_body_runs() {
+fn set_filter_and_query_are_answered_while_a_transition_function_runs() {
     let gate = Gate::new();
     let held = gate.clone();
     let mut h = zoo_over(
@@ -4915,10 +4923,14 @@ fn set_filter_and_query_are_answered_while_a_body_runs() {
     );
     gate.arrivals(1);
     let lines = h.send("query", json!({}));
-    assert_eq!(tags(&lines), ["#5"], "a read, answered while the body runs");
+    assert_eq!(
+        tags(&lines),
+        ["#5"],
+        "a read, answered while the function runs"
+    );
     assert_eq!(
         lines[0]["result"]["count"], 4,
-        "Robin is in the body's hands: three animals and the note"
+        "Robin is in the function's hands: three animals and the note"
     );
     assert_eq!(tags(&h.send("distinct", json!({"key": "class"}))), ["#6"]);
     assert_eq!(
@@ -4973,8 +4985,8 @@ fn a_filter_on_an_inner_net_projects_that_net_alone() {
     assert_eq!(outer["marking"]["places"]["Lot"]["tokens"][0]["id"], "0");
 
     // Inside, `Move` takes from `In` (hidden) and gives to `Out` (shown).
-    // Its body takes a thread of the loaded net's capacity, which the
-    // loaded net's own `enabled` tells.
+    // Its transition function takes a thread of the loaded net's capacity,
+    // which the loaded net's own `enabled` tells.
     let lines = h.send("fire", json!({"wait": true}));
     let event = &lines[0]["params"]["event"];
     assert_eq!(event["method"], "launched");
@@ -5274,7 +5286,8 @@ fn carousel(params: &Params) -> Result<Net, LoadError> {
     carousel_at(params, None)
 }
 
-/// [`carousel`], with the body of `Spin` held at `gate` when there is one.
+/// [`carousel`], with the transition function of `Spin` held at `gate` when
+/// there is one.
 fn carousel_at(params: &Params, gate: Option<Gate>) -> Result<Net, LoadError> {
     let mut inner = NetBuilder::new();
     let todo = inner.place::<u32>("Todo");
@@ -5638,9 +5651,9 @@ fn get_state_lists_the_controls_and_the_styles() {
 
 /// A press of a control that fires is a `fire` of its transition: its
 /// launch told first, then its answer at launch with the version after it,
-/// then the landing once the body returns; the firing is logged and counted
-/// as any firing is. A press of any other control tells its events first,
-/// as ordinary notifications, then its answer.
+/// then the landing once the transition function returns; the firing is
+/// logged and counted as any firing is. A press of any other control tells
+/// its events first, as ordinary notifications, then its answer.
 #[test]
 fn press_runs_the_control_and_tells_its_events_first() {
     let mut h = panel_loaded();
@@ -5883,9 +5896,9 @@ fn a_net_a_control_puts_in_place_of_another_is_followed() {
     }
 }
 
-// ----- how long an inline body took --------------------------------------------
+// ----- how long an inline transition function took -----------------------------
 
-/// How long each body below takes, at least.
+/// How long each transition function below takes, at least.
 const NAP: Duration = Duration::from_millis(10);
 
 /// [`NAP`] as the wire's `duration_ms`.
@@ -5912,8 +5925,8 @@ fn napping(items: &[u32]) -> Net {
     b.build().expect("the napping net builds")
 }
 
-/// Bodies inside, which the call that fires them waits for, and one of the
-/// loaded net, each taking [`NAP`]: `cot`, a napping net in a token of
+/// Functions inside, which the call that fires them waits for, and one of
+/// the loaded net, each taking [`NAP`]: `cot`, a napping net in a token of
 /// `Cots`, with 1 then 13 in it; `den`, the same net as the subnet of the
 /// subnet place `Den`; and `tender`, whose `Tend` takes a number from
 /// `Ticks` (1, then 13) and reads the `Chart`, sleeping, and refuses 13,
@@ -5982,10 +5995,10 @@ fn ms(value: &Value) -> f64 {
 
 /// A firing inside a token's net and one inside a subnet are waited for
 /// within the `fire` or the tick that fired them: each `landed` and log entry
-/// carries the time the body took, and so does the log entry of one that
-/// failed.
+/// carries the time the transition function took, and so does the log entry
+/// of one that failed.
 #[test]
-fn a_firing_inside_carries_the_time_its_body_took() {
+fn a_firing_inside_carries_the_time_its_transition_function_took() {
     for net in ["cot", "den"] {
         let mut h = sleepy(net);
         let lines = h.send("fire", json!({"wait": true}));
@@ -6018,11 +6031,11 @@ fn a_firing_inside_carries_the_time_its_body_took() {
     }
 }
 
-/// An outer body with a read arc runs off the owner's thread as every
-/// outer body does: it is told as `launched`, then `landed` or `failed`,
-/// and logged as fired or failed.
+/// An outer transition function with a read arc runs off the owner's thread
+/// as every outer function does: it is told as `launched`, then `landed` or
+/// `failed`, and logged as fired or failed.
 #[test]
-fn an_outer_body_with_a_read_arc_is_launched_and_landed() {
+fn an_outer_transition_function_with_a_read_arc_is_launched_and_landed() {
     let mut h = sleepy("tender");
     let lines = h.send("fire", json!({"wait": true}));
     assert_eq!(
@@ -6069,10 +6082,10 @@ fn an_outer_body_with_a_read_arc_is_launched_and_landed() {
 }
 
 /// A press that fires is a `fire` of its transition, answered at launch:
-/// the landing that follows carries the time the body took, as any
-/// firing's does.
+/// the landing that follows carries the time the transition function took,
+/// as any firing's does.
 #[test]
-fn a_pressed_firing_carries_the_time_its_body_took() {
+fn a_pressed_firing_carries_the_time_its_transition_function_took() {
     let mut h = sleepy("tender");
     let lines = h.send("press", json!({"control": "tend"}));
     assert_eq!(
@@ -6085,7 +6098,7 @@ fn a_pressed_firing_carries_the_time_its_body_took() {
 // ----- the net's own code panicking ---------------------------------------------
 
 /// A parameter whose `Clone` panics: a parameter arc copies it while its
-/// transition launches, before the body runs.
+/// transition launches, before the transition function runs.
 #[derive(Debug)]
 struct Brittle;
 
@@ -6249,11 +6262,11 @@ fn unlucky(_: &Params) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
-/// A key function that panics as a firing lands, on a token the body
-/// passed on, fails that firing: nothing lands, the token is back in `In`
-/// with its id, a run stops on it, and the owner serves on. One that panics
-/// on a token an inject brings refuses it, `invalid_token`, and puts
-/// nothing.
+/// A key function that panics as a firing lands, on a token the transition
+/// function passed on, fails that firing: nothing lands, the token is back
+/// in `In` with its id, a run stops on it, and the owner serves on. One
+/// that panics on a token an inject brings refuses it, `invalid_token`, and
+/// puts nothing.
 #[test]
 fn a_key_function_panicking_fails_a_landing_and_refuses_an_inject() {
     let mut h = H::over(vec![NetEntry::new("unlucky", unlucky)]);
@@ -6274,7 +6287,7 @@ fn a_key_function_panicking_fails_a_landing_and_refuses_an_inject() {
     );
     assert_eq!(
         failed["kind"], "result",
-        "the body returned; its result could not be placed"
+        "the function returned; its result could not be placed"
     );
     let error = failed["error"].as_str().unwrap();
     assert!(

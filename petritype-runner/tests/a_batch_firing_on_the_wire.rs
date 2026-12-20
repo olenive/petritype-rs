@@ -26,10 +26,10 @@ use gate::{Gate, Wakes, settle};
 
 /// `Throw` takes two lumps a time from `Clay`, which holds seven, reads the
 /// wheel, and puts a pot a time into `Greenware`, which holds six: it fires
-/// in batches of 2 to 3, waits for its launch, and its body waits at
-/// `gate`. `Roll` takes a ball of dough a time from `Dough`, which holds
-/// two, in batches of any number, inline. `Pass` moves a pot from `Shelf`,
-/// one a firing, inline.
+/// in batches of 2 to 3, waits for its launch, and its transition function
+/// waits at `gate`. `Roll` takes a ball of dough a time from `Dough`, which
+/// holds two, in batches of any number, inline. `Pass` moves a pot from
+/// `Shelf`, one a firing, inline.
 fn pottery(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let clay = b.place::<u32>("Clay");
@@ -140,8 +140,8 @@ fn bakery(_: &Params) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
-/// An owner over `pottery`, `Throw`'s body held at `gate` until the test
-/// lets it go, and `bakery`.
+/// An owner over `pottery`, `Throw`'s transition function held at `gate`
+/// until the test lets it go, and `bakery`.
 struct H {
     owner: Owner,
     wakes: Wakes,
@@ -200,8 +200,8 @@ impl H {
         lines.last().unwrap()["result"].clone()
     }
 
-    /// Lets the body held at the gate go, waits for its return, and feeds
-    /// it: the lines of its landing.
+    /// Lets the transition function held at the gate go, waits for its
+    /// return, and feeds it: the lines of its landing.
     fn let_go(&mut self) -> Vec<Value> {
         self.wakes.all_taken();
         self.gate.open();

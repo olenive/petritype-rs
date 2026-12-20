@@ -32,8 +32,8 @@ use gate::{Gate, Wakes, settle};
 mod nets;
 
 /// `Receiving -Sort-> Sorted` at priority 2, `Sort` reading the rate in
-/// `Rates`, up to two firings of it in flight, each body held at `gate`;
-/// and `Hold`, at 0, taking from `Lows`.
+/// `Rates`, up to two firings of it in flight, each transition function
+/// held at `gate`; and `Hold`, at 0, taking from `Lows`.
 fn sorting(_: &Params, gate: &Gate) -> Result<petritype::Net, LoadError> {
     let mut b = NetBuilder::new();
     let receiving = b.place::<u32>("Receiving");
@@ -74,7 +74,7 @@ struct H {
     next: u64,
 }
 
-/// What builds a net here, its bodies held at the gate it is handed.
+/// What builds a net here, its functions held at the gate it is handed.
 type Factory = fn(&Params, &Gate) -> Result<petritype::Net, LoadError>;
 
 impl H {
@@ -131,17 +131,17 @@ impl H {
         lines.last().expect("an answer")["result"].clone()
     }
 
-    /// Lets the `bodies` held go, and feeds their returns.
-    fn let_go(&mut self, bodies: usize) -> Vec<Value> {
+    /// Lets the `calls` held go, and feeds their returns.
+    fn let_go(&mut self, calls: usize) -> Vec<Value> {
         let gate = self.gate.clone();
-        self.let_go_at(&gate, bodies)
+        self.let_go_at(&gate, calls)
     }
 
-    /// Lets the `bodies` held at `gate` go, and feeds their returns.
-    fn let_go_at(&mut self, gate: &Gate, bodies: usize) -> Vec<Value> {
+    /// Lets the `calls` held at `gate` go, and feeds their returns.
+    fn let_go_at(&mut self, gate: &Gate, calls: usize) -> Vec<Value> {
         self.wakes.all_taken();
         gate.open();
-        self.wakes.take(bodies);
+        self.wakes.take(calls);
         settle(&mut self.owner, &self.wakes, Input::Returned, false)
             .into_iter()
             .filter_map(|outgoing| match outgoing {
@@ -280,8 +280,8 @@ fn a_refusal_is_passed_on_in_the_librarys_words() {
 }
 
 /// `Harbour`, a subnet place whose subnet has the port `Bay`, holding 5;
-/// and `Look`, which reads the bay through the port, its body held at
-/// `gate`.
+/// and `Look`, which reads the bay through the port, its transition
+/// function held at `gate`.
 fn harbour(_: &Params, gate: &Gate) -> Result<petritype::Net, LoadError> {
     let mut b = NetBuilder::new();
     let bay = b.place::<u32>("Bay");
@@ -382,8 +382,8 @@ fn bay() -> Result<Net, LoadError> {
 
 /// `Tower` and `Street` each hold a bay; `Watch` reads the tower's, up to
 /// two firings in flight, and `Tow` takes the street's on to `Yard`, each
-/// body held at `gate`. Declared exposed, so that a request may write into
-/// the bays.
+/// transition function held at `gate`. Declared exposed, so that a request
+/// may write into the bays.
 fn garage(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let tower = b.place_nested::<Net>("Tower");
@@ -502,8 +502,9 @@ fn a_change_into_a_net_a_firing_holds_is_refused_naming_the_firings() {
 }
 
 /// `Parcels` and `Labels`: `Sort` takes a parcel and a label, up to two
-/// firings in flight; the body of the one that takes 7 waits at `first` and
-/// lands, and the body of the one that takes 9 waits at `second` and fails.
+/// firings in flight; the transition function of the one that takes 7 waits
+/// at `first` and lands, and the function of the one that takes 9 waits at
+/// `second` and fails.
 fn sorter(first: &Gate, second: &Gate) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let parcels = b.place::<u32>("Parcels");
@@ -590,8 +591,8 @@ fn a_failure_after_another_landing_tells_what_it_put_back_through_the_filter() {
 }
 
 /// `Dock`, a subnet place whose subnet has the port `Lot`, holding a bay;
-/// `Look` reads the lot through the port, its body held at `gate`. Both
-/// nets are declared exposed.
+/// `Look` reads the lot through the port, its transition function held at
+/// `gate`. Both nets are declared exposed.
 fn dock(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let lot = b.place_nested::<Net>("Lot");
@@ -643,8 +644,8 @@ fn a_net_read_at_a_port_by_the_net_around_takes_no_inject() {
 }
 
 /// An owner over `nets` loaded with `net` on a simulated clock that stands
-/// still, and the lines of each request sent to it, every body's return
-/// followed.
+/// still, and the lines of each request sent to it, every transition
+/// function's return followed.
 struct Still {
     owner: Owner,
     wakes: Wakes,
@@ -923,10 +924,11 @@ fn loading(_: &Params) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
-/// A body's write into the net its token carries is told with the label
-/// of the token it put, and its `landed` with the label the carrier had as
-/// it landed, though the step that lands `Load` reserves `Ship` on the
-/// crate at once, which holds the crate and its net from then on.
+/// A transition function's write into the net its token carries is told
+/// with the label of the token it put, and its `landed` with the label the
+/// carrier had as it landed, though the step that lands `Load` reserves
+/// `Ship` on the crate at once, which holds the crate and its net from then
+/// on.
 #[test]
 fn a_write_into_a_carried_net_tells_its_label_though_the_same_call_takes_the_carrier() {
     let mut h = Still::loaded(vec![NetEntry::new("loading", loading)], "loading");
@@ -965,10 +967,10 @@ fn crate_id(h: &mut Still) -> Value {
     state[0]["result"]["marking"]["places"]["Crates"]["tokens"][0]["nets"][0]["nested_id"].clone()
 }
 
-/// A filter on the crate's own net judges what a body wrote into it as it
-/// was at the write: the 8 `Load` puts into the hold is told `added`, not
-/// hidden, though the step that lands `Load` reserves `Ship` on the crate,
-/// which holds the crate and its net from then on.
+/// A filter on the crate's own net judges what a transition function wrote
+/// into it as it was at the write: the 8 `Load` puts into the hold is told
+/// `added`, not hidden, though the step that lands `Load` reserves `Ship`
+/// on the crate, which holds the crate and its net from then on.
 #[test]
 fn a_filter_judges_a_write_into_a_carried_net_as_it_was_though_the_same_call_takes_the_carrier() {
     let mut h = Still::loaded(vec![NetEntry::new("loading", loading)], "loading");

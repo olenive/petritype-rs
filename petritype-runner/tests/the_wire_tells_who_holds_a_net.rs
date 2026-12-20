@@ -24,7 +24,7 @@ mod gate;
 
 use gate::{Gate, Wakes, settle};
 
-/// The real-time limit of a body that is abandoned here.
+/// The real-time limit of a transition function that is abandoned here.
 const LIMIT: Duration = Duration::from_millis(10);
 
 // ----- the nets ------------------------------------------------------------------
@@ -60,10 +60,10 @@ fn unit_templates(capacity: u32, waits: bool) -> Templates {
 }
 
 /// `Field` holds a `Unit` the `templates` build; `Hand Over` moves an order
-/// from `Orders` into it, its reach passing the order on, its body held at
-/// the gate: waiting for its launch, or, with `limit` and the real time it
-/// is read on, launched as it is chosen and abandoned once that real-time
-/// limit is up. Declared exposed.
+/// from `Orders` into it, its reach passing the order on, its transition
+/// function held at the gate: waiting for its launch, or, with `limit` and
+/// the real time it is read on, launched as it is chosen and abandoned once
+/// that real-time limit is up. Declared exposed.
 fn field_with(
     gate: &Gate,
     limit: Option<(Duration, &ManualTime)>,
@@ -161,7 +161,8 @@ fn readers(_: &Params, _: &Gate, _: &ManualTime) -> Result<Net, LoadError> {
 
 /// `Yard` holds a cart, which holds a crate, a bare net, in its nested
 /// place `Crates`, and the subnet `Axle`; `Haul` takes the cart and puts it
-/// back, its body held at the gate. Every net declared exposed.
+/// back, its transition function held at the gate. Every net declared
+/// exposed.
 fn carts(_: &Params, gate: &Gate, _: &ManualTime) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let crates = b.place_nested::<Net>("Crates");
@@ -187,8 +188,9 @@ fn carts(_: &Params, gate: &Gate, _: &ManualTime) -> Result<Net, LoadError> {
 }
 
 /// The loaded net's `Yard` holds a net whose `Lot` holds a net whose
-/// `Work` moves a job from `In` to `Out`, its body held at the gate; the
-/// middle net's own `Use` takes what its `Lot` holds and puts it back.
+/// `Work` moves a job from `In` to `Out`, its transition function held at
+/// the gate; the middle net's own `Use` takes what its `Lot` holds and puts
+/// it back.
 fn chain(_: &Params, gate: &Gate, _: &ManualTime) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let jobs = b.place::<u32>("In");
@@ -228,8 +230,8 @@ fn chain(_: &Params, gate: &Gate, _: &ManualTime) -> Result<Net, LoadError> {
 /// The subnet `Harbour`, whose port `Bay` holds a 5 and whose own `Peek`
 /// reads it, chosen by a deep step; the net around reads it through its
 /// place for the port with `Look` and takes it with `Haul`, each by name,
-/// each with the real-time limit `LIMIT`, read on `hand`. Every body waits
-/// at the gate.
+/// each with the real-time limit `LIMIT`, read on `hand`. Every transition
+/// function waits at the gate.
 fn harbour(_: &Params, gate: &Gate, hand: &ManualTime) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let bay = b.place::<u32>("Bay");
@@ -278,12 +280,13 @@ struct H {
     hand: ManualTime,
     next: u64,
     /// Whether the lines that follow while a firing is in flight are fed
-    /// too: each body's return, or, once a limit is up, a tick.
+    /// too: each transition function's return, or, once a limit is up, a
+    /// tick.
     follow: bool,
 }
 
-/// What builds a net here, its bodies held at the gate it is handed, and a
-/// real-time limit, where it has one, read on the real time handed too.
+/// What builds a net here, its functions held at the gate it is handed, and
+/// a real-time limit, where it has one, read on the real time handed too.
 type Factory = fn(&Params, &Gate, &ManualTime) -> Result<Net, LoadError>;
 
 impl H {
@@ -331,9 +334,10 @@ impl H {
         self.result("get_state", json!({"nested_id": of}))
     }
 
-    /// Fires `transition`, the first body to come to the gate, waits for it
-    /// there, so that it has begun, moves real time on to `LIMIT`, and
-    /// feeds the tick that fails its firing: the lines of both, in order.
+    /// Fires `transition`, the first transition function to come to the
+    /// gate, waits for it there, so that it has begun, moves real time on
+    /// to `LIMIT`, and feeds the tick that fails its firing: the lines of
+    /// both, in order.
     fn fire_out_of_time(&mut self, transition: &str) -> Vec<Value> {
         let mut told = self.send("fire", json!({"transition": transition}));
         self.gate.arrivals(1);
@@ -347,14 +351,14 @@ impl H {
         told
     }
 
-    /// Lets the `bodies` held go, the gate shut again for those to come,
+    /// Lets the `calls` held go, the gate shut again for those to come,
     /// and feeds their returns.
-    fn let_go(&mut self, bodies: usize) -> Vec<Value> {
+    fn let_go(&mut self, calls: usize) -> Vec<Value> {
         self.wakes.all_taken();
-        for _ in 0..bodies {
+        for _ in 0..calls {
             self.gate.let_one();
         }
-        self.wakes.take(bodies);
+        self.wakes.take(calls);
         lines(settle(&mut self.owner, &self.wakes, Input::Returned, false))
     }
 }
@@ -562,8 +566,8 @@ fn a_held_net_s_own_transition_is_held_back_by_the_room_its_holder_reserved() {
 /// through the reservation that takes it, the launch and the landing,
 /// finds every version one more than the last, and the net as the stream
 /// tells it equal to a fresh `get_state` after each: who holds it, the
-/// room its holder keeps there, what its body wrote, and its own
-/// transitions held back by that room, told by its `enabled`.
+/// room its holder keeps there, what its transition function wrote, and its
+/// own transitions held back by that room, told by its `enabled`.
 #[test]
 fn a_held_net_s_stream_alone_agrees_with_its_state_at_every_moment() {
     let mut h = H::with("field", field);
@@ -657,9 +661,10 @@ fn a_cancelled_reservation_lets_its_net_go() {
 
 /// A firing out of time fails, its function abandoned: the room it reserved
 /// in the net it took comes back as it fails, told with the holders as
-/// they were, and the function lets the net go as it returns. The body's
-/// return on its thread changes nothing of the net: a read that comes
-/// before the runner is told finds the return and tells it first.
+/// they were, and the function lets the net go as it returns. The
+/// transition function's return on its thread changes nothing of the net: a
+/// read that comes before the runner is told finds the return and tells it
+/// first.
 #[test]
 fn an_abandoned_function_gives_the_room_back_at_its_failure_and_the_net_at_its_return() {
     let mut h = H::with("slow-field", slow_field);
@@ -697,9 +702,9 @@ fn an_abandoned_function_gives_the_room_back_at_its_failure_and_the_net_at_its_r
         ]
     );
 
-    // The body returns on its thread, and a read comes before the runner
-    // is told: the read finds the function returned and tells it first, so
-    // what it answers agrees with the stream.
+    // The transition function returns on its thread, and a read comes
+    // before the runner is told: the read finds the function returned and
+    // tells it first, so what it answers agrees with the stream.
     h.wakes.all_taken();
     h.gate.let_one();
     h.wakes.take(1);
@@ -899,7 +904,7 @@ fn a_read_at_a_port_moves_the_net_across_at_each_change_of_its_holders() {
     assert_eq!(h.state(&dock)["marking_version"], v + 2);
 
     // The subnet reads its own port, chosen by a deep step, which runs its
-    // body within the call.
+    // transition function within the call.
     let outer = h.result("get_state", json!({}))["marking_version"]
         .as_u64()
         .unwrap();
@@ -946,7 +951,8 @@ fn the_net_around_a_net_that_fired_is_told_its_entries_changed() {
         json!({"enabling_degree": 1, "waiting_for_free_token": false, "firable": true,
                "waiting_for_thread": false})
     );
-    // The deep step fires `Work` inside, its body running within the call.
+    // The deep step fires `Work` inside, its transition function running
+    // within the call.
     h.gate.let_one();
     let lines = h.send("fire", json!({}));
     let told: Vec<(Value, Value)> = lines

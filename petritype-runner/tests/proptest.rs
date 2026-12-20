@@ -4,8 +4,8 @@
 //! subnet + carried-net wire operations.
 //!
 //! No TCP sockets, no subprocesses, and no wall-clock sleeps: simulated time
-//! runs on `ManualTime`, threaded bodies pause at deterministic gates, and
-//! every net enables `check_kept_answers(true)`.
+//! runs on `ManualTime`, threaded functions pause at deterministic gates,
+//! and every net enables `check_kept_answers(true)`.
 
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
@@ -90,8 +90,9 @@ impl std::fmt::Display for TryRefused {
 
 impl std::error::Error for TryRefused {}
 
-/// Ensures every gate ever handed to a threaded body is opened on drop so a
-/// test failure or shrink never hangs waiting for a worker thread.
+/// Ensures every gate ever handed to a threaded transition function is
+/// opened on drop so a test failure or shrink never hangs waiting for a
+/// worker thread.
 #[derive(Default)]
 struct GateGuard {
     gates: Vec<Gate>,
@@ -700,11 +701,11 @@ struct WorkbenchHarness {
     /// Current generation's gates, pushed per `load`/`reset`.
     current_owner_gate: Arc<Mutex<Gate>>,
     current_shadow_gate: Gate,
-    /// FIFO of `(owner_gate, shadow_gate)` for every launched `SlowWork` body
-    /// that has not yet been released.
+    /// FIFO of `(owner_gate, shadow_gate)` for every launched `SlowWork`
+    /// transition function that has not yet been released.
     held_slow: Vec<(Gate, Gate)>,
-    /// `SlowWork` bodies launched on the current gates, each of which has
-    /// come to its gate on both sides.
+    /// `SlowWork` functions launched on the current gates, each of which
+    /// has come to its gate on both sides.
     slow_launched: usize,
     gate_guard: GateGuard,
     next_id: u64,
@@ -789,12 +790,12 @@ impl WorkbenchHarness {
         Ok(resp["result"].clone())
     }
 
-    /// Holds each `SlowWork` body launched since `before` was counted, and
-    /// waits until it has come to its gate on both sides. A firing that ends
-    /// before its thread has called its function abandons it uncalled, and
-    /// whether it was called is decided on its own thread: without the wait,
-    /// a reset or a passed deadline could leave it called on one side and
-    /// not the other.
+    /// Holds each `SlowWork` transition function launched since `before`
+    /// was counted, and waits until it has come to its gate on both sides.
+    /// A firing that ends before its thread has called its function
+    /// abandons it uncalled, and whether it was called is decided on its
+    /// own thread: without the wait, a reset or a passed deadline could
+    /// leave it called on one side and not the other.
     fn record_slow_launches(&mut self, before: usize) {
         let after = self
             .shadow
@@ -967,7 +968,7 @@ impl WorkbenchHarness {
                     sg.let_one();
                     self.shadow_wakes
                         .recv_timeout(PATIENCE)
-                        .expect("shadow body returns");
+                        .expect("shadow function returns");
                     let _ = self.shadow.catch_up();
                 }
             }
@@ -2020,8 +2021,8 @@ proptest! {
 
     /// Property A: randomized wire command sequences over a workbench net with
     /// timing, parameters, reservations, retries, place limits, and threaded
-    /// bodies agree with core `Net` truth after every command, obey still-clock
-    /// wire laws, and never panic on malformed requests.
+    /// functions agree with core `Net` truth after every command, obey
+    /// still-clock wire laws, and never panic on malformed requests.
     #[test]
     fn runner_command_sequence_agrees_with_core(
         ops in proptest::collection::vec(arb_workbench_op(), 15..=40),

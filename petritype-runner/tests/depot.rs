@@ -650,7 +650,7 @@ fn named_parameters_are_checked_at_build() {
 
 // ----- the wire ----------------------------------------------------------------
 
-/// The depot behind an `Owner`, loaded, and the returns of its bodies.
+/// The depot behind an `Owner`, loaded, and the returns of its functions.
 struct Wire {
     owner: Owner,
     wakes: Wakes,
@@ -674,8 +674,8 @@ impl Wire {
         wire
     }
 
-    /// The lines of a request, and those of each body's return while a
-    /// firing is in flight.
+    /// The lines of a request, and those of each transition function's
+    /// return while a firing is in flight.
     fn send(&mut self, method: &str, params: Value) -> Vec<Value> {
         self.next += 1;
         let request = Input::Request(Request {

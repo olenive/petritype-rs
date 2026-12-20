@@ -6,7 +6,7 @@
 //! deadline; the refusal `not_due`; and a run that goes `until` an
 //! instant, stops for the clock, or wakes at the next due instant. No test
 //! sleeps: clocks stand still, or follow a `ManualTime` the test moves by
-//! hand, and gates hold bodies open.
+//! hand, and gates hold functions open.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -86,9 +86,9 @@ fn oven(params: &Params, source: Option<&ManualTime>) -> Result<Net, LoadError> 
     Ok(b.build()?)
 }
 
-/// `Tray [1] -Glaze-> Tray`: `Glaze`'s body waits at `gate` on a thread of
-/// its own, and each of its firings must land within ten seconds of its
-/// launch on the net's clock. On `source`, when given.
+/// `Tray [1] -Glaze-> Tray`: `Glaze`'s transition function waits at `gate`
+/// on a thread of its own, and each of its firings must land within ten
+/// seconds of its launch on the net's clock. On `source`, when given.
 fn glazier(gate: &Gate, source: Option<&ManualTime>) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     if let Some(source) = source {
@@ -151,9 +151,9 @@ struct H {
     owner: Owner,
     wakes: Wakes,
     next: u64,
-    /// Whether the owner's wakes are followed, a body's return awaited and
-    /// a limit's tick fed; off where a clock follows a `ManualTime`, whose
-    /// wakes are the test's to bring.
+    /// Whether the owner's wakes are followed, a transition function's
+    /// return awaited and a limit's tick fed; off where a clock follows a
+    /// `ManualTime`, whose wakes are the test's to bring.
     follow: bool,
 }
 
@@ -262,24 +262,24 @@ fn the_topology_tells_each_timing_and_deadline_as_declared() {
             "Bake", "Restock", "Open", "Light", "Sweep", "Glaze", "Count",
         ];
         let places: Vec<_> = names.iter().map(|name| place(&mut b, name)).collect();
-        let body = |_: Lent<u32>| {};
+        let function = |_: Lent<u32>| {};
         let arc = |at: usize| (TakeArc::new(places[at]).named("in"),);
-        b.transition("Bake", arc(0), (), body)
+        b.transition("Bake", arc(0), (), function)
             .timing(Timing::after(Parameter::named("proof")));
-        b.transition("Restock", arc(1), (), body)
+        b.transition("Restock", arc(1), (), function)
             .timing(Timing::every(secs(60)).anchor(start() + secs(7)));
-        b.transition("Open", arc(2), (), body)
+        b.transition("Open", arc(2), (), function)
             .timing(Timing::daily_at("08:00", "+01:00"));
-        b.transition("Light", arc(3), (), body)
+        b.transition("Light", arc(3), (), function)
             .timing(Timing::function("first_light", (), |at: SystemTime| {
                 at.checked_add(secs(5))
             }));
-        b.transition("Sweep", arc(4), (), body)
+        b.transition("Sweep", arc(4), (), function)
             .timing(Timing::every(secs(1_800)))
             .net_time_deadline(Timing::daily_at("18:00:30", "-05:30"));
-        b.transition("Glaze", arc(5), (), body)
+        b.transition("Glaze", arc(5), (), function)
             .net_time_deadline(Timing::after(Duration::from_millis(1_500)));
-        b.transition("Count", arc(6), (), body);
+        b.transition("Count", arc(6), (), function);
         Ok(b.build()?)
     });
     let mut h = H::over(vec![entry]);

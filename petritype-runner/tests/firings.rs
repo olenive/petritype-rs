@@ -1,10 +1,11 @@
 //! What the shared recordings cannot show exactly, the runner's own (PROTOCOL.md
-//! §6.3): several firings in flight, landing as their bodies return; a request
-//! beside a running net's firing; waiting for a thread; a firing cancelled by
-//! `reset` and by `load`, whose function keeps the new net from launching until
-//! its return is told with its generation; and `threads` at `load`. Every body
-//! that must still run when the test looks is held at a gate, and a return is
-//! awaited through the owner's wake, so that no line depends on timing.
+//! §6.3): several firings in flight, landing as their functions return; a
+//! request beside a running net's firing; waiting for a thread; a firing
+//! cancelled by `reset` and by `load`, whose function keeps the new net
+//! from launching until its return is told with its generation; and
+//! `threads` at `load`. Every transition function that must still run when
+//! the test looks is held at a gate, and a return is awaited through the
+//! owner's wake, so that no line depends on timing.
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -18,19 +19,20 @@ use petritype_runner::{
 };
 use serde_json::{Value, json};
 
-/// How long a test waits for a body to start or to return before it fails.
+/// How long a test waits for a transition function to start or to return
+/// before it fails.
 const PATIENCE: Duration = Duration::from_secs(10);
 
 // ----- a gate ------------------------------------------------------------------
 
-/// The test's side of a gate: it hears each body that reaches the gate, and
-/// lets one through at a time.
+/// The test's side of a gate: it hears each transition function that
+/// reaches the gate, and lets one through at a time.
 struct Gate {
     reached: Receiver<()>,
     open: Sender<()>,
 }
 
-/// The bodies' side of a gate.
+/// The functions' side of a gate.
 #[derive(Clone)]
 struct Held {
     reached: Sender<()>,
@@ -50,7 +52,8 @@ fn gate() -> (Gate, Held) {
 }
 
 impl Held {
-    /// Says the body has started, then waits until the test lets it go.
+    /// Says the transition function has started, then waits until the test
+    /// lets it go.
     fn hold(&self) {
         let _ = self.reached.send(());
         let _ = self.open.lock().unwrap().recv();
@@ -58,16 +61,16 @@ impl Held {
 }
 
 impl Gate {
-    /// Waits until a body has reached the gate.
+    /// Waits until a transition function has reached the gate.
     fn reached(&self) {
         self.reached
             .recv_timeout(PATIENCE)
-            .expect("a body reached the gate");
+            .expect("a function reached the gate");
     }
 
-    /// Lets one body through.
+    /// Lets one transition function through.
     fn open(&self) {
-        self.open.send(()).expect("a body waits at the gate");
+        self.open.send(()).expect("a function waits at the gate");
     }
 }
 
@@ -126,8 +129,8 @@ fn yard(held: Held) -> impl Fn(&Params) -> Result<Net, LoadError> + Send + Sync 
 // ----- the harness -------------------------------------------------------------
 
 /// An owner over one net, `yard` unless a test names another, and the
-/// channel its bodies' returns are told on. Nothing is fed but what a test
-/// feeds.
+/// channel its functions' returns are told on. Nothing is fed but what a
+/// test feeds.
 struct Runner {
     owner: Owner,
     returns: Receiver<()>,
@@ -200,18 +203,19 @@ impl Runner {
         }))
     }
 
-    /// Waits for the next body's return, told by the wake, and feeds it.
+    /// Waits for the next transition function's return, told by the wake,
+    /// and feeds it.
     fn returned(&mut self) -> Vec<Value> {
         self.returned_together(1)
     }
 
-    /// Waits until `bodies` bodies have returned, told by the wake, and
-    /// feeds their returns as one: they land together.
-    fn returned_together(&mut self, bodies: usize) -> Vec<Value> {
-        for _ in 0..bodies {
+    /// Waits until `calls` calls have returned, told by the wake,
+    /// and feeds their returns as one: they land together.
+    fn returned_together(&mut self, calls: usize) -> Vec<Value> {
+        for _ in 0..calls {
             self.returns
                 .recv_timeout(PATIENCE)
-                .expect("a body returned and the wake said so");
+                .expect("a function returned and the wake said so");
         }
         self.feed(Input::Returned)
     }
@@ -259,7 +263,7 @@ fn capacities(lines: &[Value]) -> Vec<Value> {
 // ----- several firings in flight -----------------------------------------------
 
 #[test]
-fn two_firings_in_flight_land_as_their_bodies_return_each_answered_at_launch() {
+fn two_firings_in_flight_land_as_their_functions_return_each_answered_at_launch() {
     let (gate, held) = gate();
     let mut runner = Runner::loaded(held, 4);
 
@@ -269,7 +273,7 @@ fn two_firings_in_flight_land_as_their_bodies_return_each_answered_at_launch() {
         runner.answer(&first)["result"],
         json!({"firings": [{"firing": 1, "transition": "Slow"}], "marking_version": 1,
                "running": false}),
-        "answered at launch, with no status: its body runs on"
+        "answered at launch, with no status: its function runs on"
     );
     assert_eq!(
         capacities(&first),
@@ -339,7 +343,7 @@ fn a_fire_with_wait_is_answered_once_its_firing_has_ended_and_others_are_served_
     assert_eq!(
         runner.answer(&quick)["result"]["firings"][0]["status"],
         "landed",
-        "an inline body lands within its request"
+        "an inline function lands within its request"
     );
     gate.open();
     let ended = runner.returned();
@@ -408,7 +412,7 @@ fn a_request_beside_a_running_net_s_firing_is_judged_at_once_and_a_refusal_stops
 // ----- waiting for a thread ----------------------------------------------------------
 
 #[test]
-fn a_transition_whose_body_does_not_fit_waits_for_a_thread_and_a_named_fire_of_it_is_refused() {
+fn a_transition_whose_function_does_not_fit_waits_for_a_thread_and_its_named_fire_is_refused() {
     let (gate, held) = gate();
     let mut runner = Runner::loaded(held, 1);
 
@@ -441,7 +445,8 @@ fn a_transition_whose_body_does_not_fit_waits_for_a_thread_and_a_named_fire_of_i
             .starts_with("firing \"Slow\" by name is refused: "),
         "{refused:#?}"
     );
-    // A step passes over it, and an inline body needs no thread.
+    // A step passes over it, and an inline transition function needs no
+    // thread.
     let step = runner.send("step", json!({}));
     assert_eq!(
         runner.answer(&step)["result"]["firings"],
@@ -619,7 +624,7 @@ fn a_press_that_fires_is_answered_at_launch_and_refused_as_a_fire_is() {
         runner.answer(&pressed)["result"],
         json!({"status": "pressed", "firings": [{"firing": 1, "transition": "Slow"}],
                "marking_version": 1}),
-        "the press's body runs on, beyond the request"
+        "the press's function runs on, beyond the request"
     );
     gate.reached();
     let refused = runner.send("press", json!({"control": "off"}));
@@ -635,12 +640,12 @@ fn a_press_that_fires_is_answered_at_launch_and_refused_as_a_fire_is() {
 // ----- a failure anywhere in a running net's tree --------------------------------
 
 /// A belfry: `Swing` takes the one bell of `Bell` and puts it back, its
-/// body held at `held`: a run's first turn, in flight while a test sends
-/// its requests. `Crack` takes a shard of `Shards` and fails, inline, and
-/// the control `crack` fires it; `Shatter` takes a pane of `Glass` and
-/// fails on a thread; `Fill` takes an order of `Orders`, waits for its
-/// launch and fails, inline. `Shatter` and `Fill` are switched off, for a
-/// run never to take them. The subnet place `Loft` holds a net whose
+/// transition function held at `held`: a run's first turn, in flight while
+/// a test sends its requests. `Crack` takes a shard of `Shards` and fails,
+/// inline, and the control `crack` fires it; `Shatter` takes a pane of
+/// `Glass` and fails on a thread; `Fill` takes an order of `Orders`, waits
+/// for its launch and fails, inline. `Shatter` and `Fill` are switched off,
+/// for a run never to take them. The subnet place `Loft` holds a net whose
 /// subnet place `Nest` holds a net whose `Hoot` takes a mouse of `Mice`, a
 /// port, empty, and fails, inline: once a mouse is put there, the net's
 /// choice goes to it first. The belfry and `Loft` are exposed, for a host
@@ -723,7 +728,7 @@ fn belfry(held: Held) -> impl Fn(&Params) -> Result<Net, LoadError> + Send + Syn
     }
 }
 
-/// A body's failure.
+/// A transition function's failure.
 #[derive(Debug)]
 struct Cracked;
 
@@ -953,12 +958,13 @@ impl std::fmt::Display for Broke {
 impl std::error::Error for Broke {}
 
 /// A forge, as in the Python runner's tests: `Toll` takes the one bell of
-/// `Bells` into `Tolled`, its body held at `held`, failing once let go
-/// when `toll_fails`: a run's first turn, in flight while a test sends its
-/// requests, so that the run launches nothing else and `Strike` is the
-/// host's to fire. `Strike` takes iron of `Iron` into `Struck` on a thread,
-/// failing on a 0 at once, and passing anything else on once let go at
-/// `held`. The forge is exposed, for a host to put iron in.
+/// `Bells` into `Tolled`, its transition function held at `held`, failing
+/// once let go when `toll_fails`: a run's first turn, in flight while a
+/// test sends its requests, so that the run launches nothing else and
+/// `Strike` is the host's to fire. `Strike` takes iron of `Iron` into
+/// `Struck` on a thread, failing on a 0 at once, and passing anything else
+/// on once let go at `held`. The forge is exposed, for a host to put iron
+/// in.
 fn forge(
     held: Held,
     toll_fails: bool,

@@ -9,8 +9,8 @@
 //! reservations left says it waits for a launch; and a reset ends a
 //! reservation as a cancelled firing. A reservation of a switched-off
 //! transition is not launched; `cancel` and a press of a cancel control end
-//! one reservation as cancelled. Every body that must still run when the
-//! test looks is held at a gate; none sleeps.
+//! one reservation as cancelled. Every transition function that must still
+//! run when the test looks is held at a gate; none sleeps.
 
 use std::time::Duration;
 
@@ -29,12 +29,12 @@ mod gate;
 use gate::{Gate, Wakes, settle};
 
 /// `Go` waits for its launch: it takes a car from `Queue` and reads the
-/// `Light`, and its body runs inline, so that it lands within the call that
-/// launches it. `Plain` takes from `Waiting`, its body held at the gate on
-/// a thread of its own. `Slow` waits for its launch too, takes from
-/// `Spare`, and its body runs on a thread, held at the gate. The controls:
-/// `go` launches `Go`, a button; `go_with` launches it with a text; and
-/// `fire_go` fires it.
+/// `Light`, and its transition function runs inline, so that it lands
+/// within the call that launches it. `Plain` takes from `Waiting`, its
+/// function held at the gate on a thread of its own. `Slow` waits for its
+/// launch too, takes from `Spare`, and its function runs on a thread, held
+/// at the gate. The controls: `go` launches `Go`, a button; `go_with`
+/// launches it with a text; and `fire_go` fires it.
 fn crossing(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let queue = b.place::<u32>("Queue");
@@ -177,9 +177,9 @@ fn dock(_: &Params, _: &Gate) -> Result<Net, LoadError> {
 }
 
 /// `Lounge` is a subnet place whose subnet's `Rest`, which waits for its
-/// launch, takes a guest from its `Sofa`, its body on a thread of its own;
-/// the net around has no transition, so an unnamed `fire` takes its turn
-/// inside.
+/// launch, takes a guest from its `Sofa`, its transition function on a
+/// thread of its own; the net around has no transition, so an unnamed
+/// `fire` takes its turn inside.
 fn lounge(_: &Params, _: &Gate) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let sofa = b.place::<u32>("Sofa");
@@ -200,7 +200,7 @@ fn lounge(_: &Params, _: &Gate) -> Result<Net, LoadError> {
 
 /// `Lounge` as in [`lounge`], beside `Plain`, which takes from the port
 /// `Waiting`, empty until a token is injected, two firings at once, each
-/// body held at the gate on a thread of its own.
+/// transition function held at the gate on a thread of its own.
 fn parlour(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let sofa = b.place::<u32>("Sofa");
@@ -230,7 +230,7 @@ fn parlour(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
-/// What builds a net here, its bodies held at the gate it is handed.
+/// What builds a net here, its functions held at the gate it is handed.
 type Factory = fn(&Params, &Gate) -> Result<Net, LoadError>;
 
 struct H {
@@ -334,24 +334,25 @@ impl H {
         self.result("get_state", json!({}))
     }
 
-    /// Lets the bodies held at the gate go, and feeds the `bodies` returns.
-    fn let_go(&mut self, bodies: usize) -> Vec<Value> {
+    /// Lets the functions held at the gate go, and feeds the `calls`
+    /// returns.
+    fn let_go(&mut self, calls: usize) -> Vec<Value> {
         self.wakes.all_taken();
         self.gate.open();
-        self.land(bodies)
+        self.land(calls)
     }
 
-    /// Lets one body held at the gate, or the next to come, through, and
-    /// feeds its return.
+    /// Lets one transition function held at the gate, or the next to come,
+    /// through, and feeds its return.
     fn let_one(&mut self) -> Vec<Value> {
         self.wakes.all_taken();
         self.gate.let_one();
         self.land(1)
     }
 
-    /// Feeds the next `bodies` returns.
-    fn land(&mut self, bodies: usize) -> Vec<Value> {
-        self.wakes.take(bodies);
+    /// Feeds the next `calls` returns.
+    fn land(&mut self, calls: usize) -> Vec<Value> {
+        self.wakes.take(calls);
         settle(&mut self.owner, &self.wakes, Input::Returned, false)
             .into_iter()
             .filter_map(|outgoing| match outgoing {
@@ -581,7 +582,7 @@ fn a_reservation_takes_no_thread_and_its_launch_waits_for_one() {
     assert_eq!(state["transitions"]["Slow"]["reserved"], json!([]));
     assert_eq!(
         state["transitions"]["Slow"]["in_flight"][0]["firing"], 2,
-        "launched, its body held at the gate"
+        "launched, its function held at the gate"
     );
     h.let_one();
 }
@@ -611,8 +612,8 @@ fn a_reservation_at_a_port_carries_the_subnet_s_version() {
 /// `launch` names the transition, for its oldest reservation, and is
 /// answered at launch as a named `fire` is; its `launched` tells no tokens,
 /// since its `reserved` told them, and carries no `launch_value` when none
-/// was handed. An inline body lands within the launch, so its answer
-/// carries its end. The log names what the reservation took.
+/// was handed. An inline transition function lands within the launch, so
+/// its answer carries its end. The log names what the reservation took.
 #[test]
 fn a_launch_is_answered_as_a_named_fire_and_its_launched_tells_no_tokens() {
     let mut h = H::crossing();
@@ -998,8 +999,8 @@ fn a_launch_in_a_net_a_token_carries_is_told_and_answered_as_a_firing_inside() {
 }
 
 /// A launch addressed by a path launches in a subnet too, the firing named
-/// by its id; a body on a thread of its own runs and lands within the
-/// request, its `enabled`s told after its `launched`.
+/// by its id; a transition function on a thread of its own runs and lands
+/// within the request, its `enabled`s told after its `launched`.
 #[test]
 fn a_launch_in_a_subnet_by_its_path_lands_within_the_request() {
     let mut h = H::with("lounge", lounge, 4);
@@ -1026,11 +1027,11 @@ fn a_launch_in_a_subnet_by_its_path_lands_within_the_request() {
 }
 
 /// A launch in a net inside is held to the threads of the loaded tree, the
-/// bodies anywhere in it counted: with the one thread taken by a body of
-/// the loaded net, it is refused `waiting_for_thread` in the words a named
-/// `fire` refused so is given, and the reservation stands; a launch of
-/// nothing reserved is still `not_reserved`. Once that body has landed, the
-/// launch goes ahead.
+/// calls anywhere in it counted: with the one thread taken by a transition
+/// function of the loaded net, it is refused `waiting_for_thread` in the
+/// words a named `fire` refused so is given, and the reservation stands; a
+/// launch of nothing reserved is still `not_reserved`. Once that function
+/// has landed, the launch goes ahead.
 #[test]
 fn a_launch_inside_waits_for_a_thread_of_the_loaded_tree() {
     let mut h = H::with("parlour", parlour, 1);
@@ -1394,7 +1395,7 @@ fn ferry(_: &Params, _: &Gate) -> Result<Net, LoadError> {
 
 /// `Cellar` holds a bare net whose `Rest`, on a thread of its own, waits for
 /// its launch. `Plain` takes from the port `Waiting`, empty until a token is
-/// injected, its body held at the gate.
+/// injected, its transition function held at the gate.
 fn cellar(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let sofa = b.place::<u32>("Sofa");
@@ -1725,11 +1726,11 @@ fn a_cancel_inside_is_answered_and_refused_as_a_launch_there_is() {
 /// A worker `depth` levels inside the one token of `Dock`, the load
 /// parameter `depth`: each level a net whose port `Seats` holds the next,
 /// and the worker's `Work`, which waits for its launch, moves its one
-/// number from `In` to `Out`, its body inline. `Go`, a port empty at the
-/// start, is read by `Eat`, which takes the carrier and consumes it, and by `Hold`,
-/// which takes the carrier and passes it on to `Yard`, or with `reads`
-/// reads it; with `reserved` `Hold` waits for its launch, and either way
-/// its body waits at the gate.
+/// number from `In` to `Out`, its transition function inline. `Go`, a port
+/// empty at the start, is read by `Eat`, which takes the carrier and
+/// consumes it, and by `Hold`, which takes the carrier and passes it on to
+/// `Yard`, or with `reads` reads it; with `reserved` `Hold` waits for its
+/// launch, and either way its function waits at the gate.
 fn reserving(params: &Params, gate: &Gate) -> Result<Net, LoadError> {
     let flag = |name: &str| params.get(name).and_then(Value::as_bool).unwrap_or(false);
     let depth = params.get("depth").and_then(Value::as_u64).unwrap_or(0);

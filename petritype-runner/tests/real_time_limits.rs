@@ -3,17 +3,18 @@
 //! tick lets the owner notice it; while its abandoned function runs, every
 //! launch is refused `function_still_running`, in the net a `reset` builds
 //! too; the function's return is told `function_returned`, then the
-//! `enabled` its tokens being free brings; an inline body runs where the
-//! owner's caller starts it; and a launch no thread can be had for is
-//! refused `thread_unavailable`, taking nothing, which stops a running net
-//! when the run meets it itself and not when a request sent meanwhile does.
+//! `enabled` its tokens being free brings; an inline transition function
+//! runs where the owner's caller starts it; and a launch no thread can be
+//! had for is refused `thread_unavailable`, taking nothing, which stops a
+//! running net when the run meets it itself and not when a request sent
+//! meanwhile does.
 //!
-//! A body that must still run when the test looks is held at a gate, and a
-//! return is awaited through the owner's wake, so that no line depends on
-//! which thread gets somewhere first: the kilns read real time from a
-//! `ManualTime`, which the test moves past the limit only once the body has
-//! come to the gate, and so has begun, and the body it times out cannot
-//! return until the test opens the gate.
+//! A function that must still run when the test looks is held at a gate,
+//! and a return is awaited through the owner's wake, so that no line
+//! depends on which thread gets somewhere first: the kilns read real time
+//! from a `ManualTime`, which the test moves past the limit only once the
+//! function has come to the gate, and so has begun, and the function it
+//! times out cannot return until the test opens the gate.
 
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
@@ -36,12 +37,12 @@ const LIMIT: Duration = Duration::from_millis(10);
 /// The real-time limit of `Dry` in `patient-kiln`: longer than any test.
 const PATIENT: Duration = Duration::from_secs(300);
 
-/// `Rack -Dry-> Shelf`, whose body waits at `gate` and whose real-time limit
-/// is `limit`, `pot` on the rack; `Clay -Pour-> Shelf`, inline, which writes
-/// the name of the thread its body ran on into the pot it pours; a control
-/// `pour` that fires `Pour`. Pots come in at `Rack`, its port. `Dry`
-/// panics, once through the gate, for a pot whose text begins with
-/// `"Cracked"`. Real time is read from `hand`.
+/// `Rack -Dry-> Shelf`, whose transition function waits at `gate` and whose
+/// real-time limit is `limit`, `pot` on the rack; `Clay -Pour-> Shelf`,
+/// inline, which writes the name of the thread its function ran on into the
+/// pot it pours; a control `pour` that fires `Pour`. Pots come in at
+/// `Rack`, its port. `Dry` panics, once through the gate, for a pot whose
+/// text begins with `"Cracked"`. Real time is read from `hand`.
 fn kiln(limit: Duration, gate: &Gate, hand: &ManualTime, pot: &str) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     b.clock(Clock::real().source(hand.clone()));
@@ -81,7 +82,7 @@ fn kiln(limit: Duration, gate: &Gate, hand: &ManualTime, pot: &str) -> Result<Ne
     Ok(b.build()?)
 }
 
-/// No thread for a body.
+/// No thread for a transition function.
 fn no_thread(_: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
     Err(std::io::Error::other("no threads here"))
 }
@@ -89,7 +90,7 @@ fn no_thread(_: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
 /// `Clay -Pour-> Shelf`, inline and declared first, so chosen first, and
 /// `Rack -Dry-> Shelf`, not inline; a control `dry` that fires `Dry`. `Clay`
 /// is empty and its port; `Rack` holds a teapot. No thread can be had for a
-/// body here.
+/// transition function here.
 fn studio(_: &Params) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let clay = b.place::<String>("Clay");
@@ -122,7 +123,7 @@ fn studio(_: &Params) -> Result<Net, LoadError> {
 }
 
 /// A subnet place `Kiln` holding `Rack -Fire-> Shelf`, a vase on its rack,
-/// where no thread can be had for a body.
+/// where no thread can be had for a transition function.
 fn annex(_: &Params) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let rack = b.place::<String>("Rack");
@@ -143,10 +144,10 @@ fn annex(_: &Params) -> Result<Net, LoadError> {
 
 /// An owner over `kiln`, `patient-kiln`, `cracked-kiln` (a kiln whose pot
 /// is cracked), `studio` or `annex`, the gate the
-/// kilns' `Dry` waits at, and the returns of the bodies heard through the
-/// owner's wake, and the real time the kilns read. Each request is
+/// kilns' `Dry` waits at, and the returns of the functions heard through
+/// the owner's wake, and the real time the kilns read. Each request is
 /// followed while a firing is in flight unless `follow` is off, for a test
-/// that holds a body at the gate for longer than its limit.
+/// that holds a transition function at the gate for longer than its limit.
 struct H {
     owner: Owner,
     wakes: Wakes,
@@ -198,9 +199,9 @@ impl H {
     }
 
     /// Every line `input` causes, and, while `follow` is on, those that
-    /// follow while a firing is in flight: each body's return as the wake
-    /// tells it, or, once the earliest limit is up and no return has come, a
-    /// tick; and the ticks a running net asks for.
+    /// follow while a firing is in flight: each transition function's
+    /// return as the wake tells it, or, once the earliest limit is up and
+    /// no return has come, a tick; and the ticks a running net asks for.
     fn feed(&mut self, input: Input) -> Vec<Value> {
         lines(settle(&mut self.owner, &self.wakes, input, self.follow))
     }
@@ -225,17 +226,17 @@ impl H {
         self.feed(request)
     }
 
-    /// Waits for `Dry`'s body to come to the gate, so that it has begun,
-    /// moves real time on to `Dry`'s limit in `kiln`, and feeds the tick
-    /// that fails its firing.
+    /// Waits for `Dry`'s transition function to come to the gate, so that
+    /// it has begun, moves real time on to `Dry`'s limit in `kiln`, and
+    /// feeds the tick that fails its firing.
     fn time_out(&mut self) -> Vec<Value> {
         self.gate.arrivals(1);
         self.hand.move_on(LIMIT);
         self.feed(Input::Tick)
     }
 
-    /// Opens the gate, waits for the one body held there to return, and
-    /// feeds its return.
+    /// Opens the gate, waits for the one transition function held there to
+    /// return, and feeds its return.
     fn let_go(&mut self) -> Vec<Value> {
         self.wakes.all_taken();
         self.gate.open();
@@ -302,8 +303,9 @@ fn a_firing_out_of_time_fails_and_its_function_keeps_the_net_until_it_returns() 
     let wake = h.owner.wake_in().expect("a firing in flight");
     assert!(wake <= LIMIT, "{wake:?}");
 
-    // The body begins and is held, real time passes the limit, and the
-    // tick that follows fails the firing, which answers the `fire`.
+    // The transition function begins and is held, real time passes the
+    // limit, and the tick that follows fails the firing, which answers the
+    // `fire`.
     let lines = h.time_out();
     assert_eq!(H::methods(&lines), ["failed", "enabled", "result"]);
     assert_eq!(lines[0]["params"]["kind"], "timed_out");
@@ -476,7 +478,7 @@ fn an_abandoned_function_s_panic_is_told_with_its_return() {
 }
 
 /// A tick before a firing's time is up changes nothing, and the firing
-/// lands when its body returns.
+/// lands when its transition function returns.
 #[test]
 fn a_tick_before_the_limit_changes_nothing() {
     let mut h = H::loading("patient-kiln");
@@ -494,7 +496,7 @@ fn a_tick_before_the_limit_changes_nothing() {
 }
 
 #[test]
-fn an_inline_body_runs_where_the_owner_s_caller_starts_it() {
+fn an_inline_transition_function_runs_where_the_owner_s_caller_starts_it() {
     let mut h = H::new();
     let state = h.state();
     let transitions = &state["topology"]["transitions"];
@@ -507,7 +509,7 @@ fn an_inline_body_runs_where_the_owner_s_caller_starts_it() {
     assert_eq!(
         H::methods(&lines),
         ["launched", "landed", "enabled", "result"],
-        "an inline body lands before the answer: {lines:#?}"
+        "an inline function lands before the answer: {lines:#?}"
     );
     let answer = &lines[3]["result"];
     assert_eq!(answer["status"], "pressed");
@@ -517,14 +519,14 @@ fn an_inline_body_runs_where_the_owner_s_caller_starts_it() {
     let label = shelf[0]["result"]["tokens"][0]["label"].as_str().unwrap();
     assert!(
         label.contains(&format!("{here}/Jug")),
-        "the press's inline body ran on the owner's thread: {label}"
+        "the press's inline function ran on the owner's thread: {label}"
     );
 }
 
-/// Where no thread can be had for a body, a step, the net's choice, a named
-/// `fire` and a press that fires are refused `thread_unavailable` before
-/// anything is taken: nothing is told but the answer, the state is as it
-/// was, and no firing id is spent.
+/// Where no thread can be had for a transition function, a step, the net's
+/// choice, a named `fire` and a press that fires are refused
+/// `thread_unavailable` before anything is taken: nothing is told but the
+/// answer, the state is as it was, and no firing id is spent.
 #[test]
 fn without_a_thread_a_launch_is_refused_and_takes_nothing() {
     let mut h = H::loading("studio");
@@ -627,10 +629,10 @@ fn without_a_thread_a_running_net_stops_on_its_own_refusal_alone() {
     assert_eq!(h.state()["running"], false);
 }
 
-/// No thread for a body inside: the net's choice, which falls to the net
-/// inside, is refused `thread_unavailable`, nothing told, and a running net
-/// stops, as for its own launch. A step, of the loaded net's own
-/// transitions alone, launches nothing.
+/// No thread for a transition function inside: the net's choice, which
+/// falls to the net inside, is refused `thread_unavailable`, nothing told,
+/// and a running net stops, as for its own launch. A step, of the loaded
+/// net's own transitions alone, launches nothing.
 #[test]
 fn without_a_thread_inside_the_net_s_choice_is_refused_and_a_run_stops() {
     let mut h = H::loading("annex");

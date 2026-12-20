@@ -21,13 +21,13 @@
 //!   `"1"`, `"2"`, ... in order, and a missing `params` is `{}`.
 //! - `expect` is every line the request causes, in order: its notifications
 //!   and its response, and the lines that follow it while a firing it
-//!   launched is in flight. A body's return is told by the owner's wake and
-//!   fed back, or, once the earliest limit is up, a tick lets the owner fail
-//!   the firing, and a run that asks for a tick gets one, so the lines of
-//!   the whole firing belong to the exchange that caused it. An abandoned
-//!   function's return comes after what the request that ended its firing
-//!   caused: an exchange whose lines are fewer than it expects awaits it
-//!   (PROTOCOL.md §11).
+//!   launched is in flight. A transition function's return is told by the
+//!   owner's wake and fed back, or, once the earliest limit is up, a tick
+//!   lets the owner fail the firing, and a run that asks for a tick gets
+//!   one, so the lines of the whole firing belong to the exchange that
+//!   caused it. An abandoned function's return comes after what the request
+//!   that ended its firing caused: an exchange whose lines are fewer than
+//!   it expects awaits it (PROTOCOL.md §11).
 //! - Masks may stand for any value in any position: `"<label>"`, `"<time>"`
 //!   and `"<id>"` match any string, `"<ms>"` and `"<version>"` any number (a
 //!   boolean is not a number), `"<any>"` any value at all. `"<id:NAME>"`
@@ -88,15 +88,16 @@ mod nets;
 mod common;
 
 /// An owner replayed against with no process, and the channel the returns
-/// of its bodies are told on.
+/// of its functions are told on.
 struct Replayer {
     owner: Owner,
     returns: Receiver<()>,
 }
 
 /// How long past the earliest real-time limit the owner is ticked to fail
-/// a firing out of time: so that a body returning at the edge of its time
-/// comes home, for the core to judge, rather than racing the tick.
+/// a firing out of time: so that a transition function returning at the
+/// edge of its time comes home, for the core to judge, rather than racing
+/// the tick.
 const GRACE: Duration = Duration::from_millis(20);
 
 /// How long a replay waits for an abandoned function to return.
@@ -112,9 +113,9 @@ impl Replayer {
     }
 
     /// Every line one input causes, and those of what follows while a
-    /// firing of the loaded net is in flight: each body's return as it is
-    /// told, the earliest limit when its time comes first, and the ticks a
-    /// running net asks for.
+    /// firing of the loaded net is in flight: each transition function's
+    /// return as it is told, the earliest limit when its time comes first,
+    /// and the ticks a running net asks for.
     fn run(&mut self, input: Input) -> Vec<Value> {
         let mut lines = Vec::new();
         let mut next = Some(input);
@@ -434,8 +435,9 @@ fn every_transcript_holds() {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n\n"));
 }
 
-/// Starts a body's thread, which waits four of `Dry`'s real-time limits
-/// before it takes its body: a machine slow to begin one.
+/// Starts a transition function's thread, which waits four of `Dry`'s
+/// real-time limits before it calls its function: a machine slow to begin
+/// one.
 fn a_late_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
     thread::Builder::new()
         .spawn(move || {
@@ -445,13 +447,13 @@ fn a_late_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
         .map(drop)
 }
 
-/// Recording 12 holds however late a body begins: the workshop's real time
-/// stands still until `Dry`'s body moves it, so `Dry`'s firing runs out of
-/// time while its body runs, and the body is abandoned, as on a quick
-/// machine. Each body's thread here waits four of `Dry`'s limits before it
-/// begins.
+/// Recording 12 holds however late a transition function begins: the
+/// workshop's real time stands still until `Dry`'s function moves it, so
+/// `Dry`'s firing runs out of time while its function runs, and the
+/// function is abandoned, as on a quick machine. Each function's thread
+/// here waits four of `Dry`'s limits before it begins.
 #[test]
-fn the_failures_transcript_holds_however_late_a_body_begins() {
+fn the_failures_transcript_holds_however_late_a_transition_function_begins() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/protocol/12_failures.json");
     let mismatches: Vec<String> = replay_carrying(&path, |_, steps| {
         let steps = steps.clone();
@@ -548,10 +550,10 @@ impl Pipes {
     /// Sends `request` and gathers the lines it causes: every line up to its
     /// response, and after it, while fewer than `expected` lines have come
     /// or the last is a `launched` whose landing is still to come, what
-    /// follows, as the landings of bodies follow a `fire` answered at launch
-    /// and the firings of a running net the answer to `start`. Each line is
-    /// waited for as long as a loaded machine may need, so that only a line
-    /// that never comes ends the wait.
+    /// follows, as the landings of functions follow a `fire` answered at
+    /// launch and the firings of a running net the answer to `start`. Each
+    /// line is waited for as long as a loaded machine may need, so that
+    /// only a line that never comes ends the wait.
     fn exchange(&mut self, request: Request, expected: usize) -> Vec<Value> {
         let line = json!({"id": request.id, "method": request.method, "params": request.params});
         let stdin = self.stdin.as_mut().expect("stdin is open");
@@ -848,10 +850,11 @@ fn reached(net: &petritype::Net, transition: &str, arc: &str) -> Vec<Entry> {
 /// exactly one passenger out, whom its guard makes sure of, removing them
 /// from the door and putting none there, and `Arrive` removes every closed
 /// door, any number, and puts none back among the closed ones. `kiln`'s
-/// places declare their limits, a crate's `Slots` its own, every body but
-/// `Throw`'s passes its pots on, `Pack` moves the pot it took into the
-/// crate, `Throw` fires in batches of 2 to 3, a new pot a time, and its one
-/// control is a button with code of its own on `Shelf`, with no action.
+/// places declare their limits, a crate's `Slots` its own, every transition
+/// function but `Throw`'s passes its pots on, `Pack` moves the pot it took
+/// into the crate, `Throw` fires in batches of 2 to 3, a new pot a time,
+/// and its one control is a button with code of its own on `Shelf`, with no
+/// action.
 #[test]
 fn the_conformance_nets_declare_as_their_twins_do() {
     let none = petritype_runner::Params::new();

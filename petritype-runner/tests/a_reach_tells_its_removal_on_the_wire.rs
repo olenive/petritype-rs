@@ -1,9 +1,9 @@
-//! What a reach entry states its body removes, as the wire tells it
-//! (PROTOCOL.md §5.1): beside what it puts, `removes` for an exact number,
-//! or `removes_at_least` and `removes_at_most`, a number or `"any"`; none of
-//! the three where the entry states no removal, and no number of what it
-//! puts where it states a removal alone. The topology goes out and is read
-//! back by the protocol's own types.
+//! What a reach entry states its transition function removes, as the wire
+//! tells it (PROTOCOL.md §5.1): beside what it puts, `removes` for an exact
+//! number, or `removes_at_least` and `removes_at_most`, a number or
+//! `"any"`; none of the three where the entry states no removal, and no
+//! number of what it puts where it states a removal alone. The topology
+//! goes out and is read back by the protocol's own types.
 
 use std::time::Duration;
 

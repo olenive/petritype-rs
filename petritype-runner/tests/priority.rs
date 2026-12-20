@@ -17,10 +17,10 @@ mod gate;
 
 use gate::{Gate, Wakes, settle};
 
-/// An owner over `ranks` or `broken-rank`, `High`'s body held at `gate`
-/// until the test lets it go, and the returns of the bodies heard through
-/// the owner's wake. Nothing is fed but what the test sends and the returns
-/// it waits for.
+/// An owner over `ranks` or `broken-rank`, `High`'s transition function
+/// held at `gate` until the test lets it go, and the returns of the
+/// functions heard through the owner's wake. Nothing is fed but what the
+/// test sends and the returns it waits for.
 struct H {
     owner: Owner,
     wakes: Wakes,
@@ -72,8 +72,8 @@ impl H {
         }))
     }
 
-    /// Lets the body held at the gate go, waits for its return, and feeds
-    /// it: the lines of its landing.
+    /// Lets the transition function held at the gate go, waits for its
+    /// return, and feeds it: the lines of its landing.
     fn let_go(&mut self) -> Vec<Value> {
         self.wakes.all_taken();
         self.gate.open();
@@ -89,9 +89,9 @@ impl H {
 }
 
 /// `Low`, at 0, and `High`, at 2, each taking from a place of its own
-/// holding one token, `Low` fired by the control `low`, `High`'s body
-/// waiting at `gate`; and `Urgent`, ranked by its function `urgency`, with
-/// nothing to take.
+/// holding one token, `Low` fired by the control `low`, `High`'s transition
+/// function waiting at `gate`; and `Urgent`, ranked by its function
+/// `urgency`, with nothing to take.
 fn ranks(_: &Params, gate: &Gate) -> Result<petritype::Net, LoadError> {
     let mut b = NetBuilder::new();
     let lows = b.place::<u32>("Lows");
@@ -204,7 +204,7 @@ fn an_enabled_entry_tells_firable_and_is_sent_when_it_changes() {
     assert_eq!(
         methods,
         [&json!("launched"), &json!("enabled"), &Value::Null],
-        "answered at launch, the body held: {lines:#?}"
+        "answered at launch, the function held: {lines:#?}"
     );
     assert_eq!(lines[0]["params"]["transition"], "High");
     assert_eq!(
@@ -219,7 +219,7 @@ fn an_enabled_entry_tells_firable_and_is_sent_when_it_changes() {
     assert_eq!(
         lines[2]["result"]["firings"],
         json!([{"firing": 1, "transition": "High"}]),
-        "no status: the body runs on"
+        "no status: the function runs on"
     );
 
     let lines = h.let_go();

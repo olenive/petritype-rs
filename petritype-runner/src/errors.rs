@@ -1290,11 +1290,11 @@ mod tests {
             ),
             (
                 refusal("Cabin", Some("Ledger"), EncapsulatedRefusal::Undeclared),
-                "a body's",
+                "a function's",
             ),
             (
                 refusal("Cabin", Some("Ledger"), EncapsulatedRefusal::Deeper),
-                "a body's",
+                "a function's",
             ),
             (NetError::NoSuchParam { name: "x".into() }, "not a refusal"),
         ] {

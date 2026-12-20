@@ -3408,7 +3408,10 @@ pub struct DeadlineFailed {
 /// [`FailureKind::NetFunction`](crate::FailureKind::NetFunction), its
 /// tokens put back, and tries no more: `the wait_between_tries of firing 3
 /// of transition 'Charge' answered no instant a clock keeps`, or `...
-/// panicked: <message>`.
+/// panicked: <message>`. The try it followed, which no
+/// [`TryFailed`](crate::Event::TryFailed) tells, is told after it, as
+/// that would have told it ([`FiringFailed::later`]): `...; its try had
+/// failed: <the try's failure>`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(
@@ -3934,8 +3937,11 @@ pub struct FiringFailed {
     /// what a transition function that went on after a write refused to it
     /// came to, its own failure, its placement function's, or a result that
     /// could not be placed; or, for a firing its real-time limit, its
-    /// deadline or a cancel ended, the function's own failure as it
-    /// returned late or was stopped. `None` when nothing did.
+    /// deadline or a cancel ended, a write refused to its function that it
+    /// went on from, else the function's own failure as it returned late or
+    /// was stopped. For a firing whose wait between tries failed, the try
+    /// that wait followed, of the kind its `TryFailed` would have had. `None`
+    /// when nothing did.
     pub later: Option<Box<LaterFailure>>,
     /// Where the transition is, when it is not in the net that was asked:
     /// one [`PathStep`] per level, outer to inner, each naming the net one
@@ -3967,24 +3973,30 @@ pub struct FiringFailed {
     pub switched_off: bool,
 }
 
-/// A failure that followed the one a firing failed with, in the same
-/// firing ([`FiringFailed::later`]). Its message names it by its kind, then
-/// says what it would have said alone: `its placement function failed:
-/// panicked: <message>`.
+/// The failure told after the one a firing failed with
+/// ([`FiringFailed::later`]): one that followed it in the same firing, or,
+/// for a firing whose wait between tries failed, the try that wait
+/// followed. Its message names it by its kind, then says what it would
+/// have said alone: `its placement function failed: panicked: <message>`.
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
-#[error("{}: {error}", later_words(*.kind))]
+#[error("{}: {}", later_words(*.kind), failure_text(&**.error, .later.as_deref()))]
 pub struct LaterFailure {
     /// What failed: [`TransitionFunction`](crate::FailureKind::TransitionFunction)
     /// for the transition function, its own `Err` or panic, or its writes
-    /// refused as they would land;
-    /// [`PlacementFunction`](crate::FailureKind::PlacementFunction) for
-    /// its placement function's panic; and
+    /// refused; [`PlacementFunction`](crate::FailureKind::PlacementFunction)
+    /// for its placement function's panic; and
     /// [`Unplaced`](crate::FailureKind::Unplaced) for a result that could
-    /// not be placed.
+    /// not be placed. The try a failing wait followed is of the kind its
+    /// [`TryFailed`](crate::Event::TryFailed) would have had,
+    /// [`TimedOut`](crate::FailureKind::TimedOut) among them.
     pub kind: crate::event::FailureKind,
     /// What it would have said alone, as [`FiringFailed::error`].
     pub error: std::sync::Arc<dyn std::error::Error + Send + Sync>,
+    /// For the try a failing wait followed, what failed after its own
+    /// first failure in that try, as its `TryFailed` would have told it;
+    /// `None` otherwise.
+    pub later: Option<Box<LaterFailure>>,
 }
 
 impl LaterFailure {
@@ -3996,6 +4008,20 @@ impl LaterFailure {
         LaterFailure {
             kind,
             error: std::sync::Arc::from(error),
+            later: None,
+        }
+    }
+
+    /// The try a failing wait between tries followed, which failed as
+    /// `kind` with `error`, and `later` after it.
+    pub(crate) fn tried(
+        kind: crate::event::FailureKind,
+        error: Box<dyn std::error::Error + Send + Sync>,
+        later: Option<Box<LaterFailure>>,
+    ) -> LaterFailure {
+        LaterFailure {
+            later,
+            ..LaterFailure::of(kind, error)
         }
     }
 
@@ -4020,12 +4046,17 @@ fn later_words(kind: crate::event::FailureKind) -> &'static str {
 }
 
 /// What a firing that failed with `error` says it failed with: the error,
-/// and a later failure after it.
+/// and a later failure after it; after a wait between tries that failed,
+/// the try it followed, as its `TryFailed` would have told it.
 pub(crate) fn failure_text(
     error: &(dyn std::error::Error + 'static),
     later: Option<&LaterFailure>,
 ) -> String {
     match later {
+        Some(later) if error.is::<WaitFailed>() => format!(
+            "{error}{TRIED}{}",
+            failure_text(&*later.error, later.later.as_deref())
+        ),
         Some(later) => format!("{error}{THEN}{later}"),
         None => error.to_string(),
     }
@@ -4033,6 +4064,9 @@ pub(crate) fn failure_text(
 
 /// What joins a firing's failure to a later one in its message.
 pub(crate) const THEN: &str = "; then ";
+
+/// What joins a failed wait between tries to the try it followed.
+pub(crate) const TRIED: &str = "; its try had failed: ";
 
 /// A token whose keys its place refuses: a key's function
 /// ([`NetBuilder::key`](crate::NetBuilder::key)) gave a number with a

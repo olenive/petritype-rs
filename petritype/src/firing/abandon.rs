@@ -10,7 +10,9 @@ use std::sync::Arc;
 use crate::clock::SystemTime;
 use crate::deep::{Level, Way};
 use crate::encapsulated::Hold;
-use crate::error::{FiringFailed, FunctionStillRunning, NetError, NotReserved, PathStep};
+use crate::error::{
+    FiringFailed, FunctionStillRunning, LaterFailure, NetError, NotReserved, PathStep,
+};
 use crate::event::{Event, FailureKind};
 use crate::ids::{FiringId, PlaceId, TokenId, TransitionId};
 use crate::net::{Net, slot_of};
@@ -77,6 +79,9 @@ enum Ending {
     Cancelled,
     /// Between tries, its wait failed for a changed parameter.
     WaitFailed(crate::error::WaitFailed),
+    /// Its try ran out of its real-time limit, and its wait between tries
+    /// then failed: the wait leads, and the try follows it.
+    TryThenWait(crate::error::WaitFailed),
 }
 
 impl Net {
@@ -185,7 +190,7 @@ impl Net {
                         self.time_out_between_tries(id, transition, next_try);
                         return self.end_if_past_deadline(id, transition);
                     }
-                    Err(failed) => ending = Ending::WaitFailed(failed),
+                    Err(failed) => ending = Ending::TryThenWait(failed),
                 }
             }
         }
@@ -309,12 +314,15 @@ impl Net {
         // A dropped firing's mark has lapsed: every share of a token it held
         // is let go of.
         let dropped = matches!(ending, Ending::Dropped | Ending::LetGo);
+        let after_try = matches!(ending, Ending::TryThenWait(_));
         let (kind, error): (FailureKind, BoxedError) = match ending {
             Ending::Dropped => (FailureKind::Cancelled, DROPPED.into()),
             Ending::LetGo => (FailureKind::Cancelled, Box::new(LetGo)),
             Ending::Cancelled => (FailureKind::Cancelled, CANCELLED.into()),
             Ending::RanOut => watch.ran_out_failure(transition, name.clone(), running),
-            Ending::WaitFailed(failed) => (FailureKind::NetFunction, Box::new(failed)),
+            Ending::WaitFailed(failed) | Ending::TryThenWait(failed) => {
+                (FailureKind::NetFunction, Box::new(failed))
+            }
         };
         // Why its function is abandoned, if it runs on: why its firing
         // failed, but for a try out of time whose wait then failed, which
@@ -332,8 +340,9 @@ impl Net {
         let waiting = end.take();
         let mut away = waiting.is_none() && !dropped;
         let came_to = match kind {
-            // A wait that failed between tries follows no function.
-            FailureKind::NetFunction => None,
+            // A wait that failed between tries follows no function but
+            // the try it was asked for.
+            FailureKind::NetFunction if !after_try => None,
             _ => watch.take_came_to().or_else(|| {
                 let waiting = waiting?;
                 let nets = waiting.hold.as_deref().and_then(Hold::refused_nets);
@@ -345,13 +354,20 @@ impl Net {
             }),
         };
         let later_nets = came_to.as_ref().and_then(|came_to| came_to.nets);
+        let mut later = came_to.map(|came_to| Box::new(came_to.later));
+        // A wait that failed after a try out of time leads, and the try
+        // follows it, as its `TryFailed` would have told it.
+        if after_try {
+            let (tried, error) = watch.ran_out_failure(transition, name.clone(), running);
+            later = Some(Box::new(LaterFailure::tried(tried, error, later)));
+        }
         let mut failed = FiringFailed {
             firing: id,
             transition,
             name: name.into_boxed_str(),
             kind,
             error: Arc::from(error),
-            later: came_to.map(|came_to| Box::new(came_to.later)),
+            later,
             path: Vec::new(),
             nested_ids: Vec::new(),
             names: None,

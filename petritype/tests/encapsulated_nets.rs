@@ -1403,6 +1403,84 @@ fn a_try_that_fails_after_a_refused_write_tells_both() {
     );
 }
 
+/// A try fails after a refused write, and its wait between tries then
+/// fails: the wait's error leads, then the try as its `TryFailed` would
+/// have told it, both its failures in order; `later` is the try's first,
+/// the refusal, and its own `later` the failure after it.
+#[test]
+fn a_try_that_failed_twice_is_told_whole_after_the_wait_that_then_failed() {
+    let no_wait = || {
+        petritype::Timing::wait_function(
+            "no_wait",
+            (),
+            |_: std::time::SystemTime, _: u32| -> Option<std::time::SystemTime> {
+                panic!("no wait for you")
+            },
+        )
+    };
+    for (then, after) in [
+        (Then::Errs, "its transition function failed: the pen broke"),
+        (
+            Then::PlacementPanics,
+            "its placement function failed: panicked: no tray for receipt 7",
+        ),
+    ] {
+        let meanwhile = Meanwhile {
+            limits: Some(Box::new(move |file| {
+                file.wait_between_tries(no_wait());
+            })),
+            ..Meanwhile::default()
+        };
+        let (mut net, file, calls) = filing_with(true, then, 2, false, meanwhile);
+        let (failed, told) = file_once(&mut net, file);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "{then:?}"
+        );
+        assert_eq!(failed.kind, FailureKind::NetFunction, "{then:?}");
+        assert!(failed.error.is::<petritype::WaitFailed>(), "{then:?}");
+        let tried = failed.later.as_ref().expect("the try follows the wait");
+        assert_eq!(tried.kind, FailureKind::TransitionFunction, "{then:?}");
+        assert!(
+            matches!(tried.error.downcast_ref::<NetError>(), Some(NetError::EncapsulatedNet { place, .. }) if place.as_deref() == Some("Notes")),
+            "{then:?}: {tried}"
+        );
+        let its_later = tried.later.as_ref().expect("the try's own later failure");
+        assert_eq!(its_later.to_string(), after, "{then:?}");
+        let both = format!(
+            "the wait_between_tries of firing 1 of transition 'File' panicked: no wait for you; \
+             its try had failed: {}; then {after}",
+            tried.error
+        );
+        assert_eq!(failed.error_text(), both, "{then:?}");
+        assert_eq!(told, both, "{then:?}: the Failed, in the library's words");
+
+        // A caller that names nets its own way reads the try in the
+        // library's words, as its `TryFailed` would have told it.
+        let meanwhile = Meanwhile {
+            limits: Some(Box::new(move |file| {
+                file.wait_between_tries(no_wait());
+            })),
+            ..Meanwhile::default()
+        };
+        let (mut net, file, _) = filing_with(true, then, 2, false, meanwhile);
+        net.record_events(true);
+        let failed = failed_with(net.fire_and_wait(file).expect_err("File fails"));
+        let both = failed.error_text();
+        assert!(both.contains("; its try had failed: "), "{then:?}: {both}");
+        let named = net
+            .drain_events_naming(|_| "the unit".to_owned())
+            .into_iter()
+            .find_map(|event| match event {
+                Event::Failed { error, .. } => Some(error),
+                _ => None,
+            })
+            .expect("a Failed");
+        assert_eq!(named, both, "{then:?}");
+    }
+}
+
 // ----- a refused write after the limit or a cancel -------------------------
 
 /// Where `File` runs as it goes past its limit.

@@ -1557,6 +1557,148 @@ fn never() -> Timing {
     Timing::wait_function("never", (), |_: SystemTime, _: u32| None)
 }
 
+/// A wait that panics.
+fn no_wait() -> Timing {
+    Timing::wait_function(
+        "no_wait",
+        (),
+        |_: SystemTime, _: u32| -> Option<SystemTime> { panic!("no wait for you") },
+    )
+}
+
+/// What a firing whose wait failed after its try tells: the wait, then the
+/// try it followed, as its `TryFailed` would have told it; and that try's
+/// failure, its kind and its words, as `later` keeps it.
+fn after_the_wait(failed: &petritype::FiringFailed) -> (String, FailureKind, String) {
+    assert_eq!(failed.kind, FailureKind::NetFunction);
+    assert!(failed.error.is::<petritype::WaitFailed>(), "{failed}");
+    let tried = failed.later.as_ref().expect("the try follows the wait");
+    let words = tried.error.to_string();
+    let told = format!("{}; its try had failed: {words}", failed.error);
+    assert_eq!(failed.error_text(), told);
+    (told, tried.kind, words)
+}
+
+/// A wait that answers no instant the clock keeps, or panics, as its try
+/// fails: the firing fails with the wait's error, `net_function`, and the
+/// try goes on after it as its `TryFailed`, which is not told, would have
+/// said, its failure the error's `later`.
+#[test]
+fn a_wait_that_fails_leads_and_the_try_it_followed_is_told_after_it() {
+    let answers_past_every_clock = || Timing::after(Duration::MAX);
+    for (between, says) in [
+        (never(), "answered no instant a clock keeps"),
+        (
+            answers_past_every_clock(),
+            "answered no instant a clock keeps",
+        ),
+        (no_wait(), "panicked: no wait for you"),
+    ] {
+        let mut till = still(&[false, true], nothing, |charge| {
+            charge.tries(3).wait_between_tries(between);
+        });
+        let firing = till.net.fire(till.charge).unwrap().unwrap();
+        let waited = wait(&mut till.net, &firing);
+        let failed = waited.failure().expect("failed");
+        let (both, kind, words) = after_the_wait(failed);
+        assert_eq!(
+            (kind, words.as_str()),
+            (FailureKind::TransitionFunction, "declined on call 1"),
+            "{says}"
+        );
+        assert_eq!(
+            both,
+            format!(
+                "the wait_between_tries of firing 1 of transition 'Charge' {says}; its try had \
+                 failed: declined on call 1"
+            )
+        );
+        assert!(failed.later.as_ref().unwrap().later.is_none(), "{says}");
+        let words = told(&mut till.net);
+        assert_eq!(
+            words,
+            [
+                "launched".to_owned(),
+                format!("failed NetFunction ({both})")
+            ],
+            "no try_failed"
+        );
+        assert_eq!(till.net.count(till.orders.id()), 1);
+    }
+}
+
+/// The try a failing wait followed is told by the kind its `TryFailed`
+/// would have had: its transition function's, its placement function's, or
+/// out of time.
+#[test]
+fn the_try_a_failing_wait_followed_is_told_by_the_kind_its_try_failed_would_have_had() {
+    for kind in [
+        FailureKind::TransitionFunction,
+        FailureKind::PlacementFunction,
+        FailureKind::TimedOut,
+    ] {
+        let hand = ManualTime::new(nine());
+        let mut b = NetBuilder::new();
+        b.clock(Clock::real().source(hand.clone()));
+        let orders = b.place::<u32>("Orders");
+        let paid = b.place::<u32>("Paid");
+        b.seed(orders, [1]);
+        let to_paid = paid.named("paid");
+        let along = to_paid.arc_ref();
+        let late = hand.clone();
+        let charge = b
+            .transition(
+                "Charge",
+                (TakeArc::new(orders).named("order"),),
+                (to_paid,),
+                (move |order: Lent<u32>| {
+                    match kind {
+                        FailureKind::TransitionFunction => return Err(Declined(1)),
+                        FailureKind::TimedOut => late.move_on(millis(60)),
+                        _ => {}
+                    }
+                    Ok(*order)
+                })
+                .placement_function("onto_the_tray", move |paid: u32| {
+                    assert!(kind != FailureKind::PlacementFunction, "no tray for {paid}");
+                    Placement::new().along(&along, paid)
+                }),
+            )
+            .inline()
+            .tries(2)
+            .real_time_limit(millis(50))
+            .wait_between_tries(no_wait())
+            .id();
+        let mut net = b.build().unwrap();
+        net.record_events(true);
+        let firing = net.fire(charge).unwrap().unwrap();
+        let failed = firing
+            .outcome()
+            .and_then(Outcome::failure)
+            .expect("failed as it landed");
+        let (both, tried, words) = after_the_wait(failed);
+        assert_eq!(tried, kind);
+        let alone = match kind {
+            FailureKind::TransitionFunction => "declined on call 1".to_owned(),
+            FailureKind::PlacementFunction => "panicked: no tray for 1".to_owned(),
+            _ => "firing 1 of transition 'Charge' ran past its real_time_limit of 0.05 s: it \
+                  ended late, and its result is refused"
+                .to_owned(),
+        };
+        assert_eq!(words, alone, "{kind:?}");
+        let failures: Vec<String> = told(&mut net)
+            .into_iter()
+            .filter(|word| word.starts_with("failed") || word.starts_with("try_failed"))
+            .collect();
+        assert_eq!(
+            failures,
+            [format!("failed NetFunction ({both})")],
+            "{kind:?}"
+        );
+        assert_eq!(net.count(orders.id()), 1, "{kind:?}");
+    }
+}
+
 /// A try that ran out of its real-time limit, its wait failing as it is
 /// found so, fails the firing of kind `net_function`: here an inline try
 /// that returned late, found so as it lands.
@@ -1589,11 +1731,15 @@ fn a_wait_that_fails_after_a_try_that_returned_late_fails_the_firing_of_a_net_fu
         .outcome()
         .and_then(Outcome::failure)
         .expect("failed as it landed");
-    assert_eq!(failed.kind, FailureKind::NetFunction);
-    assert!(failed.error.is::<petritype::WaitFailed>(), "{failed}");
+    let (both, tried, words) = after_the_wait(failed);
+    assert_eq!(tried, FailureKind::TimedOut, "the try that wait followed");
+    assert!(
+        words.ends_with(": it ended late, and its result is refused"),
+        "{words}"
+    );
     let words = told(&mut net);
     assert_eq!(words.len(), 2, "{words:?}");
-    assert!(words[1].starts_with("failed NetFunction"), "{words:?}");
+    assert_eq!(words[1], format!("failed NetFunction ({both})"));
     assert_eq!(net.count(orders.id()), 1, "the order is back");
 }
 
@@ -1612,8 +1758,18 @@ fn a_wait_that_fails_after_a_try_found_out_of_time_fails_the_firing_of_a_net_fun
     hand.move_on(millis(60));
     assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
     let failed = firing.outcome().and_then(Outcome::failure).expect("failed");
-    assert_eq!(failed.kind, FailureKind::NetFunction);
-    assert!(failed.error.is::<petritype::WaitFailed>(), "{failed}");
+    let (both, tried, words) = after_the_wait(failed);
+    assert_eq!(tried, FailureKind::TimedOut, "the try that wait followed");
+    assert!(
+        words.ends_with(
+            ": its function still runs, abandoned, and no net launches beside it until it returns"
+        ),
+        "{words}"
+    );
+    assert_eq!(
+        told(&mut net).last().map(String::as_str),
+        Some(&*format!("failed NetFunction ({both})"))
+    );
     let abandoned = net.abandoned();
     assert_eq!(abandoned.len(), 1, "its function runs on");
     assert_eq!(abandoned[0].kind, FailureKind::TimedOut);
@@ -1764,6 +1920,10 @@ fn a_try_held_by_its_switch_is_what_a_run_waits_for() {
     let failed = firing.outcome().and_then(Outcome::failure).expect("failed");
     assert_eq!(failed.kind, FailureKind::NetFunction);
     assert!(failed.error.is::<petritype::WaitFailed>(), "{failed}");
+    assert!(
+        failed.later.is_none(),
+        "its try was told by its TryFailed: {failed}"
+    );
     let words = told(&mut till.net);
     assert!(
         words

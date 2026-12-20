@@ -355,10 +355,12 @@ impl Net {
                         }
                         return Ok(());
                     }
+                    // The wait leads, and the try it followed is told
+                    // after it, as its `TryFailed` would have told it.
                     Err(failed) => {
+                        later = Some(Box::new(LaterFailure::tried(kind, error, later)));
                         kind = FailureKind::NetFunction;
                         error = Box::new(failed);
-                        later = None;
                     }
                 }
             }
@@ -476,12 +478,7 @@ impl Net {
                 let failure = Failure {
                     error: Box::new(refusal),
                     kind: FailureKind::TransitionFunction,
-                    later: later.map(|(error, kind)| {
-                        Box::new(LaterFailure {
-                            kind,
-                            error: Arc::from(error),
-                        })
-                    }),
+                    later: later.map(|(error, kind)| Box::new(LaterFailure::of(kind, error))),
                     later_nets: None,
                 };
                 (None, Some(failure))
@@ -518,8 +515,13 @@ impl Net {
                     }
                     return Ok(());
                 }
+                // The wait leads, and the try it followed is told after it,
+                // as its `TryFailed` would have told it.
                 Err(failed) => {
-                    failure = Some(Failure::alone(Box::new(failed), FailureKind::NetFunction));
+                    failure = Some(Failure {
+                        later: Some(Box::new(LaterFailure::tried(kind, error, later))),
+                        ..Failure::alone(Box::new(failed), FailureKind::NetFunction)
+                    });
                 }
             }
         }

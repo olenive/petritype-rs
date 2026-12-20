@@ -18,7 +18,8 @@ use crate::drivers::DriverError;
 use crate::encapsulated::RefusedNets;
 use crate::error::{
     CommandError, FiringFailed, LandError, LaterFailure, NetError, Piece, SelectionFailed,
-    StepError, THEN, beyond_reach_pieces, encapsulated_pieces, inside_net, selection_pieces,
+    StepError, THEN, WaitFailed, beyond_reach_pieces, encapsulated_pieces, inside_net,
+    selection_pieces,
 };
 use crate::ids::NetId;
 use crate::placement::PlacementError;
@@ -118,6 +119,12 @@ impl Said {
         (error, nets): (&(dyn Error + 'static), Option<RefusedNets>),
         later: Option<(&LaterFailure, Option<RefusedNets>)>,
     ) -> Option<Said> {
+        // A wait between tries that failed is told with the try it followed
+        // in the library's words, as that try's `TryFailed` would have
+        // told it.
+        if error.is::<WaitFailed>() {
+            return None;
+        }
         let first = Said::of(error, nets);
         let Some((later, later_nets)) = later else {
             return first;

@@ -6,9 +6,9 @@
 //! [`advance`](Net::advance). Every instant a net tells is on it, a whole
 //! millisecond. Real time is read from a [`RealTime`], the machine's unless
 //! the clock is given another, such as a [`ManualTime`] a test moves by
-//! hand: the clock's own reading, the real-time limits, the time a body has
-//! left and the pace of a run all read it, and nothing in the engine reads
-//! the machine's clock for a net otherwise.
+//! hand: the clock's own reading, the real-time limits, the time a
+//! transition function has left and the pace of a run all read it, and
+//! nothing in the engine reads the machine's clock for a net otherwise.
 //!
 //! The types the instants are: std's, or in a browser, which has none std
 //! can read, the page's through `web-time`.
@@ -824,11 +824,11 @@ impl Net {
     }
 
     /// The source of real time the net's clock reads: what its real-time
-    /// limits, the time its bodies have left and its runs' pace read too.
-    /// A program that times the net's firings itself reads it here, as the
-    /// runner does: it times each firing from the line that tells its launch
-    /// to the line that tells its end, and wakes for a firing's real-time
-    /// limit, both on this source.
+    /// limits, the time its transition functions have left and its runs'
+    /// pace read too. A program that times the net's firings itself reads
+    /// it here, as the runner does: it times each firing from the line that
+    /// tells its launch to the line that tells its end, and wakes for a
+    /// firing's real-time limit, both on this source.
     pub fn real_time(&self) -> RealTime {
         self.clock.real_time()
     }

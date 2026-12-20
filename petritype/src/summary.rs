@@ -1,6 +1,6 @@
 //! What a net keeps of itself and the nets inside it, for the net around:
 //! whether anything there can launch or is enabled, its firings in flight,
-//! its bodies on threads, the functions abandoned there and the earliest
+//! its functions on threads, the functions abandoned there and the earliest
 //! time a kept answer there holds until.
 //!
 //! Each net keeps its own summary, worked out when first asked from its kept
@@ -9,8 +9,8 @@
 //! A change inside reaches the net around as that net lifts it, which marks
 //! the token's place there, so it is forgotten level by level up the tree,
 //! and a net whose summary still holds is not walked into. What happens on
-//! other threads, a body returning or an abandoned function, is kept as the
-//! watch that says so and read when asked.
+//! other threads, a transition function returning or an abandoned function,
+//! is kept as the watch that says so and read when asked.
 
 use std::any::Any;
 use std::num::NonZeroU32;
@@ -41,8 +41,8 @@ pub(crate) struct Summary {
     /// Whether a firing is in flight in a net inside, at rest or taken by a
     /// firing, at any depth.
     pub(crate) in_flight_within: bool,
-    /// The body of each firing in flight on a thread here or inside, at
-    /// rest or taken, with its transition's share of a thread.
+    /// The transition function of each firing in flight on a thread here or
+    /// inside, at rest or taken, with its transition's share of a thread.
     pub(crate) on_threads: Vec<(NonZeroU32, Arc<FunctionWatch>)>,
     /// How many firings are in flight here and inside, at rest or taken, at
     /// any depth: launched, a reserved firing not among them.
@@ -99,8 +99,8 @@ pub(crate) struct Waking {
 #[non_exhaustive]
 pub struct InFlightSummary {
     /// The firings in flight: launched, and not yet landed or failed, a
-    /// body that has returned and not landed among them, here and in every
-    /// net inside, at rest or taken.
+    /// transition function that has returned and not landed among them,
+    /// here and in every net inside, at rest or taken.
     pub in_flight: usize,
     /// The firings reserved, waiting for their launch
     /// ([`TransitionBuilder::waits_for_launch`](crate::TransitionBuilder::waits_for_launch)),

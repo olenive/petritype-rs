@@ -2,38 +2,38 @@
 //!
 //! Every launching call, a `fire`, a `step`, a press or a run, states a cap,
 //! or takes the default: a whole number of threads, counted across the net
-//! and every net inside it, at any depth. Each body in flight on a thread
-//! that has not returned uses `1 / per_thread` of it, `per_thread` being its
-//! transition's
+//! and every net inside it, at any depth. Each transition function in
+//! flight on a thread that has not returned uses `1 / per_thread` of it,
+//! `per_thread` being its transition's
 //! ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread));
-//! an inline body uses none. What is in use is a fact about the net, whoever
-//! launched the bodies. A firing whose body needs a thread launches only
-//! when its share, added to what is in use, is no more than the cap. The sum
-//! is a sum of fractions, compared exactly in whole numbers, never in
-//! floating point.
+//! an inline function uses none. What is in use is a fact about the net,
+//! whoever launched the functions. A firing whose function needs a thread
+//! launches only when its share, added to what is in use, is no more than
+//! the cap. The sum is a sum of fractions, compared exactly in whole
+//! numbers, never in floating point.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroUsize};
 
-/// What a launching call has of its threads: the cap, and the bodies in
-/// flight on a thread by their `per_thread`.
+/// What a launching call has of its threads: the cap, and the functions
+/// in flight on a thread by their `per_thread`.
 ///
 /// It is the call's own account, begun from what the net has in use.
-/// [`fits`](Capacity::fits) answers whether one more body can start,
-/// [`take`](Capacity::take) counts one in as it launches and
+/// [`fits`](Capacity::fits) answers whether one more transition function
+/// can start, [`take`](Capacity::take) counts one in as it launches and
 /// [`release`](Capacity::release) counts it out as its firing is taken
 /// back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Capacity {
     /// The capacity in threads.
     cap: NonZeroUsize,
-    /// How many bodies are in flight on a thread at each `per_thread`; no
-    /// entry is 0.
+    /// How many functions are in flight on a thread at each `per_thread`;
+    /// no entry is 0.
     in_flight: BTreeMap<NonZeroU32, u64>,
-    /// Whether the system has refused a thread below the cap while a body
-    /// was in flight: until one is counted out, no body that needs a thread
-    /// starts, as if the cap were reached.
+    /// Whether the system has refused a thread below the cap while a
+    /// transition function was in flight: until one is counted out, no
+    /// function that needs a thread starts, as if the cap were reached.
     refused: bool,
 }
 
@@ -43,7 +43,7 @@ impl Capacity {
         Capacity::with(cap, BTreeMap::new())
     }
 
-    /// An account of `cap` with `in_flight` in use, how many bodies at
+    /// An account of `cap` with `in_flight` in use, how many functions at
     /// each `per_thread`.
     pub(crate) fn with(cap: NonZeroUsize, in_flight: BTreeMap<NonZeroU32, u64>) -> Capacity {
         Capacity {
@@ -62,26 +62,26 @@ impl Capacity {
         self.cap
     }
 
-    /// What is in use, exactly: how many bodies are in flight on a thread at
-    /// each `per_thread`, in increasing order of it.
+    /// What is in use, exactly: how many functions are in flight on a
+    /// thread at each `per_thread`, in increasing order of it.
     pub(crate) fn in_use(&self) -> &BTreeMap<NonZeroU32, u64> {
         &self.in_flight
     }
 
-    /// Whether the system has refused a thread below the cap since a body
-    /// was last counted out.
+    /// Whether the system has refused a thread below the cap since a
+    /// transition function was last counted out.
     pub(crate) fn is_refused(&self) -> bool {
         self.refused
     }
 
-    /// Whether any body is in flight on a thread.
+    /// Whether any transition function is in flight on a thread.
     pub(crate) fn is_busy(&self) -> bool {
         !self.in_flight.is_empty()
     }
 
-    /// Whether a body of a transition with this `per_thread` can start now:
-    /// its share and what is in use are no more than the cap, and no thread
-    /// has been refused since a body last came home.
+    /// Whether a transition function of a transition with this `per_thread`
+    /// can start now: its share and what is in use are no more than the
+    /// cap, and no thread has been refused since a function last came home.
     pub(crate) fn fits(&self, per_thread: NonZeroU32) -> bool {
         if self.refused {
             return false;
@@ -91,13 +91,15 @@ impl Capacity {
         within(self.cap, &counts)
     }
 
-    /// Counts in a body of a transition with this `per_thread`, launched.
+    /// Counts in a transition function of a transition with this
+    /// `per_thread`, launched.
     pub(crate) fn take(&mut self, per_thread: NonZeroU32) {
         *self.in_flight.entry(per_thread).or_default() += 1;
     }
 
-    /// Counts out a body of a transition with this `per_thread`, its firing
-    /// taken back: a thread refused before is tried again.
+    /// Counts out a transition function of a transition with this
+    /// `per_thread`, its firing taken back: a thread refused before is
+    /// tried again.
     pub(crate) fn release(&mut self, per_thread: NonZeroU32) {
         if let Some(count) = self.in_flight.get_mut(&per_thread) {
             *count -= 1;
@@ -108,15 +110,17 @@ impl Capacity {
         self.refused = false;
     }
 
-    /// The system refused a thread below the cap while a body was in flight:
-    /// no body that needs one starts until a body is counted out.
+    /// The system refused a thread below the cap while a transition
+    /// function was in flight: no function that needs one starts until a
+    /// function is counted out.
     pub(crate) fn refuse(&mut self) {
         self.refused = true;
     }
 }
 
-/// Whether `Σ n / p ≤ cap` over `counts`, `n` bodies at each `per_thread`
-/// `p`: in whole numbers, as `Σ n · Π(other p) ≤ cap · Π p`, of any size.
+/// Whether `Σ n / p ≤ cap` over `counts`, `n` functions at each
+/// `per_thread` `p`: in whole numbers, as `Σ n · Π(other p) ≤ cap · Π p`,
+/// of any size.
 fn within(cap: NonZeroUsize, counts: &BTreeMap<NonZeroU32, u64>) -> bool {
     let mut used = Whole::from(0);
     for (&each, &count) in counts {

@@ -17,7 +17,7 @@ pub(super) struct Room {
     threads: u64,
     /// Each firing told launched whose body runs on a thread, by its net
     /// and its id there, with its transition's `per_thread`.
-    bodies: HashMap<(NetId, FiringId), NonZeroU32>,
+    on_threads: HashMap<(NetId, FiringId), NonZeroU32>,
 }
 
 impl Room {
@@ -25,7 +25,7 @@ impl Room {
     pub(super) fn new(threads: u64) -> Room {
         Room {
             threads,
-            bodies: HashMap::new(),
+            on_threads: HashMap::new(),
         }
     }
 
@@ -38,7 +38,7 @@ impl Room {
     /// body runs on a thread.
     pub(super) fn launched(&mut self, net: &Net, firing: FiringId, transition: TransitionId) {
         if let Some(per_thread) = share(net, transition) {
-            self.bodies.insert((net.id(), firing), per_thread);
+            self.on_threads.insert((net.id(), firing), per_thread);
         }
     }
 
@@ -52,20 +52,20 @@ impl Room {
         per_thread: Option<NonZeroU32>,
     ) {
         if let Some(per_thread) = per_thread {
-            self.bodies.insert((net, firing), per_thread);
+            self.on_threads.insert((net, firing), per_thread);
         }
     }
 
     /// A firing told landed or failed: counted out.
     pub(super) fn ended(&mut self, net: NetId, firing: FiringId) {
-        self.bodies.remove(&(net, firing));
+        self.on_threads.remove(&(net, firing));
     }
 
     /// What is in use, as `[per_thread, bodies]` pairs in ascending
     /// `per_thread`, none at 0.
     pub(super) fn in_use(&self) -> Vec<(u32, u64)> {
         let mut counts: BTreeMap<u32, u64> = BTreeMap::new();
-        for per_thread in self.bodies.values() {
+        for per_thread in self.on_threads.values() {
             *counts.entry(per_thread.get()).or_default() += 1;
         }
         counts.into_iter().collect()
@@ -83,7 +83,7 @@ impl Room {
     /// `in_flight`: what it was when those of the others had ended.
     pub(super) fn keeping(&self, net: NetId, in_flight: &[FiringId]) -> Room {
         let mut room = self.clone();
-        room.bodies
+        room.on_threads
             .retain(|&(of, firing), _| of != net || in_flight.contains(&firing));
         room
     }
@@ -129,7 +129,7 @@ impl Room {
     /// to a thread fits: `Σ n / p + 1 / per_thread ≤ threads`, exactly.
     fn fits(&self, per_thread: NonZeroU32) -> bool {
         let mut in_use = BTreeMap::new();
-        for each in self.bodies.values() {
+        for each in self.on_threads.values() {
             *in_use.entry(*each).or_default() += 1;
         }
         fits_beside(self.threads, &in_use, per_thread)

@@ -10,7 +10,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 /// Every example a test starts, all made by the one build.
-const EXAMPLES: [&str; 2] = ["parcel_runner", "slow_bodies"];
+const EXAMPLES: [&str; 2] = ["parcel_runner", "slow_functions"];
 
 /// The path of the binary of the example `parcel_runner`, built if this
 /// test binary has not built it yet.

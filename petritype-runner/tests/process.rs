@@ -34,9 +34,9 @@ impl Session {
         Session::start(binary(), args, "100")
     }
 
-    /// The `slow_bodies` example, its heartbeat every [`HEARTBEAT_MS`].
+    /// The `slow_functions` example, its heartbeat every [`HEARTBEAT_MS`].
     fn slow() -> Session {
-        Session::start(common::example_named("slow_bodies"), &[], HEARTBEAT_MS)
+        Session::start(common::example_named("slow_functions"), &[], HEARTBEAT_MS)
     }
 
     /// The binary with `PETRITYPE_RUNNER_MAX_LINE_BYTES` set to `bytes`.
@@ -381,7 +381,7 @@ fn a_stop_during_an_inline_body_is_answered_after_that_body() {
 
 #[test]
 fn a_session_over_real_pipes() {
-    let mut s = Session::start(common::example_named("slow_bodies"), &[], "100");
+    let mut s = Session::start(common::example_named("slow_functions"), &[], "100");
 
     let describe = s.call("1", "describe", json!({}));
     assert_eq!(describe["result"]["runtime"], "rust");
@@ -807,7 +807,7 @@ fn a_process_whose_output_nobody_reads_exits_when_its_input_closes() {
 /// heartbeat beats every millisecond.
 #[test]
 fn every_heartbeat_carries_the_version_of_the_lines_before_it() {
-    let mut s = Session::start(common::example_named("slow_bodies"), &[], "1");
+    let mut s = Session::start(common::example_named("slow_functions"), &[], "1");
     s.call(
         "1",
         "load",

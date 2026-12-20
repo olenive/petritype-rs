@@ -2,7 +2,7 @@
 //! while one runs.
 //!
 //! ```text
-//! PETRITYPE_RUNNER_HEARTBEAT_MS=100 cargo run -p petritype-runner --example slow_bodies
+//! PETRITYPE_RUNNER_HEARTBEAT_MS=100 cargo run -p petritype-runner --example slow_functions
 //! {"id":"1","method":"load","params":{"net":"slow-office","params":{"ms":500}}}
 //! {"id":"2","method":"step","params":{}}
 //! {"id":"3","method":"step","params":{}}

@@ -804,6 +804,172 @@ fn nested_methods(lines: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// What is left of the firing between tries of [`waiting_till`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Left {
+    /// Its next try, a second on.
+    Try,
+    /// Its net-time deadline, a second on, its transition switched off.
+    SwitchedOff,
+    /// Nothing timed, its transition switched off; and `Ring`, timed 30
+    /// seconds on.
+    Ring,
+}
+
+/// A till whose `Charge`, inline, of 2 tries, declines its first call: its
+/// next try a second after, or, but with [`Left::Try`], ten seconds after,
+/// its deadline a second after its launch with [`Left::SwitchedOff`]. With
+/// [`Left::Ring`], `Ring` as well, timed 30 seconds after it is enabled.
+fn waiting_till(clock: Clock, left: Left) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    b.clock(clock);
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    for place in [orders, paid] {
+        b.serializable(place);
+    }
+    b.seed(orders, [1]);
+    let calls = std::sync::atomic::AtomicU32::new(0);
+    let mut charge = b.transition(
+        "Charge",
+        (TakeArc::new(orders).named("order"),),
+        (paid.named("paid"),),
+        move |order: Lent<u32>| {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                return Err(Declined);
+            }
+            Ok((*order,))
+        },
+    );
+    charge.inline().tries(2);
+    if left != Left::Try {
+        charge.wait_between_tries(Timing::after(Duration::from_secs(10)));
+    }
+    if left == Left::SwitchedOff {
+        charge.net_time_deadline(Timing::after(Duration::from_secs(1)));
+    }
+    if left == Left::Ring {
+        let bell = b.place::<u32>("Bell");
+        b.seed(bell, [1]);
+        b.transition(
+            "Ring",
+            (TakeArc::new(bell).named("bell"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .inline()
+        .timing(Timing::after(Duration::from_secs(30)));
+    }
+    Ok(b.build()?)
+}
+
+/// A started net that waits for the clock as the library's net says
+/// (`Net::waiting`) runs on as the library's run does: with a firing
+/// between tries whose next try is due later, or whose transition is
+/// switched off and whose deadline is later, or with a timed transition
+/// due later beside a firing whose transition is switched off. On a clock
+/// that stands still it stops `waiting_for_clock`, with `next_due` that
+/// instant; on one that moves it runs on, its timer set for that instant,
+/// and at the wake launches the try, fails the firing or fires `Ring`,
+/// and only then stops.
+#[test]
+fn a_started_net_waits_for_the_clock_where_the_librarys_run_sleeps() {
+    for left in [Left::Try, Left::SwitchedOff, Left::Ring] {
+        for moves in [false, true] {
+            waits_for_the_clock_when_started(left, moves);
+        }
+    }
+}
+
+/// One case of
+/// [`a_started_net_waits_for_the_clock_where_the_librarys_run_sleeps`].
+fn waits_for_the_clock_when_started(left: Left, moves: bool) {
+    let case = format!("{left:?}, moves {moves}");
+    let hand = ManualTime::new(nine());
+    let source = hand.clone();
+    let mut owner = Owner::new(
+        vec![NetEntry::new("till", move |_| {
+            waiting_till(Clock::real().source(source.clone()), left)
+        })],
+        Default::default(),
+        Duration::from_secs(30),
+    );
+    let wakes = Wakes::of(&mut owner);
+    let send = |owner: &mut Owner, method: &str, params: Value| {
+        let input = Input::Request(Request {
+            id: method.into(),
+            method: method.into(),
+            params,
+        });
+        lines(settle(owner, &wakes, input, false))
+    };
+    // Loaded with no clock, the net goes by the real clock on the source its
+    // own read, moved by hand.
+    let mut load = json!({"net": "till", "threads": 4});
+    if !moves {
+        load["clock"] = json!({"kind": "simulated", "start": "2027-01-15T08:00:00.000Z"});
+    }
+    let loaded = send(&mut owner, "load", load);
+    assert_eq!(
+        loaded.last().unwrap()["result"]["status"],
+        "loaded",
+        "{case}"
+    );
+    let charge = json!({"transition": "Charge"});
+    let fired = send(&mut owner, "fire", charge.clone());
+    assert!(
+        H::methods(&fired).contains(&"try_failed".to_owned()),
+        "{case}: {fired:#?}"
+    );
+    if left != Left::Try {
+        let switched = send(&mut owner, "switch_off", charge);
+        assert!(
+            switched.last().unwrap().get("result").is_some(),
+            "{case}: {switched:#?}"
+        );
+    }
+    let (due, after) = if left == Left::Ring {
+        ("2027-01-15T08:00:30.000Z", Duration::from_secs(30))
+    } else {
+        ("2027-01-15T08:00:01.000Z", Duration::from_secs(1))
+    };
+    let state = send(&mut owner, "get_state", json!({}));
+    assert_eq!(state[0]["result"]["clock"]["next_due"], due, "{case}");
+    let started = send(&mut owner, "start", json!({}));
+    let stopped = started
+        .iter()
+        .find(|line| line["method"] == "execution_stopped");
+    if !moves {
+        assert_eq!(
+            stopped.map(|line| (&line["params"]["reason"], &line["params"]["next_due"])),
+            Some((&json!("waiting_for_clock"), &json!(due))),
+            "{case}: {started:#?}"
+        );
+        return;
+    }
+    assert!(stopped.is_none(), "{case}: it runs on: {started:#?}");
+    assert_eq!(owner.wake_in(), Some(after), "{case}: woken at the instant");
+    hand.move_on(after);
+    let woken = lines(settle(&mut owner, &wakes, Input::Tick, false));
+    let methods = H::methods(&woken);
+    let told = |method: &str| methods.iter().position(|told| told == method);
+    let stopped = told("execution_stopped").map(|at| &woken[at]["params"]);
+    let (what, reason) = match left {
+        Left::Try => ("try_launched", "no_enabled_transitions"),
+        Left::SwitchedOff => ("failed", "transition_failed"),
+        Left::Ring => ("launched", "no_enabled_transitions"),
+    };
+    assert!(
+        told(what).is_some_and(|at| Some(at) < told("execution_stopped")),
+        "{case}: {woken:#?}"
+    );
+    assert_eq!(
+        stopped.map(|stopped| &stopped["reason"]),
+        Some(&json!(reason)),
+        "{case}: {woken:#?}"
+    );
+}
+
 /// A firing between tries in a net inside the loaded one wakes the runner
 /// when its next try is due, on a clock that moves, whether or not the net
 /// is started, and the wake launches the try there, as it lands what has

@@ -883,7 +883,10 @@ impl Owner {
     /// `until` ([`wake_in`](Owner::wake_in)), a `"24/7"` net idling meanwhile
     /// unless it waits for the clock.
     ///
-    /// Without `until`, a net that waits for the clock, on a clock that
+    /// Without `until`, a net that waits for the clock as
+    /// [`Net::waiting`](petritype::Net::waiting) says, for a timed
+    /// transition or for a try or the deadline of a firing between tries,
+    /// wherever the library's run wakes for one, on a clock that
     /// moves, goes on and does not idle; on one that stands still, a
     /// `"24/7"` net idles and any other stops, `waiting_for_clock`. Otherwise
     /// a `"24/7"` net idles and any other stops, `waiting_for_launch` while
@@ -897,12 +900,13 @@ impl Owner {
             .ok()
             .flatten();
         let reserved = net.in_flight_summary().reserved > 0;
+        // The words go on after the head where a firing between tries waits
+        // for its switch as well (`Net::waiting`).
         let waits_for_clock = !reserved
             && catch_unwind(AssertUnwindSafe(|| net.waiting()))
                 .ok()
                 .flatten()
-                .as_deref()
-                == Some(petritype::WAITS_FOR_CLOCK);
+                .is_some_and(|words| words.starts_with(petritype::WAITS_FOR_CLOCK));
         if let Some(until) = loaded.until {
             if !still {
                 if continuous && !waits_for_clock {

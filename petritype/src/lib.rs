@@ -657,10 +657,16 @@ pub const DEFAULT_REAL_TIME_LIMIT: std::time::Duration = std::time::Duration::fr
 pub const WAITS_FOR_LAUNCH: &str = "waits for a launch";
 
 /// What [`Net::waiting`] and a run's
-/// [`RunSummary::waiting`](drivers::RunSummary::waiting) say when nothing
-/// is firable and nothing in flight, and a [timed](crate::timing)
-/// transition is enabled and not yet due: `waits for the clock`. Where a
-/// firing is reserved as well, [`WAITS_FOR_LAUNCH`] is said.
+/// [`RunSummary::waiting`](drivers::RunSummary::waiting) say, or begin
+/// with, when nothing is firable and nothing in flight, and something a run
+/// wakes for is due later: a [timed](crate::timing) transition enabled and
+/// not yet due, or the next try or the net-time deadline of a firing
+/// between tries ([`Net::waiting`] says where): `waits for the clock`. On a
+/// clock that moves a run sleeps until then. Where the first such instant
+/// is the deadline of a firing between tries whose transition is switched
+/// off, the words go on with `: ` and that firing's, so a program asks
+/// whether a net waits for the clock with `starts_with`. Where a firing is
+/// reserved as well, [`WAITS_FOR_LAUNCH`] is said.
 pub const WAITS_FOR_CLOCK: &str = "waits for the clock";
 
 /// Routes a returned value along the output arc its type fits; see

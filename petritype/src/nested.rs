@@ -1480,20 +1480,36 @@ impl Net {
     /// net inside is reserved, waiting for its [launch](Net::launch): the
     /// words `waits for a launch`
     /// ([`WAITS_FOR_LAUNCH`](crate::WAITS_FOR_LAUNCH)), though such a net
-    /// is quiescent. Nothing is in flight and a [timed](crate::timing)
-    /// transition here or in a net a deep step enters is enabled and not
-    /// yet due: `waits for the clock`
-    /// ([`WAITS_FOR_CLOCK`](crate::WAITS_FOR_CLOCK)); such a net is not
-    /// quiescent, and [`next_due`](Net::next_due) says when. Tokens in use:
-    /// a transition is enabled whose every binding fits only tokens firings
-    /// in flight hold, the reason a named `fire` of it is refused with,
-    /// naming the transition and the firing that reads a token it would
-    /// take ([`NetError::TokensBeingRead`]) or that is in flight, or
-    /// reserved, in a net a token carries ([`NetError::CarrierBusy`]), in
-    /// this net or else in one inside it, said where. Held still: a net in a token a firing reads,
-    /// which takes no turn while it is read, has something enabled. `None`
-    /// when something can launch, or nothing waits: a net with nothing
-    /// enabled and nothing reserved.
+    /// is quiescent. The clock: nothing is in flight and something a run
+    /// wakes for is due later, a [timed](crate::timing) transition here or
+    /// in a net a deep step enters, enabled and not yet due, or the next try
+    /// or the net-time deadline of a firing between tries here or in any net
+    /// at rest inside that no firing holds still, a passive place's
+    /// included: `waits for the clock`
+    /// ([`WAITS_FOR_CLOCK`](crate::WAITS_FOR_CLOCK)). Where the first of
+    /// those instants is the deadline of a firing between tries whose
+    /// transition is switched off, the words go on with that firing's, as
+    /// below, and its deadline: `waits for the clock: firing 1 of
+    /// transition "Charge" waits between tries for its transition to be
+    /// switched on, and reaches its net_time_deadline at
+    /// 2027-01-15T08:00:01.000Z`. On a clock that moves a run sleeps until
+    /// that instant; [`next_due`](Net::next_due) says when, unless something
+    /// no run wakes for is due sooner. A switch: a firing between tries
+    /// whose transition is switched off, here or in such a net inside, the
+    /// first by id in walk order: `firing 1 of transition "Charge" waits
+    /// between tries for its transition to be switched on`, said where.
+    /// Tokens in use: a transition is enabled whose every binding fits only
+    /// tokens firings in flight hold, the reason a named `fire` of it is
+    /// refused with, naming the transition and the firing that reads a
+    /// token it would take ([`NetError::TokensBeingRead`]) or that is in
+    /// flight, or reserved, in a net a token carries
+    /// ([`NetError::CarrierBusy`]), in this net or else in one inside it,
+    /// said where. Held still: a net in a token a firing reads, which takes
+    /// no turn while it is read, has something enabled. Words about a net
+    /// inside end with where it is: ` (in the net of token TokenId(3) of
+    /// place "Tills")`, or ` (in the net of the subnet place "Desk")`, once
+    /// for each net on the way down. `None` when something can launch, or
+    /// nothing waits: a net with nothing enabled and nothing reserved.
     ///
     /// ```
     /// use std::sync::{Arc, Barrier};
@@ -1535,16 +1551,25 @@ impl Net {
         if self.can_launch_deep() {
             return None;
         }
-        if self.summary().reserved > 0 {
+        let summary = self.summary();
+        if summary.reserved > 0 {
             return Some(crate::WAITS_FOR_LAUNCH.to_owned());
+        }
+        // What a run at rest sleeps until on a clock that moves: the net
+        // waits for the clock, and for a firing's switch as well where what
+        // the clock brings first is that firing's deadline.
+        if summary.flights == 0
+            && let Some(due) = self.due_later()
+        {
+            return Some(match self.switched_off_within(Some(due)) {
+                Some(firing) => format!("{}: {firing}", crate::WAITS_FOR_CLOCK),
+                None => crate::WAITS_FOR_CLOCK.to_owned(),
+            });
         }
         // A firing between tries whose transition is switched off waits for
         // its switch, which no clock brings.
-        if let Some(waits) = self.switched_off_between_tries() {
+        if let Some(waits) = self.switched_off_within(None) {
             return Some(waits);
-        }
-        if self.readiness().waits_for_clock && self.summary().flights == 0 {
-            return Some(crate::WAITS_FOR_CLOCK.to_owned());
         }
         self.first_in_use().or_else(|| self.first_held())
     }
@@ -1604,16 +1629,23 @@ impl Net {
                     None => continue,
                 },
             };
-            let at = match member.at {
-                At::Token { token, .. } => format!("token {token:?} of place"),
-                At::Subnet => "the subnet place".to_owned(),
+            let token = match member.at {
+                At::Token { token, .. } => Some(token),
+                At::Subnet => None,
             };
-            return Some(format!(
-                "{words} (in the net of {at} {:?})",
-                self.place_name(place)
-            ));
+            return Some(self.said_where(place, token, &words));
         }
         None
+    }
+
+    /// `words` of a net inside this one, said where: in the net of `token`
+    /// of `place`, or of the subnet place `place` where `token` is `None`.
+    pub(crate) fn said_where(&self, place: PlaceId, token: Option<TokenId>, words: &str) -> String {
+        let at = match token {
+            Some(token) => format!("token {token:?} of place"),
+            None => "the subnet place".to_owned(),
+        };
+        format!("{words} (in the net of {at} {:?})", self.place_name(place))
     }
 
     // ----- internals ------------------------------------------------------

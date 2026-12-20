@@ -465,8 +465,13 @@ impl Net {
 impl Net {
     /// What [`waiting`](Net::waiting) says of the first firing of this
     /// net's own between tries, in the order of ids, whose transition is
-    /// switched off, which no clock launches: `None` where none is.
-    pub(crate) fn switched_off_between_tries(&self) -> Option<String> {
+    /// switched off, which no clock launches; with `deadline`, of the first
+    /// whose net-time deadline is then, that deadline said as well: `None`
+    /// where none is.
+    pub(crate) fn switched_off_between_tries(
+        &self,
+        deadline: Option<SystemTime>,
+    ) -> Option<String> {
         if !self.has_between_tries() {
             return None;
         }
@@ -477,14 +482,24 @@ impl Net {
                 slot.flights
                     .iter()
                     .filter(|flight| flight.is_between_tries())
+                    .filter(move |flight| {
+                        deadline.is_none_or(|at| flight.watch.deadline_at() == Some(at))
+                    })
                     .map(move |flight| (flight.id, &slot.name))
             })
             .min_by_key(|(id, _)| id.0)
             .map(|(id, name)| {
-                format!(
+                let waits = format!(
                     "{} waits between tries for its transition to be switched on",
                     crate::error::firing_of(id, name)
-                )
+                );
+                match deadline {
+                    Some(at) => format!(
+                        "{waits}, and reaches its net_time_deadline at {}",
+                        crate::clock::written(at)
+                    ),
+                    None => waits,
+                }
             })
     }
 }

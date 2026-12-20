@@ -2675,6 +2675,337 @@ fn in_till<R>(
     }
 }
 
+/// What is left of a till's firing between tries.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Left {
+    /// Its next try, a second on.
+    Try,
+    /// Its net-time deadline, a second on, before its next try.
+    Deadline,
+    /// Its deadline, a second on, its transition switched off.
+    SwitchedOff,
+    /// Nothing timed: no deadline, its transition switched off.
+    Switch,
+}
+
+/// A net run on `clock`, with `Look` ([`look`]) and, where `ring`, `Ring`,
+/// timed after 30 seconds, and a till in it whose `Charge`, of two inline
+/// tries, has failed its first at nine and has `left` left: the net run
+/// itself where `within` is `None`, else at its place as [`Within`] says.
+/// With the firing and what `Look` says.
+fn left_till(
+    within: Option<Within>,
+    clock: Clock,
+    left: Left,
+    ring: bool,
+) -> (Net, petritype::Firing, std::sync::mpsc::Receiver<()>) {
+    let on_charge = move |charge: &mut TransitionBuilder<'_>| {
+        charge.tries(2).inline();
+        if left != Left::Try {
+            charge.wait_between_tries(Timing::after(secs(10)));
+        }
+        if matches!(left, Left::Deadline | Left::SwitchedOff) {
+            charge.net_time_deadline(Timing::after(secs(1)));
+        }
+    };
+    let around = |b: &mut NetBuilder| {
+        let looked = look(b);
+        if ring {
+            let bell = b.place::<u32>("Bell");
+            b.seed(bell, [1]);
+            b.transition(
+                "Ring",
+                (TakeArc::new(bell).named("bell"),),
+                (),
+                |_: Lent<u32>| {},
+            )
+            .inline()
+            .timing(Timing::after(secs(30)));
+        }
+        looked
+    };
+    let mut looked = None;
+    let (mut net, charge, place) = match within {
+        None => {
+            let till = till(
+                &[false, true],
+                clock,
+                |b| looked = Some(around(b)),
+                on_charge,
+            );
+            (till.net, till.charge, None)
+        }
+        Some(within) => {
+            let till = still(&[false, true], nothing, on_charge);
+            let mut b = NetBuilder::new();
+            b.clock(clock);
+            looked = Some(around(&mut b));
+            let place = match within {
+                Within::PassivePlace | Within::Place => {
+                    let tills = b.place_nested::<Net>("Tills");
+                    if within == Within::PassivePlace {
+                        b.stepping(tills, petritype::Stepping::Passive);
+                    }
+                    b.seed(tills, [till.net]);
+                    tills.id()
+                }
+                Within::PassiveSubnet | Within::Subnet => {
+                    let desk = b.subnet_place("Desk", till.net);
+                    if within == Within::PassiveSubnet {
+                        b.stepping(desk, petritype::Stepping::Passive);
+                    }
+                    desk.id()
+                }
+                Within::InsidePassive => {
+                    let mut yard = NetBuilder::new();
+                    let tills = yard.place_nested::<Net>("Tills");
+                    yard.seed(tills, [till.net]);
+                    let shelf = b.place_nested::<Net>("Shelf");
+                    b.stepping(shelf, petritype::Stepping::Passive);
+                    b.seed(shelf, [yard.build().unwrap()]);
+                    shelf.id()
+                }
+            };
+            let mut net = b.build().unwrap();
+            net.record_events(true);
+            (net, till.charge, Some((within, place)))
+        }
+    };
+    let firing = in_till(&mut net, place, |till| {
+        let firing = till.fire(charge).unwrap().expect("named");
+        if matches!(left, Left::SwitchedOff | Left::Switch) {
+            till.switch_off(charge).unwrap();
+        }
+        firing
+    });
+    assert!(firing.is_between_tries());
+    net.drain_events().for_each(drop);
+    (net, firing, looked.expect("Look is declared"))
+}
+
+/// Where the till of a [`left_till`] is, in `waiting`'s words: ` (in the
+/// net of ...)` for each net on the way down, innermost first.
+fn said_where(net: &Net, within: Option<Within>) -> String {
+    let token = |net: &Net, place: &str| {
+        let place = net.place_named(place).unwrap();
+        net.tokens(place).next().unwrap().0
+    };
+    match within {
+        None => String::new(),
+        Some(Within::Subnet | Within::PassiveSubnet) => {
+            " (in the net of the subnet place \"Desk\")".to_owned()
+        }
+        Some(Within::Place | Within::PassivePlace) => format!(
+            " (in the net of token {:?} of place \"Tills\")",
+            token(net, "Tills")
+        ),
+        Some(Within::InsidePassive) => {
+            let shelf = net.place_named("Shelf").unwrap();
+            let carried = token(net, "Shelf");
+            let yard = net.nested(shelf, carried).unwrap()[0].1;
+            format!(
+                " (in the net of token {:?} of place \"Tills\") (in the net of token {carried:?} \
+                 of place \"Shelf\")",
+                token(yard, "Tills")
+            )
+        }
+    }
+}
+
+/// What `waiting` says of the net of a [`left_till`] without `Ring`.
+fn waits_for(net: &Net, within: Option<Within>, left: Left) -> String {
+    let switch = "firing 1 of transition \"Charge\" waits between tries for its transition to be \
+                  switched on";
+    match left {
+        Left::Try | Left::Deadline => petritype::WAITS_FOR_CLOCK.to_owned(),
+        Left::SwitchedOff => format!(
+            "{}: {switch}, and reaches its net_time_deadline at 2027-01-15T08:00:01.000Z{}",
+            petritype::WAITS_FOR_CLOCK,
+            said_where(net, within)
+        ),
+        Left::Switch => format!("{switch}{}", said_where(net, within)),
+    }
+}
+
+/// The nets a till may be in, for [`left_till`].
+const LEFT_TILLS: [Option<Within>; 5] = [
+    None,
+    Some(Within::Subnet),
+    Some(Within::PassivePlace),
+    Some(Within::PassiveSubnet),
+    Some(Within::InsidePassive),
+];
+
+/// What a net says it waits for, and when it is next due, is what a run
+/// does there, for a firing between tries anywhere in the tree it launches
+/// tries in, a passive place's net included (`rules/time.md` 20, 21): with
+/// its next try or its deadline left, the net waits for the clock, and
+/// where its transition is switched off, for its switch as well, its
+/// deadline said; `next_due` is that instant. On a clock that stands still
+/// a run ends there in those words; on one that moves, a run that ends at
+/// `until` says them, and one that ends sleeps until that instant and
+/// launches the try, or fails the firing, there.
+#[test]
+fn a_net_waits_for_the_clock_wherever_a_run_sleeps_for_a_firing_between_tries() {
+    for within in LEFT_TILLS {
+        for left in [Left::Try, Left::Deadline, Left::SwitchedOff] {
+            for mode in [Mode::Sequential, Mode::Concurrent] {
+                says_what_a_run_does(within, left, mode);
+            }
+        }
+    }
+}
+
+/// One case of
+/// [`a_net_waits_for_the_clock_wherever_a_run_sleeps_for_a_firing_between_tries`].
+fn says_what_a_run_does(within: Option<Within>, left: Left, mode: Mode) {
+    let case = format!("{within:?}, {left:?}, {mode:?}");
+    let due = Some(nine() + secs(1));
+
+    let (mut net, _, _) = left_till(within, Clock::simulated(nine()), left, false);
+    let words = waits_for(&net, within, left);
+    assert_eq!(net.waiting().as_deref(), Some(words.as_str()), "{case}");
+    assert_eq!(net.next_due(), due, "{case}");
+    let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
+    assert_eq!(
+        (summary.quiesced, summary.waiting.as_deref(), net.now()),
+        (false, Some(words.as_str()), nine()),
+        "{case}: a run on a clock that stands still ends there"
+    );
+
+    let moving = || {
+        Clock::simulated(nine())
+            .rate(1.0)
+            .source(ManualTime::new(nine()))
+    };
+    let (mut net, _, _) = left_till(within, moving(), left, false);
+    assert_eq!(net.waiting().as_deref(), Some(words.as_str()), "{case}");
+    assert_eq!(net.next_due(), due, "{case}");
+    let until = Limits {
+        until: Some(nine()),
+        ..Limits::default()
+    };
+    let summary = drivers::run(&mut net, mode, until).unwrap();
+    assert_eq!(
+        (summary.quiesced, summary.waiting.as_deref()),
+        (false, Some(words.as_str())),
+        "{case}: a run on a clock that moves ends at until"
+    );
+
+    let hand = ManualTime::new(nine());
+    let moving = Clock::simulated(nine()).rate(1.0).source(hand.clone());
+    let (mut net, firing, looked) = left_till(within, moving, left, false);
+    let (tell, heard) = std::sync::mpsc::channel::<(&'static str, SystemTime)>();
+    let tell = Mutex::new(tell);
+    net.observe(move |event, _, net| {
+        let what = match innermost(event) {
+            Event::TryLaunched { .. } => "try launched",
+            Event::Failed { kind, .. } if *kind == FailureKind::DeadlinePassed => "failed",
+            _ => return,
+        };
+        let _ = tell.lock().unwrap().send((what, net.now()));
+    });
+    let running = std::thread::spawn(move || {
+        let ended = drivers::run(&mut net, mode, Limits::default());
+        (ended, net)
+    });
+    looked.recv_timeout(PATIENCE).expect("the run asks Look");
+    hand.move_on(secs(1));
+    let woke = heard.recv_timeout(PATIENCE);
+    // Far on, should the run not have woken, to fail rather than hang.
+    if woke.is_err() {
+        hand.move_on(secs(3_600));
+    }
+    let (ended, _) = within_patience("the run", move || running.join()).unwrap();
+    let what = if left == Left::Try {
+        "try launched"
+    } else {
+        "failed"
+    };
+    assert_eq!(
+        woke.map(|(what, at)| (what, Some(at))),
+        Ok((what, due)),
+        "{case}: the run woke at next_due"
+    );
+    match left {
+        Left::Try => {
+            let summary = ended.unwrap();
+            assert!(firing.outcome().is_some_and(Outcome::landed), "{case}");
+            assert_eq!((summary.quiesced, summary.waiting), (true, None), "{case}");
+        }
+        _ => assert!(
+            matches!(
+                &ended,
+                Err(DriverError::FiringFailed { error, .. })
+                    if error.kind == FailureKind::DeadlinePassed
+            ),
+            "{case}: {ended:?}"
+        ),
+    }
+}
+
+/// A firing between tries whose transition is switched off, with no
+/// deadline, wakes no run: a run ends, saying the firing waits for its
+/// switch, wherever it is in the tree it launches tries in, said where,
+/// and `next_due` is `None`. Where a timed transition is due later in the
+/// net run, a run sleeps until it: the net waits for the clock, and
+/// `next_due` and the run's wake are its instant.
+#[test]
+fn a_firing_held_by_its_switch_is_said_where_it_is_and_after_the_clock() {
+    for within in LEFT_TILLS {
+        for mode in [Mode::Sequential, Mode::Concurrent] {
+            let case = format!("{within:?}, {mode:?}");
+            let (mut net, _, _) = left_till(within, Clock::simulated(nine()), Left::Switch, false);
+            let words = waits_for(&net, within, Left::Switch);
+            assert_eq!(net.waiting().as_deref(), Some(words.as_str()), "{case}");
+            assert_eq!(net.next_due(), None, "{case}");
+            let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
+            assert_eq!(
+                (summary.quiesced, summary.waiting.as_deref()),
+                (false, Some(words.as_str())),
+                "{case}"
+            );
+
+            let (net, _, _) = left_till(within, Clock::simulated(nine()), Left::Switch, true);
+            assert_eq!(
+                net.waiting().as_deref(),
+                Some(petritype::WAITS_FOR_CLOCK),
+                "{case}: Ring is due later"
+            );
+            assert_eq!(net.next_due(), Some(nine() + secs(30)), "{case}");
+
+            let hand = ManualTime::new(nine());
+            let moving = Clock::simulated(nine()).rate(1.0).source(hand.clone());
+            let (mut net, _, looked) = left_till(within, moving, Left::Switch, true);
+            let words = waits_for(&net, within, Left::Switch);
+            let (tell, rang) = std::sync::mpsc::channel::<SystemTime>();
+            let tell = Mutex::new(tell);
+            net.observe(move |event, _, net| {
+                if let Event::Launched { .. } = event {
+                    let _ = tell.lock().unwrap().send(net.now());
+                }
+            });
+            let running = std::thread::spawn(move || {
+                let summary = drivers::run(&mut net, mode, Limits::default());
+                (summary, net)
+            });
+            looked.recv_timeout(PATIENCE).expect("the run asks Look");
+            hand.move_on(secs(30));
+            let at = rang.recv_timeout(PATIENCE);
+            if at.is_err() {
+                hand.move_on(secs(3_600));
+            }
+            let (summary, _) = within_patience("the run", move || running.join()).unwrap();
+            assert_eq!(at, Ok(nine() + secs(30)), "{case}: Ring, at its instant");
+            assert_eq!(
+                summary.unwrap().waiting.as_deref(),
+                Some(words.as_str()),
+                "{case}: and then the switch"
+            );
+        }
+    }
+}
+
 /// What lands and launches the tries due in a tree from the top: a run, in
 /// either mode, or `catch_up_deep`.
 const FROM_THE_TOP: [Option<Mode>; 3] = [Some(Mode::Sequential), Some(Mode::Concurrent), None];

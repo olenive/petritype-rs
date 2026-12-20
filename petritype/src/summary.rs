@@ -64,14 +64,14 @@ pub(crate) struct Summary {
     /// Whether a transition here or in a net at rest inside reads external
     /// state: then what can launch is asked again at every need.
     pub(crate) external: bool,
-    /// Whether a timed transition here, or in a net a step enters and no
-    /// firing here holds still, is enabled and not yet due.
-    pub(crate) waits_for_clock: bool,
     /// The due instant of each timed transition here, or in a net a step
     /// enters and no firing here holds still, that is enabled, due or not
     /// yet, and each instant of [`between`](Summary::between): what a run
     /// that waits wakes for, from the instant it last looked
-    /// ([`waking`](Net::waking)). Empty where nothing is timed.
+    /// ([`waking`](Net::waking)), and what the net waits for while one is
+    /// later than the clock's reading ([`due_later`](Net::due_later)).
+    /// Empty where nothing is timed. Each instant stays as it is while the
+    /// clock moves, so a kept readiness holds it.
     pub(crate) dues: Vec<SystemTime>,
     /// For each firing between tries, here or in a net at rest inside that
     /// no firing here holds still, at any depth, whether a step enters it
@@ -195,6 +195,11 @@ impl Summary {
             })
     }
 
+    /// The earliest of the [`dues`](Summary::dues) after `after`.
+    fn first_due_after(&self, after: SystemTime) -> Option<SystemTime> {
+        self.dues.iter().copied().filter(|due| *due > after).min()
+    }
+
     /// Whether a deep step, or a run's pass, entering the net would find
     /// nothing to do there: nothing can launch, nothing is in flight to
     /// land or end, and no abandoned function waits to be found returned.
@@ -246,7 +251,7 @@ impl Summary {
         if longest(self) != longest(other) {
             return Err("the firing in flight longest differs".into());
         }
-        let pairs: [(&str, bool, bool); 6] = [
+        let pairs: [(&str, bool, bool); 5] = [
             ("can_launch", self.can_launch, other.can_launch),
             ("busy", self.busy, other.busy),
             ("in_flight", self.in_flight, other.in_flight),
@@ -256,11 +261,6 @@ impl Summary {
                 other.in_flight_within,
             ),
             ("external", self.external, other.external),
-            (
-                "waits_for_clock",
-                self.waits_for_clock,
-                other.waits_for_clock,
-            ),
         ];
         for (what, kept, fresh) in pairs {
             if kept != fresh {
@@ -493,7 +493,6 @@ impl Net {
             for index in 0..self.transitions.len() {
                 match self.gate(index, now) {
                     crate::waits::Gate::Later(due) => {
-                        readiness.waits_for_clock = true;
                         readiness.until = Some(readiness.until.map_or(due, |until| until.min(due)));
                         readiness.dues.push(due);
                     }
@@ -509,7 +508,6 @@ impl Net {
         for (at, _, _) in self.next_tries() {
             readiness.busy = true;
             if at > self.now() {
-                readiness.waits_for_clock = true;
                 readiness.until = Some(readiness.until.map_or(at, |until| until.min(at)));
             } else {
                 readiness.can_launch = true;
@@ -552,7 +550,6 @@ impl Net {
                     (Some(one), Some(other)) => Some(one.min(other)),
                     (one, other) => one.or(other),
                 };
-                readiness.waits_for_clock |= inner.waits_for_clock;
                 readiness.dues.extend(inner.dues.iter().copied());
             } else {
                 readiness.dues.extend(inner.between.iter().copied());
@@ -574,12 +571,7 @@ impl Net {
     pub(crate) fn waking(&self, since: SystemTime) -> Waking {
         self.begin_need();
         let readiness = self.readiness();
-        let due = readiness
-            .dues
-            .iter()
-            .copied()
-            .filter(|due| *due > since)
-            .min();
+        let due = readiness.first_due_after(since);
         Waking {
             at: match (readiness.until, due) {
                 (Some(one), Some(other)) => Some(one.min(other)),
@@ -588,6 +580,47 @@ impl Net {
             due_later: due.is_some(),
             can_launch: readiness.can_launch,
         }
+    }
+
+    /// The earliest instant after the clock's reading that a run at rest
+    /// wakes for ([`Summary::dues`]): a timed transition here or in a net a
+    /// step enters, enabled and not yet due, or the next try or the deadline
+    /// of a firing between tries in any net of the tree no firing holds
+    /// still. While there is one and nothing is in flight, the net waits for
+    /// the clock. `None` when there is none.
+    pub(crate) fn due_later(&self) -> Option<SystemTime> {
+        self.readiness().first_due_after(self.now())
+    }
+
+    /// What [`waiting`](Net::waiting) says of the first firing between
+    /// tries whose transition is switched off, with `deadline` only one
+    /// whose net-time deadline is then
+    /// ([`switched_off_between_tries`](Net::switched_off_between_tries)):
+    /// this net's own, else one in a net at rest inside it that no firing
+    /// here holds still, at any depth, whatever its place's stepping, in walk
+    /// order, said where. The nets whose deadlines
+    /// [`due_later`](Net::due_later) counts.
+    pub(crate) fn switched_off_within(&self, deadline: Option<SystemTime>) -> Option<String> {
+        if let Some(words) = self.switched_off_between_tries(deadline) {
+            return Some(words);
+        }
+        if self.summary().between_tries == 0 {
+            return None;
+        }
+        let mut found = None;
+        self.each_inside(&mut |inside| {
+            if found.is_some() || !inside.at_rest || inside.held {
+                return;
+            }
+            if let Some(words) = inside.net.switched_off_within(deadline) {
+                let (place, token) = match &inside.step {
+                    PathStep::Token { place, token, .. } => (*place, Some(*token)),
+                    PathStep::Subnet { place } => (*place, None),
+                };
+                found = Some(self.said_where(place, token, &words));
+            }
+        });
+        found
     }
 
     /// Whether something firable here, or in a net a deep step enters, can
@@ -624,13 +657,17 @@ impl Net {
     /// it, at any depth, whether a firing holds it or takes it, and whether
     /// a step enters it or not: the due instant of a
     /// [timed](crate::timing) transition that is enabled and has not been
-    /// chosen to fire for it, and the instant a transition that reads
+    /// chosen to fire for it, the instant a transition that reads
     /// external state with a
     /// [`recheck_every`](crate::ExternalState::recheck_every) is asked
-    /// again, and the
+    /// again, the
     /// [net-time deadline](crate::TransitionBuilder::net_time_deadline) of
-    /// a firing in flight. `None` when nothing is due. It may be before the
-    /// clock's reading: what is due then is late, or held up.
+    /// a firing in flight or between tries, and the next try of a firing
+    /// between tries whose transition is switched on. `None` when nothing
+    /// is due. It may be before the clock's reading: what is due then is
+    /// late, or held up. A run at rest wakes for less: not for a timed
+    /// transition or a recheck in a net no step enters, nor for anything in
+    /// a net a firing has taken or holds still ([`Net::waiting`]).
     ///
     /// It never blocks and asks no designer's function but the guards of
     /// timed transitions a change reached: what a frame loop asks each
@@ -643,12 +680,13 @@ impl Net {
     /// The earliest thing due in this net or any net inside it, at any
     /// depth, whether a firing holds it or takes it, and whether a step
     /// enters it or not: a timed transition's due instant, the recheck of
-    /// a transition whose last answer runs out, or the deadline of a firing
-    /// in flight, read from what the nets keep and note. Among instants
-    /// alike, the one met first in walk order, a net's own before those
-    /// inside it; within a net, the due instants of timed transitions in
-    /// the order the transitions are declared, then the rechecks in that
-    /// order, then the deadlines by firing id.
+    /// a transition whose last answer runs out, the deadline of a firing in
+    /// flight or between tries, or a next try, read from what the nets keep
+    /// and note. Among instants alike, the one met first in walk order, a
+    /// net's own before those inside it; within a net, the due instants of
+    /// timed transitions in the order the transitions are declared, then
+    /// the rechecks in that order, then the deadlines by firing id, then
+    /// the tries by firing id.
     pub(crate) fn first_due(&self) -> Option<Due> {
         let fires = self
             .earliest_wait()
@@ -883,12 +921,20 @@ impl Net {
         {
             differs("a summary", differ);
         }
+        let now = self.now();
         if let Some(kept) = self.kept.readiness()
             && !kept.external
-            && kept.until.is_none_or(|until| self.now() < until)
-            && let Err(differ) = kept.agrees_with(&self.readiness_now(true))
+            && kept.until.is_none_or(|until| now < until)
         {
-            differs("a readiness", differ);
+            let fresh = self.readiness_now(true);
+            // A clock another thread moves may pass `until` while the
+            // readiness is worked out afresh: the two are then of other
+            // moments, and nothing to compare.
+            if self.now() == now
+                && let Err(differ) = kept.agrees_with(&fresh)
+            {
+                differs("a readiness", differ);
+            }
         }
     }
 }

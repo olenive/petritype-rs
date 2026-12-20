@@ -521,7 +521,10 @@ pub struct RunSummary {
     /// Why the call ended short of quiescence with nothing of its own in
     /// flight and nothing left it could launch, in words, as
     /// [`Net::waiting`] tells it: a firing reserved waits for its launch,
-    /// which a run does not make; the net waits for the clock; a transition
+    /// which a run does not make; the net waits for the clock, for a timed
+    /// transition or for the next try or the deadline of a firing between
+    /// tries, a passive place's net's included; a firing between tries
+    /// waits for its transition to be switched on; a transition
     /// is enabled, and every token it fits is in use by a firing the call
     /// did not launch, which the words name; or a net a reader holds still
     /// has something enabled. A run given [`Limits::until`] on a clock that

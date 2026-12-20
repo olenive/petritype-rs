@@ -570,9 +570,9 @@ and a function that asks for its firing reads it (`FiringInfo::times`).
 
 Up to a transition's auto-concurrency of its firings, 1 unless declared, may be reserved or in flight at once, in no
 promised order; `net.enabling_degree(t)` says how many more could start now. A transition function runs on a thread of
-its own unless its transition is `inline`, which runs it on the thread of the call that launches it. Calls of
-transition functions on threads count against a capacity in threads, the call's (`Launch`, `Mode::ConcurrentWith`),
-else 16 on every machine, across the net and the nets inside it, each using `1 / per_thread` of a thread. A firing
+its own unless its transition is `inline`, which runs it on the thread of the call that launches it, or it is
+[async](#async-functions). Transition functions running on threads count against a capacity in threads, the call's
+(`Launch`, `Mode::ConcurrentWith`), else 16 on every machine, across the net and the nets inside it, each using `1 / per_thread` of a thread. A firing
 launches only when its function can start at once; until then a step or a run leaves its transition waiting, firable,
 its tokens in their places, and a fire by name is refused.
 

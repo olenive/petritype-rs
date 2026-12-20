@@ -1057,7 +1057,7 @@ fn on_a_still_clock_a_deadline_is_due() {
             );
             assert_eq!(
                 due.to_string(),
-                "the clock stands still, and firing 1 of transition \"Glaze\" reaches its \
+                "the clock stands still, and firing 1 of transition 'Glaze' reaches its \
                  net_time_deadline at 2027-01-15T09:05:00.000Z, before the instant asked: \
                  advance to that first, and it ends when its net next lands or fails it"
             );
@@ -1068,7 +1068,7 @@ fn on_a_still_clock_a_deadline_is_due() {
     match net.advance_by(Duration::from_millis(1)) {
         Err(NetError::DueFirst(due)) => assert_eq!(
             due.to_string(),
-            "the clock stands still, and firing 1 of transition \"Glaze\" reaches its \
+            "the clock stands still, and firing 1 of transition 'Glaze' reaches its \
              net_time_deadline at 2027-01-15T09:05:00.000Z, the clock's reading, and has not \
              ended: it ends when its net next lands or fails it"
         ),
@@ -1131,7 +1131,7 @@ fn what_is_due_at_one_instant_in_one_net_comes_in_order() {
             &[("Fold", Kind::Deadline), ("Glaze", Kind::Deadline)],
             &["Glaze", "Fold"],
             "Glaze",
-            "firing 1 of transition \"Glaze\" reaches its net_time_deadline at \
+            "firing 1 of transition 'Glaze' reaches its net_time_deadline at \
              2027-01-15T09:00:10.000Z",
         ),
     ];

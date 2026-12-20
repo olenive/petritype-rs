@@ -836,8 +836,8 @@ fn a_run_names_only_the_functions_it_does_not_wait_for() {
         assert!(
             words.contains(
                 "these functions have not returned: the function of firing 2 of transition \
-                 \"Audit\", abandoned when its firing ran out of time; the function of firing 3 \
-                 of transition \"Weigh\", abandoned when its firing ran out of time"
+                 'Audit', abandoned when its firing ran out of time; the function of firing 3 \
+                 of transition 'Weigh', abandoned when its firing ran out of time"
             ),
             "{mode:?}: {words}"
         );

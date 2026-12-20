@@ -371,7 +371,7 @@ fn refused_until_its_thread_lets_go(
     assert_eq!(
         refused.to_string(),
         format!(
-            "the net launches nothing while the function of firing {} of transition \"Work\" \
+            "the net launches nothing while the function of firing {} of transition 'Work' \
              has not returned: it was abandoned when its firing {why}",
             first.id()
         )

@@ -482,8 +482,8 @@ impl Net {
             .min_by_key(|(id, _)| id.0)
             .map(|(id, name)| {
                 format!(
-                    "firing {id} of transition '{name}' waits between tries for its transition to \
-                     be switched on"
+                    "{} waits between tries for its transition to be switched on",
+                    crate::error::firing_of(id, name)
                 )
             })
     }

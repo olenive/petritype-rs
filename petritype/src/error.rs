@@ -2625,14 +2625,16 @@ fn due_first(
         ),
         DueKind::Deadline(firing) => (
             format!(
-                "firing {firing} of transition {name:?}{} reaches its net_time_deadline at {due}",
+                "{}{} reaches its net_time_deadline at {due}",
+                firing_of(firing, name),
                 way
             ),
             "it ends when its net next lands or fails it",
         ),
         DueKind::Try(firing) => (
             format!(
-                "the next try of firing {firing} of transition {name:?}{} is due at {due}",
+                "the next try of {}{} is due at {due}",
+                firing_of(firing, name),
                 way
             ),
             "it happens when its net next lands and fails firings",
@@ -2735,9 +2737,8 @@ pub struct FunctionStillRunning {
 fn still_running_words(refused: &FunctionStillRunning) -> String {
     let named = |each: &FunctionStillRunning| {
         format!(
-            "firing {} of transition {:?}{}",
-            each.firing,
-            each.name,
+            "{}{}",
+            firing_of(each.firing, &each.name),
             if each.around {
                 String::from(" in a net around this one or one it replaced")
             } else {
@@ -2917,10 +2918,11 @@ fn no_spawner_words(refused: Option<&crate::firing::SpawnRefused>) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(
-    "a wait for {} of transition {name:?}{}{} would block: its function is async, and its \
+    "a wait for {} of transition {}{}{} would block: its function is async, and its \
      executor runs tasks only on the calling thread; land it with catch_up once the executor \
      has run it",
     match .firing { Some(firing) => format!("firing {firing}"), None => "a firing".to_owned() },
+    python_repr(.name),
     way_words(.path, .names.as_deref()),
     if .path.is_empty() { "" } else { "," }
 )]
@@ -3644,10 +3646,17 @@ pub struct WaitFailed {
     pub panic: Option<String>,
 }
 
+/// `firing <firing> of transition <name>`, the name as Python's `repr`
+/// writes it ([`python_repr`]): how every message names a firing of a
+/// transition, as the Python library's do.
+pub(crate) fn firing_of(firing: FiringId, name: &str) -> String {
+    format!("firing {firing} of transition {}", python_repr(name))
+}
+
 /// `text` as Python's `repr` writes a string: in single quotes, or in
 /// double quotes when it holds a single quote and no double quote, so that
 /// both libraries word a [`TimedOut`] alike.
-fn python_repr(text: &str) -> String {
+pub(crate) fn python_repr(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
     } else {
@@ -5976,7 +5985,7 @@ mod tests {
                 still(1, "Dry", kind).to_string(),
                 format!(
                     "the net launches nothing while the function of firing 1 of transition \
-                     \"Dry\" has not returned: it was abandoned when its firing {why}"
+                     'Dry' has not returned: it was abandoned when its firing {why}"
                 )
             );
         }
@@ -5991,10 +6000,49 @@ mod tests {
         assert_eq!(
             first.to_string(),
             "the net launches nothing while these functions have not returned: the function of \
-             firing 1 of transition \"Dry\", abandoned when its firing ran out of time; the \
-             function of firing 2 of transition \"Glaze\" in a net around this one or one it \
+             firing 1 of transition 'Dry', abandoned when its firing ran out of time; the \
+             function of firing 2 of transition 'Glaze' in a net around this one or one it \
              replaced, abandoned when its firing passed its deadline; the function of firing 3 of \
-             transition \"Fire\", abandoned when its firing was cancelled"
+             transition 'Fire', abandoned when its firing was cancelled"
         );
+    }
+
+    /// A firing of a transition is named as the Python library names it,
+    /// its transition's name as Python's `repr` writes it, in every message
+    /// that names one: a limit's, an abandoned function's.
+    #[test]
+    fn a_firing_of_a_transition_is_named_as_python_writes_it() {
+        use super::{FunctionStillRunning, firing_of};
+        assert_eq!(
+            firing_of(FiringId(1), "Dry"),
+            "firing 1 of transition 'Dry'"
+        );
+        assert_eq!(
+            firing_of(FiringId(2), "Bob's kiln"),
+            "firing 2 of transition \"Bob's kiln\""
+        );
+        let timed_out = TimedOut {
+            firing: FiringId(2),
+            transition: TransitionId::new(0),
+            name: "Bob's kiln".to_owned(),
+            limit: std::time::Duration::from_secs(5),
+            begun: true,
+            abandoned: true,
+            stopped: false,
+            failure: None,
+        };
+        let abandoned = FunctionStillRunning {
+            firing: FiringId(2),
+            transition: TransitionId::new(0),
+            name: "Bob's kiln".to_owned(),
+            path: Vec::new(),
+            around: false,
+            names: None,
+            also: Vec::new(),
+            kind: crate::event::FailureKind::TimedOut,
+        };
+        let named = "firing 2 of transition \"Bob's kiln\"";
+        assert!(timed_out.to_string().starts_with(named), "{timed_out}");
+        assert!(abandoned.to_string().contains(named), "{abandoned}");
     }
 }

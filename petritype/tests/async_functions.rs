@@ -1405,7 +1405,7 @@ fn a_wait_that_would_block_a_calling_thread_executor_is_refused() {
     assert_eq!((*id, *transition), (firing.id(), k.fetch));
     assert_eq!(
         refused.to_string(),
-        "a wait for firing 1 of transition \"Fetch\" would block: its function is async, and its \
+        "a wait for firing 1 of transition 'Fetch' would block: its function is async, and its \
          executor runs tasks only on the calling thread; land it with catch_up once the executor \
          has run it"
     );

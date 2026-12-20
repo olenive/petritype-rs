@@ -187,15 +187,33 @@ impl Hold {
     }
 
     /// The refusal of every write by a transition function the engine has
-    /// abandoned, its time up or its firing cancelled, saying which: kept,
-    /// and given back.
-    pub(crate) fn refuse_if_abandoned(&self, net: NetId) -> Result<(), NetError> {
+    /// abandoned, its time up or its firing cancelled, saying which, and
+    /// naming the write: `act` at `place`, the place, its name and the net
+    /// it is of with that net's name as `at` gives them. Kept, and given
+    /// back.
+    pub(crate) fn refuse_if_abandoned(
+        &self,
+        act: &'static str,
+        place: PlaceId,
+        at: impl FnOnce() -> (String, NetId, String),
+    ) -> Result<(), NetError> {
         let watch = Arc::clone(&self.watch.lock().unwrap_or_else(PoisonError::into_inner));
         let Some(kind) = watch.abandoned_as() else {
             return Ok(());
         };
         let firing = watch.firing;
-        Err(self.refuse_write(net, || NetError::FiringAbandoned { firing, kind }))
+        let (place_name, net, net_name) = at();
+        Err(self.refuse_write(net, || NetError::FiringAbandoned {
+            firing,
+            transition: self.reach.transition_id,
+            name: self.reach.transition.as_str().into(),
+            kind,
+            act,
+            place,
+            place_name: place_name.as_str().into(),
+            net,
+            net_name: net_name.as_str().into(),
+        }))
     }
 
     /// Keeps a write the transition function made, for the landing.
@@ -330,6 +348,8 @@ pub(crate) struct Reaching {
     pub(crate) rules: Arc<[Vec<OutputRule>]>,
     /// The transition's name.
     pub(crate) transition: String,
+    /// The transition, in the net whose firing it is.
+    pub(crate) transition_id: crate::ids::TransitionId,
     /// Its input arcs' names.
     pub(crate) arcs: Vec<String>,
     /// How many tokens each input arc took in this firing.

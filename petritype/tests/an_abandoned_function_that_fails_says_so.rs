@@ -451,7 +451,10 @@ fn a_refused_write_is_told_only_where_the_function_passes_it_on() {
                 .recv_timeout(PATIENCE)
                 .expect("its write was refused");
             assert!(
-                refused.contains(&format!("firing {} {why}", failed.firing)),
+                refused.contains(&format!(
+                    "firing {} of transition \"Fire\" {why}",
+                    failed.firing
+                )),
                 "{ending:?}: {refused}"
             );
             let expected = expected.map(|text| if text.is_empty() { refused } else { text });

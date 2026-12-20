@@ -732,6 +732,7 @@ impl Net {
         // §6.9). A panic before the firing is packed drops it, and every
         // net it marked is held by nothing again.
         let mut hold = None;
+        let net_id = self.id;
         // Field by field, so that the input places can be emptied while the
         // arc list and the parameter values are read out of the net beside
         // them.
@@ -769,7 +770,13 @@ impl Net {
                 net: None,
             })
             .collect();
-        room_reserved.extend(mark_taken(places, transition, &bound, &mut hold, watch));
+        room_reserved.extend(mark_taken(
+            places,
+            (transition, TransitionId::of(net_id, index)),
+            &bound,
+            &mut hold,
+            watch,
+        ));
         // Every piece of the net's own code has run: from here on, nothing
         // can panic before the firing is packed.
         let args = take(places, key_index, bound, &mut took);
@@ -1075,7 +1082,7 @@ fn binding(
 /// anything when a firing launches.
 fn mark_taken(
     places: &mut [PlaceSlot],
-    transition: &TransitionSlot,
+    (transition, id): (&TransitionSlot, TransitionId),
     bound: &[Bound],
     hold: &mut Option<Arc<Hold>>,
     watch: &Arc<FunctionWatch>,
@@ -1152,6 +1159,7 @@ fn mark_taken(
                 reaches: Arc::clone(&transition.reaches),
                 rules: Arc::clone(&transition.reach_rules),
                 transition: transition.name.clone(),
+                transition_id: id,
                 arcs: transition.input_names.clone(),
                 took: took(),
             },

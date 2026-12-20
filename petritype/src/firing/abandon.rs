@@ -3324,6 +3324,7 @@ mod tests {
                     reaches: Arc::from(Vec::new()),
                     rules: Arc::from(Vec::new()),
                     transition: "File".to_owned(),
+                    transition_id: TransitionId::new(0),
                     arcs: Vec::new(),
                     took: Vec::new(),
                 };
@@ -3340,7 +3341,9 @@ mod tests {
                 let answered = hold.refuse_write(net.id(), refused);
                 assert_eq!(answered.to_string(), refused().to_string(), "its own");
                 assert!(matches!(
-                    hold.refuse_if_abandoned(net.id()),
+                    hold.refuse_if_abandoned("put a token into", PlaceId::new(0), || {
+                        ("Notes".to_owned(), net.id(), "Pen".to_owned())
+                    }),
                     Err(NetError::FiringAbandoned { .. })
                 ));
             }

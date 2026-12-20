@@ -138,8 +138,18 @@ impl<'a> CarriedNet<'a> {
     /// the net it hands over alone, and a place of any other net as
     /// [`NetError::NoSuchPlace`]. A refusal fails the firing.
     fn admit<T>(&self, hold: &Hold, place: PlaceRef<T>, act: &'static str) -> Result<(), NetError> {
-        // A transition function the engine abandoned writes nothing.
-        hold.refuse_if_abandoned(self.net.id())?;
+        // A transition function the engine abandoned writes nothing, the
+        // place it names looked up only to name it.
+        hold.refuse_if_abandoned(act, place.id(), || {
+            match this_or_inside(self.net, place.net()) {
+                Some(net) => (net.place_name(place.id()), net.id(), net.display_name()),
+                None => (
+                    format!("{:?}", place.id()),
+                    place.net(),
+                    format!("{:?}", place.net()),
+                ),
+            }
+        })?;
         if place.net() != self.net.id() {
             return Err(match inside(self.net, place.net()) {
                 Some(inner) => hold.refuse_write(inner.id(), || NetError::EncapsulatedNet {

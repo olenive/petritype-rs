@@ -18,8 +18,8 @@ use crate::drivers::DriverError;
 use crate::encapsulated::RefusedNets;
 use crate::error::{
     CommandError, FiringFailed, LandError, LaterFailure, NetError, Piece, SelectionFailed,
-    StepError, THEN, TRIED, beyond_reach_pieces, encapsulated_pieces, inside_net, leading,
-    selection_pieces,
+    StepError, THEN, TRIED, abandoned_pieces, beyond_reach_pieces, encapsulated_pieces, inside_net,
+    leading, selection_pieces,
 };
 use crate::ids::NetId;
 use crate::placement::PlacementError;
@@ -283,6 +283,12 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
                 &[(nets.map(|nets| nets.net), Some(net))],
             )
         }
+        // A write refused to an abandoned function, which names the net it
+        // was written to by its id.
+        NetError::FiringAbandoned { net, net_name, .. } => Said::of_pieces(
+            abandoned_pieces(error).expect("a write refused to an abandoned function"),
+            &[(Some(*net), Some(&**net_name))],
+        ),
         NetError::FiringFailed(failed) => firing(failed),
         NetError::SelectionFailed(failed) => selection(failed),
         NetError::ForeignFiring { transition, from } => Said::parts(vec![

@@ -385,8 +385,8 @@ fn a_write_by_an_abandoned_transition_function_is_refused() {
     assert!(
         matches!(
             refused,
-            Err(NetError::FiringAbandoned { firing: refused, kind: FailureKind::TimedOut })
-                if refused == firing
+            Err(NetError::FiringAbandoned { firing: refused, transition, kind: FailureKind::TimedOut, .. })
+                if refused == firing && transition == park
         ),
         "{refused:?}"
     );
@@ -401,9 +401,13 @@ fn a_write_by_an_abandoned_transition_function_is_refused() {
 }
 
 /// A write by an abandoned transition function says why its firing was
-/// abandoned, as the firing's failure does: past its real-time limit, past
-/// its deadline, or cancelled; and past its real-time limit before any call
-/// has noticed, the firing then failing by that limit.
+/// abandoned, as the firing's failure does, and names the write, the place
+/// and the net written to, and the firing and its transition: past its
+/// real-time limit, past its deadline, or cancelled. Past either limit
+/// before any call has noticed, on a clock that stands still or one that
+/// moves, the write is refused at once, and the firing then fails by that
+/// limit alone: the refusal follows from what ends the firing, and is not
+/// told.
 #[test]
 fn a_write_by_an_abandoned_transition_function_says_why_it_was_abandoned() {
     for (how, kind, why) in [
@@ -427,14 +431,33 @@ fn a_write_by_an_abandoned_transition_function_says_why_it_was_abandoned() {
             FailureKind::TimedOut,
             "ran out of time and was abandoned",
         ),
+        (
+            "unnoticed deadline",
+            FailureKind::DeadlinePassed,
+            "passed its deadline and was abandoned",
+        ),
     ] {
+        let unnoticed = how.starts_with("unnoticed");
         let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
         let hand = ManualTime::new(start);
         let (told, heard) = mpsc::channel();
         let gate = Gate::new();
         let held = gate.clone();
         let mut b = NetBuilder::new();
-        b.clock(Clock::simulated(start).source(hand.clone()));
+        // For a deadline that passes unnoticed, a clock that moves with real
+        // time, and a real-time limit past the deadline.
+        let (clock, limit) = if how == "unnoticed deadline" {
+            (
+                Clock::simulated(start).rate(1.0).source(hand.clone()),
+                Duration::from_secs(300),
+            )
+        } else {
+            (
+                Clock::simulated(start).source(hand.clone()),
+                Duration::from_secs(5),
+            )
+        };
+        b.clock(clock);
         let garages = b.place_nested::<Net>("Garages");
         b.seed(garages, [garage()]);
         let park = b
@@ -449,19 +472,24 @@ fn a_write_by_an_abandoned_transition_function_says_why_it_was_abandoned() {
                     (garage.pass_on(),)
                 },
             )
-            .real_time_limit(Duration::from_secs(5))
+            .real_time_limit(limit)
             .net_time_deadline(Timing::after(Duration::from_secs(60)))
             .id();
         let mut net = b.build().unwrap();
+        net.record_events(true);
+        let (token, _) = net.tokens(garages.id()).next().unwrap();
+        let inside = net.nested(garages.id(), token).unwrap()[0].1;
+        let (garage_id, bay) = (inside.id(), inside.place_named("Bay").unwrap());
         let returns = Returns::of(&mut net);
         let firing = net.fire(park).unwrap().expect("named");
         gate.arrivals(1);
         match how {
             "limit" | "unnoticed" => hand.move_on(Duration::from_secs(5)),
             "deadline" => drop(net.advance().unwrap()),
+            "unnoticed deadline" => hand.move_on(Duration::from_secs(60)),
             _ => {}
         }
-        if how != "unnoticed" {
+        if !unnoticed {
             let ended = if how == "cancel" {
                 net.cancel_in_flight()
             } else {
@@ -476,27 +504,57 @@ fn a_write_by_an_abandoned_transition_function_says_why_it_was_abandoned() {
         gate.open();
         let refused = heard.recv_timeout(PATIENCE).unwrap().unwrap_err();
         assert!(
-            matches!(refused, NetError::FiringAbandoned { firing: refused, kind: told } if refused == firing.id() && told == kind),
+            matches!(
+                &refused,
+                NetError::FiringAbandoned { firing: refused, transition, name, kind: told, act, place, place_name, net, net_name }
+                    if *refused == firing.id() && *transition == park && &**name == "Park"
+                        && *told == kind && *act == "put a token into" && *place == bay
+                        && &**place_name == "Bay" && *net == garage_id
+                        && **net_name == format!("{garage_id:?}")
+            ),
             "{how}: {refused:?}"
         );
         assert_eq!(
             refused.to_string(),
             format!(
-                "firing {} {why}: a write by its transition function is refused",
+                "cannot put a token into \"Bay\" of net \"{garage_id:?}\" from a transition \
+                 function: firing {} of transition \"Park\" {why}, and a write by its transition \
+                 function is refused, since what it writes was to land with its firing, which will \
+                 not land",
                 firing.id()
             ),
             "{how}"
         );
+        if unnoticed {
+            assert!(firing.outcome().is_none(), "{how}: no call has looked yet");
+        }
         returns.next();
         net.catch_up();
+        let failed = firing.outcome().and_then(Outcome::failure).expect("failed");
         assert_eq!(
-            firing
-                .outcome()
-                .and_then(Outcome::failure)
-                .map(|failed| failed.kind),
-            Some(kind),
+            failed.kind, kind,
             "{how}: the firing failed as its write says"
         );
+        if unnoticed {
+            assert!(failed.later.is_none(), "{how}: the refusal is not told");
+            assert_eq!(
+                failed.error_text(),
+                failed.error.to_string(),
+                "{how}: the limit's words alone"
+            );
+            let ends: Vec<String> = net
+                .drain_events()
+                .filter_map(|event| match event {
+                    Event::Launched { .. } => Some("launched".to_owned()),
+                    Event::Failed { error, .. } => Some(error),
+                    Event::Nested { .. } => None,
+                    other => Some(format!("{other:?}")),
+                })
+                .collect();
+            assert_eq!(ends, ["launched".to_owned(), failed.error_text()], "{how}");
+        }
+        let inside = net.nested(garages.id(), token).unwrap()[0].1;
+        assert_eq!(inside.count(bay), 0, "{how}: nothing landed");
     }
 }
 

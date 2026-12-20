@@ -2437,23 +2437,48 @@ pub enum NetError {
     #[error(transparent)]
     WaitWouldBlock(#[from] WaitWouldBlock),
     /// A write into a net a transition function was lent, by the function
-    /// of a firing the engine abandoned: refused, as its result is. The
-    /// function runs on, but nothing it does lands. The
-    /// message says why, as `kind` does: `firing 3 ran out of time and was
-    /// abandoned: ...`, `... passed its deadline and was abandoned: ...`,
-    /// or `... was cancelled and abandoned: ...`.
-    #[error("{}", abandoned_words(*.firing, *.kind))]
+    /// of a firing the engine abandoned: refused, as its result is, before
+    /// anything else about the write is looked at. The function runs on,
+    /// but nothing it does lands. The message names the write, the
+    /// firing and why it was abandoned, as `kind` does: `cannot put a token
+    /// into "Bay" of net "Garage" from a transition function: firing 3 of
+    /// transition "Park" ran out of time and was abandoned, and a write by
+    /// its transition function is refused, since what it writes was to land
+    /// with its firing, which will not land`; `... passed its deadline and
+    /// was abandoned, ...` or `... was cancelled and abandoned, ...`.
+    #[error("{}", worded(&abandoned_pieces(self).expect("a write refused to an abandoned function"), &[Wording::Own(net_name)]))]
     FiringAbandoned {
         /// The abandoned firing.
         firing: FiringId,
+        /// Its transition, in the net the firing is of.
+        transition: TransitionId,
+        /// The transition's name, for the message; the id is the field to
+        /// match on. A `Box<str>`, as each name here, so that a
+        /// [`NetError`] stays small.
+        name: Box<str>,
         /// Why it was abandoned, as
         /// [`Abandoned::kind`](crate::Abandoned::kind) says:
         /// [`TimedOut`](crate::FailureKind::TimedOut) past its real-time
         /// limit, also before a call has noticed,
         /// [`DeadlinePassed`](crate::FailureKind::DeadlinePassed) past its
-        /// net-time deadline, and [`Cancelled`](crate::FailureKind::Cancelled)
-        /// cancelled.
+        /// net-time deadline, also before a call has noticed, and
+        /// [`Cancelled`](crate::FailureKind::Cancelled) cancelled.
         kind: crate::event::FailureKind,
+        /// What the write was, as
+        /// [`EncapsulatedNet::act`](NetError::EncapsulatedNet) says it:
+        /// `"put a token into"` or `"remove a token from"`.
+        act: &'static str,
+        /// The place written to, in the net written to.
+        place: PlaceId,
+        /// Its name in that net, for the message; its id's `Debug` form,
+        /// `PlaceId(2)`, for a place of a net the function was not lent.
+        place_name: Box<str>,
+        /// The net written to.
+        net: NetId,
+        /// The net written to, named as
+        /// [`EncapsulatedNet::net`](NetError::EncapsulatedNet) is, for the
+        /// message: by the template that built it, or by its id (`NetId(7)`).
+        net_name: Box<str>,
     },
     /// A [`launch`](crate::Net::launch) named nothing that is reserved:
     /// see [`NotReserved`]. Nothing changed.
@@ -2539,16 +2564,39 @@ pub enum NetError {
     },
 }
 
-/// The words of a [`NetError::FiringAbandoned`]: the firing, and why the
-/// engine abandoned it, as `kind` says.
-fn abandoned_words(firing: FiringId, kind: crate::event::FailureKind) -> String {
+/// The pieces of the message of a [`NetError::FiringAbandoned`], the net
+/// written to in place 0: the write, the firing, and why the engine
+/// abandoned it, as `kind` says. `None` for any other error.
+pub(crate) fn abandoned_pieces(error: &NetError) -> Option<Vec<Piece>> {
     use crate::event::FailureKind;
+    let NetError::FiringAbandoned {
+        firing,
+        name,
+        kind,
+        act,
+        place_name,
+        ..
+    } = error
+    else {
+        return None;
+    };
     let why = match kind {
         FailureKind::TimedOut => "ran out of time and was abandoned",
         FailureKind::DeadlinePassed => "passed its deadline and was abandoned",
         _ => "was cancelled and abandoned",
     };
-    format!("firing {firing} {why}: a write by its transition function is refused")
+    Some(vec![
+        Piece::text(format!("cannot {act} {place_name:?} of ")),
+        Piece::Net {
+            which: 0,
+            again: false,
+        },
+        Piece::text(format!(
+            " from a transition function: {} {why}, and a write by its transition function is \
+             refused, since what it writes was to land with its firing, which will not land",
+            firing_of(*firing, name)
+        )),
+    ])
 }
 
 /// The bound of the instants a clock keeps that `instant` is past: `starts
@@ -3686,7 +3734,11 @@ impl NetError {
     /// message says `NetId(7)` of a net no template built.
     ///
     /// `net` is for the net a [`EncapsulatedNet`](NetError::EncapsulatedNet)
-    /// names first, `around` for the encapsulated net around of
+    /// names first, and the net written to of a
+    /// [`BeyondReach`](NetError::BeyondReach),
+    /// [`RemovalBeyondReach`](NetError::RemovalBeyondReach) or
+    /// [`FiringAbandoned`](NetError::FiringAbandoned); `around` for the
+    /// encapsulated net around of
     /// [`EncapsulatedRefusal::Around`]. Each is two whole
     /// phrases, how the message first names the net and how it names it
     /// again: `("net \"Cabin\" (nested_id 17)", "net \"Cabin\" (nested_id
@@ -3742,6 +3794,10 @@ impl NetError {
             | NetError::RemovalBeyondReach { net: own, .. } => worded(
                 &beyond_reach_pieces(self).expect("a refusal of a transition function's reach"),
                 &[wording(net, own.as_str())],
+            ),
+            NetError::FiringAbandoned { net_name: own, .. } => worded(
+                &abandoned_pieces(self).expect("a write refused to an abandoned function"),
+                &[wording(net, own)],
             ),
             other => other.to_string(),
         }
@@ -5804,6 +5860,40 @@ mod tests {
     /// A failure that says `text`.
     fn says(text: &str) -> Arc<dyn Error + Send + Sync> {
         Arc::new(std::io::Error::other(text.to_owned()))
+    }
+
+    /// A write refused to an abandoned function names the write, the net
+    /// written to, the firing, its transition and why it was abandoned; a
+    /// caller that names nets its own way names the net written to, and
+    /// every other word stays.
+    #[test]
+    fn a_write_refused_to_an_abandoned_function_names_the_net_as_the_caller_does() {
+        let refused = super::NetError::FiringAbandoned {
+            firing: FiringId(3),
+            transition: TransitionId::new(0),
+            name: "Park".into(),
+            kind: crate::FailureKind::DeadlinePassed,
+            act: "remove a token from",
+            place: crate::PlaceId::new(1),
+            place_name: "Bay".into(),
+            net: crate::NetId(7),
+            net_name: "Garage".into(),
+        };
+        let words = |net: &str| {
+            format!(
+                "cannot remove a token from \"Bay\" of {net} from a transition function: firing 3 \
+                 of transition \"Park\" passed its deadline and was abandoned, and a write by its \
+                 transition function is refused, since what it writes was to land with its firing, \
+                 which will not land"
+            )
+        };
+        assert_eq!(refused.to_string(), words("net \"Garage\""));
+        let garage = "net \"Garage\" (nested_id 7)";
+        assert_eq!(
+            refused.message_naming(Some((garage, garage)), None),
+            words(garage)
+        );
+        assert_eq!(refused.message_naming(None, None), refused.to_string());
     }
 
     /// A limit error's source is what its function failed with, itself;

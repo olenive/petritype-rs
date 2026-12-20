@@ -658,8 +658,9 @@ impl Owner {
     /// choice it meets itself; on a clock that moves, once the turn that
     /// begins as the clock reads its `until` has ended, or at once where
     /// that turn fires nothing; and, with nothing it could launch and
-    /// nothing in flight, as [`at_rest`](Owner::at_rest) says. With nothing
-    /// to launch and something in flight, it waits for a landing. A turn
+    /// nothing in flight in its tree, as [`at_rest`](Owner::at_rest) says.
+    /// With nothing to launch and something in flight anywhere in the
+    /// tree, a passive place's net included, it waits for a landing. A turn
     /// that ended within its call, inline or inside, or an advance of the
     /// clock, asks for a tick before the next
     /// ([`wants_tick`](Owner::wants_tick)).
@@ -775,13 +776,12 @@ impl Owner {
             }
             Ok(None) if at_until => self.stop_for("until_reached", None, out),
             Ok(None) => {
-                // A firing between tries is in flight no longer.
-                if self
-                    .loaded_ref()
-                    .flights
-                    .iter()
-                    .all(|flight| flight.between)
-                {
+                // A firing in flight anywhere in the tree, a passive place's
+                // net included, lands before the net is at rest, as the
+                // library's run waits for every firing in flight in its
+                // tree; its return wakes the runner. A firing between tries
+                // is in flight no longer.
+                if self.loaded_ref().net.in_flight_summary().in_flight == 0 {
                     self.at_rest(continuous, out);
                 }
             }

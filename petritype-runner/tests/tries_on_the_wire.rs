@@ -1373,3 +1373,142 @@ fn a_try_inside_waits_at_the_runners_wake_for_a_thread_of_the_tree() {
         "nothing told above the one thread: {capacities:?}"
     );
 }
+
+/// A started net whose only work left is a firing in flight in a passive
+/// place's net runs on until that firing lands, as the library's run waits
+/// for every firing in flight in its tree, and then stops at rest. `Charge`,
+/// of two tries, the second held at a gate, is reserved in the net at
+/// `Desk`, shelved with it into `Shelf`, passive, and launched there; its
+/// first call declines, the clock is advanced to its next try, and the
+/// runner's wake launches that try. Started then, the net launches nothing,
+/// and goes on until the try lands.
+#[test]
+fn a_started_net_runs_on_while_a_firing_in_a_passive_place_s_net_is_in_flight() {
+    let gate = Gate::new();
+    let held = gate.clone();
+    let mut owner = Owner::new(
+        vec![NetEntry::new("shelved-till", move |_| {
+            let mut inner = NetBuilder::new();
+            let orders = inner.place::<u32>("Orders");
+            let paid = inner.place::<u32>("Paid");
+            inner.seed(orders, [1]);
+            let calls = std::sync::atomic::AtomicBool::new(false);
+            let held = held.clone();
+            inner
+                .transition(
+                    "Charge",
+                    (TakeArc::new(orders).named("order"),),
+                    (paid.named("paid"),),
+                    move |order: Lent<u32>| {
+                        if calls.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                            held.pass();
+                            Ok((*order,))
+                        } else {
+                            Err(Declined)
+                        }
+                    },
+                )
+                .tries(2)
+                .waits_for_launch();
+            let mut b = NetBuilder::new();
+            let desk = b.place_nested::<Net>("Desk");
+            let shelf = b.place_nested::<Net>("Shelf");
+            b.seed(desk, [inner.build()?]);
+            b.transition(
+                "Shelve",
+                (TakeArc::new(desk).named("till"),),
+                (shelf.named("till").passing_on("till"),),
+                |till: Lent<Net>| (till.pass_on(),),
+            );
+            let mut net = b.build()?;
+            net.set_stepping(shelf.id(), petritype::Stepping::Passive)
+                .unwrap();
+            Ok(net)
+        })],
+        Default::default(),
+        Duration::from_secs(30),
+    );
+    let wakes = Wakes::of(&mut owner);
+    let mut next = 0;
+    let mut send = |owner: &mut Owner, method: &str, params: Value| {
+        next += 1;
+        lines(settle(
+            owner,
+            &wakes,
+            Input::Request(Request {
+                id: next.to_string(),
+                method: method.into(),
+                params,
+            }),
+            false,
+        ))
+    };
+    let loaded = send(
+        &mut owner,
+        "load",
+        json!({"net": "shelved-till", "threads": 4,
+               "clock": {"kind": "simulated", "start": "2027-01-15T08:00:00.000Z"}}),
+    );
+    assert_eq!(loaded.last().unwrap()["result"]["status"], "loaded");
+    let reserved = send(&mut owner, "fire", json!({}));
+    assert!(
+        nested_methods(&reserved).contains(&"reserved".to_owned()),
+        "{reserved:#?}"
+    );
+    let shelved = send(
+        &mut owner,
+        "fire",
+        json!({"transition": "Shelve", "wait": true}),
+    );
+    assert_eq!(shelved[0]["method"], "launched", "{shelved:#?}");
+    wakes.take(1);
+    let state = send(&mut owner, "get_state", json!({}));
+    let state = state
+        .iter()
+        .find(|line| line["result"].get("marking").is_some())
+        .expect("the state");
+    let till =
+        state["result"]["marking"]["places"]["Shelf"]["tokens"][0]["nets"][0]["nested_id"].clone();
+    assert!(till.is_string(), "{state:#?}");
+    let launched = send(
+        &mut owner,
+        "launch",
+        json!({"transition": "Charge", "nested_id": till}),
+    );
+    assert!(
+        nested_methods(&launched).contains(&"try_failed".to_owned()),
+        "{launched:#?}"
+    );
+    let advanced = send(&mut owner, "advance", json!({}));
+    assert!(
+        advanced.last().unwrap().get("result").is_some(),
+        "{advanced:#?}"
+    );
+    let woken = lines(owner.handle(Input::Tick));
+    assert!(
+        nested_methods(&woken).contains(&"try_launched".to_owned()),
+        "{woken:#?}"
+    );
+    gate.arrivals(1);
+
+    let started = send(&mut owner, "start", json!({}));
+    assert!(
+        started
+            .iter()
+            .all(|line| line["method"] != "execution_stopped"),
+        "the try in flight in the shelf's net keeps the net going: {started:#?}"
+    );
+    wakes.all_taken();
+    gate.open();
+    wakes.take(1);
+    let landed = lines(settle(&mut owner, &wakes, Input::Returned, false));
+    assert!(
+        nested_methods(&landed).contains(&"landed".to_owned()),
+        "{landed:#?}"
+    );
+    let stopped = landed
+        .iter()
+        .find(|line| line["method"] == "execution_stopped")
+        .unwrap_or_else(|| panic!("at rest once it lands: {landed:#?}"));
+    assert_eq!(stopped["params"]["reason"], "no_enabled_transitions");
+}

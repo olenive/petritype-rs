@@ -4239,7 +4239,8 @@ runner change.
   means nothing could launch anywhere outside passive places. A running
   net does the same, one inner firing per `handle` with `wants_tick`
   asking for the next, so `execution_stopped {reason:
-  "no_enabled_transitions"}` and `idle` mean deep quiescence, and an inner
+  "no_enabled_transitions"}` and `idle` mean deep quiescence with nothing
+  in flight in the tree, a passive place's net included, and an inner
   failure stops a run as an outer one does. Progress is per net
   (PROTOCOL.md §5.4): an inner net's counts its own firings.
 - **Inner `enabled`** (§7.2, §12.4). After a batch, after the outer

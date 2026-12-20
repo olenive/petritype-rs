@@ -162,4 +162,6 @@ as any arc.
     each of its nets fire in turn; outer first, where its nets fire only
     when the net around has nothing to fire and nothing in flight; or
     passive, where only the program fires them. The program may change it
-    while the net lives.
+    while the net lives. A net of a take-turns place whose turn fires has
+    had its turn whatever comes of the firing, what no firing catches
+    (`in-python.md` 22) included.

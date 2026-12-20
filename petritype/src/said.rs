@@ -279,7 +279,7 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
         // holds as the hold recorded it.
         NetError::BeyondReach { net, .. } | NetError::RemovalBeyondReach { net, .. } => {
             Said::of_pieces(
-                beyond_reach_pieces(error).expect("a refusal of a body's reach"),
+                beyond_reach_pieces(error).expect("a refusal of a transition function's reach"),
                 &[(nets.map(|nets| nets.net), Some(net))],
             )
         }

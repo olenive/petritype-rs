@@ -836,8 +836,8 @@ fn a_run_names_only_the_functions_it_does_not_wait_for() {
         assert!(
             words.contains(
                 "these functions have not returned: the function of firing 2 of transition \
-                 'Audit', abandoned when its firing ran out of time; the function of firing 3 \
-                 of transition 'Weigh', abandoned when its firing ran out of time"
+                 \"Audit\", abandoned when its firing ran out of time; the function of firing 3 \
+                 of transition \"Weigh\", abandoned when its firing ran out of time"
             ),
             "{mode:?}: {words}"
         );
@@ -910,7 +910,7 @@ fn a_deadline_between_tries_leads_and_the_try_it_ended_is_told_after_it() {
         assert_eq!(till.net.catch_up(), std::slice::from_ref(&firing));
         let failed = firing.outcome().and_then(Outcome::failure).unwrap();
         assert_eq!(failed.kind, FailureKind::DeadlinePassed, "inline {inline}");
-        let deadline = "firing 1 of transition 'Charge' ran past its net_time_deadline of \
+        let deadline = "firing 1 of transition \"Charge\" ran past its net_time_deadline of \
                         2027-01-15T08:00:00.001Z: it was between tries, and its next try never \
                         runs";
         assert_eq!(failed.error.to_string(), deadline, "the deadline leads");
@@ -1750,7 +1750,7 @@ fn a_wait_that_fails_leads_and_the_try_it_followed_is_told_after_it() {
         assert_eq!(
             both,
             format!(
-                "the wait_between_tries of firing 1 of transition 'Charge' {says}; its try had \
+                "the wait_between_tries of firing 1 of transition \"Charge\" {says}; its try had \
                  failed: declined on call 1"
             )
         );
@@ -1823,7 +1823,7 @@ fn failed_alone(kind: FailureKind) -> &'static str {
         FailureKind::TransitionFunction => "declined on call 1",
         FailureKind::PlacementFunction => "panicked: no tray for 1",
         _ => {
-            "firing 1 of transition 'Charge' ran past its real_time_limit of 0.05 s: it ended \
+            "firing 1 of transition \"Charge\" ran past its real_time_limit of 0.05 s: it ended \
              late, and its result is refused"
         }
     }
@@ -2059,7 +2059,8 @@ fn a_try_held_by_its_switch_is_what_a_run_waits_for() {
     assert_eq!(
         summary.waiting.as_deref(),
         Some(
-            "firing 1 of transition 'Charge' waits between tries for its transition to be switched on"
+            "firing 1 of transition \"Charge\" waits between tries for its transition to be \
+             switched on"
         )
     );
 

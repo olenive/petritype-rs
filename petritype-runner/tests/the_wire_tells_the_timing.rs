@@ -602,7 +602,7 @@ fn a_firing_past_its_deadline_fails_deadline_passed() {
 #[test]
 fn a_deadline_at_the_launch_is_told_in_one_sentence_whatever_launched_it() {
     let said = format!(
-        "firing 1 of transition 'Work' had not landed by its net-time deadline, {START}: its \
+        "firing 1 of transition \"Work\" had not landed by its net-time deadline, {START}: its \
          deadline was its launch, so its transition function never started"
     );
     for method in ["fire", "step", "launch", "start"] {

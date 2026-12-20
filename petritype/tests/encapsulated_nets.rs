@@ -1553,7 +1553,7 @@ fn a_try_that_failed_twice_is_told_whole_after_the_wait_that_then_failed() {
         let its_later = tried.later.as_ref().expect("the try's own later failure");
         assert_eq!(its_later.to_string(), after, "{then:?}");
         let both = format!(
-            "the wait_between_tries of firing 1 of transition 'File' panicked: no wait for you; \
+            "the wait_between_tries of firing 1 of transition \"File\" panicked: no wait for you; \
              its try had failed: {}; then {after}",
             tried.error
         );

@@ -371,7 +371,7 @@ fn refused_until_its_thread_lets_go(
     assert_eq!(
         refused.to_string(),
         format!(
-            "the net launches nothing while the function of firing {} of transition 'Work' \
+            "the net launches nothing while the function of firing {} of transition \"Work\" \
              has not returned: it was abandoned when its firing {why}",
             first.id()
         )
@@ -438,7 +438,7 @@ fn the_real_time_limit_passed_before_the_thread_called_the_function() {
     assert_eq!(
         cause.to_string(),
         format!(
-            "firing {} of transition 'Work' ran past its real_time_limit of 30 s: its function, \
+            "firing {} of transition \"Work\" ran past its real_time_limit of 30 s: its function, \
              abandoned, has not returned, and no net launches beside it until it returns",
             firing.id()
         )
@@ -465,7 +465,7 @@ fn the_deadline_passed_before_the_thread_called_the_function() {
     assert_eq!(
         cause.to_string(),
         format!(
-            "firing {} of transition 'Work' ran past its net_time_deadline of \
+            "firing {} of transition \"Work\" ran past its net_time_deadline of \
              2027-01-15T09:00:05.000Z: its function, abandoned, has not returned, and no net \
              launches beside it until it returns",
             firing.id()

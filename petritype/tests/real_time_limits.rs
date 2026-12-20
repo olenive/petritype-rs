@@ -295,7 +295,7 @@ fn an_inline_body_is_checked_when_it_returns() {
     assert_eq!(limit_of(failed), Some(SHORT));
     assert_eq!(
         failed.error.to_string(),
-        "firing 1 of transition 'Work' ran past its real_time_limit of 0.03 s: \
+        "firing 1 of transition \"Work\" ran past its real_time_limit of 0.03 s: \
          it ended late, and its result is refused"
     );
     assert_eq!(last_failed(&mut w.net).0, FailureKind::TimedOut);

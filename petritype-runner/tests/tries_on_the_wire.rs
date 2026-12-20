@@ -727,7 +727,7 @@ fn a_parameter_copy_that_panics_as_a_try_launches_stops_a_started_net_with_the_t
 
 /// What `late-till`'s deadline says, passed between tries, and the try
 /// after it.
-const BETWEEN_TRIES: &str = "firing 1 of transition 'Charge' ran past its net_time_deadline of \
+const BETWEEN_TRIES: &str = "firing 1 of transition \"Charge\" ran past its net_time_deadline of \
                              2027-01-15T08:00:00.500Z: it was between tries, and its next try \
                              never runs; its try had failed: declined";
 

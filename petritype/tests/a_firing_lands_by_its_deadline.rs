@@ -223,7 +223,7 @@ fn a_deadline_is_a_whole_millisecond_never_before_the_launch() {
     assert_eq!(failed.kind, FailureKind::DeadlinePassed);
     assert_eq!(
         failed.error.to_string(),
-        "firing 1 of transition 'Early' had not landed by its net-time deadline, \
+        "firing 1 of transition \"Early\" had not landed by its net-time deadline, \
          2027-01-15T09:00:00.000Z: its deadline was its launch, so its transition function \
          never started"
     );
@@ -335,19 +335,19 @@ fn a_deadline_that_fails_fails_the_firing_at_its_launch() {
     let cases = [
         (
             Timing::function("none", (), |_: SystemTime| None),
-            "the net_time_deadline of firing 1 of transition 'Glaze' answered no instant a \
+            "the net_time_deadline of firing 1 of transition \"Glaze\" answered no instant a \
              clock keeps",
         ),
         (
             Timing::function("past", (), move |_: SystemTime| Some(past)),
-            "the net_time_deadline of firing 1 of transition 'Glaze' answered no instant a \
+            "the net_time_deadline of firing 1 of transition \"Glaze\" answered no instant a \
              clock keeps",
         ),
         (
             Timing::function("panics", (), |_: SystemTime| -> Option<SystemTime> {
                 panic!("no deadline today")
             }),
-            "the net_time_deadline of firing 1 of transition 'Glaze' panicked: no deadline today",
+            "the net_time_deadline of firing 1 of transition \"Glaze\" panicked: no deadline today",
         ),
     ];
     for ((deadline, words), inline) in cases
@@ -480,7 +480,7 @@ fn a_firing_held_open_past_its_deadline_fails_once_the_net_looks() {
     );
     assert_eq!(
         failed.error.to_string(),
-        "firing 1 of transition 'Glaze' ran past its net_time_deadline of \
+        "firing 1 of transition \"Glaze\" ran past its net_time_deadline of \
          2027-01-15T09:05:00.000Z: its function, abandoned, has not returned, and no net \
          launches beside it until it returns"
     );
@@ -542,7 +542,7 @@ fn a_firing_whose_function_returned_before_its_deadline_lands() {
                 assert_eq!(failed.kind, FailureKind::DeadlinePassed);
                 assert_eq!(
                     failed.error.to_string(),
-                    "firing 1 of transition 'Glaze' ran past its net_time_deadline of \
+                    "firing 1 of transition \"Glaze\" ran past its net_time_deadline of \
                      2027-01-15T09:05:00.000Z: it ended late, and its result is refused"
                 );
                 assert!(net.abandoned().is_empty(), "it had returned");
@@ -651,7 +651,7 @@ fn a_body_that_ends_at_its_deadline_fails_however_it_ends() {
 /// What a firing of `Glaze` whose deadline was its launch fails with,
 /// however it launched: nothing ran past anything, so in the Python
 /// library's words.
-const AT_THE_LAUNCH: &str = "firing 1 of transition 'Glaze' had not landed by its net-time \
+const AT_THE_LAUNCH: &str = "firing 1 of transition \"Glaze\" had not landed by its net-time \
                              deadline, 2027-01-15T09:00:00.000Z: its deadline was its launch, so \
                              its transition function never started";
 
@@ -1057,7 +1057,7 @@ fn on_a_still_clock_a_deadline_is_due() {
             );
             assert_eq!(
                 due.to_string(),
-                "the clock stands still, and firing 1 of transition 'Glaze' reaches its \
+                "the clock stands still, and firing 1 of transition \"Glaze\" reaches its \
                  net_time_deadline at 2027-01-15T09:05:00.000Z, before the instant asked: \
                  advance to that first, and it ends when its net next lands or fails it"
             );
@@ -1068,7 +1068,7 @@ fn on_a_still_clock_a_deadline_is_due() {
     match net.advance_by(Duration::from_millis(1)) {
         Err(NetError::DueFirst(due)) => assert_eq!(
             due.to_string(),
-            "the clock stands still, and firing 1 of transition 'Glaze' reaches its \
+            "the clock stands still, and firing 1 of transition \"Glaze\" reaches its \
              net_time_deadline at 2027-01-15T09:05:00.000Z, the clock's reading, and has not \
              ended: it ends when its net next lands or fails it"
         ),
@@ -1131,7 +1131,7 @@ fn what_is_due_at_one_instant_in_one_net_comes_in_order() {
             &[("Fold", Kind::Deadline), ("Glaze", Kind::Deadline)],
             &["Glaze", "Fold"],
             "Glaze",
-            "firing 1 of transition 'Glaze' reaches its net_time_deadline at \
+            "firing 1 of transition \"Glaze\" reaches its net_time_deadline at \
              2027-01-15T09:00:10.000Z",
         ),
     ];

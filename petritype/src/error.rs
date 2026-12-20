@@ -2918,11 +2918,10 @@ fn no_spawner_words(refused: Option<&crate::firing::SpawnRefused>) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(
-    "a wait for {} of transition {}{}{} would block: its function is async, and its \
+    "a wait for {} of transition {name:?}{}{} would block: its function is async, and its \
      executor runs tasks only on the calling thread; land it with catch_up once the executor \
      has run it",
     match .firing { Some(firing) => format!("firing {firing}"), None => "a firing".to_owned() },
-    python_repr(.name),
     way_words(.path, .names.as_deref()),
     if .path.is_empty() { "" } else { "," }
 )]
@@ -3365,7 +3364,7 @@ fn function_after_its_time(
 /// with: the [`FiringFailed::error`] of a failure of kind
 /// [`FailureKind::TimedOut`](crate::FailureKind::TimedOut). Its words say
 /// what became of its transition function, in the Python library's words:
-/// `firing 3 of transition 'Glaze' ran past its real_time_limit of 0.05 s:
+/// `firing 3 of transition "Glaze" ran past its real_time_limit of 0.05 s:
 /// its function, abandoned, has not returned, and no net launches beside it
 /// until it returns`, `...: it ended late, and its result is refused`,
 /// `...: it failed late` for a function that failed as it returned late, or
@@ -3412,7 +3411,7 @@ pub struct TimedOut {
 /// [net-time deadline](crate::TransitionBuilder::net_time_deadline) fails
 /// with: the [`FiringFailed::error`] of a failure of kind
 /// [`FailureKind::DeadlinePassed`](crate::FailureKind::DeadlinePassed),
-/// worded as a [`TimedOut`] is: `firing 3 of transition 'Glaze' ran past
+/// worded as a [`TimedOut`] is: `firing 3 of transition "Glaze" ran past
 /// its net_time_deadline of 2027-01-15T09:05:00.000Z: its function,
 /// abandoned, has not returned, and no net launches beside it until it
 /// returns`, `...: it ended late, and its result is refused`, `...: it
@@ -3420,7 +3419,7 @@ pub struct TimedOut {
 /// runs`; for a firing between tries, `...: it was between tries, and its
 /// next try never runs`. A firing whose deadline the clock read already at
 /// its launch says so in the Python library's words: `firing 3 of
-/// transition 'Glaze' had not landed by its net-time deadline,
+/// transition "Glaze" had not landed by its net-time deadline,
 /// 2027-01-15T09:05:00.000Z: its deadline was its launch, so its transition
 /// function never started`. Its [`source`](std::error::Error::source) is a
 /// [`TimedOut`]'s.
@@ -3477,9 +3476,8 @@ impl std::fmt::Display for TimedOut {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "firing {} of transition {} ran past its real_time_limit of {} s: {}",
-            self.firing,
-            python_repr(&self.name),
+            "{} ran past its real_time_limit of {} s: {}",
+            firing_of(self.firing, &self.name),
             seconds_g(self.limit),
             function_after_its_time(
                 self.begun,
@@ -3508,18 +3506,16 @@ impl std::fmt::Display for DeadlinePassed {
         if self.at_launch {
             return write!(
                 f,
-                "firing {} of transition {} had not landed by its net-time deadline, {}: its \
-                 deadline was its launch, so its transition function never started",
-                self.firing,
-                python_repr(&self.name),
+                "{} had not landed by its net-time deadline, {}: its deadline was its launch, so \
+                 its transition function never started",
+                firing_of(self.firing, &self.name),
                 crate::clock::written(self.deadline_at),
             );
         }
         write!(
             f,
-            "firing {} of transition {} ran past its net_time_deadline of {}: {}",
-            self.firing,
-            python_repr(&self.name),
+            "{} ran past its net_time_deadline of {}: {}",
+            firing_of(self.firing, &self.name),
             crate::clock::written(self.deadline_at),
             function_after_its_time(
                 self.begun,
@@ -3588,13 +3584,12 @@ impl Eq for DeadlinePassed {}
 /// firing fails of kind
 /// [`FailureKind::NetFunction`](crate::FailureKind::NetFunction), its
 /// tokens put back, is not tried again, and its transition function is
-/// never called: `the net_time_deadline of firing 3 of transition 'Glaze'
+/// never called: `the net_time_deadline of firing 3 of transition "Glaze"
 /// answered no instant a clock keeps`, or `... panicked: <message>`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(
-    "the net_time_deadline of firing {firing} of transition {} {}",
-    python_repr(.name),
+    "the net_time_deadline of firing {firing} of transition {name:?} {}",
     match .panic {
         Some(message) => format!("panicked: {message}"),
         None => String::from("answered no instant a clock keeps"),
@@ -3619,7 +3614,7 @@ pub struct DeadlineFailed {
 /// ([`DeadlineFailed`]): the firing fails at once, of kind
 /// [`FailureKind::NetFunction`](crate::FailureKind::NetFunction), its
 /// tokens put back, and tries no more: `the wait_between_tries of firing 3
-/// of transition 'Charge' answered no instant a clock keeps`, or `...
+/// of transition "Charge" answered no instant a clock keeps`, or `...
 /// panicked: <message>`. The try it followed, which no
 /// [`TryFailed`](crate::Event::TryFailed) tells, is told after it, as
 /// that would have told it ([`FiringFailed::later`]): `...; its try had
@@ -3627,8 +3622,7 @@ pub struct DeadlineFailed {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(
-    "the wait_between_tries of firing {firing} of transition {} {}",
-    python_repr(.name),
+    "the wait_between_tries of firing {firing} of transition {name:?} {}",
     match .panic {
         Some(message) => format!("panicked: {message}"),
         None => String::from("answered no instant a clock keeps"),
@@ -3646,39 +3640,11 @@ pub struct WaitFailed {
     pub panic: Option<String>,
 }
 
-/// `firing <firing> of transition <name>`, the name as Python's `repr`
-/// writes it ([`python_repr`]): how every message names a firing of a
-/// transition, as the Python library's do.
+/// `firing <firing> of transition "<name>"`, the name in double quotes as
+/// every message writes a name: how every message names a firing of a
+/// transition.
 pub(crate) fn firing_of(firing: FiringId, name: &str) -> String {
-    format!("firing {firing} of transition {}", python_repr(name))
-}
-
-/// `text` as Python's `repr` writes a string: in single quotes, or in
-/// double quotes when it holds a single quote and no double quote, so that
-/// both libraries word a [`TimedOut`] alike.
-pub(crate) fn python_repr(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push(quote);
-    for c in text.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c == quote => {
-                out.push('\\');
-                out.push(c);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push(quote);
-    out
+    format!("firing {firing} of transition {name:?}")
 }
 
 /// A duration in seconds as Python's `format(seconds, "g")` writes it: six
@@ -5853,7 +5819,7 @@ mod tests {
         let cracked = timed_out(Some(says("cracked")));
         assert_eq!(
             cracked.to_string(),
-            "firing 1 of transition 'Dry' ran past its real_time_limit of 5 s: it failed late"
+            "firing 1 of transition \"Dry\" ran past its real_time_limit of 5 s: it failed late"
         );
         assert_eq!(
             cracked.source().map(ToString::to_string).as_deref(),
@@ -5953,7 +5919,7 @@ mod tests {
         };
         assert_eq!(
             passed(true).to_string(),
-            "firing 1 of transition 'Dry' had not landed by its net-time deadline, \
+            "firing 1 of transition \"Dry\" had not landed by its net-time deadline, \
              1970-01-01T00:00:00.000Z: its deadline was its launch, so its transition function \
              never started"
         );
@@ -5985,7 +5951,7 @@ mod tests {
                 still(1, "Dry", kind).to_string(),
                 format!(
                     "the net launches nothing while the function of firing 1 of transition \
-                     'Dry' has not returned: it was abandoned when its firing {why}"
+                     \"Dry\" has not returned: it was abandoned when its firing {why}"
                 )
             );
         }
@@ -6000,49 +5966,133 @@ mod tests {
         assert_eq!(
             first.to_string(),
             "the net launches nothing while these functions have not returned: the function of \
-             firing 1 of transition 'Dry', abandoned when its firing ran out of time; the \
-             function of firing 2 of transition 'Glaze' in a net around this one or one it \
+             firing 1 of transition \"Dry\", abandoned when its firing ran out of time; the \
+             function of firing 2 of transition \"Glaze\" in a net around this one or one it \
              replaced, abandoned when its firing passed its deadline; the function of firing 3 of \
-             transition 'Fire', abandoned when its firing was cancelled"
+             transition \"Fire\", abandoned when its firing was cancelled"
         );
     }
 
-    /// A firing of a transition is named as the Python library names it,
-    /// its transition's name as Python's `repr` writes it, in every message
-    /// that names one: a limit's, an abandoned function's.
+    /// A transition's name is written in double quotes, as every message
+    /// writes a name, in every message that names a firing of it or its
+    /// firing to come: a limit's, a deadline's or a wait's that fails, an
+    /// abandoned function's, a wait that would block, and what is due
+    /// first. A name that holds a single quote is written as it is, and one
+    /// that holds a double quote escapes it, so neither reads as the end.
     #[test]
-    fn a_firing_of_a_transition_is_named_as_python_writes_it() {
-        use super::{FunctionStillRunning, firing_of};
-        assert_eq!(
-            firing_of(FiringId(1), "Dry"),
-            "firing 1 of transition 'Dry'"
-        );
-        assert_eq!(
-            firing_of(FiringId(2), "Bob's kiln"),
-            "firing 2 of transition \"Bob's kiln\""
-        );
-        let timed_out = TimedOut {
-            firing: FiringId(2),
-            transition: TransitionId::new(0),
-            name: "Bob's kiln".to_owned(),
-            limit: std::time::Duration::from_secs(5),
-            begun: true,
-            abandoned: true,
-            stopped: false,
-            failure: None,
+    fn a_transitions_name_is_written_in_double_quotes_in_every_message() {
+        use super::{
+            DeadlineFailed, DueFirst, FunctionStillRunning, WaitFailed, WaitWouldBlock, firing_of,
         };
-        let abandoned = FunctionStillRunning {
-            firing: FiringId(2),
-            transition: TransitionId::new(0),
-            name: "Bob's kiln".to_owned(),
-            path: Vec::new(),
-            around: false,
-            names: None,
-            also: Vec::new(),
-            kind: crate::event::FailureKind::TimedOut,
-        };
-        let named = "firing 2 of transition \"Bob's kiln\"";
-        assert!(timed_out.to_string().starts_with(named), "{timed_out}");
-        assert!(abandoned.to_string().contains(named), "{abandoned}");
+        use crate::clock::DueKind;
+        use crate::event::FailureKind;
+        for (name, quoted) in [
+            ("Dry", "\"Dry\""),
+            ("Bob's kiln", "\"Bob's kiln\""),
+            ("the \"big\" kiln", "\"the \\\"big\\\" kiln\""),
+        ] {
+            let named = format!("firing 2 of transition {quoted}");
+            assert_eq!(firing_of(FiringId(2), name), named);
+            let timed_out = TimedOut {
+                firing: FiringId(2),
+                transition: TransitionId::new(0),
+                name: name.to_owned(),
+                limit: std::time::Duration::from_secs(5),
+                begun: true,
+                abandoned: true,
+                stopped: false,
+                failure: None,
+            };
+            let passed = |at_launch| DeadlinePassed {
+                firing: FiringId(2),
+                transition: TransitionId::new(0),
+                name: name.to_owned(),
+                deadline_at: crate::SystemTime::UNIX_EPOCH,
+                begun: false,
+                abandoned: false,
+                between: false,
+                at_launch,
+                stopped: false,
+                failure: None,
+            };
+            let abandoned = FunctionStillRunning {
+                firing: FiringId(2),
+                transition: TransitionId::new(0),
+                name: name.to_owned(),
+                path: Vec::new(),
+                around: false,
+                names: None,
+                also: Vec::new(),
+                kind: FailureKind::TimedOut,
+            };
+            let deadline_failed = DeadlineFailed {
+                firing: FiringId(2),
+                transition: TransitionId::new(0),
+                name: name.to_owned(),
+                panic: None,
+            };
+            let wait_failed = WaitFailed {
+                firing: FiringId(2),
+                transition: TransitionId::new(0),
+                name: name.to_owned(),
+                panic: None,
+            };
+            let would_block = |firing| WaitWouldBlock {
+                firing,
+                transition: TransitionId::new(0),
+                name: name.to_owned(),
+                path: Vec::new(),
+                names: None,
+            };
+            let due = |kind| DueFirst {
+                net: crate::ids::NetId(0),
+                transition: TransitionId::new(0),
+                due: crate::SystemTime::UNIX_EPOCH,
+                name: name.to_owned(),
+                path: Vec::new(),
+                reached: false,
+                kind,
+                names: None,
+            };
+            for (said, starts) in [
+                (timed_out.to_string(), named.clone()),
+                (passed(false).to_string(), named.clone()),
+                (passed(true).to_string(), named.clone()),
+                (
+                    abandoned.to_string(),
+                    format!("the net launches nothing while the function of {named}"),
+                ),
+                (
+                    deadline_failed.to_string(),
+                    format!("the net_time_deadline of {named}"),
+                ),
+                (
+                    wait_failed.to_string(),
+                    format!("the wait_between_tries of {named}"),
+                ),
+                (
+                    would_block(Some(FiringId(2))).to_string(),
+                    format!("a wait for {named}"),
+                ),
+                (
+                    would_block(None).to_string(),
+                    format!("a wait for a firing of transition {quoted}"),
+                ),
+                (
+                    due(DueKind::Deadline(FiringId(2))).to_string(),
+                    format!("the clock stands still, and {named}"),
+                ),
+                (
+                    due(DueKind::Try(FiringId(2))).to_string(),
+                    format!("the clock stands still, and the next try of {named}"),
+                ),
+                (
+                    due(DueKind::Fires).to_string(),
+                    format!("the clock stands still, and transition {quoted} is due to fire"),
+                ),
+            ] {
+                assert!(said.starts_with(&starts), "{said}");
+            }
+        }
     }
 }

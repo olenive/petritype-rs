@@ -2956,7 +2956,7 @@ mod tests {
                     assert_eq!(failed.kind, FailureKind::TimedOut, "{case}");
                     assert_eq!(
                         failed.error_text(),
-                        "firing 1 of transition 'Work' ran past its real_time_limit of 5 s: it \
+                        "firing 1 of transition \"Work\" ran past its real_time_limit of 5 s: it \
                          failed late; then its transition function failed: the pen broke",
                         "{case}"
                     );
@@ -3303,7 +3303,7 @@ mod tests {
             if timed_out {
                 assert_eq!(
                     failed.error.to_string(),
-                    "firing 1 of transition 'Work' ran past its real_time_limit of 60 s: \
+                    "firing 1 of transition \"Work\" ran past its real_time_limit of 60 s: \
                      its function, abandoned, has not returned, and no net launches beside it \
                      until it returns"
                 );

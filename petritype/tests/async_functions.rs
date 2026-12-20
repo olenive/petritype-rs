@@ -463,7 +463,7 @@ fn past_its_limit_a_waiting_function_is_stopped_at_the_next_call() {
     assert!(timed_out.begun && !timed_out.abandoned);
     assert_eq!(
         timed_out.to_string(),
-        "firing 1 of transition 'Fetch' ran past its real_time_limit of 5 s: its async function \
+        "firing 1 of transition \"Fetch\" ran past its real_time_limit of 5 s: its async function \
          was stopped, and nothing runs on"
     );
     assert!(
@@ -1410,7 +1410,7 @@ fn a_wait_that_would_block_a_calling_thread_executor_is_refused() {
     assert_eq!((*id, *transition), (firing.id(), k.fetch));
     assert_eq!(
         refused.to_string(),
-        "a wait for firing 1 of transition 'Fetch' would block: its function is async, and its \
+        "a wait for firing 1 of transition \"Fetch\" would block: its function is async, and its \
          executor runs tasks only on the calling thread; land it with catch_up once the executor \
          has run it"
     );

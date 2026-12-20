@@ -458,8 +458,8 @@ mod tests {
         );
         assert_eq!(
             failure_text(&wait, Some(&tried)),
-            "the wait_between_tries of firing 1 of transition 'Charge' panicked: no wait; its try \
-             had failed: C: it was refused; then its result could not be placed: D: late."
+            "the wait_between_tries of firing 1 of transition \"Charge\" panicked: no wait; its \
+             try had failed: C: it was refused; then its result could not be placed: D: late."
         );
 
         let refusal = LaterFailure::of(

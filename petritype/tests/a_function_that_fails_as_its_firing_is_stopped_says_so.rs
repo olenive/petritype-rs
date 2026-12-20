@@ -415,8 +415,8 @@ fn a_function_on_a_thread_that_raises_past_its_limit_is_told_alike_whenever_a_ca
             .collect();
         let both = |firing: petritype::FiringId| {
             format!(
-                "firing {firing} of transition 'Dry' ran past its real_time_limit of 5 s: it failed \
-                 late; then its transition function failed: {CRACKED}"
+                "firing {firing} of transition \"Dry\" ran past its real_time_limit of 5 s: it \
+                 failed late; then its transition function failed: {CRACKED}"
             )
         };
         let (first, second) = (firings[0].id(), firings[1].id());

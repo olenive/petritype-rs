@@ -4047,19 +4047,32 @@ fn later_words(kind: crate::event::FailureKind) -> &'static str {
 
 /// What a firing that failed with `error` says it failed with: the error,
 /// and a later failure after it; after a wait between tries that failed,
-/// the try it followed, as its `TryFailed` would have told it.
+/// the try it followed, as its `TryFailed` would have told it. Where
+/// another goes on after it, the error's text is less one full stop that
+/// ends it ([`leading`]).
 pub(crate) fn failure_text(
     error: &(dyn std::error::Error + 'static),
     later: Option<&LaterFailure>,
 ) -> String {
-    match later {
-        Some(later) if error.is::<WaitFailed>() => format!(
-            "{error}{TRIED}{}",
+    let Some(later) = later else {
+        return error.to_string();
+    };
+    let first = error.to_string();
+    if error.is::<WaitFailed>() {
+        format!(
+            "{}{TRIED}{}",
+            leading(&first),
             failure_text(&*later.error, later.later.as_deref())
-        ),
-        Some(later) => format!("{error}{THEN}{later}"),
-        None => error.to_string(),
+        )
+    } else {
+        format!("{}{THEN}{later}", leading(&first))
     }
+}
+
+/// `text` as it leads a joined text: less one full stop that ends it, so
+/// that `exposed.` and `; then` never meet.
+pub(crate) fn leading(text: &str) -> &str {
+    text.strip_suffix('.').unwrap_or(text)
 }
 
 /// What joins a firing's failure to a later one in its message.

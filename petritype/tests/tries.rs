@@ -1574,7 +1574,10 @@ fn after_the_wait(failed: &petritype::FiringFailed) -> (String, FailureKind, Str
     assert!(failed.error.is::<petritype::WaitFailed>(), "{failed}");
     let tried = failed.later.as_ref().expect("the try follows the wait");
     let words = tried.error.to_string();
-    let told = format!("{}; its try had failed: {words}", failed.error);
+    // The wait's words lead less one full stop that ends them.
+    let wait = failed.error.to_string();
+    let wait = wait.strip_suffix('.').unwrap_or(&wait);
+    let told = format!("{wait}; its try had failed: {words}");
     assert_eq!(failed.error_text(), told);
     (told, tried.kind, words)
 }
@@ -1586,6 +1589,12 @@ fn after_the_wait(failed: &petritype::FiringFailed) -> (String, FailureKind, Str
 #[test]
 fn a_wait_that_fails_leads_and_the_try_it_followed_is_told_after_it() {
     let answers_past_every_clock = || Timing::after(Duration::MAX);
+    // A panic that ends with a full stop leads the joined text less it.
+    let no_wait_at_all = Timing::wait_function(
+        "no_wait_at_all",
+        (),
+        |_: SystemTime, _: u32| -> Option<SystemTime> { panic!("no wait for you.") },
+    );
     for (between, says) in [
         (never(), "answered no instant a clock keeps"),
         (
@@ -1593,6 +1602,7 @@ fn a_wait_that_fails_leads_and_the_try_it_followed_is_told_after_it() {
             "answered no instant a clock keeps",
         ),
         (no_wait(), "panicked: no wait for you"),
+        (no_wait_at_all, "panicked: no wait for you"),
     ] {
         let mut till = still(&[false, true], nothing, |charge| {
             charge.tries(3).wait_between_tries(between);

@@ -18,7 +18,7 @@ use crate::drivers::DriverError;
 use crate::encapsulated::RefusedNets;
 use crate::error::{
     CommandError, FiringFailed, LandError, LaterFailure, NetError, Piece, SelectionFailed,
-    StepError, THEN, WaitFailed, beyond_reach_pieces, encapsulated_pieces, inside_net,
+    StepError, THEN, WaitFailed, beyond_reach_pieces, encapsulated_pieces, inside_net, leading,
     selection_pieces,
 };
 use crate::ids::NetId;
@@ -72,6 +72,15 @@ impl Said {
 
     fn extend(&mut self, more: Said) {
         self.parts.extend(more.parts);
+    }
+
+    /// Drops one full stop that ends the text, as it leads a joined one
+    /// ([`leading`](crate::error::leading)).
+    fn lead(&mut self) {
+        if let Some(Part::Text(text)) = self.parts.last_mut() {
+            let kept = leading(text).len();
+            text.truncate(kept);
+        }
     }
 
     /// `pieces` with the net in place `which` known as `nets[which]`: its
@@ -135,6 +144,7 @@ impl Said {
             return None;
         }
         let mut said = first.unwrap_or_else(|| Said::text(error.to_string()));
+        said.lead();
         said.extend(Said::text(format!("{THEN}{}: ", later.words())));
         said.extend(after.unwrap_or_else(|| Said::text(then.to_string())));
         Some(said)
@@ -374,7 +384,74 @@ fn alone(text: &str, pairs: &[(String, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::Said;
-    use crate::{NetError, PathStep, PlaceId, TransitionId};
+    use crate::error::{LaterFailure, failure_text};
+    use crate::{FailureKind, FiringId, NetError, PathStep, PlaceId, TransitionId, WaitFailed};
+
+    /// An error that says `text`.
+    fn says(text: &str) -> Box<dyn std::error::Error + Send + Sync> {
+        Box::new(std::io::Error::other(text.to_owned()))
+    }
+
+    /// Joined, the first text drops one full stop that ends it, and only
+    /// that; the later text keeps its own, and a text told alone is not
+    /// joined. So for a later failure, for the try a failing wait
+    /// followed, and in the words a caller names nets in.
+    #[test]
+    fn the_first_text_leads_less_one_full_stop_that_ends_it() {
+        let later = |kind, text: &str| LaterFailure::of(kind, says(text));
+        for (first, then, joined) in [
+            (
+                "A: it was refused.",
+                later(FailureKind::Unplaced, "B: no room."),
+                "A: it was refused; then its result could not be placed: B: no room.",
+            ),
+            (
+                "A: it ran out",
+                later(FailureKind::TransitionFunction, "B: it broke"),
+                "A: it ran out; then its transition function failed: B: it broke",
+            ),
+            (
+                "A: wait..",
+                later(FailureKind::PlacementFunction, "B"),
+                "A: wait.; then its placement function failed: B",
+            ),
+        ] {
+            let first = says(first);
+            assert_eq!(failure_text(&*first, Some(&then)), joined);
+        }
+        assert_eq!(failure_text(&*says("A: alone."), None), "A: alone.");
+
+        let wait = WaitFailed {
+            firing: FiringId(1),
+            transition: TransitionId::new(0),
+            name: "Charge".to_owned(),
+            panic: Some("no wait.".to_owned()),
+        };
+        let tried = LaterFailure::tried(
+            FailureKind::TransitionFunction,
+            says("C: it was refused."),
+            Some(Box::new(later(FailureKind::Unplaced, "D: late."))),
+        );
+        assert_eq!(
+            failure_text(&wait, Some(&tried)),
+            "the wait_between_tries of firing 1 of transition 'Charge' panicked: no wait; its try \
+             had failed: C: it was refused; then its result could not be placed: D: late."
+        );
+
+        let refusal = LaterFailure::of(
+            FailureKind::TransitionFunction,
+            Box::new(NetError::NoSuchPlace {
+                place: PlaceId::new(3),
+            }),
+        );
+        let first = says("A: it was refused.");
+        let said = Said::of_failure((&*first, None), Some((&refusal, None)))
+            .expect("the refusal is the library's");
+        assert_eq!(
+            said.render(&mut |_| String::new()),
+            format!("A: it was refused; then {refusal}")
+        );
+    }
 
     /// A transition whose firings are all reserved is said to be reserved,
     /// one with a firing in flight to be in flight, here and in a subnet.

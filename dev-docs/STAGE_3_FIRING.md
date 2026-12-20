@@ -52,10 +52,10 @@ marked. It goes when the stage has landed and the code says it.
 
 ## What ends a firing other than landing
 
-- **A failed firing** is one whose body failed or whose result could not
-  be placed. Its tokens go back where they were, `failed` is recorded,
-  and a net that was started stops once the other firings have ended.
-  Both engines do this already.
+- **A failed firing** is one whose transition function failed or whose
+  result could not be placed. Its tokens go back where they were,
+  `failed` is recorded, and a net that was started stops once the other
+  firings have ended. Both engines do this already.
 - **A cancelled or dropped firing is a failed firing too**, with the
   error `cancelled`, so launched is always landed, failed and in flight
   together. Rust notices a dropped firing at the next call that changes
@@ -88,17 +88,17 @@ marked. It goes when the stage has landed and the code says it.
   second measure and is built with timed transitions, which build that
   clock. Its name will say the net's time.
 - **A firing that runs out of time fails, and its net refuses to launch
-  while the abandoned function still runs.** The tokens go back and the
-  net stops as after any failure. Only a Python async body can be
-  stopped; any other runs on, its late result and writes refused. Until
-  it returns the net refuses `fire`, `step` and `start`, and a `reset`
-  does not lift that; reads and `save` work, and the state names the
-  firing. So runaway functions cannot pile up, and nothing in the net
-  fires beside one still acting outside it. The same holds for a
-  cancelled firing whose function still runs. Effects outside the net
-  carry no guarantee. Not taken: holding only the transition, which the
-  rule can be loosened to later; and an ordinary failure, restarted at
-  will.
+  while the abandoned function has not returned.** The tokens go back
+  and the net stops as after any failure. Only an async transition
+  function can be stopped; any other runs on, its late result and writes
+  refused. Until it returns the net refuses `fire`, `step` and `start`,
+  and a `reset` does not lift that; reads and `save` work, and the state
+  names the firing. So runaway functions cannot pile up, and nothing in
+  the net fires beside one still acting outside it. The same holds for a
+  cancelled firing whose function has not returned. Effects outside the
+  net carry no guarantee. Not taken: holding only the transition, which
+  the rule can be loosened to later; and an ordinary failure, restarted
+  at will.
 - **The refusal covers the whole tree**: the net the program holds and
   every net inside it, wherever the transition sits, which is the reach
   of a failure's stop. Looked at again in stage 6.
@@ -106,73 +106,73 @@ marked. It goes when the stage has landed and the code says it.
   net that stops waits for each firing in flight to land or reach its
   own limit. A caller who wants out sooner cancels the run.
 
-## How a body runs, and what it is handed
+## How a transition function runs, and what it is handed
 
-- **A body runs on another thread unless its transition declares it
-  inline**, in both libraries, and the definition shows which. Only a
-  body that something else can watch is failed on time. An inline
-  body's limit is checked when it returns: a late result is refused and
-  the firing fails; one that never returns hangs the program, so the
-  finite-time guarantee holds for nets with no inline body, or whose
-  inline bodies are known to return. A Python async body runs on the
-  event loop as today and cannot be declared inline. Not taken: no
-  inline at all, and inline as the default, which Python has today. The
-  builders measure the cost of the hand-over between threads and report
-  it.
+- **A transition function runs on another thread unless its transition
+  declares it inline**, in both libraries, and the definition shows
+  which. Only a function that something else can watch is failed on
+  time. An inline one's limit is checked when it returns: a late result
+  is refused and the firing fails; one that never returns hangs the
+  program, so the finite-time guarantee holds for nets with no inline
+  transition function, or whose inline ones are known to return. A
+  Python async transition function runs on the event loop as today and
+  cannot be declared inline. Not taken: no inline at all, and inline as
+  the default, which Python has today. The builders measure the cost of
+  the hand-over between threads and report it.
 - **Where no thread can be had, the launch is refused**
   (`thread_unavailable`; Oleg, 2026-12-06), as an error before launch:
   no tokens taken, no firing, and a net that was started stops. So in
   a browser, which has no threads, a net fires only transitions
   declared inline, and the definition says so. Not taken: running the
-  body inline, silently or with an event, since the same net would
-  then keep its time guarantee in one place and lose it in another.
-  Rust reads the browser's clock through `web-time` there.
-- **A run launches a firing only when its body can start now** (Oleg,
-  2026-12-07). While every worker is busy, a transition whose body
-  needs one is not launched: it stays firable with its tokens in
-  their places, holds lower transitions back and is not offered to
-  the selector, as one that waits for a free token, and when a body
-  returns the next step chooses afresh by priority. So no body waits
-  in a queue with its tokens taken and its limit counting, and what
-  becomes firable at a landing is weighed against all that has not
-  started. Busy is a wait; no thread to be had at all is still the
+  function inline, silently or with an event, since the same net would
+  then keep its time guarantee in one place and lose it in another. Rust
+  reads the browser's clock through `web-time` there.
+- **A run launches a firing only when its transition function can start
+  now** (Oleg, 2026-12-07). While every worker is busy, a transition
+  whose function needs one is not launched: it stays firable with its
+  tokens in their places, holds lower transitions back and is not
+  offered to the selector, as one that waits for a free token, and when
+  a function returns the next step chooses afresh by priority. So no
+  firing waits in a queue with its tokens taken and its limit counting,
+  and what becomes firable at a landing is weighed against all that has
+  not started. Busy is a wait; no thread to be had at all is still the
   error above. Until now both libraries launched and queued, Rust by
-  default and Python when given a full thread pool. Not taken:
-  ordering the queue by priority, which leaves tokens taken by
-  firings that do nothing; a designer who wants work lined up says so
-  with the net's layout and priorities.
-- **A transition declares how many of its bodies are counted for each
-  of the run's threads**, each running on a thread of its own, 1 unless
-  it says otherwise (Oleg, 2026-12-07). The
-  run's cap counts threads and each body says how much of one it
-  uses: with 10 to a thread and 2 threads free, 20 such
-  bodies may run, within the transition's auto-concurrency. For
-  bodies that mostly wait on the world outside. Not taken: a mark
-  that takes a body out of the cap altogether, which leaves a case
-  with no limit. A large body can be kept waiting by
-  small ones of its own priority; a higher priority is the remedy.
-  The number is part of the definition, `per_thread`, a whole number
-  of 1 or more, sent and drawn when it is not 1 as the row
-  `10 per thread`, with the tooltip `10 per thread: 10 of its bodies
-  are counted for each thread of the capacity, each running on a thread
-  of its own`. Not "weight", the name of the
-  pattern elsewhere, which here is an arc's (Oleg, 2026-12-07).
+  default and Python when given a full thread pool. Not taken: ordering
+  the queue by priority, which leaves tokens taken by firings that do
+  nothing; a designer who wants work lined up says so with the net's
+  layout and priorities.
+- **A transition declares how many calls of its transition function are
+  counted for each of the run's threads**, each running on a thread of
+  its own, 1 unless it says otherwise (Oleg, 2026-12-07). The run's cap
+  counts threads and each call says how much of one it uses: with 10 to
+  a thread and 2 threads free, 20 such calls may run, within the
+  transition's auto-concurrency. For functions that mostly wait on the
+  world outside. Not taken: a mark that takes a transition function out
+  of the cap altogether, which leaves a case with no limit. A call that
+  needs a whole thread can be kept waiting by small ones of its own
+  priority; a higher priority is the remedy. The number is part of the
+  definition, `per_thread`, a whole number of 1 or more, sent and drawn
+  when it is not 1 as the row `10 per thread`, with the tooltip `10 per
+  thread: 10 calls of its transition function are counted for each
+  thread of the capacity, each running on a thread of its own`. Not
+  "weight", the name of the pattern elsewhere, which here is an arc's
+  (Oleg, 2026-12-07).
 - **A run's cap is 16 threads on every machine** unless the program
   states another, counted across the net and the nets inside it (Oleg,
   2026-12-15; until then the system's number, under which a program that
   launched two firings on a laptop had the second refused in a
-  container of one processor: threads are not processors). An inline body
-  and a Python async body use no thread and do not count. Reaching
-  the cap is the wait above. Where the system refuses a thread while
-  the run has bodies in flight, that is a wait too, tried again when
-  one returns, which amends the stop decided on 2026-12-06; with
-  nothing in flight no landing can free a thread, and it stays the
-  error. A single named `fire` that cannot get a thread is refused.
-  Until now Rust capped a run this way and Python had no cap. The
-  program states the cap as a number named `threads` in both
-  libraries, where Rust said `workers`; Python's `thread_pool`, a
-  pool of the program's own, goes, since a pool does not say how many
-  of its threads are free (Oleg, 2026-12-07).
+  container of one processor: threads are not processors). An inline
+  transition function and an async one use no thread and do not count.
+  Reaching the cap is the wait above. Where the system refuses a thread
+  while the run has functions running on threads, that is a wait too,
+  tried again when one returns, which amends the stop decided on
+  2026-12-06; with nothing in flight no landing can free a thread, and
+  it stays the error. A single named `fire` that cannot get a thread is
+  refused. Until now Rust capped a run this way and Python had no cap.
+  The program states the cap as a number named `threads` in both
+  libraries, where Rust said `workers`; Python's `thread_pool`, a pool
+  of the program's own, goes, since a pool does not say how many of its
+  threads are free (Oleg, 2026-12-07).
 - **The state and the wire tell the capacity** (Oleg, 2026-12-07): one
   pair for the run, how much is in use and the cap, and on each
   transition `waiting_for_thread`, true while it is enabled and would
@@ -181,33 +181,32 @@ marked. It goes when the stage has landed and the code says it.
   stays what the net allows. On the wire with step 7, when a runner
   can have several firings in flight; what is in use is sent in a
   form both libraries write alike, since it can be a fraction.
-- **A run starts its next step at once while a body can start**, step
-  after step until one launches nothing (Oleg, 2026-12-07): a
-  transition that a launch enables does not wait for an unrelated
-  landing. On the wire one `step` stays one step.
+- **A run starts its next step at once while a transition function can
+  start**, step after step until one launches nothing (Oleg,
+  2026-12-07): a transition that a launch enables does not wait for an
+  unrelated landing. On the wire one `step` stays one step.
 - **A run goes by rounds, and waits on events, never on a fixed time**
   (Oleg, 2026-12-07). A round takes the input that has arrived,
   launches step after step on what the launches leave, lands what has
   returned in the order it was launched, and runs the program's own
-  per-round code. An inline body runs as it launches and lands with
-  the others, so what it puts out is not seen by later steps of its
-  round: a net that can always fire makes one move a round. If a
+  per-round code. An inline transition function runs as it launches and
+  lands with the others, so what it puts out is not seen by later steps
+  of its round: a net that can always fire makes one move a round. If a
   round changed anything the next starts at once; otherwise the run
-  blocks until a body returns, input arrives, a real-time limit
-  passes or it is stopped, and a run that ends stops there when
-  nothing is in flight. A round does not wait for all its own
-  firings. The tick goes; `pace`, a least time between rounds, none
-  by default, is an option that slows the rounds and never changes
-  their order. Reason: the order of events is to follow the net's
-  logic and not time, and a net must be able to run as fast as the
-  machine allows, as a game needs. Building the step at once had
-  shown the libraries apart on a clock: Rust landed between steps, so
-  a net of inline bodies that can always fire never finished a tick.
-  `fire` and `step` asked from outside are untouched: one transition,
-  and one maximal step, when the caller says. Not taken for now: a
-  round that waits for every firing it launched, which fixes the
-  order whatever the bodies' timing and lets one slow body hold the
-  net.
+  blocks until a transition function returns, input arrives, a real-time
+  limit passes or it is stopped, and a run that ends stops there when
+  nothing is in flight. A round does not wait for all its own firings.
+  The tick goes; `pace`, a least time between rounds, none by default,
+  is an option that slows the rounds and never changes their order.
+  Reason: the order of events is to follow the net's logic and not time,
+  and a net must be able to run as fast as the machine allows, as a game
+  needs. Building the step at once had shown the libraries apart on a
+  clock: Rust landed between steps, so a net of inline transition
+  functions that can always fire never finished a tick. `fire` and
+  `step` asked from outside are untouched: one transition, and one
+  maximal step, when the caller says. Not taken for now: a round that
+  waits for every firing it launched, which fixes the order whatever the
+  functions' timing and lets one slow function hold the net.
 - **An observer is called at every change, not once a round** (Oleg,
   2026-12-07, amending the round's last part): in order, each input
   applied, each launch, each landing or failure, in the net and in the
@@ -253,26 +252,27 @@ marked. It goes when the stage has landed and the code says it.
   `subscribe`, so a runner's nets stay observed until then. Not
   taken: a record always kept, and none at all.
 - **A firing a Rust program launches and runs itself keeps both rules**
-  (Oleg, 2026-12-06): its limit counts from launch until the body
-  returns, whatever the program does in between, and `run` puts the
-  body on another thread unless its transition is inline, so the
-  program chooses when and the library where. A result that waits to
-  be landed is not late. So the viewer starts the body at launch and
-  animates while it runs. Not taken: counting the body's own time
+  (Oleg, 2026-12-06): its limit counts from launch until the transition
+  function returns, whatever the program does in between, and `run` puts
+  the function on another thread unless its transition is inline, so the
+  program chooses when and the library where. A result that waits to be
+  landed is not late. So the viewer starts the function at launch and
+  animates while it runs. Not taken: counting the function's own time
   only, and leaving the thread to the program. Whether this way of
   firing stays is step 7's question.
-- **A body may ask for its firing**, as it asks for a token or a
-  parameter, through its own signature: a read-only value with the
-  firing's id, the time left and whether the engine has abandoned it.
-  So a body can give its own calls a shorter timeout, end itself once
-  abandoned, and mark its outside effects with the id. A body that does
-  not ask is written and called as before, and no body sees the net.
-- **What a transition hands its body beside these is a constant**
-  (P14, 2026-12-04): plain data that JSON can hold, fixed when the net
-  is built; anything else is refused at build. So Python's `SetParam`
-  and the `transition` of the wire's `set_param` and `param_changed`
-  go (Oleg, 2026-12-06): a value that changes on a running net is a
-  net parameter, or travels in a token.
+- **A transition function may ask for its firing**, as it asks for a
+  token or a parameter, through its own signature: a read-only value
+  with the firing's id, the time left and whether the engine has
+  abandoned it. So a function can give its own calls a shorter timeout,
+  end itself once abandoned, and mark its outside effects with the id. A
+  function that does not ask is written and called as before, and no
+  transition function sees the net.
+- **What a transition hands its transition function beside these is a
+  constant** (P14, 2026-12-04): plain data that JSON can hold, fixed
+  when the net is built; anything else is refused at build. So Python's
+  `SetParam` and the `transition` of the wire's `set_param` and
+  `param_changed` go (Oleg, 2026-12-06): a value that changes on a
+  running net is a net parameter, or travels in a token.
 
 ## Enabled, firable and how many
 
@@ -313,9 +313,9 @@ marked. It goes when the stage has landed and the code says it.
   arc's weight of 1 does. A tooltip says what each row the box has is:
   the name, the auto-concurrency ("up to 3 firings in flight at once"),
   the guard ("must pass for the transition to be enabled") and the
-  parameters the body reads. The Graphviz drawings carry it as the
-  node's `tooltip`; the viewer adds the lines to what it shows on hover
-  (Oleg, 2026-12-07).
+  parameters the transition function reads. The Graphviz drawings carry
+  it as the node's `tooltip`; the viewer adds the lines to what it shows
+  on hover (Oleg, 2026-12-07).
 - **A transition whose tokens are all being read** is still enabled and
   firable, as the model says, so that its priority holds readers back.
   The state says that it is waiting for a free token.
@@ -428,8 +428,8 @@ tree of nets only what a change can reach is looked at again.
 - **What a change reaches**:
   - a token arriving in, leaving or changing in a place, by whatever
     means (a launch, a landing, an inject, a removal, the other side of
-    a port, a body's write into a carried net): the transitions with an
-    arc of any kind on that place;
+    a port, a transition function's write into a carried net): the
+    transitions with an arc of any kind on that place;
   - a token taken or read by a firing, or free again: the transitions
     with an arc on its place;
   - a parameter set: the transitions whose guard, filter, priority or
@@ -449,8 +449,8 @@ tree of nets only what a change can reach is looked at again.
   - nothing: nothing. A net inside that has not changed is not walked
     into: the net around keeps, per net inside, what it needs of it
     (whether anything there can launch, its firings in flight, its
-    bodies on threads, its abandoned functions, its earliest time),
-    brought up to date when a change passes through.
+    functions running on threads, its abandoned functions, its earliest
+    time), brought up to date when a change passes through.
 - **The top priority and what outranks** are read from what is kept,
   with no search of their own. The selector is still asked at every
   choice, since it keeps a turn.
@@ -513,13 +513,14 @@ tree of nets only what a change can reach is looked at again.
   id on every operation, many nets, `subscribe`, `PROTOCOL.md`.
 - **In a program that holds a net itself, the net changes only inside a
   call the program makes on it**, in both libraries. `fire` and `step`
-  return at launch with the firings; a finished body's result waits and
-  is landed by the next call that changes the net: `wait`, another
-  `fire` or `step`, or a run of the net. `fire` and `step` take `wait`
-  as on the wire. A timeout is noticed at such a call too, though a body
-  that asked for its firing reads "abandoned" from the clock, on time.
-  Not taken: a thread of the library's own that lands firings as they
-  finish, which puts every net behind a lock.
+  return at launch with the firings; a finished transition function's
+  result waits and is landed by the next call that changes the net:
+  `wait`, another `fire` or `step`, or a run of the net. `fire` and
+  `step` take `wait` as on the wire. A timeout is noticed at such a call
+  too, though a transition function that asked for its firing reads
+  "abandoned" from the clock, on time. Not taken: a thread of the
+  library's own that lands firings as they finish, which puts every net
+  behind a lock.
 - **`fire` of a named transition that cannot launch now is refused with
   the reason**: which transition outranks it, which firing reads the
   tokens it would take, or why it is not enabled. Nothing changes and
@@ -527,18 +528,19 @@ tree of nets only what a change can reach is looked at again.
   landing. Not taken: a named `fire` that overrides priority, and a
   request that waits.
 - **A control's press that fires a transition is a `fire`**: it answers
-  at launch with the firing's id, the body runs like any other, a
-  failure is told by `failed`, and a press that cannot launch is refused
-  with the reason. Rust no longer runs the body within the press, and
-  Python no longer answers `pressed` for a failure.
+  at launch with the firing's id, the transition function runs like any
+  other, a failure is told by `failed`, and a press that cannot launch
+  is refused with the reason. Rust no longer runs the transition
+  function within the press, and Python no longer answers `pressed` for
+  a failure.
 - **The capacity in threads applies to every way of launching**: a
   run, a `step`, a `fire` and a press (Oleg, 2026-12-07). A net never
-  has more than the cap's worth of bodies on threads, whoever launched
-  them: what is in use is a fact about the net, its firings in
-  flight, and the caller states `threads` or leaves it at the default.
-  A `step` launches what fits; a `fire` of a transition that does not
-  fit is refused with the reason, waiting for a thread. Step 6 had
-  built the cap for a run alone, so one `step` of a transition with
+  has more than the cap's worth of functions running on threads, whoever
+  launched them: what is in use is a fact about the net, its firings in
+  flight, and the caller states `threads` or leaves it at the default. A
+  `step` launches what fits; a `fire` of a transition that does not fit
+  is refused with the reason, waiting for a thread. Step 6 had built the
+  cap for a run alone, so one `step` of a transition with
   auto-concurrency 50 started 50 threads. Not taken: a `fire` that
   always gets a thread.
 - **A `fire` or `step` in a net held still is refused with the
@@ -560,11 +562,11 @@ tree of nets only what a change can reach is looked at again.
   draws frames; and the runs. `fire` and `step` take `wait` as an
   option. What goes, with nothing kept for old code: Python's
   `fire_one_transition`, `execute_net` and `Runner.step`; Rust's
-  `step` and `fire` that waited for the body, and the public pieces
-  `launch`, `land`, `choose` and the deep-step calls. In Python the
-  calls stay coroutines; a body on a thread hands its result to the
-  net and not to the event loop, and an async body whose loop closes
-  first is cancelled, its tokens back.
+  `step` and `fire` that waited for the transition function, and the
+  public pieces `launch`, `land`, `choose` and the deep-step calls. In
+  Python the calls stay coroutines; a transition function on a thread
+  hands its result to the net and not to the event loop, and an async
+  one whose loop closes first is cancelled, its tokens back.
 - **Until stage 6 a `step` launches the net's own transitions only**
   (Oleg, 2026-12-07): a maximal step of the net it is asked of, and
   nothing in the nets inside. Those are reached by `fire` with no name,
@@ -581,9 +583,9 @@ tree of nets only what a change can reach is looked at again.
   2026-12-07). A client that wants several at once sends `step`, and a
   program in process has the library's run by rounds. Reasons: running
   by maximal steps needs the rule for nets inside that stage 6 gives,
-  and a run that lands bodies as they return has an order no recording
-  can hold exchange by exchange. Not taken: `start` by maximal steps
-  now, always or on request.
+  and a run that lands firings as their functions return has an order no
+  recording can hold exchange by exchange. Not taken: `start` by maximal
+  steps now, always or on request.
 - **A `fire`, `step` or press that arrives while the net runs is
   judged at once like any other** (Oleg, 2026-12-07): it launches
   beside the run's firings if it can launch now, and is otherwise
@@ -593,10 +595,10 @@ tree of nets only what a change can reach is looked at again.
   handed in as input is launched at the start of the next round and
   lands with that round's firings. Reason: a press is how a player
   acts on a running game, and it must not wait behind an unrelated
-  body. Found: both runners queued such a request until the firing in
+  firing. Found: both runners queued such a request until the firing in
   flight landed, and Python's run fired a handed-in fire to its end
-  within the input step. Not taken: the queue, and a refusal because
-  the net runs. With it, no request waits for a landing: `inject`,
+  within the input step. Not taken: the queue, and a refusal because the
+  net runs. With it, no request waits for a landing: `inject`,
   `set_param` and the switches are applied at once too.
 - **A `reset` or `load` is done at once, whatever is in flight** (Oleg,
   2026-12-07): the firings in flight are cancelled and told as
@@ -605,23 +607,23 @@ tree of nets only what a change can reach is looked at again.
   returned, as a net does after a time-out. Reason: a reset is most
   wanted when something is stuck, and both rules exist already. Found:
   both runners made it wait for the landing, for good behind a stuck
-  body with no limit. Until an abandoned function can be killed
-  (`FUTURE.md`), the way out of a function that never returns is to
-  shut the runner down. Not taken: the wait, and a refusal while
+  transition function with no limit. Until an abandoned function can be
+  killed (`FUTURE.md`), the way out of a function that never returns is
+  to shut the runner down. Not taken: the wait, and a refusal while
   anything is in flight.
 - **On a runner the capacity in threads is stated when the net is
   loaded** (Oleg, 2026-12-07): `load` takes `threads` beside `params`,
   one number for that net until the next load, and the one the state
   shows beside what is in use. Left out, it is the default. Not taken:
-  a number on each request, which lets the cap shift while bodies are
-  in flight, and one for the whole process alone, which a client
-  cannot set. Wanted as well, and designed in stage 8 where a runner
-  comes to hold many nets: a total across a runner's nets, so that no
-  net takes too much and the whole stays within what the machine has;
-  a program that holds many nets needs the same total, as a value
+  a number on each request, which lets the cap shift while functions are
+  running on threads, and one for the whole process alone, which a
+  client cannot set. Wanted as well, and designed in stage 8 where a
+  runner comes to hold many nets: a total across a runner's nets, so
+  that no net takes too much and the whole stays within what the machine
+  has; a program that holds many nets needs the same total, as a value
   handed to each run.
 - **Where several reasons apply, a refusal gives the first of**: an
-  abandoned function still running; held still; not enabled;
+  abandoned function that has not returned; held still; not enabled;
   outranked; waiting for a free token; waiting for a thread. What
   stops the whole net comes before what stops the transition.
   A transition that does not exist is refused before any of them. The
@@ -634,9 +636,9 @@ tree of nets only what a change can reach is looked at again.
   - What `fire` hands back is a small value for the firing, which
     carries its outcome once it has ended; the net keeps nothing for
     an ended firing.
-  - An inline body launched by `fire` lands before the call returns;
-    in a `step` nothing lands while it launches, and the inline
-    results land in launch order before it returns.
+  - A firing of an inline transition launched by `fire` lands before the
+    call returns; in a `step` nothing lands while it launches, and the
+    inline results land in launch order before it returns.
   - A hold is set and ended only at a choice in the net around: an
     unnamed `fire`, a `step`, a step of a run. A named `fire` there
     does not end it. A run asked of a held net is refused as a `fire`
@@ -654,28 +656,27 @@ tree of nets only what a change can reach is looked at again.
   the wire and every recording unchanged as the check; then the
   runners and the wire; the viewer after each library part.
 - **Two calls join the set, in both libraries** (Oleg, 2026-12-08). A
-  wake at a body's return: the program is told that a body has
-  returned and then calls `catch_up`; the wake lands nothing, so a net
-  still changes only inside the program's own calls (Rust
+  wake at a transition function's return: the program is told that one
+  has returned and then calls `catch_up`; the wake lands nothing, so a
+  net still changes only inside the program's own calls (Rust
   `wake_on_return`, the net calling the program's function; Python an
   awaitable of the same meaning). And cancelling what is in flight
-  (`cancel_in_flight`): each firing fails as `cancelled`, its tokens
-  put back, and a function still running becomes an abandoned
-  function. Reason: a program that is not a run needs the first to
-  land without a poll and the second to reset at once, and a runner is
-  such a program.
+  (`cancel_in_flight`): each firing fails as `cancelled`, its tokens put
+  back, and a function still running becomes an abandoned function.
+  Reason: a program that is not a run needs the first to land without a
+  poll and the second to reset at once, and a runner is such a program.
 - **The viewer draws a failure in, then back** (Oleg, 2026-12-08): where
-  a body fails while its token is still on its way into the
+  a firing fails while its token is still on its way into the
   transition, the token reaches the transition and then travels back,
-  for a net in process and on a runner alike. Reason: a landing
-  already waits for its input to arrive, and every step is shown.
-  The failure is drawn up to one move late. As built: the token did
-  already go in before it came back, except from a port or a place
-  hidden in a closed group; what was wrong was that the failure was
-  marked at once and the move restarted. Now the marks (the flash, the
-  inspector, a press's note, Repeat Fire stopping) wait until the
-  token is in. Activate still stops at once at a failure, so that it
-  launches nothing more meanwhile.
+  for a net in process and on a runner alike. Reason: a landing already
+  waits for its input to arrive, and every step is shown. The failure is
+  drawn up to one move late. As built: the token did already go in
+  before it came back, except from a port or a place hidden in a closed
+  group; what was wrong was that the failure was marked at once and the
+  move restarted. Now the marks (the flash, the inspector, a press's
+  note, Repeat Fire stopping) wait until the token is in. Activate still
+  stops at once at a failure, so that it launches nothing more
+  meanwhile.
 - **The viewer has a button for each**: `Fire`, one transition, the one
   the net chooses, and `Step`, every firing that can start now, each
   with a tooltip that says so for a reader who does not know the
@@ -684,8 +685,8 @@ tree of nets only what a change can reach is looked at again.
   means a maximal step, a Step button that fired one transition would
   mislead. Built in step 7 with the wire's change.
 - **A read of a net that a firing holds is answered at once**: the net
-  is unchanged while held, since it does not run and the body's writes
-  land with the firing.
+  is unchanged while held, since it does not run and the transition
+  function's writes land with the firing.
 
 ## What the wire tells
 
@@ -709,10 +710,10 @@ same names. From step 2 `enabled` follows any notification that changes
 the enabled set, a `launched` included; its content changes in step 5.
 
 A token is an object in all three, where today it is a list by position;
-`fill` and `keys` sit beside `label` when present, and a body's note is
-`note` on `landed`. Every notification keeps `marking_version` and
-`running`. Until step 7 the `step` request keeps its form and adds
-`firing` to its answer.
+`fill` and `keys` sit beside `label` when present, and a transition
+function's note is `note` on `landed`. Every notification keeps
+`marking_version` and `running`. Until step 7 the `step` request keeps
+its form and adds `firing` to its answer.
 
 - **`launched`** carries the firing's id, the transition, and each token
   taken or read with its arc; **`landed`** and **`failed`** carry the
@@ -720,8 +721,8 @@ A token is an object in all three, where today it is a list by position;
   `transition_function`, `placement_function` or `net_function`; `result`,
   a result that could not be placed; `timed_out`; `cancelled`) and which
   tokens went back, as `put_back` in place of `consumed`.
-- **A write a body makes into a net its token carries** is told with the
-  firing's id.
+- **A write a transition function makes into a net its token carries**
+  is told with the firing's id.
 - **A token a firing holds** says who holds it wherever tokens are
   listed, so a viewer never draws it as free: each holder with its
   firing's id and transition, and its net when that is not the loaded
@@ -781,9 +782,10 @@ is built.
 - Reason: a firing that waits for someone is declared and drawn in one
   transition, with its tokens kept from rivals, and the recordings get
   a firing held open by a means the drawing shows. Not taken: a gate in
-  a body's code that a control opens, a link the drawing does not show;
-  "complete" for the press, which reads as if the function had run;
-  "release", which a cancelled firing does with its tokens.
+  a transition function's code that a control opens, a link the drawing
+  does not show; "complete" for the press, which reads as if the
+  function had run; "release", which a cancelled firing does with its
+  tokens.
 - Unchanged beside it: a fire button, whose tokens stay in their places
   until the press, and two transitions with a place between them.
 - **It is declared on the transition, as `waits_for_launch`.** The
@@ -823,21 +825,21 @@ is built.
   keeps its one `launched`, tokens and all, so no recording changes
   for it; a control acts on the loaded net only, so a reservation in a
   net inside is launched by the program or the wire.
-- From the survey (2026-12-10): both engines already take the tokens
-  and start the body in two steps, Rust's `launch_seated` and `start`,
-  Python's `Flights._launch` and `start`. To move to the launch: the
-  clock, the thread and its seat, and the `launched` record. Rust's
-  net must keep the reserved firing, which its caller owns today, and
-  its deep step needs a way to reserve only. Python's room for
-  auto-concurrency is worked out from the counts and must come from
-  the firings it holds.
+- From the survey (2026-12-10): both engines already take the tokens and
+  start the transition function in two steps, Rust's `launch_seated` and
+  `start`, Python's `Flights._launch` and `start`. To move to the
+  launch: the clock, the thread and its seat, and the `launched` record.
+  Rust's net must keep the reserved firing, which its caller owns today,
+  and its deep step needs a way to reserve only. Python's room for
+  auto-concurrency is worked out from the counts and must come from the
+  firings it holds.
 - **The value reaches the function as a field of its firing,
-  `launch_value`**, read from the `firing` a body already asks for. It
-  is a boolean, a number, a text or none, what a control's kinds carry
-  and the wire can send; the program's call is held to the same, so a
-  net behaves alike whoever launches it. Every other firing has none.
-  Not taken: a second reserved argument name, which fits Rust's tuple
-  of inputs poorly.
+  `launch_value`**, read from the `firing` a transition function already
+  asks for. It is a boolean, a number, a text or none, what a control's
+  kinds carry and the wire can send; the program's call is held to the
+  same, so a net behaves alike whoever launches it. Every other firing
+  has none. Not taken: a second reserved argument name, which fits
+  Rust's tuple of inputs poorly.
 - **The counts are four**: `reserved`, `launched`, `landed` and
   `failed`, on every net and transition, one for each moment of a
   firing. Every firing is reserved once and ends once, so `reserved`
@@ -912,19 +914,19 @@ is built.
     running across requests, so no device the drawing does not show
     was needed; a launched firing in flight in the state and the
     heartbeat stay with each runner's own tests.
-  - A body's note, which this stage specified and no step built, is
-    the last piece of step 9. A body hands it back by calling `note`
-    with a text on the firing it already asks for (Oleg, 2026-12-11),
-    as it reads its launch value there: what a body returns does not
-    change, and Rust's bodies return a fixed tuple. One note for a
-    firing, a later text replacing an earlier one; told with the
-    landing and never for a failed firing. Not taken: a wrapper round
-    what a body returns.
-    Built in both libraries: an empty text clears it; a note an
-    abandoned function sets is dropped with no error; a copy's marking
-    holds none, though a landing still in a copied record of events
-    keeps its note. One difference left: Rust drops a note set after
-    the body returned, Python tells one set before the landing.
+  - A transition function's note, which this stage specified and no step
+    built, is the last piece of step 9. A function hands it back by
+    calling `note` with a text on the firing it already asks for (Oleg,
+    2026-12-11), as it reads its launch value there: what a transition
+    function returns does not change, and Rust's transition functions
+    return a fixed tuple. One note for a firing, a later text replacing
+    an earlier one; told with the landing and never for a failed firing.
+    Not taken: a wrapper round what a transition function returns. Built
+    in both libraries: an empty text clears it; a note an abandoned
+    function sets is dropped with no error; a copy's marking holds none,
+    though a landing still in a copied record of events keeps its note.
+    One difference left: Rust drops a note set after the function
+    returned, Python tells one set before the landing.
   - The viewer shows a landing's note and counts the held tokens
     beside a place. Left for stage 8: its history shows a reserved
     token leaving at the reservation, since the activity crate has no
@@ -932,12 +934,13 @@ is built.
     inspector's own count row for a place still gives the library's
     count. For the note to the app at the handover: the relay has no
     route for `launch`, and a page test assumes a net that answers
-    nothing while a body runs.
+    nothing while a transition function runs.
   - Tests still tied to time: those of the real-time limit, which can
     now read a `ManualTime` instead of sleeping; and those needing what
     the library does not have: a way to ask whether a run is waiting, a
-    hook for a listener waiting for room, a way to hold an inline body
-    open in a process test. For the timed transitions stage.
+    hook for a listener waiting for room, a way to hold an inline
+    transition function open in a process test. For the timed
+    transitions stage.
   - Left: where a net is both held by a waiting transition and short
     of a thread, the Rust runner's refusal names the thread and the
     library's would name the hold; matching needs a public reading
@@ -968,10 +971,10 @@ is built.
    `fired` goes; the runners stop predicting and folding. Nearly every
    transcript is recorded again.
 3. The three counts; a cancelled or dropped firing has its tokens back.
-4. Bodies on another thread unless declared inline; `real_time_limit`;
-   a net that refuses to launch while an abandoned function runs; a
-   body that asks for its firing; constants checked at build; Python's
-   separate wait removed.
+4. Transition functions on another thread unless declared inline;
+   `real_time_limit`; a net that refuses to launch while an abandoned
+   function runs; a transition function that asks for its firing;
+   constants checked at build; Python's separate wait removed.
 5. Auto-concurrency declared and drawn; enabled as the model defines it;
    the enabling degree; Python's one set of switches.
 6. A priority that holds back, asked of the binding; firable; the
@@ -991,8 +994,8 @@ is built.
   declared beside the real-time limit.
 - Stage 6: how far the refusal to launch reaches; and a failure on the
   other side of a port, logged there as a removal and an addition.
-- Stage 7: how a Rust body's name is stated (P12), with the registry of
-  names it feeds.
+- Stage 7: how a Rust transition function's name is stated (P12), with
+  the registry of names it feeds.
 
 ## Found while building
 
@@ -1006,10 +1009,10 @@ is built.
   the status line with the limit and the time so far, the controls that
   would launch dim with the reason, and a word when it returns.
 - Rust's `Net::press_with`, added in step 2 so that the runner can tell
-  `enabled` after a launch while a press still runs its body within the
-  call, goes in step 7 with that way of pressing. The observer of the
-  deep step, which serves the same end for a firing inside a net
-  within the net, goes in stage 6.
+  `enabled` after a launch while a press still runs its transition
+  function within the call, goes in step 7 with that way of pressing.
+  The observer of the deep step, which serves the same end for a firing
+  inside a net within the net, goes in stage 6.
 - Rust's failure kind for a result that could not be placed is
   `FailureKind::Unplaced`, `"result"` on the wire and in Python: a
   variant named `Result` makes the compiler print Rust's own `Result`
@@ -1022,9 +1025,9 @@ is built.
   by a mismatch, hiding later ones, though it promises not to. Mended
   in step 9.
 
-- Python refuses a write by a body whose firing has ended with its
-  read-only error. Step 4 settles the error's name with the abandoned
-  function's.
+- Python refuses a write by a transition function whose firing has ended
+  with its read-only error. Step 4 settles the error's name with the
+  abandoned function's.
 - Python's saved form holds `"counts": {"<transition>": {"landed": n,
   "failed": n}}`, listing transitions with a count above zero, and a
   save without it loads with every count at zero. Rust's matches.
@@ -1040,25 +1043,25 @@ is built.
 - Open, to put to Oleg before step 4 is built in Rust (surveyed
   2026-12-06):
   - Decided since: no thread, no launch. Rust's concurrent driver and
-    runner, which run such a body inline today, and Python, which
-    fails the firing after its launch, change in step 4.
-  - Rust has no constant of a transition: a body is a closure and what
-    it captures cannot be checked at build. Decided since (Oleg,
-    2026-12-06): Rust's rule is settled in stage 7 with the names of
-    its bodies; step 4 builds none.
+    runner, which run such a transition function inline today, and
+    Python, which fails the firing after its launch, change in step 4.
+  - Rust has no constant of a transition: a transition function is a
+    closure and what it captures cannot be checked at build. Decided
+    since (Oleg, 2026-12-06): Rust's rule is settled in stage 7 with the
+    names of its transition functions; step 4 builds none.
 - Rust's `reset` builds a new net, so the refusal to launch is kept by
   whatever holds the net across a reset, the runner and the viewer.
 - Step 4 in Rust (2026-12-06):
-  - The hand-over, measured for a trivial body: 0.8 µs a firing
-    inline, 13 µs with a thread started for it, 6 µs on a reused
+  - The hand-over, measured for a trivial transition function: 0.8 µs a
+    firing inline, 13 µs with a thread started for it, 6 µs on a reused
     worker of the concurrent driver. All fit a limit of half a
     millisecond.
-  - `launch` starts the body's thread, waiting, before it takes
-    anything, so it can refuse. `Firing::start` starts the body and
-    returns; `Net::catch_up` notices what has timed out or returned,
-    since a net changes only inside a call.
+  - `launch` starts the transition function's thread, waiting, before it
+    takes anything, so it can refuse. `Firing::start` starts the
+    function and returns; `Net::catch_up` notices what has timed out or
+    returned, since a net changes only inside a call.
   - A token put back after a time-out is still read by the abandoned
-    body, which holds its share, so a `remove` or `replace` of it is
+    function, which holds its share, so a `remove` or `replace` of it is
     refused until the function returns. Since made the rule in both
     libraries (Oleg, 2026-12-07).
   - The runner looks every 50 ms while a function is abandoned.
@@ -1081,12 +1084,12 @@ is built.
   field is refused, and a change means a new transition and a new net,
   as in Rust. Unfrozen, an assignment skipped the transition's own
   checks and the net's (Oleg, 2026-12-07).
-  - A transition's constants, a dict a program or a body could still
-    change in place, are read-only to the program, and a body is
-    handed its own copy at each firing, as it is for tokens (Oleg,
-    2026-12-07). Not taken: handing the one object made unchangeable,
-    which gives a body a tuple for a list. With it,
-    `model_copy(update=...)` goes through the checks. To build.
+  - A transition's constants, a dict a program or a transition function
+    could still change in place, are read-only to the program, and a
+    transition function is handed its own copy at each firing, as it is
+    for tokens (Oleg, 2026-12-07). Not taken: handing the one object
+    made unchangeable, which gives a function a tuple for a list. With
+    it, `model_copy(update=...)` goes through the checks. To build.
   - Left for stage 7 (Oleg, 2026-12-07): in Python `Place`,
     `SubnetPlace` and `Key` take assignments unchecked (a renamed
     place is lost to the net's lookup; a changed type fails the next
@@ -1094,11 +1097,12 @@ is built.
     where a definition becomes data, weighs splitting the two against
     refusing named fields. Not taken: refusing the fields now.
 - Step 4 in Python (2026-12-06):
-  - The hand-over, measured for a trivial body: 47 µs a firing inline,
-    115 µs on a thread of its own, 95 µs on a worker kept for reuse.
-  - A body asks for its firing by an argument named `firing`, a name
-    then refused for an arc, a constant and a parameter.
-    `real_time_limit` is a number of seconds.
+  - The hand-over, measured for a trivial transition function: 47 µs a
+    firing inline, 115 µs on a thread of its own, 95 µs on a worker kept
+    for reuse.
+  - A transition function asks for its firing by an argument named
+    `firing`, a name then refused for an arc, a constant and a
+    parameter. `real_time_limit` is a number of seconds.
   - No request on the wire cancels a firing, so no transcript holds a
     `cancelled` failure.
   - A replay waits for an abandoned function only while an exchange is
@@ -1109,17 +1113,19 @@ is built.
   - The drawings do not yet show `inline` or the limit. Open: whether
     and when they are drawn.
 - Step 4 in the viewer (2026-12-07):
-  - A step's body starts at its launch and its result is held until the
-    tokens arrive, so the limit does not count the animation.
+  - A firing's transition function starts at its launch and its result
+    is held until the tokens arrive, so the limit does not count the
+    animation.
   - No notification says whether a timed-out firing's function was
     abandoned, so the viewer reads the state again after every
     `timed_out`. Step 8, which settles what the wire tells of a firing,
     weighs saying it on `failed`.
-  - A reset while a body is in flight and within its limit leaves the
-    body running with no refusal in the new net; a runner answers a
-    reset only after the landing. Open.
+  - A reset while a firing is in flight and within its limit leaves its
+    transition function running with no refusal in the new net; a runner
+    answers a reset only after the landing. Open.
   - Open: the viewer's `Executor::Inline`, which means "the frame waits
-    for the body", now clashes with the library's `inline`.
+    for the transition function", now clashes with the library's
+    `inline`.
   - Read but not drawn: `inline`, the limit, the time a firing has left,
     abandoned functions, whether a failure was a time-out. A refused
     remote step goes to the log only.
@@ -1140,8 +1146,9 @@ is built.
     stands for a landing a host missed. A host that knows only the
     state's `in_flight` and counts can tell one firing a transition;
     step 8 adds the firings in flight to the state.
-  - The boxes differ: Rust's has a row for the body's parameters,
-    Python's one for the body's name. Each row has its tooltip line.
+  - The boxes differ: Rust's has a row for the parameters the transition
+    function reads, Python's one for the function's name. Each row has
+    its tooltip line.
   - Open, Python: a firing cancelled or dropped while its function runs
     on frees its tokens at once, where a timed-out one's are in use.
   - Open, for stage 6: a token whose net holds an abandoned function
@@ -1153,8 +1160,9 @@ is built.
     `x3`, as the font's other stand-ins do. That stays: the viewer
     uses the nearest sign its font has, and no font is added (Oleg,
     2026-12-07, taking back a first choice of a new font).
-  - Its box has no row for a body's parameters, and its hover gives no
-    line for the name, which the hover already opens with.
+  - Its box has no row for a transition function's parameters, and its
+    hover gives no line for the name, which the hover already opens
+    with.
   - For a net in process every summary of a transition now runs the
     search for a binding, each frame while one is hovered.
   - An auto-concurrency of 0 on the wire is read as not given, with a
@@ -1247,16 +1255,16 @@ is built.
     named: a firing's launch priority is not sent, and a priority that
     failed is left out of the state exactly as one not yet read is.
     For step 8.
-  - `Executor::Inline`, the viewer's name for a frame that waits for
-    the body, shows in the inspector beside the library's unrelated
-    inline transition. To rename when step 7 rebuilds the viewer's
-    launching.
+  - `Executor::Inline`, the viewer's name for a frame that waits for the
+    transition function, shows in the inspector beside the library's
+    unrelated inline transition. To rename when step 7 rebuilds the
+    viewer's launching.
 - The rounds (2026-12-07):
   - A run whose firing timed out ends with that failure. Launching
     before landing would otherwise have met "function still running"
     first, so a round with such a firing launches nothing.
-  - A body's share of the capacity is free when the body returns, not
-    when it lands.
+  - A call's share of the capacity is free when the transition function
+    returns, not when its firing lands.
   - The stop is looked at when a round starts, and wakes a waiting
     run and a pace being waited out.
   - Python wakes a waiting run through its inbox and its stop; Rust
@@ -1280,8 +1288,9 @@ is built.
     to which it has been told, decides it, so a net that only moved is
     not told twice; a net told before and changed unseen since says
     that it must be read again (`Resynced`). To check in Python.
-  - What a body writes into a net its token carries is told at the
-    landing, after the outputs and before the landing's own event.
+  - What a transition function writes into a net its token carries is
+    told at the landing, after the outputs and before the landing's own
+    event.
   - Rust: 31 tests had stopped checking anything once events were no
     longer always built; they ask for the record and check again.
   - Python: an inner net's `record_events` is overwritten by the outer
@@ -1289,9 +1298,9 @@ is built.
     record. In Rust it keeps its own. To fix in Python.
   - Python refuses an async observer, since an observer is called
     within the change.
-  - A body that changes a net it does not hold, or writes to places
-    directly, is misuse in Python and not guarded; Rust cannot express
-    it.
+  - A transition function that changes a net it does not hold, or writes
+    to places directly, is misuse in Python and not guarded; Rust cannot
+    express it.
   - Left for step 7, which replaces what they hang on: Rust's
     `before_body` hooks on the deep step and the press; Python's
     handed-in `Fire` run on a helper thread; the last-firing histories
@@ -1303,12 +1312,12 @@ is built.
     align in part two: those firings count as landed or failed and not
     as launched by the run, and a failure among them ends it.
   - The value `fire` hands back was named `Firing` in Rust and
-    `FiringHandle` in Python, where `Firing` was the body's view. One
-    name in both in part two: `Firing` for the value, `FiringInfo` for
-    the body's view.
-  - A firing asked directly of a net inside is judged against that
-    net's own bodies, so the tree around it can pass a cap stated for
-    the outer net. For stage 8's total.
+    `FiringHandle` in Python, where `Firing` was the transition
+    function's view. One name in both in part two: `Firing` for the
+    value, `FiringInfo` for the function's view.
+  - A firing asked directly of a net inside is judged against that net's
+    own functions running on threads, so the tree around it can pass a
+    cap stated for the outer net. For stage 8's total.
   - A `step` whose selector fails after some launches is an error; the
     firings it launched stay in flight and come back from `catch_up`.
   - Python checks the whole marking at every `fire` and `step`, a cost
@@ -1323,34 +1332,36 @@ is built.
     the viewer's tests that need it could not run, and a published
     runner would not build. Part two: the runner uses the public
     interface only, checked by a build from outside the workspace.
-  - The viewer on the new calls: a firing lands as soon as its body
-    returns, and its output waits for its input to arrive before it is
-    drawn leaving. Activate launches a maximal step each frame and is
-    held to the capacity in threads. A press answers at launch.
+  - The viewer on the new calls: a firing lands as soon as its
+    transition function returns, and its output waits for its input to
+    arrive before it is drawn leaving. Activate launches a maximal step
+    each frame and is held to the capacity in threads. A press answers
+    at launch.
 - Step 7, part two, the runners and the wire, as Python built it
   (2026-12-07):
   - The protocol's version stays 3: it is unreleased, and this is one
     more of its differences.
   - Every recording's `load` states `threads: 4`, because the default
     differs between machines. The default is covered in runner tests.
-  - On the wire a body is in use from its `launched` line to its
+  - On the wire a call's share is in use from its `launched` line to its
     `landed` or `failed` line, so what a reader is told is exact. The
-    library frees the share when the body returns.
+    library frees the share when the transition function returns.
   - `capacity` rides on the loaded net's `enabled` only. A launch in a
     net inside writes a loaded-net `enabled` for it.
   - To record a `step` of several firings exactly, roll-call's `Check
     the Front` became inline.
   - At a `reset` or `load`, a firing whose function had already failed
     and not yet landed is told of that failure's kind, not `cancelled`.
-  - A read of a token a read arc handed to a body no longer waits; only
-    a read addressed into a net a firing holds does (step 8).
+  - A read of a token a read arc handed to a transition function no
+    longer waits; only a read addressed into a net a firing holds does
+    (step 8).
   - A run stopped by a refused or failing choice says
     `execution_stopped`, reason `transition_failed`, as before.
-  - Python's runner serves requests while a body in a net inside runs.
-    For that, to wait for a body without landing it, and to cancel a
-    firing, it uses private pieces of the library: no public call does
-    these. Stage 6 makes a firing in a net inside an ordinary firing
-    in flight.
+  - Python's runner serves requests while a transition function in a net
+    inside runs. For that, to wait for a firing without landing it, and
+    to cancel a firing, it uses private pieces of the library: no public
+    call does these. Stage 6 makes a firing in a net inside an ordinary
+    firing in flight.
   - Python kept three fields named as histories that held the last
     firing only, set by a `fire` and not by a `step`. They are removed
     (Oleg, 2026-12-08): the net keeps the name of the transition whose
@@ -1361,31 +1372,31 @@ is built.
 - Step 7, part two, as Rust built it (2026-12-08):
   - Rust's runner is a crate of its own, so it can use the public
     interface only. Four things it needed were not public and now are:
-    a wake at a body's return (`wake_on_return`: the net calls the
-    program's function, the program then calls `catch_up`); cancelling
-    what is in flight (`cancel_in_flight`), for `reset` and `load`; a
-    press that states its capacity (`press_with`); and a hook on the
-    unnamed `fire`, called once a firing in a net inside has launched,
-    so the runner can tell the loaded net as that launch left it. The
-    first two are confirmed (above) and need twins in Python, whose
-    runner does both through private pieces. The hook stands only
+    a wake at a transition function's return (`wake_on_return`: the net
+    calls the program's function, the program then calls `catch_up`);
+    cancelling what is in flight (`cancel_in_flight`), for `reset` and
+    `load`; a press that states its capacity (`press_with`); and a hook
+    on the unnamed `fire`, called once a firing in a net inside has
+    launched, so the runner can tell the loaded net as that launch left
+    it. The first two are confirmed (above) and need twins in Python,
+    whose runner does both through private pieces. The hook stands only
     until stage 6.
   - A net that replaces another also waits for the functions of
     firings the old net still had in flight, cancelled or not.
-  - Until stage 6 the Rust runner answers nothing while a body in a
-    net inside runs (it runs within the call); the heartbeat is still
-    written. Python's runner answers meanwhile.
+  - Until stage 6 the Rust runner answers nothing while a transition
+    function in a net inside runs (it runs within the call); the
+    heartbeat is still written. Python's runner answers meanwhile.
   - To align in Python: a `reset` or `load` first lands what has
-    returned, as every call does, then cancels the rest. Python
-    cancels a body that had returned well and not yet landed.
+    returned, as every call does, then cancels the rest. Python cancels
+    a firing whose function had returned well and not yet landed.
   - For step 8: after a `load` of a different net, a function still
     running whose transition the new net lacks is neither listed as
     abandoned nor told as returned in Rust, though it keeps the net
     from launching. The library's refusal texts carry ids, which the
     runner strips; a wording by name in the library would be cleaner.
-  - Test debt left in Rust: the process tests rely on sleeping bodies
-    in the example binary, and two library tests retry a thread-start
-    race.
+  - Test debt left in Rust: the process tests rely on sleeping
+    transition functions in the example binary, and two library tests
+    retry a thread-start race.
 - Step 7, Python's twins of the two calls (2026-12-08):
   - Python's wake is an awaitable, `until_returned`, and also ends at
     the earliest real-time limit. Rust's is a function the net calls,
@@ -1412,7 +1423,7 @@ is built.
     reading; `recheck_every` only bounds how long its answer holds and
     sets when a waiting run wakes.
   - Only a guard's, a priority's and a filter's parameters mark; a
-    parameter only the body takes reaches no answer.
+    parameter only the transition function takes reaches no answer.
   - A net inside with firings in flight or an abandoned function is
     still entered at each step, to land or end them; an idle one is
     not.
@@ -1444,18 +1455,19 @@ is built.
   - Python's abandoned functions already freed their tokens only when
     the net was told, so nothing changed there.
   - Output arcs reach no answer: neither library has place capacities.
-  - The bodies on threads and the earliest limit are not kept as
-    numbers, since a body's return changes them unseen; they are found
-    by walking only the nets whose summary says a firing is in flight.
-  - A body on a thread could write at once into an exposed net of the
-    same tree that its token does not carry; Rust cannot express this.
-    Refused (Oleg, 2026-12-08): a body writes only into a net its token
-    carries, and that write lands with its firing; a write into any
-    other net of the tree fails the firing. Reason: a net changes only
-    inside the program's own calls, the order of events must not
-    depend on timing, and the drawing shows every way a transition can
-    reach a net. A body hands a result elsewhere through an arc or a
-    port.
+  - The functions running on threads and the earliest limit are not kept
+    as numbers, since a function's return changes them unseen; they are
+    found by walking only the nets whose summary says a firing is in
+    flight.
+  - A transition function on a thread could write at once into an
+    exposed net of the same tree that its token does not carry; Rust
+    cannot express this. Refused (Oleg, 2026-12-08): a transition
+    function writes only into a net its token carries, and that write
+    lands with its firing; a write into any other net of the tree fails
+    the firing. Reason: a net changes only inside the program's own
+    calls, the order of events must not depend on timing, and the
+    drawing shows every way a transition can reach a net. A transition
+    function hands a result elsewhere through an arc or a port.
   - To fix with part two: `until_returned` returns at once while a
     kept answer's time has passed, so a program that loops on it
     around a held net can spin.
@@ -1471,37 +1483,38 @@ is built.
     so after a reset the viewer says it ran past its limit when its
     firing was cancelled. The thumbnail (`petritype-activity`) still
     glows a cancelled firing as a failure.
-- A body changes no net of its own tree, as Python built it
-  (2026-12-08):
-  - The tree is every net with the same outermost net. A net a body
-    built, a net no place holds and a net of an unrelated tree are
-    outside it and stay the body's to change. A firing launched from
-    inside another body's call is held to that body's tree too.
+- A transition function changes no net of its own tree, as Python built
+  it (2026-12-08):
+  - The tree is every net with the same outermost net. A net a
+    transition function built, a net no place holds and a net of an
+    unrelated tree are outside it and stay the function's to change. A
+    firing launched from inside another transition function's call is
+    held to that function's tree too.
   - Refused with the existing `ReadOnlyError`, which names the
     transition, before the rules of encapsulation and of holds judge
     the act. It covers every act that changes a net, not only a put: a
     parameter, a switch, a `fire`, a `step`, a turn, a load. The firing
-    fails with it, also when the body caught it.
-  - Python's limit: a thread a body starts itself carries no context,
-    so its write is not recognised as the body's.
-  - A body reads no net of its tree that it does not carry either
-    (Oleg, 2026-12-10): the read is refused with `NotCarriedError` and
-    the firing fails, as for a write. Reason: a body is handed its
-    tokens by its arcs, its parameters by name and its firing; a read
-    from a thread could see a change half made; and Rust cannot express
-    such a read. Python judges the readings the library offers as
-    functions, by whether the caller is outside the library; a plain
-    attribute of a net cannot be judged. The count that guards what is
-    kept stays, for a program on two threads and a body reading a net
-    of another tree.
-  - To check in Rust: that a firing whose body met two refusals fails
-    with the first, as Python now does.
-  - Left as it was: a body that holds no net, and catches a refusal on
-    a net of another tree, is not failed for it; it acts there as that
-    net's program.
+    fails with it, also when the transition function caught it.
+  - Python's limit: a thread a transition function starts itself carries
+    no context, so its write is not recognised as the function's.
+  - A transition function reads no net of its tree that it does not
+    carry either (Oleg, 2026-12-10): the read is refused with
+    `NotCarriedError` and the firing fails, as for a write. Reason: a
+    transition function is handed its tokens by its arcs, its parameters
+    by name and its firing; a read from a thread could see a change half
+    made; and Rust cannot express such a read. Python judges the
+    readings the library offers as functions, by whether the caller is
+    outside the library; a plain attribute of a net cannot be judged.
+    The count that guards what is kept stays, for a program on two
+    threads and a transition function reading a net of another tree.
+  - To check in Rust: that a firing whose transition function met two
+    refusals fails with the first, as Python now does.
+  - Left as it was: a transition function that holds no net, and catches
+    a refusal on a net of another tree, is not failed for it; it acts
+    there as that net's program.
   - Three engine steps still carry public names in Python
     (`NestedNets.drain`, `took_turn`, `took_own_turn`) and are not
-    refused to a body. For stage 7, with what is public.
+    refused to a transition function. For stage 7, with what is public.
 - Step 8, part two, what the wire tells, as both built it
   (2026-12-08):
   - Settled while building, each the same in both: one shape for who
@@ -1529,9 +1542,11 @@ is built.
     read that token.
   - For step 9: no recording shows a firing in flight, a held net or a
     heartbeat, since the conformance harness plays every firing out
-    within its exchange. The harness needs a body it can hold open.
+    within its exchange. The harness needs a transition function it can
+    hold open.
   - For step 9: Rust's test debt (a retry around a thread start in the
-    real-time limit tests; sleeping bodies in the process tests).
+    real-time limit tests; sleeping transition functions in the process
+    tests).
   - A difference left: Python hands a taken token's value beside the
     firing's tokens, Rust through a reading of its own.
   - A reader that follows the notifications can keep the holds itself,
@@ -1561,18 +1576,17 @@ is built.
 ## To verify while building
 
 - The order of events in a run should follow the net's logic and not
-  time. Rounds wait on events, and for bodies on threads which returns
-  first can still differ between runs. Revisit, with a round that
-  waits for all its firings as the alternative, if any case turns up
-  where that timing changes what a net does in a way a designer could
-  not foresee (Oleg, 2026-12-07).
-  First case, found building the rounds in Python: with bodies on
-  threads the turn order between a net and its take-turns nets inside
-  is fixed only at the start, and then follows which body returns
-  first. With inline bodies it is exact.
-  Second, found in Rust: the hold is set at the end of the outer net's
-  own step, so a ring can launch once more in a net inside first. For
-  stage 6.
+  time. Rounds wait on events, and for transition functions on threads
+  which returns first can still differ between runs. Revisit, with a
+  round that waits for all its firings as the alternative, if any case
+  turns up where that timing changes what a net does in a way a designer
+  could not foresee (Oleg, 2026-12-07). First case, found building the
+  rounds in Python: with transition functions on threads the turn order
+  between a net and its take-turns nets inside is fixed only at the
+  start, and then follows which function returns first. With inline ones
+  it is exact. Second, found in Rust: the hold is set at the end of the
+  outer net's own step, so a ring can launch once more in a net inside
+  first. For stage 6.
 - A write a function tries after its firing has ended is refused in both
   libraries, never taken for the program's own.
 - Where an arrival stands among tokens a reader has not seen, and where

@@ -942,3 +942,112 @@ fn a_write_judged_as_its_function_is_abandoned_is_told_by_the_moment_its_refusal
         assert_eq!(net.count(field.id()), 1, "{case}: the unit is back");
     }
 }
+
+/// A transition of two tries whose first try runs past its real-time limit
+/// while a write of its function, a [`Doubled`] into a port of the unit it
+/// took, has passed the check that its function is not abandoned and is
+/// not yet judged: the try is abandoned and its firing goes between tries.
+/// The write, judged once the try has ended, is refused for its own fault,
+/// and the function is answered so; once the function has returned, the
+/// second try launches and lands. Nothing of the refusal is left on the
+/// firing for the second try to fail with, and nothing tells it: the first
+/// try is told timed out alone and its function's return with no error.
+#[test]
+fn a_refusal_met_after_a_try_has_ended_is_not_the_next_tries() {
+    let judged = Gate::new();
+    let (tell, answered) = mpsc::channel();
+    let hand = ManualTime::new(start());
+    let mut b = NetBuilder::new();
+    let crates = b.place_nested::<Doubled>("Crates");
+    b.port(crates);
+    let unit = b.build().unwrap();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(start()).source(hand.clone()));
+    let field = b.place_nested::<Net>("Field");
+    b.seed(field, [unit]);
+    let at_the_check = judged.clone();
+    let first = AtomicBool::new(true);
+    let mut file = b.transition(
+        "File",
+        (TakeArc::new(field).reaching(["Crates"]).named("unit"),),
+        (field.named("back").passing_on("unit"),),
+        move |unit: Lent<Net>| {
+            if first.swap(false, Ordering::SeqCst) {
+                let carried = unit.net();
+                let crates = carried.place_ref::<Doubled>("Crates").expect("Crates");
+                let doubled = Doubled {
+                    a: NetBuilder::new().build().unwrap(),
+                    b: NetBuilder::new().build().unwrap(),
+                    gate: at_the_check.clone(),
+                    asked: AtomicBool::new(false),
+                };
+                let refused = carried.put(crates, doubled).expect_err("two nets named a");
+                tell.send(refused.to_string()).expect("the test listens");
+            }
+            (unit.pass_on(),)
+        },
+    );
+    file.real_time_limit(LIMIT)
+        .tries(2)
+        .wait_between_tries(Timing::after(Duration::ZERO));
+    let file = file.id();
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    let returns = Returns::of(&mut net);
+    let firing = net.fire(file).unwrap().expect("named");
+    judged.arrivals(1);
+    hand.move_on(LIMIT);
+    net.catch_up();
+    assert!(firing.is_between_tries(), "the first try ended, abandoned");
+    assert_eq!(net.abandoned().len(), 1, "its function runs on");
+    judged.open();
+    let refusal = answered.recv_timeout(PATIENCE).expect("refused");
+    assert!(
+        refusal.starts_with("a token for place \"Crates\" carries two nets named \"a\""),
+        "the function is answered its own refusal: {refusal}"
+    );
+    returns.next();
+    // The call tells the return, and the second try, due at once, launches.
+    net.catch_up();
+    net.wait(std::slice::from_ref(&firing)).unwrap();
+    assert!(
+        firing.outcome().is_some_and(Outcome::landed),
+        "the second try lands: {:?}",
+        firing.outcome()
+    );
+    let told: Vec<String> = net
+        .drain_events()
+        .filter_map(|event| match event {
+            Event::TryFailed {
+                try_number,
+                kind,
+                error,
+                abandoned,
+                ..
+            } => Some(format!(
+                "try_failed {try_number} {kind:?} abandoned {abandoned}: {}",
+                error.contains("Crates")
+            )),
+            Event::FunctionReturned { error, .. } => Some(format!("function_returned {error:?}")),
+            Event::TryLaunched { try_number, .. } => Some(format!("try_launched {try_number}")),
+            Event::Landed { .. } => Some("landed".to_owned()),
+            Event::Failed { error, .. } => Some(format!("failed: {error}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            "try_failed 1 TimedOut abandoned true: false",
+            "function_returned None",
+            "try_launched 2",
+            "landed",
+        ]
+    );
+    assert!(net.abandoned().is_empty());
+    assert_eq!(net.count(field.id()), 1, "the unit is back");
+    let token = net.tokens(field.id()).next().unwrap().0;
+    let unit = net.nested(field.id(), token).unwrap()[0].1;
+    let crates = unit.place_named("Crates").unwrap();
+    assert_eq!(unit.count(crates), 0, "the refused write is not applied");
+}

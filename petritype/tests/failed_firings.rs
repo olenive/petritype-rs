@@ -955,6 +955,218 @@ fn a_failure_has_its_tokens_back_when_launched_and_landed_in_separate_calls_too(
     );
 }
 
+// ----- an inline transition function that panics ---------------------------
+
+/// Where the inline `Fire` is: in the net called, in its subnet `Kiln`, or
+/// in the net a token of its place `Kilns` carries.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Within {
+    Net,
+    Subnet,
+    Carried,
+}
+
+/// What calls `Fire`: a fire by name or a step on its own net, an unnamed
+/// fire or a run of the net called.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Call {
+    Named,
+    Step,
+    Unnamed,
+    Run(petritype::drivers::Mode),
+}
+
+/// What `Fire` panics with, on its first call.
+const CRACKED: &str = "the kiln cracked";
+
+/// `Rack -Fire-> Shelf`, `Fire` inline and panicking on its first call,
+/// one pot on the rack; and `Fire`.
+fn kiln() -> (Net, TransitionId) {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let rack = b.place::<u32>("Rack");
+    let shelf = b.place::<u32>("Shelf");
+    b.seed(rack, [1]);
+    let first = std::sync::atomic::AtomicBool::new(true);
+    let fire = b
+        .transition(
+            "Fire",
+            (TakeArc::new(rack).named("pot"),),
+            (shelf.named("pot").passing_on("pot"),),
+            move |pot: Lent<u32>| {
+                assert!(!first.swap(false, Ordering::SeqCst), "{CRACKED}");
+                (pot.pass_on(),)
+            },
+        )
+        .inline()
+        .id();
+    (b.build().unwrap(), fire)
+}
+
+/// `f` with the kiln, `within` `net`.
+fn with_kiln<R>(net: &mut Net, within: Within, f: impl FnOnce(&mut Net) -> R) -> R {
+    match within {
+        Within::Net => f(net),
+        Within::Subnet => {
+            let kiln = net.place_named("Kiln").unwrap();
+            net.subnet_scope(kiln, f).unwrap()
+        }
+        Within::Carried => {
+            let kilns = net.place_named("Kilns").unwrap();
+            let token = net.tokens(kilns).next().unwrap().0;
+            net.nested_scope(kilns, token, |nets| f(&mut *nets[0].1))
+                .unwrap()
+        }
+    }
+}
+
+/// The event inside every `Nested` and `Subnet` that wraps it.
+fn innermost(event: &Event) -> &Event {
+    match event {
+        Event::Nested { event, .. } | Event::Subnet { event, .. } => innermost(event),
+        other => other,
+    }
+}
+
+/// An inline transition function that panics is caught, and ends its
+/// firing within the call that ran it, as one on a thread does: the call
+/// returns, the firing failed of kind `TransitionFunction`, `Failed` told,
+/// the pot back on the rack with its id, nothing in flight, reserved,
+/// between tries or abandoned anywhere in the tree, and the next fire
+/// lands. So for a fire by name and a step on its net, and an unnamed fire
+/// and a run in either mode of the net around, the transition in the net
+/// itself, in a subnet and in a net a token carries.
+#[test]
+fn an_inline_transition_function_that_panics_ends_its_firing_in_the_call() {
+    use petritype::drivers::{self, DriverError, Limits, Mode};
+    let calls = [
+        Call::Named,
+        Call::Step,
+        Call::Unnamed,
+        Call::Run(Mode::Sequential),
+        Call::Run(Mode::Concurrent),
+    ];
+    for within in [Within::Net, Within::Subnet, Within::Carried] {
+        for call in calls {
+            let case = format!("{within:?}, {call:?}");
+            let (kiln, fire) = kiln();
+            let mut net = match within {
+                Within::Net => kiln,
+                Within::Subnet => {
+                    let mut b = NetBuilder::new();
+                    b.subnet_place("Kiln", kiln);
+                    b.build().unwrap()
+                }
+                Within::Carried => {
+                    let mut b = NetBuilder::new();
+                    let kilns = b.place_nested::<Net>("Kilns");
+                    b.seed(kilns, [kiln]);
+                    b.build().unwrap()
+                }
+            };
+            net.record_events(true);
+            let pot = with_kiln(&mut net, within, |kiln| {
+                let rack = kiln.place_named("Rack").unwrap();
+                kiln.tokens(rack).next().unwrap().0
+            });
+            let failed = match call {
+                Call::Named => with_kiln(&mut net, within, |kiln| {
+                    kiln.fire(fire).unwrap().expect("named").outcome().cloned()
+                }),
+                Call::Step => with_kiln(&mut net, within, |kiln| {
+                    let firings = kiln.step().unwrap();
+                    assert_eq!(firings.len(), 1, "{case}");
+                    firings[0].outcome().cloned()
+                }),
+                Call::Unnamed => net
+                    .fire(None)
+                    .unwrap()
+                    .expect("Fire is chosen")
+                    .outcome()
+                    .cloned(),
+                Call::Run(mode) => match drivers::run(&mut net, mode, Limits::default()) {
+                    Err(DriverError::FiringFailed { error, .. }) => {
+                        Some(Outcome::Failed((*error).clone()))
+                    }
+                    other => panic!("{case}: {other:?}"),
+                },
+            };
+            let Some(Outcome::Failed(failed)) = failed else {
+                panic!("{case}: ended within the call: {failed:?}");
+            };
+            assert_eq!(
+                (failed.kind, failed.error_text()),
+                (
+                    FailureKind::TransitionFunction,
+                    format!("panicked: {CRACKED}")
+                ),
+                "{case}"
+            );
+            let told: Vec<(&str, Option<FailureKind>, Option<String>)> = net
+                .drain_events()
+                .filter_map(|event| match innermost(&event) {
+                    Event::Launched { .. } => Some(("launched", None, None)),
+                    Event::Failed {
+                        kind,
+                        error,
+                        abandoned,
+                        ..
+                    } => {
+                        assert!(!abandoned, "{case}");
+                        Some(("failed", Some(*kind), Some(error.clone())))
+                    }
+                    Event::Landed { .. } => Some(("landed", None, None)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                told,
+                [
+                    ("launched", None, None),
+                    (
+                        "failed",
+                        Some(FailureKind::TransitionFunction),
+                        Some(format!("panicked: {CRACKED}"))
+                    )
+                ],
+                "{case}"
+            );
+            let summary = net.in_flight_summary();
+            assert_eq!(
+                (
+                    summary.in_flight,
+                    summary.reserved,
+                    summary.between_tries,
+                    summary.abandoned
+                ),
+                (0, 0, 0, 0),
+                "{case}: nothing left anywhere in the tree"
+            );
+            with_kiln(&mut net, within, |kiln| {
+                let (rack, shelf) = (
+                    kiln.place_named("Rack").unwrap(),
+                    kiln.place_named("Shelf").unwrap(),
+                );
+                assert_eq!(
+                    pairs(kiln, rack),
+                    [(rack, pot)],
+                    "{case}: the pot is back, with its id"
+                );
+                assert_eq!(kiln.count(shelf), 0, "{case}");
+                assert!(!kiln.is_in_flight(fire), "{case}");
+                assert!(kiln.firings_in_flight().is_empty(), "{case}");
+                assert!(kiln.abandoned().is_empty(), "{case}");
+                let next = kiln.fire(fire).unwrap().expect("named");
+                assert!(
+                    next.outcome().is_some_and(Outcome::landed),
+                    "{case}: the next fire lands"
+                );
+                assert_eq!(kiln.count(shelf), 1, "{case}");
+            });
+        }
+    }
+}
+
 /// A firing ended before its transition function's result could land, by
 /// `Net::cancel_in_flight`, is `cancelled` on the wire.
 #[cfg(feature = "serde")]

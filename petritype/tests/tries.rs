@@ -2662,6 +2662,163 @@ fn a_run_until_on_a_clock_that_stands_still_fails_a_firing_between_tries_at_its_
     }
 }
 
+/// What a till has due by a run's `until`, for
+/// [`a_run_until_on_a_clock_that_moves_does_what_is_due_by_then`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum DueBy {
+    /// The deadline of its firing between tries, a second on, its next try
+    /// later ([`late_till`]).
+    Deadline,
+    /// As `Deadline`, its transition switched off.
+    SwitchedOff,
+    /// The next try of its firing between tries, a second on
+    /// ([`left_till`]).
+    Try,
+}
+
+/// A till of [`due_by`].
+enum DueTill {
+    /// A [`late_till`], its deadline due.
+    Late(LateTill),
+    /// The net of a [`left_till`], its next try due.
+    Left(Net),
+}
+
+impl DueTill {
+    fn net(&mut self) -> &mut Net {
+        match self {
+            DueTill::Late(till) => &mut till.net,
+            DueTill::Left(net) => net,
+        }
+    }
+}
+
+/// A till of [`late_till`] or [`left_till`] with what `due` says on
+/// `clock`, `within` the net run; with its firing and what `Look` says.
+fn due_by(
+    within: Option<Within>,
+    clock: Clock,
+    due: DueBy,
+) -> (DueTill, petritype::Firing, std::sync::mpsc::Receiver<()>) {
+    if due == DueBy::Try {
+        let (net, firing, looked) = left_till(within, clock, Left::Try, false);
+        return (DueTill::Left(net), firing, looked);
+    }
+    let (till, looked) = late_till(within, clock, due == DueBy::SwitchedOff);
+    let firing = till.firing.clone();
+    (DueTill::Late(till), firing, looked)
+}
+
+/// How a run of a [`due_by`] till ended, in short: its failure's kind, or
+/// whether it quiesced, what it waits for and how many firings landed.
+fn ended_so(ended: &Result<drivers::RunSummary, DriverError>) -> String {
+    match ended {
+        Ok(summary) => format!(
+            "quiesced {}, waiting {:?}, landed {}",
+            summary.quiesced, summary.waiting, summary.counts.landed
+        ),
+        Err(DriverError::FiringFailed { error, .. }) => format!("failed {:?}", error.kind),
+        Err(other) => format!("{other}"),
+    }
+}
+
+/// A run given `until` on a clock that moves does by `until` what is due
+/// then, as at any wake, and ends as a run on a clock that stands still
+/// does (`rules/time.md` 20, 21, `firing.md` 2): with `until` at the
+/// deadline of a firing between tries, or past it, it fails the firing
+/// there, past its deadline, its transition switched on or off; with
+/// `until` at its next try, or past it, it launches the try, which lands,
+/// and the run ends at rest. For a till in the net run, in a subnet and in
+/// a passive place's net, in either mode. As the run's round asks `Look`,
+/// the test moves the clock's source on to `until` in one step, so that
+/// the run next looks there.
+#[test]
+fn a_run_until_on_a_clock_that_moves_does_what_is_due_by_then() {
+    for within in LATE_TILLS {
+        for due in [DueBy::Deadline, DueBy::SwitchedOff, DueBy::Try] {
+            for mode in [Mode::Sequential, Mode::Concurrent] {
+                for until in [secs(1), secs(5)] {
+                    does_what_is_due_by_until(within, due, mode, until);
+                }
+            }
+        }
+    }
+}
+
+/// One case of [`a_run_until_on_a_clock_that_moves_does_what_is_due_by_then`].
+fn does_what_is_due_by_until(within: Option<Within>, due: DueBy, mode: Mode, until: Duration) {
+    let case = format!("{within:?}, {due:?}, {mode:?}, until +{until:?}");
+    let limits = Limits {
+        until: Some(nine() + until),
+        ..Limits::default()
+    };
+    let (mut still, _, _) = due_by(within, Clock::simulated(nine()), due);
+    let ended_still = drivers::run(still.net(), mode, limits);
+
+    let hand = ManualTime::new(nine());
+    let moving = Clock::simulated(nine()).rate(1.0).source(hand.clone());
+    let (mut till, firing, looked) = due_by(within, moving, due);
+    let (tell, heard) = std::sync::mpsc::channel::<(&'static str, SystemTime)>();
+    let tell = Mutex::new(tell);
+    till.net().observe(move |event, _, net| {
+        let what = match innermost(event) {
+            Event::TryLaunched { .. } => "try launched",
+            Event::Failed { kind, .. } if *kind == FailureKind::DeadlinePassed => "failed",
+            _ => return,
+        };
+        let _ = tell.lock().unwrap().send((what, net.now()));
+    });
+    let running = std::thread::spawn(move || {
+        let ended = drivers::run(till.net(), mode, limits);
+        (ended, till)
+    });
+    looked.recv_timeout(PATIENCE).expect("the run asks Look");
+    hand.move_on(until);
+    // At `until` the run ends, whatever it does there.
+    let (ended, mut till) = within_patience("the run", move || running.join()).unwrap();
+    assert_eq!(
+        ended_so(&ended),
+        ended_so(&ended_still),
+        "{case}: as on a clock that stands still"
+    );
+    assert_eq!(till.net().now(), nine() + until, "{case}");
+    let what = if due == DueBy::Try {
+        "try launched"
+    } else {
+        "failed"
+    };
+    assert_eq!(
+        heard.try_recv(),
+        Ok((what, nine() + until)),
+        "{case}: done at until"
+    );
+    match &mut till {
+        DueTill::Late(till) => ended_past_its_deadline(&case, till, &ended),
+        DueTill::Left(net) => {
+            let summary = ended.unwrap();
+            assert_eq!(
+                (summary.quiesced, summary.waiting, summary.counts.landed),
+                (true, None, 1),
+                "{case}"
+            );
+            assert!(firing.outcome().is_some_and(Outcome::landed), "{case}");
+            let place = within.map(|within| {
+                let name = if within == Within::Subnet {
+                    "Desk"
+                } else {
+                    "Tills"
+                };
+                (within, net.place_named(name).unwrap())
+            });
+            let paid = in_till(net, place, |till| {
+                let paid = till.place_named("Paid").unwrap();
+                till.count(paid)
+            });
+            assert_eq!(paid, 1, "{case}: the order is paid");
+        }
+    }
+}
+
 /// `f` with the till: the net run where `place` is `None`, else the net
 /// `within` it at that place.
 fn in_till<R>(

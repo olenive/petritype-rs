@@ -970,6 +970,175 @@ fn waits_for_the_clock_when_started(left: Left, moves: bool) {
     );
 }
 
+/// What is due by a run's `until`, a second on, in [`due_by`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum DueBy {
+    /// `Ring`, inline, timed a second on.
+    Ring,
+    /// The deadline of a firing of `Charge` between tries, its next try
+    /// ten seconds on.
+    Deadline,
+    /// The next try of a firing of `Charge`.
+    Try,
+    /// The real-time limit of `Dry`, of 10 ms, whose function waits at
+    /// `gate`.
+    Limit,
+}
+
+/// `Orders`, one order, and `Paid`, and on them the transition `due` says,
+/// on `clock`.
+fn due_by(clock: Clock, due: DueBy, gate: Gate) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    b.clock(clock);
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    for place in [orders, paid] {
+        b.serializable(place);
+    }
+    b.seed(orders, [1]);
+    let order = || (TakeArc::new(orders).named("order"),);
+    let paid = || (paid.named("paid"),);
+    match due {
+        DueBy::Ring => {
+            b.transition("Ring", order(), paid(), |order: Lent<u32>| (*order,))
+                .inline()
+                .timing(Timing::after(Duration::from_secs(1)));
+        }
+        DueBy::Limit => {
+            b.transition("Dry", order(), paid(), move |order: Lent<u32>| {
+                gate.pass();
+                (*order,)
+            })
+            .real_time_limit(Duration::from_millis(10));
+        }
+        DueBy::Deadline | DueBy::Try => {
+            let calls = std::sync::atomic::AtomicU32::new(0);
+            let mut charge = b.transition("Charge", order(), paid(), move |order: Lent<u32>| {
+                if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    return Err(Declined);
+                }
+                Ok((*order,))
+            });
+            charge.inline().tries(2);
+            if due == DueBy::Deadline {
+                charge
+                    .wait_between_tries(Timing::after(Duration::from_secs(10)))
+                    .net_time_deadline(Timing::after(Duration::from_secs(1)));
+            }
+        }
+    }
+    Ok(b.build()?)
+}
+
+/// A started net given `until` does what is due by then on a clock that
+/// moves as on one that stands still, and stops the same way: a timed
+/// transition due at `until` fires and the run stops `until_reached`; a
+/// firing between tries fails at its deadline, or launches its try, due
+/// there; a transition function past its real-time limit fails its
+/// firing. On a clock that moves, the runner's timer goes off at `until`,
+/// which the test moves the clock's source on to.
+#[test]
+fn a_started_net_does_what_is_due_by_its_until() {
+    for due in [DueBy::Ring, DueBy::Deadline, DueBy::Try, DueBy::Limit] {
+        let told: Vec<Vec<String>> = [false, true]
+            .into_iter()
+            .map(|moves| started_until(due, moves))
+            .collect();
+        let expected: &[&str] = match due {
+            DueBy::Ring => &["launched", "landed", "stopped until_reached"],
+            DueBy::Deadline => &["failed deadline_passed", "stopped transition_failed"],
+            DueBy::Try => &["try_launched", "landed", "stopped until_reached"],
+            DueBy::Limit => &["launched", "failed timed_out", "stopped transition_failed"],
+        };
+        assert_eq!(told[0], expected, "{due:?}, on a clock that stands still");
+        assert_eq!(told[1], expected, "{due:?}, on a clock that moves");
+    }
+}
+
+/// What a net of [`due_by`] tells, in short, once started until a second
+/// on, on a clock that moves where `moves`: launches, landings, failures
+/// and the stop.
+fn started_until(due: DueBy, moves: bool) -> Vec<String> {
+    let case = format!("{due:?}, moves {moves}");
+    let hand = ManualTime::new(nine());
+    let gate = Gate::new();
+    let (source, held) = (hand.clone(), gate.clone());
+    let mut owner = Owner::new(
+        vec![NetEntry::new("till", move |_| {
+            due_by(Clock::real().source(source.clone()), due, held.clone())
+        })],
+        Default::default(),
+        Duration::from_secs(30),
+    );
+    let wakes = Wakes::of(&mut owner);
+    let send = |owner: &mut Owner, method: &str, params: Value| {
+        let input = Input::Request(Request {
+            id: method.into(),
+            method: method.into(),
+            params,
+        });
+        lines(settle(owner, &wakes, input, false))
+    };
+    // Loaded with no clock, the net goes by the real clock on the source its
+    // own read, moved by hand.
+    let mut load = json!({"net": "till", "threads": 4});
+    if !moves {
+        load["clock"] = json!({"kind": "simulated", "start": "2027-01-15T08:00:00.000Z"});
+    }
+    let loaded = send(&mut owner, "load", load);
+    assert_eq!(
+        loaded.last().unwrap()["result"]["status"],
+        "loaded",
+        "{case}"
+    );
+    if matches!(due, DueBy::Deadline | DueBy::Try) {
+        let fired = send(&mut owner, "fire", json!({"transition": "Charge"}));
+        assert!(
+            H::methods(&fired).contains(&"try_failed".to_owned()),
+            "{case}: {fired:#?}"
+        );
+    }
+    let mut told = send(
+        &mut owner,
+        "start",
+        json!({"until": "2027-01-15T08:00:01.000Z"}),
+    );
+    if due == DueBy::Limit {
+        gate.arrivals(1);
+    }
+    let stopped = |told: &[Value]| {
+        told.iter()
+            .any(|line| line["method"] == "execution_stopped")
+    };
+    if !stopped(&told) {
+        assert_eq!(
+            owner.wake_in(),
+            Some(if due == DueBy::Limit {
+                Duration::from_millis(10)
+            } else {
+                Duration::from_secs(1)
+            }),
+            "{case}: woken at the instant"
+        );
+        hand.move_on(Duration::from_secs(1));
+        told.extend(lines(settle(&mut owner, &wakes, Input::Tick, false)));
+    }
+    gate.open();
+    told.iter()
+        .filter_map(|line| {
+            let params = &line["params"];
+            match line["method"].as_str()? {
+                method @ ("launched" | "try_launched" | "landed") => Some(method.to_owned()),
+                "failed" => Some(format!("failed {}", params["kind"].as_str().unwrap())),
+                "execution_stopped" => {
+                    Some(format!("stopped {}", params["reason"].as_str().unwrap()))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 /// A firing between tries in a net inside the loaded one wakes the runner
 /// when its next try is due, on a clock that moves, whether or not the net
 /// is started, and the wake launches the try there, as it lands what has

@@ -462,11 +462,17 @@ pub struct Limits {
     /// ([`Net::advance`]), and it ends there, its summary saying why
     /// ([`RunSummary::waiting`]): a timed transition due in a net no step
     /// enters, a passive place's, or a try that waits, as in a net held
-    /// still. On a clock that moves, the run ends once the clock reads
-    /// `until` or later, and at rest before then it sleeps until the next
-    /// thing due, rechecks and the tries and deadlines of firings between
-    /// tries in a passive place's nets included, or `until`, not ending
-    /// sooner for want of anything to do.
+    /// still. On a clock that moves, at rest before `until` it sleeps
+    /// until the next thing due, rechecks and the tries and deadlines of
+    /// firings between tries in a passive place's nets included, or
+    /// `until`, not ending sooner for want of anything to do; and the round
+    /// that begins once the clock reads `until` or later is its last. That
+    /// round does what a round does at any wake: it lands what has come
+    /// home, fails what is out of time and launches the tries due and what
+    /// else can launch. The run then lands what is in flight and ends, at
+    /// rest where nothing more can launch, and else as a limit ends it. So
+    /// what is due or out of time by `until` is done as on a clock that
+    /// stands still.
     /// A run that ends for another reason leaves the clock where it got to.
     /// An instant before the clock's reading is refused
     /// ([`DriverError::BeforeNow`]), and so is one after the last a clock
@@ -1152,7 +1158,8 @@ struct Program<'b, F> {
 /// [`Mode::Sequential`] for [`run`]: stop check, then a round
 /// ([`sequential_round`]), each followed by the next at once once it has
 /// launched or fired, or else, with nothing of the run's airborne, by the
-/// end at rest ([`go_on_at_rest`]).
+/// end at rest ([`go_on_at_rest`]). On a clock that moves, the round that
+/// begins at [`Limits::until`] is the last ([`end_at_until`]).
 fn run_sequential(
     net: &mut Net,
     limits: Limits,
@@ -1167,12 +1174,17 @@ fn run_sequential(
             if tally.capped(limits) {
                 return Ok(Some(false));
             }
-            // At `until` on a clock that moves: at rest, the run ends as at
-            // rest; else as a limit ends it.
-            if until_reached(net, limits) {
-                return Ok(Some(crew.airborne() == 0 && !net.can_launch_now()));
+            // On a clock that moves, the round that begins at `until` is
+            // the last.
+            let last = until_reached(net, limits);
+            let fired = sequential_round(net, crew, limits, tally, ending)?.1;
+            if last {
+                return Ok(match fired {
+                    Fired::Stop => None,
+                    _ => end_at_until(net, crew, limits, tally, ending),
+                });
             }
-            match sequential_round(net, crew, limits, tally, ending)?.1 {
+            match fired {
                 Fired::Stop => return Ok(None),
                 Fired::WaitsFor(watches) if crew.airborne() == 0 => {
                     crew.wait_for_returns(net, &watches, None);
@@ -1327,11 +1339,35 @@ fn summary_at_rest(net: &Net, tally: &Tally, limits: Limits) -> RunSummary {
 }
 
 /// Whether a run on a clock that moves has reached [`Limits::until`]: the
-/// clock reads it or later.
+/// clock reads it or later. The round that begins then is its last
+/// ([`end_at_until`]).
 fn until_reached(net: &Net, limits: Limits) -> bool {
     limits
         .until
         .is_some_and(|until| net.clock_rate() != Some(0.0) && net.now() >= until)
+}
+
+/// How a run on a clock that moves ends once the round that began at
+/// [`Limits::until`] is done: what is airborne lands, or runs out of time,
+/// as at the end of any run, and then the run is at rest where nothing can
+/// launch and its firing limit is not spent, `Some(true)`, and else ends as
+/// a limit ends it, `Some(false)`. `None` where a failure, or a wait that
+/// would block, ends it. A panic of the net's own code as a firing lands
+/// goes on once every firing has landed.
+fn end_at_until(
+    net: &mut Net,
+    crew: &mut Crew,
+    limits: Limits,
+    tally: &mut Tally,
+    ending: &mut Ending,
+) -> Option<bool> {
+    if let Some(panic) = crew.land_all(net, tally, ending) {
+        resume_unwind(panic);
+    }
+    if crew.blocked.is_some() || !ending.is_clear() {
+        return None;
+    }
+    Some(!tally.capped(limits) && !net.can_launch_now())
 }
 
 /// What a run does with the net at rest, nothing of its own airborne:
@@ -1348,8 +1384,10 @@ fn until_reached(net: &Net, limits: Limits) -> bool {
 /// once for what came due since. Otherwise it ends. A run
 /// about to end or sleep asks what reads external state again, and goes
 /// on at once where the answer says something can launch
-/// ([`Crew::goes_on_at_once`]). On a clock that moves, at `until` it ends
-/// as a limit ends it.
+/// ([`Crew::goes_on_at_once`]). On a clock that moves, once the clock
+/// reads `until` it goes on at once, to the round at `until`, the run's
+/// last ([`end_at_until`]): what came due since the round looked is done
+/// there.
 fn go_on_at_rest(
     net: &mut Net,
     limits: Limits,
@@ -1373,7 +1411,7 @@ fn go_on_at_rest(
         return crew.goes_on_at_once(tally, net.can_launch_now());
     }
     if limits.until.is_some_and(|until| net.now() >= until) {
-        return false;
+        return true;
     }
     let waking = net.waking(since);
     if crew.goes_on_at_once(tally, waking.can_launch) {
@@ -1597,7 +1635,8 @@ fn stopped(net: &mut Net, tally: &Tally) -> RunSummary {
 /// that launched or landed anything is followed by the next at once; one
 /// that did neither ends the run with nothing in flight, and else waits
 /// for a transition function to come home or the first firing airborne to
-/// run out of time.
+/// run out of time. On a clock that moves, the round that begins at
+/// [`Limits::until`] is the last ([`end_at_until`]).
 ///
 /// True when the net came to rest: a round changed nothing and nothing is
 /// airborne. False when a limit, the fuse, a failure or a choice that
@@ -1614,13 +1653,9 @@ fn run_rounds(
         if crew.blocked.is_some() {
             return false;
         }
-        if until_reached(net, limits) {
-            if crew.airborne() == 0 && !net.can_launch_now() {
-                return true;
-            }
-            ending.capped = true;
-            return false;
-        }
+        // On a clock that moves, the round that begins at `until` is the
+        // last.
+        let last = until_reached(net, limits);
         let since = net.now();
         let launched = launch_phase(net, crew, limits, tally, ending);
         if !ending.is_clear() {
@@ -1629,6 +1664,16 @@ fn run_rounds(
         let landed = crew.land_phase(net, tally, ending);
         if !ending.is_clear() {
             return false;
+        }
+        if last {
+            return match end_at_until(net, crew, limits, tally, ending) {
+                Some(true) => true,
+                Some(false) => {
+                    ending.capped = true;
+                    false
+                }
+                None => false,
+            };
         }
         if launched > 0 || landed > 0 {
             continue;

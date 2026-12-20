@@ -286,6 +286,9 @@ struct Loaded {
     /// loaded net's clock (PROTOCOL.md §6.3): `None` for a run with none,
     /// and while the net does not run.
     until: Option<SystemTime>,
+    /// On a clock that moves, whether the run has taken its turn at its
+    /// `until`, its last: the run stops once that turn has ended.
+    until_turn: bool,
     /// One record per live inner net, by nested id (PROTOCOL.md §12.3).
     inner: HashMap<NetId, Inner>,
     /// Inner nets that have had events since their enabled set was last

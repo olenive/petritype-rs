@@ -657,12 +657,14 @@ impl Owner {
     /// stops on the failure of any firing in its tree told while it runs, a
     /// cancel excepted, whoever launched it, the first told
     /// ([`stop_on_told`](Owner::stop_on_told)); on a refusal or a failing
-    /// choice it meets itself; on a clock that moves once the clock reads
-    /// its `until`; and, with nothing it could launch and nothing in
-    /// flight, as [`at_rest`](Owner::at_rest) says. With nothing to launch
-    /// and something in flight, it waits for a landing. A turn that ended
-    /// within its call, inline or inside, or an advance of the clock, asks
-    /// for a tick before the next ([`wants_tick`](Owner::wants_tick)).
+    /// choice it meets itself; on a clock that moves, once the turn that
+    /// begins as the clock reads its `until` has ended, or at once where
+    /// that turn fires nothing; and, with nothing it could launch and
+    /// nothing in flight, as [`at_rest`](Owner::at_rest) says. With nothing
+    /// to launch and something in flight, it waits for a landing. A turn
+    /// that ended within its call, inline or inside, or an advance of the
+    /// clock, asks for a tick before the next
+    /// ([`wants_tick`](Owner::wants_tick)).
     pub(super) fn drive(&mut self, out: &mut Vec<Outgoing>) {
         let Some(loaded) = &mut self.loaded else {
             return;
@@ -715,12 +717,15 @@ impl Owner {
         let Some(loaded) = &mut self.loaded else {
             return;
         };
-        // On a clock that moves, the run ends once the clock reads `until`.
+        // On a clock that moves, the turn that begins once the clock reads
+        // `until` is the run's last, as the library's round at `until` is:
+        // the run stops once it has ended, or at once where it fires
+        // nothing.
         let net = &loaded.net;
-        if loaded
+        let at_until = loaded
             .until
-            .is_some_and(|until| net.clock_rate() != Some(0.0) && net.now() >= until)
-        {
+            .is_some_and(|until| net.clock_rate() != Some(0.0) && net.now() >= until);
+        if at_until && loaded.until_turn {
             self.stop_for("until_reached", None, out);
             return;
         }
@@ -738,11 +743,16 @@ impl Owner {
             return;
         }
         if net.function_still_running().is_some() {
+            if at_until {
+                self.stop_for("until_reached", None, out);
+            }
             return;
         }
         match self.fire_choice("the run's next firing", out) {
             Ok(Some(firing)) => {
-                self.loaded_mut().idle = false;
+                let loaded = self.loaded_mut();
+                loaded.idle = false;
+                loaded.until_turn = at_until;
                 match firing.outcome() {
                     // A reservation is not waited for (PROTOCOL.md §6.3),
                     // nor a firing between tries: the next turn comes as
@@ -765,6 +775,7 @@ impl Owner {
                     self.stop_on_told(Some(&firing), out);
                 }
             }
+            Ok(None) if at_until => self.stop_for("until_reached", None, out),
             Ok(None) => {
                 // A firing between tries is in flight no longer.
                 if self
@@ -868,6 +879,7 @@ impl Owner {
         let loaded = self.loaded_mut();
         loaded.running = false;
         loaded.until = None;
+        loaded.until_turn = false;
         loaded.failed_while_running = None;
     }
 

@@ -826,9 +826,9 @@ fn on_a_still_clock_a_run_advances_to_each_due_and_ends_at_until() {
     }
 }
 
-/// On a clock that moves, a run whose clock reads `until` already ends at
-/// once, firing nothing, though something is due; an `until` before the
-/// clock's reading is refused as the run starts.
+/// On a clock that moves, a run whose clock reads `until` already makes
+/// the one round it makes at any wake, firing what is due, and ends; an
+/// `until` before the clock's reading is refused as the run starts.
 #[test]
 fn until_on_a_moving_clock_before_now_and_after_the_last_instant() {
     for mode in MODES {
@@ -842,8 +842,8 @@ fn until_on_a_moving_clock_before_now_and_after_the_last_instant() {
             ..Limits::default()
         };
         let summary = drivers::run(&mut net, mode, at_once).unwrap();
-        assert_eq!(summary.counts.launched, 0, "{mode:?}");
-        assert!(!summary.quiesced, "{mode:?}");
+        assert_eq!(summary.counts.launched, 1, "{mode:?}: Ring, due");
+        assert!(summary.quiesced, "{mode:?}");
 
         let mut net = still().build().unwrap();
         let before = Limits {
@@ -888,6 +888,331 @@ fn until_on_a_moving_clock_before_now_and_after_the_last_instant() {
             other => panic!("{mode:?}: refused, not {other:?}"),
         }
         assert_eq!(net.counts().launched, 0, "{mode:?}");
+    }
+}
+
+/// `Glance`, inline, which takes the one token of `Window`, reads external
+/// state and is never enabled: its guard says, the first time a run's
+/// round asks it, that the run has looked, having first moved the source
+/// given on by the length given, if any.
+fn glance(b: &mut NetBuilder, moves: Option<(ManualTime, Duration)>) -> mpsc::Receiver<()> {
+    let (asked, looked) = mpsc::channel::<()>();
+    let first = Mutex::new(Some((asked, moves)));
+    let window = b.place::<u32>("Window");
+    b.seed(window, [1]);
+    b.transition(
+        "Glance",
+        (TakeArc::new(window).named("window"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .inline()
+    .guard(Guard::function("shut", ("window",), move |_: &u32| {
+        if let Some((asked, moves)) = first.lock().unwrap().take() {
+            if let Some((hand, on)) = moves {
+                hand.move_on(on);
+            }
+            let _ = asked.send(());
+        }
+        false
+    }))
+    .reads_external_state(ExternalState::new());
+    looked
+}
+
+/// The event inside every `Nested` and `Subnet` that wraps it.
+fn innermost(event: &Event) -> &Event {
+    match event {
+        Event::Nested { event, .. } | Event::Subnet { event, .. } => innermost(event),
+        other => other,
+    }
+}
+
+/// Runs `net` until `until` on its clock, whose source stands at nine, in
+/// `mode`, on a thread of its own: once the run's round has asked `Glance`
+/// ([`glance`]), the source, `hand` where given, else moved by `Glance`
+/// itself, has moved on to `until` in one step, so that the run next looks
+/// there. With the net, as the run left it.
+fn run_moved_to_until(
+    mut net: Net,
+    looked: mpsc::Receiver<()>,
+    hand: Option<&ManualTime>,
+    mode: Mode,
+    until: Duration,
+) -> (Result<drivers::RunSummary, DriverError>, Net) {
+    let running = thread::spawn(move || {
+        let limits = Limits {
+            until: Some(nine() + until),
+            ..Limits::default()
+        };
+        (drivers::run(&mut net, mode, limits), net)
+    });
+    looked.recv_timeout(PATIENCE).expect("the run asks Glance");
+    if let Some(hand) = hand {
+        hand.move_on(until);
+    }
+    // At `until` the run ends, whatever it does there.
+    within_patience("the run", move || running.join()).unwrap()
+}
+
+/// On a clock that moves, a run given `until` fires a timed transition due
+/// at `until`, or before it, as a run on a clock that stands still does,
+/// rather than end with it due: `Ring`, due a second on, in the net run
+/// or in a subnet, `until` at its due instant or past it, the run's next
+/// look at `until`. The clock gets there while the run sleeps, or, moved
+/// by `Glance` as the round asks it, while the round goes on, which then
+/// finds nothing to do as of the reading it began at. `Ring` launches
+/// once, at `until`, and the run ends at rest.
+#[test]
+fn on_a_moving_clock_a_run_fires_at_until_what_is_due_by_then() {
+    for subnet in [false, true] {
+        for mode in MODES {
+            for (until, in_the_round) in [secs(1), secs(5)]
+                .into_iter()
+                .flat_map(|until| [(until, false), (until, true)])
+            {
+                let case = format!(
+                    "subnet {subnet}, {mode:?}, until +{until:?}, in the round {in_the_round}"
+                );
+                let build = |clock: Clock, moves: Option<(ManualTime, Duration)>| {
+                    let mut b = going_by(clock);
+                    let looked = glance(&mut b, moves);
+                    if subnet {
+                        b.subnet_place("Bay", timed_net("Ring", secs(1)));
+                    } else {
+                        with_token(&mut b, "Ring").timing(Timing::after(secs(1)));
+                    }
+                    let mut net = b.build().unwrap();
+                    let (tell, rang) = mpsc::channel::<SystemTime>();
+                    let tell = Mutex::new(tell);
+                    net.observe(move |event, _, net| {
+                        if let Event::Launched { .. } = innermost(event) {
+                            let _ = tell.lock().unwrap().send(net.now());
+                        }
+                    });
+                    (net, looked, rang)
+                };
+                let (mut net, _, rang) = build(Clock::simulated(nine()), None);
+                let limits = Limits {
+                    until: Some(nine() + until),
+                    ..Limits::default()
+                };
+                let summary = drivers::run(&mut net, mode, limits).unwrap();
+                assert_eq!(
+                    rang.try_iter().collect::<Vec<_>>(),
+                    [nine() + secs(1)],
+                    "{case}"
+                );
+                assert!(summary.quiesced, "{case}: still");
+
+                let hand = ManualTime::new(nine());
+                let (net, looked, rang) = build(
+                    Clock::simulated(nine()).rate(1.0).source(hand.clone()),
+                    in_the_round.then(|| (hand.clone(), until)),
+                );
+                let by_test = (!in_the_round).then_some(&hand);
+                let (summary, net) = run_moved_to_until(net, looked, by_test, mode, until);
+                let summary = summary.unwrap();
+                assert_eq!(
+                    rang.try_iter().collect::<Vec<_>>(),
+                    [nine() + until],
+                    "{case}: at until"
+                );
+                assert_eq!(
+                    (summary.quiesced, summary.waiting, summary.counts.launched),
+                    (true, None, 1),
+                    "{case}"
+                );
+                assert_eq!(net.now(), nine() + until, "{case}");
+            }
+        }
+    }
+}
+
+/// On a clock that moves, a run given `until` that is never at rest makes
+/// one round once the clock reads `until`, as at any wake, and then ends
+/// as a limit ends it: `Tick`, inline, can always fire, and moves the
+/// clock's source on ten seconds each time it does, so it launches at
+/// nine, at 10 and at 20 seconds on, and at 30, the round at `until`, 25.
+/// The fuse is there should the run not end.
+#[test]
+fn on_a_moving_clock_a_busy_run_makes_one_round_at_until_and_ends_as_a_limit_does() {
+    for mode in MODES {
+        let hand = ManualTime::new(nine());
+        let mut b = going_by(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
+        let p = b.place::<u32>("P");
+        b.seed(p, [1]);
+        let ticks = hand.clone();
+        b.transition(
+            "Tick",
+            (TakeArc::new(p).named("x"),),
+            (p.named("y").passing_on("x"),),
+            move |x: Lent<u32>| {
+                ticks.move_on(secs(10));
+                (x.pass_on(),)
+            },
+        )
+        .inline();
+        let mut net = b.build().unwrap();
+        net.record_events(true);
+        let limits = Limits {
+            until: Some(nine() + secs(25)),
+            stop_after_n_firings: Some(10),
+            ..Limits::default()
+        };
+        let summary = within_patience("the run", move || {
+            let summary = drivers::run(&mut net, mode, limits);
+            (summary, net)
+        });
+        let (summary, mut net) = summary;
+        let summary = summary.unwrap();
+        let at: Vec<SystemTime> = launches(net.drain_events())
+            .into_iter()
+            .map(|(launched_at, _)| launched_at)
+            .collect();
+        assert_eq!(at, [0, 10, 20, 30].map(|at| nine() + secs(at)), "{mode:?}");
+        assert_eq!(
+            (summary.counts.launched, summary.quiesced, summary.waiting),
+            (4, false, None),
+            "{mode:?}"
+        );
+        assert_eq!(net.now(), nine() + secs(40), "{mode:?}");
+    }
+}
+
+/// On a clock that moves, a run given `until` lands what is in flight as
+/// the clock reads `until` and ends at rest when nothing more can launch,
+/// as a run on a clock that stands still ends: `Dry`, on a thread, waits at
+/// a gate, which the test opens once the clock's source has moved on to
+/// `until`.
+#[test]
+fn on_a_moving_clock_a_run_lands_what_is_in_flight_at_until_and_ends_at_rest() {
+    for mode in MODES {
+        let hand = ManualTime::new(nine());
+        let gate = Gate::new();
+        let held = gate.clone();
+        let mut b = going_by(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
+        let rack = b.place::<u32>("Rack");
+        b.seed(rack, [1]);
+        b.transition(
+            "Dry",
+            (TakeArc::new(rack).named("pot"),),
+            (),
+            move |_: Lent<u32>| held.pass(),
+        );
+        let mut net = b.build().unwrap();
+        let running = thread::spawn(move || {
+            let limits = Limits {
+                until: Some(nine() + secs(1)),
+                ..Limits::default()
+            };
+            drivers::run(&mut net, mode, limits)
+        });
+        gate.arrivals(1);
+        hand.move_on(secs(1));
+        gate.open();
+        let summary = within_patience("the run", move || running.join())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (summary.quiesced, summary.waiting, summary.counts.landed),
+            (true, None, 1),
+            "{mode:?}"
+        );
+    }
+}
+
+/// Where `Dry` is, for [`a_function_past_its_limit_at_until_fails_on_either_clock`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Drying {
+    /// In the net run.
+    Here,
+    /// In the subnet of `Desk`.
+    Subnet,
+    /// In the net of a token at rest in the passive place `Kilns`,
+    /// launched there before the run.
+    Passive,
+}
+
+/// A transition function still running past its real-time limit when a
+/// run reaches `until` fails its firing, timed out, on a clock that moves
+/// as on one that stands still: `Dry`, on a thread, of a limit of 10 ms,
+/// waits at a gate; the test moves the source of real time, the clock's,
+/// on a second, to `until`. In the net run, in a subnet and in a passive
+/// place's net, in either mode.
+#[test]
+fn a_function_past_its_limit_at_until_fails_on_either_clock() {
+    for drying in [Drying::Here, Drying::Subnet, Drying::Passive] {
+        for mode in MODES {
+            for moves in [false, true] {
+                let case = format!("{drying:?}, {mode:?}, moves {moves}");
+                let hand = ManualTime::new(nine());
+                let gate = Gate::new();
+                let clock = Clock::simulated(nine()).source(hand.clone());
+                let clock = if moves { clock.rate(1.0) } else { clock };
+                let dry = |b: &mut NetBuilder| {
+                    let rack = b.place::<u32>("Rack");
+                    b.seed(rack, [1]);
+                    let held = gate.clone();
+                    b.transition(
+                        "Dry",
+                        (TakeArc::new(rack).named("pot"),),
+                        (),
+                        move |_: Lent<u32>| held.pass(),
+                    )
+                    .real_time_limit(Duration::from_millis(10))
+                    .id()
+                };
+                let mut b = going_by(clock);
+                let mut net = match drying {
+                    Drying::Here => {
+                        dry(&mut b);
+                        b.build().unwrap()
+                    }
+                    Drying::Subnet => {
+                        let mut kiln = NetBuilder::new();
+                        dry(&mut kiln);
+                        b.subnet_place("Desk", kiln.build().unwrap());
+                        b.build().unwrap()
+                    }
+                    Drying::Passive => {
+                        let mut kiln = NetBuilder::new();
+                        let id = dry(&mut kiln);
+                        let kilns = b.place_nested::<Net>("Kilns");
+                        b.stepping(kilns, Stepping::Passive);
+                        b.seed(kilns, [kiln.build().unwrap()]);
+                        let mut net = b.build().unwrap();
+                        let token = net.tokens(kilns.id()).next().unwrap().0;
+                        net.nested_scope(kilns.id(), token, |nets| {
+                            nets[0].1.fire(id).unwrap();
+                        })
+                        .unwrap();
+                        net
+                    }
+                };
+                let running = thread::spawn(move || {
+                    let limits = Limits {
+                        until: Some(nine() + secs(1)),
+                        ..Limits::default()
+                    };
+                    drivers::run(&mut net, mode, limits)
+                });
+                gate.arrivals(1);
+                hand.move_on(secs(1));
+                let ended = within_patience("the run", move || running.join()).unwrap();
+                gate.open();
+                match ended {
+                    Err(DriverError::FiringFailed { error, .. }) => {
+                        assert_eq!(
+                            (error.kind, &*error.name),
+                            (petritype::FailureKind::TimedOut, "Dry"),
+                            "{case}"
+                        );
+                    }
+                    other => panic!("{case}: {other:?}"),
+                }
+            }
+        }
     }
 }
 

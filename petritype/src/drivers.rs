@@ -1331,12 +1331,12 @@ fn until_reached(net: &Net, limits: Limits) -> bool {
 /// [`Limits::until`], it advances the clock to the next thing due at or
 /// before it and goes on, or to `until` itself and ends; an advance
 /// refused, for something due that has not happened, ends it there. On a
-/// clock that moves, while a timed transition is due later than `since`,
-/// the reading as the round looked, which the net
-/// [waits for the clock](crate::WAITS_FOR_CLOCK) for or which came due
-/// since, or short of `until`, it sleeps until the next thing due or
-/// `until`, whichever is first, on the clock's source of real time, and
-/// goes on: at once for what came due since. Otherwise it ends. A run
+/// clock that moves, while a timed transition, or a try in any net of the
+/// tree no firing holds still, a passive place's included, is due later
+/// than `since`, the reading as the round looked, or came due since, or
+/// short of `until`, it sleeps until the next thing due or `until`,
+/// whichever is first, on the clock's source of real time, and goes on: at
+/// once for what came due since. Otherwise it ends. A run
 /// about to end or sleep asks what reads external state again, and goes
 /// on at once where the answer says something can launch
 /// ([`Crew::goes_on_at_once`]). On a clock that moves, at `until` it ends

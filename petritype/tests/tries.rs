@@ -2054,6 +2054,221 @@ fn a_run_launches_a_try_in_a_net_no_step_enters() {
     }
 }
 
+/// Where the till is in the net around a run on a clock that moves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Within {
+    /// The net of a token at rest in the passive place `Tills`.
+    PassivePlace,
+    /// The subnet of the passive subnet place `Desk`.
+    PassiveSubnet,
+    /// The net of a token at rest in `Tills`, a place a step enters.
+    Place,
+    /// The subnet of `Desk`, a subnet place a step enters.
+    Subnet,
+    /// The net of a token at rest in `Tills`, a place a step enters, of the
+    /// net `Yard` carried by a token at rest in the passive place `Shelf`.
+    InsidePassive,
+}
+
+/// How the run on a clock that moves is driven.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Driven {
+    /// A run with no limit, which ends once nothing is due later.
+    Ends,
+    /// A run until five seconds on.
+    Until,
+    /// A run that goes on, stopped once the till's try has landed.
+    Endless,
+}
+
+/// The event inside every `Nested` and `Subnet` that wraps it.
+fn innermost(event: &Event) -> &Event {
+    match event {
+        Event::Nested { event, .. } | Event::Subnet { event, .. } => innermost(event),
+        other => other,
+    }
+}
+
+/// `f` with the till, `within` the net around, at `place`.
+fn with_till<R>(
+    net: &mut Net,
+    within: Within,
+    place: petritype::PlaceId,
+    f: impl FnOnce(&mut Net) -> R,
+) -> R {
+    let first = |net: &Net, place| net.tokens(place).next().unwrap().0;
+    match within {
+        Within::PassiveSubnet | Within::Subnet => net.subnet_scope(place, f).unwrap(),
+        Within::PassivePlace | Within::Place => {
+            let token = first(net, place);
+            net.nested_scope(place, token, |nets| f(&mut *nets[0].1))
+                .unwrap()
+        }
+        Within::InsidePassive => {
+            let token = first(net, place);
+            net.nested_scope(place, token, |nets| {
+                let yard = &mut *nets[0].1;
+                let tills = yard.place_named("Tills").unwrap();
+                let token = first(yard, tills);
+                yard.nested_scope(tills, token, |nets| f(&mut *nets[0].1))
+                    .unwrap()
+            })
+            .unwrap()
+        }
+    }
+}
+
+/// On a clock that moves, a run wakes at the instant a try is due in any
+/// net of its tree it launches tries in, not only in a net its step enters,
+/// and launches it then (`rules/time.md` 20, 21, `firing.md` 27,
+/// `nets-inside-nets.md` 22): with nothing else due, a run that ends sleeps
+/// until it rather than end, a run given `until` launches it on the way,
+/// and a run that goes on wakes for it. The till's first try fails at nine;
+/// its next is due a second on. `Look`, in the net around, reads external
+/// state and is never enabled: as the run's round asks it, after the
+/// round's tries, the test moves the clock's source to the try's instant,
+/// and on to `until` once the try has launched.
+#[test]
+fn a_run_on_a_clock_that_moves_wakes_for_a_try_due_in_any_net_of_its_tree() {
+    let places = [
+        Within::PassivePlace,
+        Within::PassiveSubnet,
+        Within::Place,
+        Within::Subnet,
+        Within::InsidePassive,
+    ];
+    let runs = [Driven::Ends, Driven::Until, Driven::Endless];
+    for (within, driven, mode) in places.into_iter().flat_map(|within| {
+        runs.into_iter().flat_map(move |driven| {
+            [Mode::Sequential, Mode::Concurrent].map(|mode| (within, driven, mode))
+        })
+    }) {
+        let case = format!("{within:?}, {driven:?}, {mode:?}");
+        let hand = ManualTime::new(nine());
+        let till = still(&[false, true], nothing, |charge| {
+            charge.tries(2).inline();
+        });
+        let (charge, calls) = (till.charge, Arc::clone(&till.calls));
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
+        let (asked, looked) = std::sync::mpsc::channel::<()>();
+        let asked = Mutex::new(Some(asked));
+        let lamp = b.place::<u32>("Lamp");
+        b.seed(lamp, [1]);
+        b.transition(
+            "Look",
+            (TakeArc::new(lamp).named("lamp"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .inline()
+        .guard(petritype::Guard::function(
+            "dark",
+            ("lamp",),
+            move |_: &u32| {
+                if let Some(asked) = asked.lock().unwrap().take() {
+                    let _ = asked.send(());
+                }
+                false
+            },
+        ))
+        .reads_external_state(petritype::ExternalState::new());
+        let place = match within {
+            Within::PassivePlace | Within::Place => {
+                let tills = b.place_nested::<Net>("Tills");
+                if within == Within::PassivePlace {
+                    b.stepping(tills, petritype::Stepping::Passive);
+                }
+                b.seed(tills, [till.net]);
+                tills.id()
+            }
+            Within::PassiveSubnet | Within::Subnet => {
+                let desk = b.subnet_place("Desk", till.net);
+                if within == Within::PassiveSubnet {
+                    b.stepping(desk, petritype::Stepping::Passive);
+                }
+                desk.id()
+            }
+            Within::InsidePassive => {
+                let mut yard = NetBuilder::new();
+                let tills = yard.place_nested::<Net>("Tills");
+                yard.seed(tills, [till.net]);
+                let shelf = b.place_nested::<Net>("Shelf");
+                b.stepping(shelf, petritype::Stepping::Passive);
+                b.seed(shelf, [yard.build().unwrap()]);
+                shelf.id()
+            }
+        };
+        let mut net = b.build().unwrap();
+        net.record_events(true);
+        let firing = with_till(&mut net, within, place, |till| {
+            till.fire(charge).unwrap().expect("named")
+        });
+        assert!(firing.is_between_tries(), "{case}");
+        net.drain_events().for_each(drop);
+        let tried = hear(&mut net, |event| {
+            matches!(innermost(event), Event::TryLaunched { .. })
+        });
+
+        let signal = drivers::RunSignal::new();
+        let run_signal = signal.clone();
+        let landed = firing.clone();
+        let running = std::thread::spawn(move || {
+            let summary = match driven {
+                Driven::Ends => drivers::run(&mut net, mode, Limits::default()),
+                Driven::Until => {
+                    let limits = Limits {
+                        until: Some(nine() + secs(5)),
+                        ..Limits::default()
+                    };
+                    drivers::run(&mut net, mode, limits)
+                }
+                Driven::Endless => {
+                    drivers::run_indefinitely(&mut net, mode, None, &run_signal, |_| {
+                        if landed.outcome().is_some() {
+                            run_signal.stop();
+                        }
+                    })
+                }
+            };
+            (summary, net)
+        });
+        looked.recv_timeout(PATIENCE).expect("the run asks Look");
+        hand.move_on(secs(1));
+        // A run that ends ends once the try has landed.
+        if driven != Driven::Ends {
+            let launched = tried.recv_timeout(PATIENCE);
+            // On to `until`; far on, should the try not have launched, to
+            // fail rather than hang.
+            let on = if launched.is_ok() {
+                secs(4)
+            } else {
+                secs(3_600)
+            };
+            hand.move_on(on);
+            if launched.is_err() {
+                signal.stop();
+            }
+        }
+        let (summary, mut net) = within_patience("the run", move || running.join()).unwrap();
+        let summary = summary.unwrap();
+        let launches: Vec<u128> = net
+            .drain_events()
+            .filter_map(|event| match innermost(&event) {
+                Event::TryLaunched { launched_at, .. } => Some(at(*launched_at)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(launches, [1_000], "{case}: launched at its instant");
+        assert!(firing.outcome().is_some_and(Outcome::landed), "{case}");
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "{case}");
+        assert_eq!(summary.counts.landed, 1, "{case}");
+        if driven == Driven::Until {
+            assert_eq!(net.now(), nine() + secs(5), "{case}: on to until");
+        }
+    }
+}
+
 /// What lands and launches the tries due in a tree from the top: a run, in
 /// either mode, or `catch_up_deep`.
 const FROM_THE_TOP: [Option<Mode>; 3] = [Some(Mode::Sequential), Some(Mode::Concurrent), None];

@@ -69,9 +69,15 @@ pub(crate) struct Summary {
     pub(crate) waits_for_clock: bool,
     /// The due instant of each timed transition here, or in a net a step
     /// enters and no firing here holds still, that is enabled, due or not
-    /// yet: what a run that waits wakes for, from the instant it last
-    /// looked ([`waking`](Net::waking)). Empty where nothing is timed.
+    /// yet, and each instant of [`tries`](Summary::tries): what a run that
+    /// waits wakes for, from the instant it last looked
+    /// ([`waking`](Net::waking)). Empty where nothing is timed.
     pub(crate) dues: Vec<SystemTime>,
+    /// The instant the next try of each firing between tries is due, here
+    /// or in a net at rest inside that no firing here holds still, at any
+    /// depth, whether a step enters it or not: a run launches the tries due
+    /// in a passive place's nets too, and so wakes for them.
+    pub(crate) tries: Vec<SystemTime>,
 }
 
 /// What a run that last looked at the clock's reading `since`, and found
@@ -81,12 +87,14 @@ pub(crate) struct Summary {
 pub(crate) struct Waking {
     /// When it wakes to look again: the earliest of the instants
     /// [`recheck_at`](Net::recheck_at) gives and the due instants of timed
-    /// transitions after `since`. One that came due since then is due now,
-    /// and the run looks at once; one due at or before `since` was there at
-    /// the look, held up by what the run waits for anyway.
+    /// transitions and of next tries after `since` ([`Summary::dues`]). One
+    /// that came due since then is due now, and the run looks at once; one
+    /// due at or before `since` was there at the look, held up by what the
+    /// run waits for anyway.
     pub(crate) at: Option<SystemTime>,
-    /// Whether a timed transition here, or in a net a step enters, came due
-    /// after `since` or is due later.
+    /// Whether a timed transition here, or in a net a step enters, or a
+    /// next try in a net of the tree no firing holds still, came due after
+    /// `since` or is due later.
     pub(crate) due_later: bool,
     /// Whether something can launch now, by the answers just asked: what
     /// read external state may answer otherwise than it did at the look.
@@ -262,13 +270,16 @@ impl Summary {
         if abandoned(self) != abandoned(other) {
             return Err("the abandoned functions differ".into());
         }
-        let sorted = |summary: &Summary| {
-            let mut dues = summary.dues.clone();
-            dues.sort_unstable();
-            dues
+        let sorted = |instants: &[SystemTime]| {
+            let mut instants = instants.to_vec();
+            instants.sort_unstable();
+            instants
         };
-        if sorted(self) != sorted(other) {
+        if sorted(&self.dues) != sorted(&other.dues) {
             return Err("the due instants differ".into());
+        }
+        if sorted(&self.tries) != sorted(&other.tries) {
+            return Err("the instants of the next tries differ".into());
         }
         if self.until != other.until {
             return Err(format!(
@@ -501,6 +512,7 @@ impl Net {
                 readiness.can_launch = true;
             }
             readiness.dues.push(at);
+            readiness.tries.push(at);
         }
         self.each_inside(&mut |inside| {
             if !inside.at_rest {
@@ -516,16 +528,24 @@ impl Net {
                 readiness.busy |= inner.busy;
                 readiness.can_launch |= !inside.held && inner.can_launch;
             }
+            // A net held still launches nothing, a try included, so its
+            // times wake no one until that changes.
+            if inside.held {
+                return;
+            }
+            readiness.tries.extend(inner.tries.iter().copied());
             // Only a net a step enters asks its answers again, so only its
-            // times wake anyone: a net held still, or in a place that takes
-            // no turn, is passed over until that changes.
-            if inside.stepped && !inside.held {
+            // times wake anyone; but a run launches the tries due in a net
+            // in a place that takes no turn as well, and wakes for them.
+            if inside.stepped {
                 readiness.until = match (readiness.until, inner.until) {
                     (Some(one), Some(other)) => Some(one.min(other)),
                     (one, other) => one.or(other),
                 };
                 readiness.waits_for_clock |= inner.waits_for_clock;
                 readiness.dues.extend(inner.dues.iter().copied());
+            } else {
+                readiness.dues.extend(inner.tries.iter().copied());
             }
         });
         readiness

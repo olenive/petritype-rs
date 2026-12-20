@@ -225,14 +225,14 @@ impl Owner {
     /// launching there is the runner's (PROTOCOL.md §12.3). The firing is
     /// told as an unnamed `fire` tells a firing inside: its `launched`, the
     /// `enabled`s the launch left, and its end, for it runs and lands
-    /// within the request, since no call of the loaded net lands a firing
-    /// of a net inside it. The answer is about that net, as an `inject`'s
-    /// is: its version, `path` and `nested_id`, the firing listed with its
-    /// end. The capacity in threads is the loaded tree's: the launch, the
-    /// tries due there it launches first, and those its wait launches as
-    /// its firing lands, are judged against the calls on threads anywhere
-    /// in the tree ([`Net::within_capacity`]), and a launch that does not
-    /// fit is refused as a named `fire` is, the reservation standing.
+    /// within the request, which is answered once it has ended. The answer
+    /// is about that net, as an `inject`'s is: its version, `path` and
+    /// `nested_id`, the firing listed with its end. The capacity in threads
+    /// is the loaded tree's: the launch, the tries due there it launches
+    /// first, and those its wait launches as its firing lands, are judged
+    /// against the calls on threads anywhere in the tree
+    /// ([`Net::within_capacity`]), and a launch that does not fit is
+    /// refused as a named `fire` is, the reservation standing.
     fn launch_inside(
         &mut self,
         id: &str,

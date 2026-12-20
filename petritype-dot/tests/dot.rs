@@ -30,7 +30,7 @@ struct Tally(u32);
 #[derive(Clone)]
 struct ApiToken(String);
 
-/// A body's refusal, so that a firing can fail on purpose.
+/// A transition function's refusal, so that a firing can fail on purpose.
 #[derive(Debug)]
 struct Refused;
 
@@ -328,7 +328,7 @@ fn a_failed_event_outlines_in_red() {
     let mut net = b.build().expect("the net builds");
     net.record_events(true);
 
-    fire_and_wait(&mut net, None).expect_err("the body refuses");
+    fire_and_wait(&mut net, None).expect_err("the function refuses");
     let failed = net.drain_events().next_back().expect("one Failed event");
     let highlight = Highlight::from_event(&failed).expect("a firing");
     assert!(highlight.failed);
@@ -423,10 +423,10 @@ fn every_arc_kind_has_its_own_attributes() {
         text.contains("  p3 -> t0 [style=dotted, color=dimgray, arrowhead=normal, penwidth=1];\n"),
         "a read arc lends without consuming",
     );
-    // Two outputs of a body that returns a tuple, and no name on either: a
-    // body's result is given per output arc by name, which the inspector
-    // shows. An arc of one new token has no words; one that passes on says
-    // whose tokens at its head.
+    // Two outputs of a transition function that returns a tuple, and no
+    // name on either: a function's result is given per output arc by name,
+    // which the inspector shows. An arc of one new token has no words; one
+    // that passes on says whose tokens at its head.
     assert!(text.contains("  t0 -> p4 [color=black, penwidth=1];\n"));
     assert!(
         text.contains("  t0 -> p5 [color=black, penwidth=1, headlabel=\"passes on batch\"];\n")
@@ -799,7 +799,7 @@ fn parameters_are_a_last_label_line_of_their_names_in_angle_brackets() {
             "label=\"Fetch\\n<api_token, cfgs>\", tooltip=\"Fetch: the transition's name\\n\
              <api_token, cfgs>: parameters the transition function reads\"];"
         ),
-        "the names, in the body's order: {line}",
+        "the names, in the function's order: {line}",
     );
     // A parameter is not an arc: the transition still has exactly two.
     assert_eq!(dot(&net).matches(" -> ").count(), 2);
@@ -808,8 +808,9 @@ fn parameters_are_a_last_label_line_of_their_names_in_angle_brackets() {
 }
 
 /// Two parameters of one type are two names; a parameter that only the
-/// guard asks for is not on the line, which lists what the body is handed,
-/// and a body handed none has no line. The guard keeps the square brackets.
+/// guard asks for is not on the line, which lists what the transition
+/// function is handed, and a function handed none has no line. The guard
+/// keeps the square brackets.
 #[test]
 fn two_parameters_of_one_type_are_two_names_and_a_guard_s_alone_are_not_drawn() {
     let mut b = NetBuilder::new();
@@ -925,9 +926,9 @@ fn auto_concurrency_above_one_is_drawn_straight_after_the_name() {
     );
 }
 
-/// A transition whose body has a placement function draws it by its name,
-/// `placement route`, straight after its guard, beside the parameters'
-/// line; one without draws no such row.
+/// A transition whose function has a placement function draws it by its
+/// name, `placement route`, straight after its guard, beside the
+/// parameters' line; one without draws no such row.
 #[test]
 fn a_placement_function_is_drawn_by_its_name_after_the_guard() {
     let mut b = NetBuilder::new();
@@ -976,8 +977,9 @@ fn a_placement_function_is_drawn_by_its_name_after_the_guard() {
     );
 }
 
-/// How many bodies count for each thread is a row when it is not 1, straight
-/// after the auto-concurrency and before the priority.
+/// How many calls of a transition's function count for each thread is a
+/// row when it is not 1, straight after the auto-concurrency and before
+/// the priority.
 #[test]
 fn per_thread_is_drawn_after_the_auto_concurrency_and_before_the_priority() {
     let mut b = NetBuilder::new();
@@ -2688,7 +2690,7 @@ fn a_reserved_transition_is_light_goldenrod_and_one_in_flight_still_gold() {
         resting(&net),
     );
 
-    go.send(()).expect("the first body waits");
+    go.send(()).expect("the first function waits");
     let outcomes = net.wait(&[first]).expect("a firing of this net");
     assert!(outcomes[0].landed(), "the first lands: {outcomes:?}");
     assert!(
@@ -2699,7 +2701,7 @@ fn a_reserved_transition_is_light_goldenrod_and_one_in_flight_still_gold() {
     let second = net
         .launch(second.id(), Value::None)
         .expect("the second launches");
-    go.send(()).expect("the second body waits");
+    go.send(()).expect("the second function waits");
     let outcomes = net.wait(&[second]).expect("a firing of this net");
     assert!(outcomes[0].landed(), "the second lands: {outcomes:?}");
     assert!(resting(&net).contains("fillcolor=lightgreen"));
@@ -2753,7 +2755,7 @@ fn a_reserved_transition_keeps_the_outline_of_its_last_event() {
         let first = net.fire(approve).expect("reserves").expect("named");
         net.fire(approve).expect("reserves").expect("named");
         net.launch(first.id(), value)
-            .expect("an inline body lands at its launch");
+            .expect("an inline firing lands at its launch");
         let last = net.drain_events().next_back().expect("its end");
         assert!(
             matches!(last, Event::Landed { .. } | Event::Failed { .. }),

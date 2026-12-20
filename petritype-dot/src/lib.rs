@@ -1749,9 +1749,9 @@ mod tests {
         );
     }
 
-    /// How many bodies count for each thread is a row when it is not 1,
-    /// after the auto-concurrency and before the priority, its tooltip line
-    /// saying what it means.
+    /// How many calls of a transition's function count for each thread is a
+    /// row when it is not 1, after the auto-concurrency and before the
+    /// priority, its tooltip line saying what it means.
     #[test]
     fn per_thread_other_than_one_is_a_row_after_the_auto_concurrency() {
         let names = [String::from("rush")];

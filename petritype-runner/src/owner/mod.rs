@@ -247,7 +247,8 @@ struct Loaded {
     reserved: Vec<ReservedFlight>,
     /// The firings of the nets inside told reserved or launched and not yet
     /// landed or failed, by their net's nested id and their id there: what
-    /// each took and when, for its log entry.
+    /// each took and when, for its log entry, and when its try in flight is
+    /// out of time.
     inner_flights: HashMap<(NetId, FiringId), InnerFlight>,
     /// The places of its own net where a firing reserved room, by its net
     /// (`None` for the loaded net) and its id there, from its `reserved` or
@@ -539,6 +540,10 @@ struct InnerFlight {
     /// For a batch firing, its times, as its `reserved` or `launched` told
     /// them, for its log entry.
     times: Option<u32>,
+    /// While a try of it is in flight, when its time is up, by the loaded
+    /// net's source of real time, as a [`Flight`]'s `deadline` is
+    /// ([`Owner::wake_in`]); `None` while it is reserved or between tries.
+    ends_by: Option<Duration>,
 }
 
 /// How a firing ended, as its `landed` or `failed` told it: what an answer
@@ -705,45 +710,65 @@ impl Owner {
                 .is_some_and(|l| l.running && l.turn.is_none())
     }
 
-    /// How long until the earliest real-time limit of a firing of the loaded
-    /// net in flight, when the caller feeds [`Input::Tick`] for the owner to
-    /// fail it, or, while a run goes, until the next thing due in the tree:
-    /// the instant the net asks again what reads outside it or a timed
-    /// transition comes due ([`Net::recheck_in`](petritype::Net::recheck_in)),
-    /// the net-time deadline of a firing in flight, and the run's `until`
-    /// on a clock that moves. `None` while none is. Not running, the owner
-    /// sets no timer for what is due on the clock. A transition function's
-    /// return is told by [`wake_on_return`](Owner::wake_on_return).
+    /// How long until the earliest real-time limit or net-time deadline of
+    /// a firing in flight in the loaded net or in any net inside it, a
+    /// passive place's included, when the caller feeds [`Input::Tick`] for
+    /// the owner to fail it; or, while a run goes, until the next thing due
+    /// in the tree: the instant the net asks again what reads outside it or
+    /// a timed transition comes due
+    /// ([`Net::recheck_in`](petritype::Net::recheck_in)), and the run's
+    /// `until` on a clock that moves. `None` while none is. Not running, the
+    /// owner sets no timer for a timed transition, a recheck or `until`. A
+    /// transition function's return is told by
+    /// [`wake_on_return`](Owner::wake_on_return).
     pub fn wake_in(&self) -> Option<Duration> {
         let loaded = self.loaded.as_ref().filter(|_| !self.hosted)?;
         let net = &loaded.net;
+        let inner = loaded.inner_flights.values();
         let out = loaded
             .flights
             .iter()
             .filter(|flight| !flight.between)
             .map(|flight| flight.deadline)
+            .chain(inner.clone().filter_map(|flight| flight.ends_by))
             .min()
             .map(|deadline| deadline.saturating_sub(net.real_time().elapsed()));
+        // A firing in flight anywhere in the tree fails once the clock reads
+        // its deadline, running or not.
+        let deadline = loaded
+            .flights
+            .iter()
+            .filter(|flight| !flight.between)
+            .filter_map(|flight| flight.deadline_at)
+            .chain(
+                inner
+                    .filter(|flight| flight.ends_by.is_some())
+                    .filter_map(|flight| flight.deadline_at),
+            )
+            .min()
+            .and_then(|at| clock::real_time_until(net, at));
         // A firing between tries anywhere in the tree wakes the runner,
         // running or not, on a clock that moves, when its next try is due,
         // to launch it, and at its deadline, to fail it (PROTOCOL.md §6.3).
         let tried = net
             .next_try_wake()
             .and_then(|at| clock::real_time_until(net, at));
-        let out = [out, tried].into_iter().flatten().min();
+        let out = [out, deadline, tried].into_iter().flatten().min();
         if !loaded.running {
             return out;
         }
         // A run asks again what reads outside the net when its answer's time
-        // is up, and fires a timed transition once it is due; a firing in
-        // flight fails once the clock reads its deadline; and on a clock
-        // that moves, the run ends once it reads `until`.
+        // is up, and fires a timed transition once it is due; its turn fails
+        // a firing of its own between tries once the clock reads its
+        // deadline; and on a clock that moves, the run ends once it reads
+        // `until`.
         let recheck = catch_unwind(AssertUnwindSafe(|| net.recheck_in()))
             .ok()
             .flatten();
-        let deadline = loaded
+        let between = loaded
             .flights
             .iter()
+            .filter(|flight| flight.between)
             .filter_map(|flight| flight.deadline_at)
             .min()
             .and_then(|at| clock::real_time_until(net, at));
@@ -751,20 +776,22 @@ impl Owner {
             .until
             .filter(|until| *until > net.now())
             .and_then(|until| clock::real_time_until(net, until));
-        [out, recheck, deadline, until].into_iter().flatten().min()
+        [out, recheck, between, until].into_iter().flatten().min()
     }
 
-    /// Whether a transition function of the loaded net, or a function the
-    /// engine abandoned in it or in a net inside it, has not returned: what
-    /// will call the function given to
-    /// [`wake_on_return`](Owner::wake_on_return) when it returns. For a
-    /// caller that waits for that, a test say.
+    /// Whether a firing is in flight in the loaded net or in any net inside
+    /// it, a passive place's included, as the library counts them
+    /// ([`Net::in_flight_summary`]), or a function the engine abandoned
+    /// there has not returned: what calls the function given to
+    /// [`wake_on_return`](Owner::wake_on_return) when it returns, unless it
+    /// has and its firing has not yet landed. For a caller that waits for
+    /// that, a test say.
     pub fn functions_running(&self) -> bool {
         self.loaded
             .as_ref()
             .filter(|_| !self.hosted)
             .is_some_and(|loaded| {
-                loaded.flights.iter().any(|flight| !flight.between)
+                loaded.net.in_flight_summary().in_flight > 0
                     || loaded.net.function_still_running().is_some()
             })
     }

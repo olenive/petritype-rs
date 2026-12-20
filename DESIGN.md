@@ -3915,10 +3915,11 @@ fn build(params: &Params) -> Result<petritype::Net, LoadError>;
    function that is not inline; the function given to
    `Owner::wake_on_return` is called when one returns, and the caller
    feeds `Returned`; `Owner::wake_in` says when the earliest real-time
-   limit comes, for a `Tick`, and while a run goes the next thing due on
-   the clock, a deadline and its `until` too. A run that comes to rest on
-   a clock that stands still advances it up to its `until`, telling each
-   advance by `clock` and `enabled`, or stops waiting for the clock; on a
+   limit or net-time deadline of a firing in flight anywhere in the tree
+   comes, for a `Tick`, and while a run goes the next thing due on the
+   clock and its `until` too. A run that comes to rest on a clock that
+   stands still advances it up to its `until`, telling each advance by
+   `clock` and `enabled`, or stops waiting for the clock; on a
    clock that moves it waits for that `Tick`. `Owner` creates no threads,
    reads every instant from the loaded net's clock as it tells it and
    every real time from its source, so it is handed no time, and writes
@@ -4012,7 +4013,8 @@ PROTOCOL.md §6.3 is the contract; this is how the runner keeps it.
   `enabled` after it, and the answers that waited. Whatever input comes
   next also lands what has returned first, so a wake the loop's full
   channel drops loses nothing. `wake_in` asks for a `Tick` at the earliest
-  limit, when `catch_up` fails the firing out of time. Nothing polls.
+  limit in the tree, when `catch_up` fails the firing out of time. Nothing
+  polls.
 - The capacity on the wire is the library's count, `Net::threads_in_use`,
   which changes only at a line: a call counts from its `launched` to its
   `landed`, `failed` or `try_failed`, an abandoned one to its

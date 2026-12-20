@@ -1014,11 +1014,40 @@ fn a_run_on_a_still_clock_stops_or_idles_waiting_for_the_clock() {
     );
 }
 
+/// A firing's net-time deadline wakes the runner whether or not its net
+/// runs, as its real-time limit does (PROTOCOL.md §6.3): on a clock that
+/// moves, `Glaze`, fired by name and held open, fails once the clock reads
+/// its deadline, ten seconds on, well before its limit.
+#[test]
+fn a_firing_s_deadline_wakes_the_runner_whether_or_not_its_net_runs() {
+    let hand = ManualTime::new(start());
+    let gate = Gate::new();
+    let (held, glazing) = (gate.clone(), hand.clone());
+    let mut h = H::over(vec![NetEntry::new("glazier", move |_: &Params| {
+        glazier(&held, Some(&glazing))
+    })]);
+    h.load(
+        "glazier",
+        json!({"kind": "simulated", "start": START, "rate": 1}),
+    );
+    let lines = h.send("fire", json!({"transition": "Glaze"}));
+    assert_eq!(first(&lines, "launched")["transition"], "Glaze");
+    gate.arrivals(1);
+    assert_eq!(h.owner.wake_in(), Some(secs(10)), "not running");
+    hand.move_on(secs(10));
+    let lines = h.raw(Input::Tick);
+    assert_eq!(first(&lines, "failed")["kind"], "deadline_passed");
+    gate.open();
+    h.wakes.take(1);
+    h.raw(Input::Returned);
+}
+
 /// On a clock that moves, a run does not stop or idle while the net waits
 /// for the clock: the runner's one timer is set for the next due instant
 /// and, when it goes off, the run fires. A firing's deadline wakes it too.
-/// Not running, the runner sets no timer for them. With `until`, the run
-/// stops once the clock reads it, `until_reached`, a `"24/7"` net's too.
+/// Not running, the runner sets no timer for the next due instant. With
+/// `until`, the run stops once the clock reads it, `until_reached`, a
+/// `"24/7"` net's too.
 #[test]
 fn a_run_on_a_moving_clock_wakes_at_the_next_due_instant() {
     let hand = ManualTime::new(start());

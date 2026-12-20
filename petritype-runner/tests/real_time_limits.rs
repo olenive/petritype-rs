@@ -775,3 +775,226 @@ fn the_wake_tells_the_return_of_a_function_abandoned_inside() {
         "Other launches on the thread the return freed: {launched:#?}"
     );
 }
+
+/// What [`drying_office`]'s try in flight inside runs into, and where.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Drying {
+    /// Its real-time limit, [`LIMIT`], in the net at `Desk`, inner-first,
+    /// on a net clock that stands still.
+    Limit,
+    /// The same, in the net at `Shelf`, a passive place.
+    Passive,
+    /// Its net-time deadline, five seconds after its first launch, in the
+    /// net at `Desk`, on a net clock that moves with real time; its
+    /// real-time limit is [`PATIENT`].
+    Deadline,
+}
+
+/// The real time between `Dry`'s first launch and its net-time deadline
+/// with [`Drying::Deadline`].
+const DRYING_BY: Duration = Duration::from_secs(5);
+
+/// A net whose place `Desk` holds a kiln: its `Dry`, of 2 tries, declines
+/// its first call and waits at `gate` in its second, limited as `drying`
+/// says, real time read from `hand`, which a `load` that names a clock
+/// keeps. With [`Drying::Passive`], `Dry` waits for its launch; `Shelve`,
+/// once launched, passes the kiln on to `Shelf`, passive.
+fn drying_office(gate: &Gate, hand: &ManualTime, drying: Drying) -> Result<Net, LoadError> {
+    let mut kiln = NetBuilder::new();
+    let rack = kiln.place::<String>("Rack");
+    let kept = kiln.place::<String>("Kept");
+    kiln.seed(rack, ["Teapot".to_owned()]);
+    let gate = gate.clone();
+    let calls = std::sync::atomic::AtomicBool::new(false);
+    let mut dry = kiln.transition(
+        "Dry",
+        (TakeArc::new(rack).named("pot"),),
+        (kept.named("pot").passing_on("pot"),),
+        move |pot: Lent<String>| {
+            if !calls.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return Err(std::io::Error::other("still wet"));
+            }
+            gate.pass();
+            Ok((pot.pass_on(),))
+        },
+    );
+    dry.tries(2);
+    match drying {
+        Drying::Limit => {
+            dry.real_time_limit(LIMIT);
+        }
+        Drying::Passive => {
+            dry.real_time_limit(LIMIT).waits_for_launch();
+        }
+        Drying::Deadline => {
+            dry.real_time_limit(PATIENT)
+                .net_time_deadline(petritype::Timing::after(DRYING_BY));
+        }
+    }
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    let desk = b.place_nested::<Net>("Desk");
+    let shelf = b.place_nested::<Net>("Shelf");
+    b.seed(desk, [kiln.build()?]);
+    b.transition(
+        "Shelve",
+        (TakeArc::new(desk).named("kiln"),),
+        (shelf.named("kiln").passing_on("kiln"),),
+        |kiln: Lent<Net>| (kiln.pass_on(),),
+    )
+    .waits_for_launch();
+    let mut net = b.build()?;
+    net.set_stepping(shelf.id(), petritype::Stepping::Passive)
+        .unwrap();
+    Ok(net)
+}
+
+/// The runner's timers cover a firing in flight in a net inside, a passive
+/// place's net included, as they cover the loaded net's own, whether or not
+/// the net is started: with nothing more sent, its wake comes at the try's
+/// real-time limit, or at its net-time deadline on a clock that moves, and
+/// the tick then fails it there; meanwhile a function runs. `Dry`'s first
+/// call declines, and its second try, which the runner's wake launches,
+/// waits at the gate past its limit. The test moves real time by the time
+/// the runner asks to be woken after, as its loop would wait.
+#[test]
+fn the_runner_wakes_for_the_limits_of_a_firing_in_flight_inside() {
+    for drying in [Drying::Limit, Drying::Passive, Drying::Deadline] {
+        let gate = Gate::new();
+        let hand = ManualTime::new(UNIX_EPOCH + Duration::from_secs(1_893_456_000));
+        let (held, read) = (gate.clone(), hand.clone());
+        let mut owner = Owner::new(
+            vec![NetEntry::new("drying-office", move |_: &Params| {
+                drying_office(&held, &read, drying)
+            })],
+            Default::default(),
+            Duration::from_secs(30),
+        );
+        let wakes = Wakes::of(&mut owner);
+        let mut next = 0;
+        let mut send = |owner: &mut Owner, method: &str, params: Value| {
+            next += 1;
+            lines(owner.handle(Input::Request(Request {
+                id: next.to_string(),
+                method: method.into(),
+                params,
+            })))
+        };
+        let nested = |lines: &[Value], method: &str| {
+            lines
+                .iter()
+                .find(|line| {
+                    line["method"] == "nested" && line["params"]["event"]["method"] == method
+                })
+                .map(|line| line["params"]["event"]["params"].clone())
+        };
+        let loaded = if drying == Drying::Deadline {
+            send(
+                &mut owner,
+                "load",
+                json!({"net": "drying-office", "threads": 4}),
+            )
+        } else {
+            send(
+                &mut owner,
+                "load",
+                json!({"net": "drying-office", "threads": 4,
+                       "clock": {"kind": "simulated", "start": "2030-01-01T00:00:00.000Z"}}),
+            )
+        };
+        assert_eq!(loaded.last().unwrap()["result"]["status"], "loaded");
+
+        // Dry's first call declines.
+        let tried = if drying == Drying::Passive {
+            let reserved = send(&mut owner, "fire", json!({}));
+            assert!(nested(&reserved, "reserved").is_some(), "{reserved:#?}");
+            let shelved = send(&mut owner, "fire", json!({"transition": "Shelve"}));
+            assert_eq!(shelved[0]["method"], "reserved", "{shelved:#?}");
+            let shelved = send(&mut owner, "launch", json!({"transition": "Shelve"}));
+            assert_eq!(shelved[0]["method"], "launched", "{shelved:#?}");
+            wakes.take(1);
+            let state = send(&mut owner, "get_state", json!({}));
+            let state = state
+                .iter()
+                .find_map(|line| line.get("result"))
+                .expect("the state, once Shelve has landed");
+            let kiln =
+                state["marking"]["places"]["Shelf"]["tokens"][0]["nets"][0]["nested_id"].clone();
+            send(
+                &mut owner,
+                "launch",
+                json!({"transition": "Dry", "nested_id": kiln}),
+            )
+        } else {
+            let fired = send(&mut owner, "fire", json!({}));
+            // The first call's thread tells of its return after the fire
+            // landed it.
+            wakes.take(1);
+            fired
+        };
+        assert!(
+            nested(&tried, "try_failed").is_some(),
+            "{drying:?}: {tried:#?}"
+        );
+
+        // The wake at the next try launches it, and its call waits at the
+        // gate.
+        if drying == Drying::Deadline {
+            let left = owner.wake_in().expect("woken at the next try");
+            hand.move_on(left);
+        } else {
+            let advanced = send(&mut owner, "advance", json!({}));
+            assert!(
+                advanced.last().unwrap().get("result").is_some(),
+                "{drying:?}: {advanced:#?}"
+            );
+        }
+        let woken = lines(owner.handle(Input::Tick));
+        assert!(
+            nested(&woken, "try_launched").is_some(),
+            "{drying:?}: {woken:#?}"
+        );
+        gate.arrivals(1);
+        assert!(
+            owner.functions_running(),
+            "{drying:?}: Dry's second call runs"
+        );
+
+        let left = owner
+            .wake_in()
+            .unwrap_or_else(|| panic!("{drying:?}: the runner wakes for the try in flight inside"));
+        let by = if drying == Drying::Deadline {
+            DRYING_BY - Duration::from_secs(1)
+        } else {
+            LIMIT
+        };
+        assert_eq!(left, by, "{drying:?}");
+        hand.move_on(left);
+        assert_eq!(owner.wake_in(), Some(Duration::ZERO), "{drying:?}");
+        let failed = lines(owner.handle(Input::Tick));
+        let failed = nested(&failed, "failed")
+            .unwrap_or_else(|| panic!("{drying:?}: the wake fails the try: {failed:#?}"));
+        let kind = if drying == Drying::Deadline {
+            "deadline_passed"
+        } else {
+            "timed_out"
+        };
+        assert_eq!(failed["kind"], kind, "{drying:?}");
+        assert_eq!(failed["abandoned"], true, "{drying:?}");
+
+        wakes.all_taken();
+        gate.open();
+        wakes.take(1);
+        let returned = lines(owner.handle(Input::Returned));
+        assert!(
+            nested(&returned, "function_returned").is_some(),
+            "{drying:?}: {returned:#?}"
+        );
+        assert!(!owner.functions_running(), "{drying:?}");
+        assert_eq!(
+            owner.wake_in(),
+            None,
+            "{drying:?}: nothing left to wake for"
+        );
+    }
+}

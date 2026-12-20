@@ -262,6 +262,22 @@ impl Loaded {
         self.log_lifted(&lifted, &path, now, None);
     }
 
+    /// When a try of `transition` of the inner net `nested_id`, launched
+    /// now, is out of time, by the loaded net's source of real time: its
+    /// transition's real-time limit from now, a little after the core's own
+    /// reckoning, so that the core finds it out of time then.
+    fn ends_by(&self, nested_id: NetId, transition: petritype::TransitionId) -> Duration {
+        let limit = self
+            .inner
+            .get(&nested_id)
+            .and_then(|record| record.topology.as_ref())
+            .and_then(|topology| topology.transitions.get(transition.index() as usize))
+            .map_or(petritype::DEFAULT_REAL_TIME_LIMIT, |each| {
+                each.real_time_limit
+            });
+        self.net.real_time().elapsed().saturating_add(limit)
+    }
+
     /// The log entry and the progress of an inner firing, when the lifted
     /// event ends one (`Landed` or `Failed`): the entry, and a count in its
     /// net's progress unless it failed. What a `Reserved` or a `Launched`
@@ -294,12 +310,14 @@ impl Loaded {
                     due_at: *due_at,
                     deadline_at: None,
                     times: *times,
+                    ends_by: None,
                 };
                 self.inner_flights.insert((nested_id, *firing), flight);
                 return;
             }
             Event::Launched {
                 firing,
+                transition,
                 launched_at,
                 due_at,
                 deadline_at,
@@ -324,8 +342,26 @@ impl Loaded {
                     due_at: *due_at,
                     deadline_at: *deadline_at,
                     times,
+                    ends_by: Some(self.ends_by(nested_id, *transition)),
                 };
                 self.inner_flights.insert((nested_id, *firing), flight);
+                return;
+            }
+            // Between tries, its time is not counted; its next try's counts
+            // from that try's launch.
+            Event::TryFailed { firing, .. } => {
+                if let Some(flight) = self.inner_flights.get_mut(&(nested_id, *firing)) {
+                    flight.ends_by = None;
+                }
+                return;
+            }
+            Event::TryLaunched {
+                firing, transition, ..
+            } => {
+                let ends_by = self.ends_by(nested_id, *transition);
+                if let Some(flight) = self.inner_flights.get_mut(&(nested_id, *firing)) {
+                    flight.ends_by = Some(ends_by);
+                }
                 return;
             }
             Event::Landed {

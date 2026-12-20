@@ -1887,7 +1887,7 @@ mod tests {
     /// beside it; the first landing while the second is in flight; a third
     /// launched, landing before the second; and a step.
     fn kitchen_run() -> Run {
-        // The first two orders' bodies each wait until the run lets them
+        // The first two orders' calls each wait until the run lets them
         // go, so that each lands where the run says.
         let (go, gates): (Vec<_>, Vec<_>) = (0..2).map(|_| mpsc::channel::<()>()).unzip();
         let gates: Vec<Mutex<mpsc::Receiver<()>>> = gates.into_iter().map(Mutex::new).collect();
@@ -1910,7 +1910,7 @@ mod tests {
         let cook = cook.id();
         let mut net = b.build().expect("the kitchen builds");
         net.record_events(true);
-        // Room for both cooks' bodies at once.
+        // Room for both cooks' calls at once.
         let two = Launch {
             threads: NonZeroUsize::new(2),
             wait: false,

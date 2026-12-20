@@ -1454,9 +1454,9 @@ mod tests {
     }
 
     /// `Orders -Cook-> Plates`, `Cook` with two firings in flight at most,
-    /// and three orders; and what lets the first two orders' bodies go:
-    /// the body of order `n` waits until the `n`th sends, or is dropped, so
-    /// that each lands where the test says.
+    /// and three orders; and what lets the first two orders' calls go:
+    /// the transition function of order `n` waits until the `n`th sends, or
+    /// is dropped, so that each lands where the test says.
     fn kitchen() -> (Net, TransitionId, PlaceId, PlaceId, [mpsc::Sender<()>; 2]) {
         let [(go_1, gate_1), (go_2, gate_2)] = [(); 2].map(|()| mpsc::channel::<()>());
         let gates = [gate_1, gate_2].map(Mutex::new);
@@ -1482,7 +1482,7 @@ mod tests {
         (net, cook, orders.id(), plates.id(), [go_1, go_2])
     }
 
-    /// Launches a cook, with room for both cooks' bodies at once.
+    /// Launches a cook, with room for both cooks' calls at once.
     fn launch_cook(net: &mut Net, cook: TransitionId) -> petritype::Firing {
         let two = Launch {
             threads: NonZeroUsize::new(2),
@@ -1523,7 +1523,7 @@ mod tests {
             } else {
                 ((first, go_1), (second, go_2))
             };
-            go_early.send(()).expect("its body waits");
+            go_early.send(()).expect("its function waits");
             assert!(ended(&mut net, early).landed(), "one lands");
             feed(&mut a, &mut net);
             let t = a.transition(cook).unwrap();
@@ -1536,7 +1536,7 @@ mod tests {
             // The last landing takes what its own launch took, held for it
             // since: one more order out and one more plate in.
             let (out, into) = (flow(&a, orders), flow(&a, plates));
-            go_late.send(()).expect("its body waits");
+            go_late.send(()).expect("its function waits");
             assert!(ended(&mut net, late).landed(), "the other lands");
             feed(&mut a, &mut net);
             assert!(close(flow(&a, orders), out - gain), "{second_lands_first}");
@@ -1566,10 +1566,10 @@ mod tests {
             &net.snapshot().expect("a snapshot"),
             ActivitySettings::default(),
         );
-        go_before.send(()).expect("its body waits");
+        go_before.send(()).expect("its function waits");
         assert!(ended(&mut net, before).landed(), "it lands");
         let first_landing: Vec<Event> = net.drain_events().collect();
-        go_after.send(()).expect("its body waits");
+        go_after.send(()).expect("its function waits");
         assert!(ended(&mut net, after).landed(), "it lands");
         let last_landing: Vec<Event> = net.drain_events().collect();
         for (mut a, events) in [
@@ -1686,7 +1686,8 @@ mod tests {
         // The launch's ember hit, then half of it again.
         assert!(close(a.transition(GO).unwrap().ember, 0.05 + 0.025));
         // A landing whose launch the model never saw shows it in the
-        // pulse too: a mirror that joined while the body ran.
+        // pulse too: a mirror that joined while the transition function
+        // ran.
         a.landed(OTHER, FiringId::new(2));
         let t = a.transition(OTHER).unwrap();
         assert!(close(t.pulse, 0.5) && close(t.ember, 0.025), "{t:?}");
@@ -2308,7 +2309,8 @@ mod tests {
     ///
     /// # Panics
     ///
-    /// When the net refuses, nothing can fire, or the body fails.
+    /// When the net refuses, nothing can fire, or the transition function
+    /// fails.
     fn fire_and_wait(net: &mut Net) -> TransitionId {
         let firing = net
             .fire_with(None, Launch::WAIT)
@@ -2406,7 +2408,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failing_body_fails_its_transition_on_either_path() {
+    fn a_failing_function_fails_its_transition_on_either_path() {
         let mut b = NetBuilder::new();
         let input = b.place::<u32>("In");
         let out = b.place::<u32>("Out");
@@ -2430,7 +2432,7 @@ mod tests {
             .expect("named, so launched");
         assert!(
             firing.outcome().and_then(Outcome::failure).is_some(),
-            "the body fails"
+            "the function fails"
         );
         drain(&mut net, &mut a);
         let t = a.transition(jam).unwrap();
@@ -2628,9 +2630,9 @@ mod tests {
             !from_snapshot.transition(approve).unwrap().in_flight,
             "one firing in flight, the other reserved"
         );
-        go.send(()).expect("the first body waits");
+        go.send(()).expect("the first function waits");
         assert!(ended(&mut net, first).landed());
-        go.send(()).expect("the second body will wait");
+        go.send(()).expect("the second function will wait");
         let second = net
             .launch_with(second.id(), Value::None, Launch::WAIT)
             .expect("launches");

@@ -972,7 +972,7 @@ mod tests {
     ///
     /// # Panics
     ///
-    /// When the net refuses, or the body fails.
+    /// When the net refuses, or the transition function fails.
     fn fire_and_wait(net: &mut Net) -> Option<TransitionId> {
         let firing = net
             .fire_with(None, Launch::WAIT)

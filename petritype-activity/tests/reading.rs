@@ -304,8 +304,8 @@ fn a_standing_state_writes_its_firings_by_id_and_by_transition_and_reads_them_ba
 /// `In -Go-> Out`, `Go` with two firings in flight at once, both in
 /// flight, and one token left in `In`.
 fn two_in_flight() -> (petritype::Net, [petritype::Firing; 2]) {
-    // The first body waits until the second has launched: a launch lands
-    // what has returned first.
+    // The first transition function waits until the second has launched: a
+    // launch lands what has returned first.
     let (go_on, gate) = mpsc::channel::<()>();
     let gate = Mutex::new(gate);
     let mut b = NetBuilder::new();
@@ -326,7 +326,7 @@ fn two_in_flight() -> (petritype::Net, [petritype::Firing; 2]) {
     go.auto_concurrency(2);
     let go = go.id();
     let mut net = b.build().expect("the net builds");
-    // Room for both bodies at once.
+    // Room for both calls at once.
     let two = Launch {
         threads: NonZeroUsize::new(2),
         wait: false,
@@ -337,7 +337,7 @@ fn two_in_flight() -> (petritype::Net, [petritype::Firing; 2]) {
             .expect("named, so launched")
     });
     // Its result waits with the net, which no call lands from here on.
-    go_on.send(()).expect("the first body waits");
+    go_on.send(()).expect("the first function waits");
     (net, firings)
 }
 

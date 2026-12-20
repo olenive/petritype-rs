@@ -126,8 +126,8 @@ impl Net {
     /// [in flight](Net::in_flight) took is written in its place, where it
     /// was, as if the firing had not been launched, which is what a failure
     /// of that firing would leave. A token that carries nets is written so
-    /// too, its nets as they were: what its body writes into them lands
-    /// with the firing.
+    /// too, its nets as they were: what its transition function writes into
+    /// them lands with the firing.
     ///
     /// A [subnet place](crate::NetBuilder::subnet_place) is written as a
     /// list of one, its subnet in its saved form (see [`Marking`]), so the

@@ -241,7 +241,7 @@ pub enum Command {
     Launch {
         /// The oldest reservation of a transition, or a firing by its id.
         reserved: Reservation,
-        /// What the body is handed as its
+        /// What the transition function is handed as its
         /// [`launch_value`](crate::FiringInfo::launch_value).
         value: Value,
     },
@@ -471,10 +471,10 @@ impl Net {
     /// [`cancel`](Net::cancel) hand it back, and `None` for any other.
     ///
     /// A token command, a switch and a `SetParam` notice nothing of the
-    /// net's firings: one whose body has returned, or whose time is up,
-    /// stays in flight until a call that launches, lands, waits or cancels.
-    /// A `Fire`, a `Launch` and a `Cancel` first land what has returned and
-    /// fail what is out of time, as their typed calls do.
+    /// net's firings: one whose transition function has returned, or whose
+    /// time is up, stays in flight until a call that launches, lands, waits
+    /// or cancels. A `Fire`, a `Launch` and a `Cancel` first land what has
+    /// returned and fail what is out of time, as their typed calls do.
     ///
     /// The program is outside the net: a token command is judged by the
     /// rule of [encapsulated nets](Net::is_encapsulated). A control's command

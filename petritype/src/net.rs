@@ -93,13 +93,15 @@ pub struct Net {
     /// taken from the net around as the net enters it, and copied by a
     /// duplicate (see [`clock`](crate::clock)).
     pub(crate) clock: crate::clock::NetClock,
-    /// What starts the thread a launch of this net hands a body to that is
-    /// not inline: the library's own, but in the library's own tests, which
-    /// set another with `Net::set_thread_starter`.
+    /// What starts the thread a launch of this net hands a transition
+    /// function to that is not inline: the library's own, but in the
+    /// library's own tests, which set another with
+    /// `Net::set_thread_starter`.
     pub(crate) thread_starter: ThreadStarter,
-    /// What the net calls on a body's thread when the body of a firing it
-    /// launched returns ([`wake_on_return`](Net::wake_on_return)). In
-    /// memory only: never saved, duplicated or copied.
+    /// What the net calls on a transition function's thread when the
+    /// function of a firing it launched returns
+    /// ([`wake_on_return`](Net::wake_on_return)). In memory only: never
+    /// saved, duplicated or copied.
     pub(crate) wake: Option<crate::firing::Wake>,
     /// The tie-break's last choice taken to be fired: the cursor of
     /// [`TieBreak::RoundRobin`], moved by each choice of the net's own. In
@@ -131,11 +133,11 @@ pub struct Net {
     /// ([`NetBuilder::exposed`](crate::NetBuilder::exposed)): part of the
     /// definition, never saved. See [`is_exposed`](Net::is_exposed).
     pub(crate) exposed: bool,
-    /// The mark of the firing whose body holds this net, if one does: a
-    /// [`Weak`](std::sync::Weak) to that firing's hold, which lapses when
-    /// the body has returned and the firing lands or is dropped, and what
-    /// the body may write here (DESIGN §6.9).
-    /// Never saved, duplicated or copied.
+    /// The mark of the firing whose transition function holds this net, if
+    /// one does: a [`Weak`](std::sync::Weak) to that firing's hold, which
+    /// lapses when the function has returned and the firing lands or is
+    /// dropped, and what the function may write here (DESIGN §6.9). Never
+    /// saved, duplicated or copied.
     pub(crate) held: Option<crate::encapsulated::Mark>,
     /// The nearest encapsulated net around this one, while a
     /// [`nested_scope`](Net::nested_scope) or
@@ -152,9 +154,9 @@ pub struct Net {
     /// yet found returned, in the order they were abandoned
     /// ([`abandoned`](Net::abandoned)). Never saved, duplicated or copied.
     pub(crate) abandoned: Vec<crate::transition::AbandonedFunction>,
-    /// The failed firings of this net whose body's thread had not let go of
-    /// them, not yet found done, in the order they failed. Never saved,
-    /// duplicated or copied.
+    /// The failed firings of this net whose transition function's thread
+    /// had not let go of them, not yet found done, in the order they
+    /// failed. Never saved, duplicated or copied.
     pub(crate) unreleased: Vec<crate::transition::Unreleased>,
     /// The tries of async functions whose loans were still out when the
     /// net was done with them, not yet found all back. Never saved,
@@ -329,10 +331,11 @@ pub struct PlaceInfo<'a> {
 
 impl Net {
     /// A stand-in: an empty net that holds the place of a real one in a
-    /// token a body carries on ([`Lent::carry_on`](crate::Lent::carry_on)),
-    /// which the engine swaps for the real net as the firing lands. Anywhere
-    /// else, in a new token a firing makes or puts into a port, it fails the
-    /// firing ([`PassOnFault::StandIn`](crate::PassOnFault::StandIn)).
+    /// token a transition function carries on
+    /// ([`Lent::carry_on`](crate::Lent::carry_on)), which the engine swaps
+    /// for the real net as the firing lands. Anywhere else, in a new token
+    /// a firing makes or puts into a port, it fails the firing
+    /// ([`PassOnFault::StandIn`](crate::PassOnFault::StandIn)).
     pub fn stand_in() -> Net {
         let mut net = crate::NetBuilder::new()
             .build()
@@ -352,7 +355,8 @@ impl Net {
     ///
     /// Two nets built from two builders never share an id, so a handle can
     /// always say which net it means. That is what makes composition, where
-    /// an inner net is the body of an outer net's transition, safe to write.
+    /// an inner net is the transition function of an outer net's
+    /// transition, safe to write.
     pub fn id(&self) -> NetId {
         self.id
     }
@@ -574,11 +578,11 @@ impl Net {
     /// holds `T`; stamped with this net's id, exactly as the builder's own
     /// handle was.
     ///
-    /// For code that holds a net it did not build: a body handed a token
-    /// whose inner net it reaches into, which knows the inner places by name
-    /// and type but was never given their handles. The type is checked by
-    /// [`TypeId`], so a wrong guess is `None` rather than a handle that
-    /// would panic later.
+    /// For code that holds a net it did not build: a transition function
+    /// handed a token whose inner net it reaches into, which knows the
+    /// inner places by name and type but was never given their handles. The
+    /// type is checked by [`TypeId`], so a wrong guess is `None` rather
+    /// than a handle that would panic later.
     ///
     /// ```
     /// # use petritype::NetBuilder;
@@ -742,10 +746,10 @@ impl Net {
     /// net has no parameter of that name, or has one of another type than
     /// `T`.
     ///
-    /// The borrow is the net's own value, not a clone: a body is handed a
-    /// copy because it may run elsewhere, but a reader holding `&Net` can
-    /// simply look, as a [guard](crate::Guard) that asks for it is handed
-    /// it by reference:
+    /// The borrow is the net's own value, not a clone: a transition
+    /// function is handed a copy because it may run elsewhere, but a reader
+    /// holding `&Net` can simply look, as a [guard](crate::Guard) that asks
+    /// for it is handed it by reference:
     ///
     /// ```
     /// # use petritype::{Guard, Lent, NetBuilder, TakeArc};
@@ -885,14 +889,15 @@ impl Net {
     /// [`NetBuilder::resettable`](crate::NetBuilder::resettable), that this
     /// net may be reset.
     ///
-    /// A net cannot be cloned (its bodies are closures), so "reset" can
-    /// only mean building it again from the function that built it. Whether
-    /// that really gives back an equivalent starting state is something only
-    /// the author knows: a body may write files, call a network service,
-    /// draw random numbers or touch global state, and none of that is undone
-    /// by building a new net. So the author says so, and a tool that offers
-    /// a reset (the Bevy visualiser's Reset button) refuses for a net
-    /// that does not. False unless declared.
+    /// A net cannot be cloned (its transition functions are closures), so
+    /// "reset" can only mean building it again from the function that built
+    /// it. Whether that really gives back an equivalent starting state is
+    /// something only the author knows: a transition function may write
+    /// files, call a network service, draw random numbers or touch global
+    /// state, and none of that is undone by building a new net. So the
+    /// author says so, and a tool that offers a reset (the Bevy
+    /// visualiser's Reset button) refuses for a net that does not. False
+    /// unless declared.
     pub fn is_resettable(&self) -> bool {
         self.resettable
     }
@@ -930,8 +935,8 @@ impl Net {
     /// it, and every net it names is written by `name`, given what the failure knew of the net
     /// ([`NetMention`]). So is the error of an [`Event::FunctionReturned`] where it quotes a
     /// write refused to the function before the engine abandoned it, as one passed on does.
-    /// Every other event, and a failure with an error of its body's own, is as `drain_events`
-    /// gives it.
+    /// Every other event, and a failure with an error of its transition
+    /// function's own, is as `drain_events` gives it.
     ///
     /// A runner writes nets by the names on its wire this way, where a
     /// message says `NetId(7)` of a net no template built. What the text is
@@ -1012,9 +1017,10 @@ impl Net {
     /// Emits one [`Added`](Event::Added) per token and bumps
     /// [`state_counter`](Net::state_counter) once per event.
     ///
-    /// It notices nothing of the net's firings: one whose body has returned,
-    /// or whose time is up, stays in flight, its tokens taken, until a call
-    /// that launches, lands, waits or cancels ([`catch_up`](Net::catch_up)).
+    /// It notices nothing of the net's firings: one whose transition
+    /// function has returned, or whose time is up, stays in flight, its
+    /// tokens taken, until a call that launches, lands, waits or cancels
+    /// ([`catch_up`](Net::catch_up)).
     ///
     /// The erased [`Command::Extend`](crate::Command::Extend) is the same
     /// call with the type forgotten, and goes through the same internal
@@ -1026,11 +1032,12 @@ impl Net {
     /// nets: a `PlaceRef` is only valid for the net built from the builder
     /// that handed it out. Otherwise on every refusal
     /// [`try_extend`](Net::try_extend) returns, with its message, nothing
-    /// written; a body that meets one fails its firing with it. A write the
-    /// rule of [encapsulated nets](Net::is_encapsulated) refuses
+    /// written; a function that meets one fails its firing with it. A write
+    /// the rule of [encapsulated nets](Net::is_encapsulated) refuses
     /// ([`NetError::EncapsulatedNet`]) that should land is put right by
     /// marking the place as a port, starting the net with the tokens in its
-    /// definition, or declaring the net [exposed](crate::NetBuilder::exposed).
+    /// definition, or declaring the net
+    /// [exposed](crate::NetBuilder::exposed).
     pub fn extend<T, I>(&mut self, place: PlaceRef<T>, tokens: I) -> Vec<TokenId>
     where
         T: Send + Sync + 'static,
@@ -1134,9 +1141,10 @@ impl Net {
     /// gone and their ids retire, the new ones are new tokens with new ids,
     /// and a view replaying the log ends up in the same state as the net.
     ///
-    /// It notices nothing of the net's firings: one whose body has returned,
-    /// or whose time is up, stays in flight, its tokens taken, until a call
-    /// that launches, lands, waits or cancels ([`catch_up`](Net::catch_up)).
+    /// It notices nothing of the net's firings: one whose transition
+    /// function has returned, or whose time is up, stays in flight, its
+    /// tokens taken, until a call that launches, lands, waits or cancels
+    /// ([`catch_up`](Net::catch_up)).
     ///
     /// The erased [`Command::SetTokens`](crate::Command::SetTokens) is the
     /// same call with the type forgotten, and goes through the same internal
@@ -1199,9 +1207,10 @@ impl Net {
     /// because removal does not care about the type, and an inspector usually
     /// only has the erased id.
     ///
-    /// It notices nothing of the net's firings: one whose body has returned,
-    /// or whose time is up, stays in flight, its tokens taken, until a call
-    /// that launches, lands, waits or cancels ([`catch_up`](Net::catch_up)).
+    /// It notices nothing of the net's firings: one whose transition
+    /// function has returned, or whose time is up, stays in flight, its
+    /// tokens taken, until a call that launches, lands, waits or cancels
+    /// ([`catch_up`](Net::catch_up)).
     ///
     /// # Errors
     ///
@@ -1228,8 +1237,8 @@ impl Net {
     }
 
     /// [`remove`](Net::remove) once the place is known to be this net's
-    /// and the write admitted: a caller's, and a body's removal from a net
-    /// it reaches, as its firing lands.
+    /// and the write admitted: a caller's, and a transition function's
+    /// removal from a net it reaches, as its firing lands.
     pub(crate) fn remove_admitted(
         &mut self,
         place: PlaceId,
@@ -1240,9 +1249,9 @@ impl Net {
         if self.token_is_read(place, token) {
             return Err(self.being_read(place, token, REMOVE));
         }
-        // A busy carrier stays where it is. A body's removal from a net it
-        // holds was refused so as the body made it, and that net is held
-        // still until the firing lands.
+        // A busy carrier stays where it is. A transition function's removal
+        // from a net it holds was refused so as the function made it, and
+        // that net is held still until the firing lands.
         if firing.is_none() {
             self.admit_leaving(place, token)?;
         }
@@ -1253,9 +1262,10 @@ impl Net {
     /// oldest first. Emits [`Removed`](Event::Removed) for each, and their
     /// ids retire, as a [`remove`](Net::remove) of each does.
     ///
-    /// It notices nothing of the net's firings: one whose body has returned,
-    /// or whose time is up, stays in flight, its tokens taken, until a call
-    /// that launches, lands, waits or cancels ([`catch_up`](Net::catch_up)).
+    /// It notices nothing of the net's firings: one whose transition
+    /// function has returned, or whose time is up, stays in flight, its
+    /// tokens taken, until a call that launches, lands, waits or cancels
+    /// ([`catch_up`](Net::catch_up)).
     ///
     /// A net a token taken carries leaves this net's tree, with every net
     /// inside it: it is the outermost net of a tree of its own from then
@@ -1471,9 +1481,10 @@ impl Net {
     /// the token is the same token as far as any view is concerned, so a view
     /// refreshes its label instead of destroying and recreating it.
     ///
-    /// It notices nothing of the net's firings: one whose body has returned,
-    /// or whose time is up, stays in flight, its tokens taken, until a call
-    /// that launches, lands, waits or cancels ([`catch_up`](Net::catch_up)).
+    /// It notices nothing of the net's firings: one whose transition
+    /// function has returned, or whose time is up, stays in flight, its
+    /// tokens taken, until a call that launches, lands, waits or cancels
+    /// ([`catch_up`](Net::catch_up)).
     ///
     /// # Errors
     ///
@@ -1508,9 +1519,10 @@ impl Net {
     ///
     /// **Atomic between steps.** A firing that has already been
     /// launched keeps the clone it was given at launch, so a
-    /// body in flight is never handed a value that changes under it; the next
-    /// launch sees the new one. A parameter changes which transitions are
-    /// enabled only through a guard or a filter that reads it.
+    /// transition function in flight is never handed a value that changes
+    /// under it; the next launch sees the new one. A parameter changes
+    /// which transitions are enabled only through a guard or a filter that
+    /// reads it.
     ///
     /// ```
     /// # use petritype::{Event, Launch, Lent, NetBuilder, Param, TakeArc};
@@ -1650,8 +1662,8 @@ impl Net {
     /// Refuses a token for `place` whose nets share a name
     /// ([`NetError::NetsShareName`]), or that carries a net with a capacity
     /// at a place that an arc taking from `place` reaches with no most, so
-    /// that no firing could reserve room for what its body puts there:
-    /// [`NetError::ReachWithoutMost`], for the first such arc.
+    /// that no firing could reserve room for what its transition function
+    /// puts there: [`NetError::ReachWithoutMost`], for the first such arc.
     ///
     /// The arcs that take from a port are the subnet's own and those of the
     /// net around that take from it through its window, whichever net the
@@ -1874,8 +1886,8 @@ impl Net {
 
     /// A token into `place`, its type checked and its key values read
     /// already, with the [`Added`](Event::Added) and what a nested token's
-    /// nets have to tell after it: a body's write into a net it reaches,
-    /// as its firing lands.
+    /// nets have to tell after it: a transition function's write into a net
+    /// it reaches, as its firing lands.
     pub(crate) fn push_read(
         &mut self,
         place: PlaceId,
@@ -1898,12 +1910,12 @@ impl Net {
     ///
     /// [`insert_erased`](Net::insert_erased) without the two things stage
     /// three does not need. There is nothing to blame in a type mismatch,
-    /// because the body's return type was matched against the output place's
-    /// type at compile time; and there is no [`Added`](Event::Added), because
-    /// a firing reports every token it produced together in its
-    /// [`Landed`](Event::Landed). Insertion from outside the net
-    /// ([`push_erased`](Net::push_erased)) and the builder's seeds are
-    /// unaffected.
+    /// because the transition function's return type was matched against
+    /// the output place's type at compile time; and there is no
+    /// [`Added`](Event::Added), because a firing reports every token it
+    /// produced together in its [`Landed`](Event::Landed). Insertion from
+    /// outside the net ([`push_erased`](Net::push_erased)) and the
+    /// builder's seeds are unaffected.
     pub(crate) fn push_produced(
         &mut self,
         place: PlaceId,
@@ -2270,12 +2282,13 @@ impl fmt::Debug for Net {
 
 // ----- the read API, over places alone -------------------------------------
 //
-// A [`Snapshot`](crate::Snapshot) is the net's state without its bodies, and
-// a reader must be able to ask it the same questions in the same words. These
-// functions are those questions, written once over a plain slice of places,
-// and both `Net` and `Snapshot` are thin typed wrappers around them, which
-// is also why a snapshot's labels and JSON come out exactly as the net's do:
-// it carries the same [`PlaceMeta`](crate::place::PlaceMeta) vtables.
+// A [`Snapshot`](crate::Snapshot) is the net's state without its functions,
+// and a reader must be able to ask it the same questions in the same words.
+// These functions are those questions, written once over a plain slice of
+// places, and both `Net` and `Snapshot` are thin typed wrappers around
+// them, which is also why a snapshot's labels and JSON come out exactly as
+// the net's do: it carries the same [`PlaceMeta`](crate::place::PlaceMeta)
+// vtables.
 
 /// The slot that holds a place's tokens: the place's own, or, for a window,
 /// its port's slot in the subnet, read by reference. `None` for a place that

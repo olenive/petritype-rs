@@ -8,14 +8,14 @@
 //! taken, a switch, a parameter set) is whole as its event is counted, and
 //! is noted before any observer hears it. A change of several is made
 //! within [`one_change`](Net::one_change): the tokens one call puts or
-//! takes, the firings one call cancels, a load, and a body's writes into a
-//! net its token carries; a landing is noted before its `Landed` is told. A
-//! net is noted, too, as it is made or given a clock, and before anything
-//! reads a wait outside a change. So a transition that stops being enabled
-//! and is enabled again within one change keeps its start, and a reading
-//! made in the middle of a change, an observer's, tells what was last
-//! noted. A net with no timed transition notes nothing, and a timed net
-//! notes only the timed transitions a change reached.
+//! takes, the firings one call cancels, a load, and a transition function's
+//! writes into a net its token carries; a landing is noted before its
+//! `Landed` is told. A net is noted, too, as it is made or given a clock,
+//! and before anything reads a wait outside a change. So a transition that
+//! stops being enabled and is enabled again within one change keeps its
+//! start, and a reading made in the middle of a change, an observer's,
+//! tells what was last noted. A net with no timed transition notes nothing,
+//! and a timed net notes only the timed transitions a change reached.
 //!
 //! A wait's start is set to the clock's reading when it is noted enabled
 //! with none, set again each time it is chosen to fire, and cleared when it

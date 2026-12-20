@@ -297,8 +297,8 @@ struct SnapshotTransition {
     auto_concurrency: u32,
     /// Its batch firing, as on the net.
     batch: Option<crate::transition::Batch>,
-    /// How many of its bodies are counted for each thread of the capacity,
-    /// as on the net.
+    /// How many calls of its transition function are counted for each
+    /// thread of the capacity, as on the net.
     per_thread: u32,
     counts: Counts,
     /// The group's position among [`Snapshot::groups`], as on the net.
@@ -348,7 +348,7 @@ struct SnapshotTransition {
 ///
 /// The obvious design, `snapshot() -> Result<Net, NetError>`, a deep copy
 /// of the net, cannot be built. A transition's guard and priority are boxed
-/// closures, which have no `Clone`, and the body of a firing
+/// closures, which have no `Clone`, and the transition function of a firing
 /// [in flight](Net::in_flight) runs elsewhere, lent the tokens it took,
 /// which a copy could not share. So a snapshot is the net's *state*, not
 /// the net. A what-if copy that can be run is a

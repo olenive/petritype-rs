@@ -450,7 +450,7 @@ impl Kept {
 
 /// The names of the parameters a transition's guard, filters or priority
 /// read: the parameters whose change reaches its answer. A parameter only
-/// its body is handed reaches no answer.
+/// its transition function is handed reaches no answer.
 fn names_params(slot: &TransitionSlot) -> Vec<&str> {
     let asked = slot
         .asked

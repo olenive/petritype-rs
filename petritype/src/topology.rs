@@ -201,9 +201,9 @@ pub struct TopologyTransition {
     /// it always was.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "no_filters"))]
     pub filters: Vec<Option<Filter>>,
-    /// The places each input arc says its body changes, each with what the
-    /// body puts there: [`TransitionInfo::reaches`]. With `serde`, written
-    /// only when some arc names one.
+    /// The places each input arc says its transition function changes, each
+    /// with what the function puts there: [`TransitionInfo::reaches`]. With
+    /// `serde`, written only when some arc names one.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "no_reaches"))]
     pub reaches: Vec<Vec<crate::reach::Reach>>,
     /// The types of the parameters it asks for, by type name:
@@ -239,9 +239,9 @@ pub struct TopologyTransition {
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub guard: Option<GuardInfo>,
     /// [`TransitionInfo::placement_function`]: the name of the placement
-    /// function composed after its body. With `serde`, written only for a
-    /// transition with one, in the shape of a designer's guard:
-    /// `{"function": "route"}`.
+    /// function composed after its transition function. With `serde`,
+    /// written only for a transition with one, in the shape of a designer's
+    /// guard: `{"function": "route"}`.
     #[cfg_attr(
         feature = "serde",
         serde(

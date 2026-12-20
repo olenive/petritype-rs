@@ -27,8 +27,8 @@
 //! follows chooses after the arc that reaches, and takes no more than the
 //! room in the nets of the token it chose, and the least that entry
 //! removes. Limits looked at or not, an arc whose reach removes passes over
-//! a token whose nets hold too few tokens the body may remove there, as
-//! over one its filter refuses.
+//! a token whose nets hold too few tokens the transition function may
+//! remove there, as over one its filter refuses.
 //!
 //! Arcs that share a place never choose one token twice: a token an earlier
 //! arc chose is not a candidate for a later one, and when a later arc finds
@@ -1013,7 +1013,7 @@ pub(crate) fn handed<'a, 'c>(
             AskedInput::Arc(arc) => match chosen(*arc) {
                 // An arc of one token hands it as it is, and an arc that
                 // declares a list of 1 hands it in a list, as each hands the
-                // body.
+                // transition function.
                 Some(Chosen::One(at, _)) if transition.inputs[*arc].1.gives_one() => {
                     GuardInput::One(token(*arc, *at))
                 }

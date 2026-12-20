@@ -19,17 +19,19 @@
 //!   [`drivers::run`](crate::drivers::run) steps that way, so running a net
 //!   to quiescence runs its inner nets too; its concurrent mode lets the
 //!   inner nets a rule lets go launch together, beside the outer net.
-//! - **Watched.** An inner firing runs its body within the unnamed `fire`.
-//!   [`Net::fire_choice_with`] calls a function with the firing and the net
-//!   as its launch left it, just before the body runs, until stage 6 makes
-//!   an inner firing one in flight like any other.
-//! - **Reached.** A [`TakeArc`](crate::TakeArc) body is lent the token
-//!   and its inner nets as [`CarriedNet`](crate::CarriedNet)s, to read and
-//!   to change at the places its arc reaches; a
-//!   [`ReadArc`](crate::ReadArc) body is lent it to look at; a
-//!   [guard](crate::Guard) is handed the token of an arc it names;
-//!   a viewer reads inner markings with [`Net::nested`]; a caller that is
-//!   not a body uses [`Net::nested_scope`].
+//! - **Watched.** An inner firing runs its transition function within the
+//!   unnamed `fire`. [`Net::fire_choice_with`] calls a function with the
+//!   firing and the net as its launch left it, just before the transition
+//!   function runs, until stage 6 makes an inner firing one in flight like
+//!   any other.
+//! - **Reached.** A transition function is lent the token of a
+//!   [`TakeArc`](crate::TakeArc) and its inner nets as
+//!   [`CarriedNet`](crate::CarriedNet)s, to read and to change at the
+//!   places the arc reaches, and the token of a
+//!   [`ReadArc`](crate::ReadArc) to look at; a [guard](crate::Guard) is
+//!   handed the token of an arc it names; a viewer reads inner markings
+//!   with [`Net::nested`]; a caller that is not a transition function uses
+//!   [`Net::nested_scope`].
 //! - **Observed.** An observer of the outer net with
 //!   [`Inside::Yes`](crate::Inside) is told of each inner event as it
 //!   happens, with the way down; the outer net's record keeps it wrapped in
@@ -38,9 +40,9 @@
 //!   word. Nothing is left behind for a driver to collect.
 //!
 //! The coupling goes one way. An inner net never sees the outer one: its
-//! guards and bodies are its own, and the outer net reaches in only through
-//! the token it holds. A net carried by a token shares no places with the
-//! net around it.
+//! guards and transition functions are its own, and the outer net reaches
+//! in only through the token it holds. A net carried by a token shares no
+//! places with the net around it.
 //!
 //! A *subnet place*
 //! ([`NetBuilder::subnet_place`](crate::NetBuilder::subnet_place)) is the
@@ -73,13 +75,13 @@ use crate::place::{ErasedToken, PlaceSlot, exclusive, is_read};
 /// A token type that owns Petri nets of its own, each under a name.
 ///
 /// Implement it for a token that carries an inner net (a vehicle with a
-/// cabin, a character with a body), and declare the place that holds such
-/// tokens with
-/// [`NetBuilder::place_nested`](crate::NetBuilder::place_nested). The engine
-/// then runs the inner nets (an unnamed [`Net::fire`], and the
-/// [runs](crate::drivers)), lets the outer net read
-/// them ([`Net::nested`]) and reports what happens inside them in the outer
-/// log ([`Event::Nested`]).
+/// cabin, a character with a transition function), and declare the place
+/// that holds such tokens with
+/// [`NetBuilder::place_nested`](crate::NetBuilder::place_nested). The
+/// engine then runs the inner nets (an unnamed [`Net::fire`], and the
+/// [runs](crate::drivers)), lets the outer net read them ([`Net::nested`])
+/// and reports what happens inside them in the outer log
+/// ([`Event::Nested`]).
 ///
 /// ```
 /// use petritype::{Nested, Net};
@@ -106,30 +108,31 @@ use crate::place::{ErasedToken, PlaceSlot, exclusive, is_read};
 /// [`FiringFailed::path`](crate::FiringFailed::path) call each one, so each
 /// of a token's nets has a name of its own: a token whose `nets` gives one
 /// name twice is refused wherever it enters a place, at a put, a command, a
-/// firing's output, a body's write, a load and the initial marking
-/// ([`NetError::NetsShareName`](crate::NetError::NetsShareName)), each time
-/// asked of what `nets` says then. The drivers find the net a firing failed
-/// in, or lands in, by
+/// firing's output, a transition function's write, a load and the initial
+/// marking ([`NetError::NetsShareName`](crate::NetError::NetsShareName)),
+/// each time asked of what `nets` says then. The drivers find the net a
+/// firing failed in, or lands in, by
 /// [`FiringFailed::nested_ids`](crate::FiringFailed::nested_ids) and by the
 /// id at each level of the way down.
 ///
 /// A net kept behind a lock or other interior mutability is not one of the
-/// token's nets: the engine cannot see a change made through it, and a body
-/// lent such a token could change that net unseen. The engine takes the
-/// implementation's word on both rules.
+/// token's nets: the engine cannot see a change made through it, and a
+/// transition function lent such a token could change that net unseen. The
+/// engine takes the implementation's word on both rules.
 ///
 /// [`Net`] implements it as one unnamed inner net, `("", net)`, so a place of
 /// bare nets is a place of nested tokens with no wrapper type at all.
 ///
 /// # Copies
 ///
-/// A `Net` cannot be cloned (its bodies are closures), so neither can a
-/// token that owns one. With the `serde` feature the trait has a third
-/// method, `duplicate`, a fallible copy: the plain fields cloned, each inner net
-/// through `Net::duplicate`, which rebuilds it from the template that built it.
-/// It is what [`Net::snapshot`] copies the tokens of a nested place with.
-/// The default refuses (`NetError::NotDuplicable`), so a type that never needs
-/// a snapshot writes nothing; one that does writes three lines:
+/// A `Net` cannot be cloned (its transition functions are closures), so
+/// neither can a token that owns one. With the `serde` feature the trait
+/// has a third method, `duplicate`, a fallible copy: the plain fields
+/// cloned, each inner net through `Net::duplicate`, which rebuilds it from
+/// the template that built it. It is what [`Net::snapshot`] copies the
+/// tokens of a nested place with. The default refuses
+/// (`NetError::NotDuplicable`), so a type that never needs a snapshot
+/// writes nothing; one that does writes three lines:
 ///
 /// ```
 /// # #[cfg(feature = "serde")] {
@@ -498,8 +501,9 @@ pub enum Stepping {
 }
 
 /// What one deep step comes to: this net's own choice, with the priority
-/// its firing keeps and the seat of its body when the step seated it, none
-/// for a transition that waits for its launch, or a firing inside.
+/// its firing keeps and the seat of its transition function when the step
+/// seated it, none for a transition that waits for its launch, or a firing
+/// inside.
 enum Staged {
     Chosen(Choice, Option<Seat>),
     Inside(DeepStep),
@@ -525,17 +529,17 @@ struct Watch {
     /// A firing the step reserved down there, its handle with the way down
     /// to its net: nothing runs it at the top.
     reserved: Option<Firing>,
-    /// What the net stepped calls when a body returns, for a firing it
-    /// launches inside.
+    /// What the net stepped calls when a transition function returns, for a
+    /// firing it launches inside.
     wake: Option<crate::firing::Wake>,
 }
 
 /// What an unnamed `fire` calls once a firing inside has launched, before
-/// its body runs ([`Net::fire_choice_with`]).
+/// its transition function runs ([`Net::fire_choice_with`]).
 type AtInnerLaunch<'a> = &'a mut dyn FnMut(&Firing, &Net);
 
-/// An inner firing a watched deep step launched, its body not yet run: the
-/// firing, and the way down to its net.
+/// An inner firing a watched deep step launched, its transition function
+/// not yet run: the firing, and the way down to its net.
 struct LaunchedInside {
     firing: Launched,
     path: Vec<PathStep>,
@@ -560,9 +564,9 @@ impl Watch {
         }
     }
 
-    /// Launches `chosen` of `net`, the net this watch is down at, its body
-    /// on `seat`, and keeps the firing for the step to run and land at the
-    /// top.
+    /// Launches `chosen` of `net`, the net this watch is down at, its
+    /// transition function on `seat`, and keeps the firing for the step to
+    /// run and land at the top.
     fn launch(&mut self, net: &mut Net, chosen: Choice, seat: Seat) {
         let transition = chosen.transition;
         debug_assert!(
@@ -623,8 +627,9 @@ impl Watch {
     }
 }
 
-/// Whether a body of `transition` of `net` can start within `capacity`: an
-/// inline or an async one always, one on a thread when its share fits.
+/// Whether a transition function of `transition` of `net` can start within
+/// `capacity`: an inline or an async one always, one on a thread when its
+/// share fits.
 fn fits(net: &Net, transition: TransitionId, capacity: &Capacity) -> bool {
     let slot = &net.transitions[transition.0 as usize];
     !slot.needs_thread() || slot.waits_for_launch || capacity.fits(slot.share())
@@ -723,19 +728,19 @@ impl Net {
     /// Calls `f` with the inner nets of one token of a nested place, mutably,
     /// and lifts whatever they logged into this net's record when it returns.
     ///
-    /// The reach for a caller that is not a body (a driver that injects
-    /// into an inner net, a test that sets one up, an inspector applying an
-    /// edit), with the same reporting a body gets: each event `f` caused
-    /// inside comes out here as an [`Event::Nested`], under this place and
-    /// token, and an `f` that changes nothing emits nothing. Deeper levels
-    /// are reached by calling `nested_scope` on an inner net inside `f`;
-    /// each level lifts into the one above it as its call returns. The lend
-    /// notices nothing of this net's firings: one out of time is in flight,
-    /// its tokens taken and its reads held, until a call of this net that
-    /// launches, lands, waits or cancels; what `f` calls on an inner net
-    /// notices that net's own as that call does. A net
-    /// this net holds still is lent all the same, and refuses a `fire` or a
-    /// `step` inside `f` ([`NetError::NetHeld`]).
+    /// The reach for a caller that is not a transition function (a driver
+    /// that injects into an inner net, a test that sets one up, an
+    /// inspector applying an edit), with the same reporting a transition
+    /// function gets: each event `f` caused inside comes out here as an
+    /// [`Event::Nested`], under this place and token, and an `f` that
+    /// changes nothing emits nothing. Deeper levels are reached by calling
+    /// `nested_scope` on an inner net inside `f`; each level lifts into the
+    /// one above it as its call returns. The lend notices nothing of this
+    /// net's firings: one out of time is in flight, its tokens taken and
+    /// its reads held, until a call of this net that launches, lands, waits
+    /// or cancels; what `f` calls on an inner net notices that net's own as
+    /// that call does. A net this net holds still is lent all the same, and
+    /// refuses a `fire` or a `step` inside `f` ([`NetError::NetHeld`]).
     ///
     /// # Errors
     ///
@@ -1123,10 +1128,11 @@ impl Net {
     /// net.
     ///
     /// `at_inner_launch`, if given, is called with the inner firing once it
-    /// has launched, before its body runs, and this net as the launch left
-    /// it ([`fire_choice_with`](Net::fire_choice_with)). With `wait`, a choice
-    /// of this net's own whose async function's executor runs on the calling
-    /// thread is refused before it launches, as one inside always is.
+    /// has launched, before its transition function runs, and this net as
+    /// the launch left it ([`fire_choice_with`](Net::fire_choice_with)).
+    /// With `wait`, a choice of this net's own whose async function's
+    /// executor runs on the calling thread is refused before it launches,
+    /// as one inside always is.
     pub(crate) fn fire_choice(
         &mut self,
         capacity: Capacity,
@@ -1203,9 +1209,10 @@ impl Net {
         })
     }
 
-    /// The inner firing an unnamed fire launched, its body run and landed
-    /// where it was launched, as the step that launched it ended: its
-    /// handle, ended, a failure's path saying where from this net.
+    /// The inner firing an unnamed fire launched, its transition function
+    /// run and landed where it was launched, as the step that launched it
+    /// ended: its handle, ended, a failure's path saying where from this
+    /// net.
     fn run_inside(
         &mut self,
         launched: LaunchedInside,
@@ -1261,10 +1268,10 @@ impl Net {
         Ok(handle)
     }
 
-    /// Runs the body of an inner firing a deep step launched, here, and
-    /// lands it in the net that launched it, what each net on the way
-    /// logged lifted into the net around it on the way back up
-    /// ([`within_way`](Net::within_way)), as the step lifts it.
+    /// Runs the transition function of an inner firing a deep step
+    /// launched, here, and lands it in the net that launched it, what each
+    /// net on the way logged lifted into the net around it on the way back
+    /// up ([`within_way`](Net::within_way)), as the step lifts it.
     ///
     /// # Errors
     ///
@@ -1332,15 +1339,15 @@ impl Net {
     }
 
     /// This net's own choice at its turn in a deep step, judged against the
-    /// watch's capacity, and the seat of its body, unless it is the choice
-    /// of the net the runner stepped, which it seats itself. The choice
-    /// moves the round robin's cursor and the ring's, and sets what this
-    /// net holds still.
+    /// watch's capacity, and the seat of its transition function, unless it
+    /// is the choice of the net the runner stepped, which it seats itself.
+    /// The choice moves the round robin's cursor and the ring's, and sets
+    /// what this net holds still.
     ///
-    /// A transition whose body does not fit is not offered. Where the
+    /// A transition whose function does not fit is not offered. Where the
     /// system refuses a thread for the choice, both cursors are put back,
-    /// so that the refused choice is the next one offered: while a body is
-    /// in flight on a thread, the capacity is reached, and the choice is
+    /// so that the refused choice is the next one offered: while a function
+    /// is in flight on a thread, the capacity is reached, and the choice is
     /// made again among what needs no thread; with none, the step is
     /// refused.
     fn own_choice(
@@ -1493,7 +1500,8 @@ impl Net {
     ///
     /// use petritype::{Lent, NetBuilder, ReadArc, TakeArc};
     ///
-    /// // Look's body waits at a gate, so that its firing stays in flight.
+    /// // Look's transition function waits at a gate, so that its firing stays
+    /// // in flight.
     /// let gate = Arc::new(Barrier::new(2));
     /// let held = Arc::clone(&gate);
     /// let mut b = NetBuilder::new();
@@ -1658,8 +1666,8 @@ impl Net {
     /// at `k`, those after `k` come before it and those up to `k` after it;
     /// with no cursor, or one that names no member, all of them come after
     /// it. The outer-first members follow, while nothing of this net is in
-    /// flight: until a body out here lands, this net may still have
-    /// something to fire.
+    /// flight: until a transition function out here lands, this net may
+    /// still have something to fire.
     fn turns(&self, part: Part) -> Vec<Member> {
         self.turns_among(&self.members(), part, &[])
     }
@@ -2070,10 +2078,10 @@ impl Net {
     /// under the place and the token id it has now. A place that is not
     /// nested, or a token that is not there, lifts nothing.
     ///
-    /// What waits to be told, the writes a body made into a net its firing
-    /// carries, is told here to the observers of this net, and, through a
-    /// window, to those with [`Inside`](crate::Inside) of the subnet that
-    /// holds the token.
+    /// What waits to be told, the writes a transition function made into a
+    /// net its firing carries, is told here to the observers of this net,
+    /// and, through a window, to those with [`Inside`](crate::Inside) of
+    /// the subnet that holds the token.
     pub(crate) fn lift(&mut self, place: PlaceId, token: TokenId) {
         // A window carries its port's vtable, so this is asked here before
         // the token is looked for where it is.

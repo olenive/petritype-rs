@@ -18,17 +18,18 @@
 //! such a place looks at any of this ([`TransitionSlot::limited`]), so a net
 //! that declares no limit does no more work for them.
 //!
-//! An arc whose reach declares a most for what its body puts in the nets its
-//! tokens carry takes only a token each of whose nets has the room for it,
-//! at every such place with a capacity: the most less the least the entry
-//! removes, never below 0. The firing reserves that room when it takes the
-//! token, on its [`Hold`](crate::encapsulated::Hold), and the place counts
-//! it as coming until the firing ends. A body's put that would take a place
-//! over its capacity, its earlier writes there counted, removals included,
-//! is refused as it is made; its removals meet the minimum as its firing
-//! lands, on the whole of its writes there. An arc whose reach removes
-//! takes only a token each of whose nets holds there at least the least it
-//! removes, of tokens no firing of that net reads ([`carried_lacking`]).
+//! An arc whose reach declares a most for what its transition function puts
+//! in the nets its tokens carry takes only a token each of whose nets has
+//! the room for it, at every such place with a capacity: the most less the
+//! least the entry removes, never below 0. The firing reserves that room
+//! when it takes the token, on its [`Hold`](crate::encapsulated::Hold), and
+//! the place counts it as coming until the firing ends. A function's put
+//! that would take a place over its capacity, its earlier writes there
+//! counted, removals included, is refused as it is made; its removals meet
+//! the minimum as its firing lands, on the whole of its writes there. An
+//! arc whose reach removes takes only a token each of whose nets holds
+//! there at least the least it removes, of tokens no firing of that net
+//! reads ([`carried_lacking`]).
 
 use std::any::Any;
 
@@ -138,7 +139,7 @@ pub struct RoomReserved {
     pub room: u32,
     /// The way to the net the place is in, from the firing's own: empty
     /// for its own net; for a net a token it took carries, room reserved
-    /// for what the body puts there as its arc's
+    /// for what the transition function puts there as its arc's
     /// [reach](crate::TakeArc::reaching) declares, the token's place, its
     /// id and the net's name in it ([`PathStep::Token`]). With `serde`,
     /// written only when not empty.
@@ -214,7 +215,7 @@ pub(crate) fn reach_needs(
         Amount::Took(arc) => takes(arc),
     };
     // With no binding unless the arc of every token takes its own least
-    // within the room, and the body its least.
+    // within the room, and the transition function its least.
     let most = most.unwrap_or_else(|| {
         follows.max(match rule.at_least {
             Amount::Number(least) => least,
@@ -226,10 +227,10 @@ pub(crate) fn reach_needs(
 
 /// Where a token, `value`, of a place whose tokens carry nets by `nested`,
 /// holds in a net it carries, at a place an entry of the reach of the input
-/// arc at `arc` removes from, fewer tokens the body may remove than the
-/// least the entry removes: a token a firing of that net reads may not be
-/// removed, and one a firing took is not there. A net without the place
-/// lacks nothing, as it is asked for nothing.
+/// arc at `arc` removes from, fewer tokens the transition function may
+/// remove than the least the entry removes: a token a firing of that net
+/// reads may not be removed, and one a firing took is not there. A net
+/// without the place lacks nothing, as it is asked for nothing.
 pub(crate) fn carried_lacking(
     transition: &TransitionSlot,
     arc: usize,
@@ -617,8 +618,9 @@ impl Net {
     /// firing reserved room; their sum; and the room left under its
     /// capacity, `None` for a place with none. A port is one place, counted
     /// once whichever net looks at it. In a net a token carries, the room a
-    /// firing that took the token reserved for its body's puts is coming,
-    /// while the firing lasts. An unknown place holds nothing.
+    /// firing that took the token reserved for its transition function's
+    /// puts is coming, while the firing lasts. An unknown place holds
+    /// nothing.
     ///
     /// ```
     /// use petritype::{Lent, NetBuilder, TakeArc};
@@ -642,8 +644,8 @@ impl Net {
     pub fn holding(&self, place: PlaceId) -> Holding {
         let mut holding =
             slot_of(&self.places, place).map_or_else(Holding::default, PlaceSlot::holding);
-        // A net a body holds: the room its firing reserved for the body's
-        // puts is coming.
+        // A net a transition function holds: the room its firing reserved
+        // for the function's puts is coming.
         let reserved = self.reserved_by_holder(place);
         if reserved > 0 {
             holding.coming = holding.coming.saturating_add(reserved);

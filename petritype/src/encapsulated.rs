@@ -1,6 +1,7 @@
 //! Encapsulated nets: every net takes tokens from outside it only at its ports,
-//! unless its definition declares it exposed, a body is held to what its arc
-//! declares, and an encapsulated net shields the nets inside it (DESIGN §6.9).
+//! unless its definition declares it exposed, a transition function is held
+//! to what its arc declares, and an encapsulated net shields the nets
+//! inside it (DESIGN §6.9).
 //!
 //! Two checks live here, and every public method of [`Net`] that writes
 //! tokens asks one of them first:
@@ -9,17 +10,17 @@
 //!   setting a token at a place of a net, in this order:
 //!   1. while [`Net::press`] applies the command of one of the net's own
 //!      controls, the command is inside, and writes anywhere;
-//!   2. a body that holds the net, lent it by an input arc (the net carries
-//!      the firing's mark), changes only the places the arc names in its
-//!      [`reaching`](crate::TakeArc::reaching): in an encapsulated net those
-//!      that are ports, in an exposed net any of them but a window onto an
-//!      encapsulated subnet. Nothing around the net counts: the body is on
-//!      its side of it;
-//!   3. anyone else, the program, its drivers, the runner, and a body at a
-//!      net no arc handed it, writes an encapsulated net at its ports only and an
-//!      exposed one anywhere, unless the net is *shielded*: lent by
-//!      [`Net::nested_scope`] or [`Net::subnet_scope`] from inside an encapsulated
-//!      net, at any depth, when nothing lands.
+//!   2. a transition function that holds the net, lent it by an input arc
+//!      (the net carries the firing's mark), changes only the places the
+//!      arc names in its [`reaching`](crate::TakeArc::reaching): in an
+//!      encapsulated net those that are ports, in an exposed net any of
+//!      them but a window onto an encapsulated subnet. Nothing around the
+//!      net counts: the transition function is on its side of it;
+//!   3. anyone else, the program, its drivers, the runner, and a transition
+//!      function at a net no arc handed it, writes an encapsulated net at
+//!      its ports only and an exposed one anywhere, unless the net is
+//!      *shielded*: lent by [`Net::nested_scope`] or [`Net::subnet_scope`]
+//!      from inside an encapsulated net, at any depth, when nothing lands.
 //!
 //!   The net's own moves go round the check by internal paths: its seeds,
 //!   a firing's outputs, a failed firing's restore, an import, a duplicate,
@@ -28,29 +29,32 @@
 //!   refused into a shielded net.
 //!
 //! A net's knobs, firing it by name and draining its events need `&mut
-//! Net`, which no body has: a body is lent a token's net as a
-//! [`CarriedNet`](crate::CarriedNet), which reads it and writes at its
-//! ports.
+//! Net`, which no transition function has: a function is lent a token's
+//! net as a [`CarriedNet`](crate::CarriedNet), which reads it and writes at
+//! its ports.
 //!
-//! **The mark.** A net a firing lends its body carries a [`Mark`], a
-//! [`Weak`] to the [`Hold`] the firing owns and the index of the input arc
-//! that lent it, whose ports the hold keeps. It lapses by itself when the
-//! body has returned and the firing lands, or when the firing is dropped,
-//! before any token the firing took is dropped: a token used up is held
-//! by nothing, and its `Drop` may do what it likes with its nets. A
-//! refusal is recorded on the hold, and the firing fails with the first one
-//! after its body returns, even when the body dropped the `Err` that told
-//! it, what the body came to after it told after it; a limit or a cancel
-//! that ends the firing is told before it, the refusal taken off the hold
-//! as the body returns or the engine abandons it. The ids of the nets it
-//! names go beside the firing's `Failed` event (`said.rs`).
+//! **The mark.** A net a firing lends its transition function carries a
+//! [`Mark`], a [`Weak`] to the [`Hold`] the firing owns and the index of
+//! the input arc that lent it, whose ports the hold keeps. It lapses by
+//! itself when the transition function has returned and the firing lands,
+//! or when the firing is dropped, before any token the firing took is
+//! dropped: a token used up is held by nothing, and its `Drop` may do what
+//! it likes with its nets. A refusal is recorded on the hold, and the
+//! firing fails with the first one after its transition function returns,
+//! even when the function dropped the `Err` that told it, what the
+//! function came to after it told after it; a limit or a cancel that ends
+//! the firing is told before it, the refusal taken off the hold as the
+//! function returns or the engine abandons it. The
+//! ids of the nets it names go beside the firing's `Failed` event
+//! (`said.rs`).
 //!
 //! **The shield.** A scope opened on an encapsulated net, or on a shielded one,
 //! lends the nets inside it with a [`Weak`] to the name and id of the
 //! nearest encapsulated net around (through a window, the subnet behind it
 //! first), kept by the scope: it lapses when the scope ends, also when the
 //! closure panics, and no duplicate, save or copy carries it. The looking
-//! stops at a net a body holds, whose side the body is on.
+//! stops at a net a transition function holds, whose side the function is
+//! on.
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
@@ -85,42 +89,45 @@ pub(crate) const STEP_THE_NETS_IN: &str = "step the nets of a token of";
 #[cfg(feature = "serde")]
 pub(crate) const IMPORT: &str = "import a marking into";
 
-/// What a firing shares with every net it lends its body: the first
-/// refusal one of those nets gave, the reach of each input arc of its
-/// transition, the room it reserved in those nets, and what the body
-/// wrote.
+/// What a firing shares with every net it lends its transition function:
+/// the first refusal one of those nets gave, the reach of each input arc of
+/// its transition, the room it reserved in those nets, and what the
+/// function wrote.
 ///
 /// The firing owns the [`Arc`] and each net it reaches holds a [`Weak`] in
 /// its [`Mark`] (`Net::held`), so a net is held exactly while the firing
-/// that marked it is under way. It is `Send + Sync`, because a body may run
-/// on another thread with the token it was lent.
+/// that marked it is under way. It is `Send + Sync`, because a function may
+/// run on another thread with the token it was lent.
 #[derive(Debug)]
 pub(crate) struct Hold {
     /// The first refusal, kept until the firing takes it, and the nets it
     /// names, kept until the firing ends.
     refusal: Mutex<(Option<NetError>, Option<RefusedNets>)>,
     /// The transition's reach, one entry per input arc, in arc order, and
-    /// what each entry lets the body put, with how many tokens each input
-    /// arc took, which a most that follows an arc reads.
+    /// what each entry lets the transition function put, with how many
+    /// tokens each input arc took, which a most that follows an arc reads.
     reach: Reaching,
-    /// The room the firing reserved for its body's puts in the nets it
-    /// took, by net and place: what each such place holds as coming while
-    /// the firing is under way, given back as the firing lands or fails
-    /// ([`ended`](Hold::ended)), or as the hold lapses.
+    /// The room the firing reserved for its transition function's puts in
+    /// the nets it took, by net and place: what each such place holds as
+    /// coming while the firing is under way, given back as the firing lands
+    /// or fails ([`ended`](Hold::ended)), or as the hold lapses.
     room: Vec<(NetId, PlaceId, u32)>,
     /// Whether the firing has landed or failed: set by its net as it ends
     /// the firing, within that call, so that the room above is given back
-    /// then, also when a body abandoned runs on and keeps the hold.
+    /// then, also when a transition function abandoned runs on and keeps
+    /// the hold.
     ended: std::sync::atomic::AtomicBool,
-    /// What the body wrote into the nets of the tokens it took, in the
-    /// order it wrote, for the landing to check and apply.
+    /// What the transition function wrote into the nets of the tokens it
+    /// took, in the order it wrote, for the landing to check and apply.
     writes: Mutex<Vec<Write>>,
-    /// Whether the body wrote into a place with a capacity or a minimum:
-    /// only then are its writes checked against them again as it lands.
+    /// Whether the transition function wrote into a place with a capacity
+    /// or a minimum: only then are its writes checked against them again as
+    /// it lands.
     limited: std::sync::atomic::AtomicBool,
-    /// What the body of the firing's try under way has done, against its
-    /// real-time limit: once the engine abandons it, every write it tries
-    /// is refused. Each try of a firing that tries again has its own.
+    /// What the transition function of the firing's try under way has done,
+    /// against its real-time limit: once the engine abandons it, every
+    /// write it tries is refused. Each try of a firing that tries again has
+    /// its own.
     watch: Mutex<Arc<crate::firing::FunctionWatch>>,
 }
 
@@ -167,8 +174,9 @@ impl Hold {
         refusal()
     }
 
-    /// The refusal of every write by a body the engine has abandoned, its
-    /// time up or its firing cancelled, saying which: kept, and given back.
+    /// The refusal of every write by a transition function the engine has
+    /// abandoned, its time up or its firing cancelled, saying which: kept,
+    /// and given back.
     pub(crate) fn refuse_if_abandoned(&self, net: NetId) -> Result<(), NetError> {
         let watch = Arc::clone(&self.watch.lock().unwrap_or_else(PoisonError::into_inner));
         let Some(kind) = watch.abandoned_as() else {
@@ -178,7 +186,7 @@ impl Hold {
         Err(self.refuse_write(net, || NetError::FiringAbandoned { firing, kind }))
     }
 
-    /// Keeps a write the body made, for the landing.
+    /// Keeps a write the transition function made, for the landing.
     pub(crate) fn write(&self, write: Write) {
         self.writes
             .lock()
@@ -186,8 +194,8 @@ impl Hold {
             .push(write);
     }
 
-    /// Whether the body removed `token` from `place` of the net `at` names
-    /// already.
+    /// Whether the transition function removed `token` from `place` of the
+    /// net `at` names already.
     pub(crate) fn removed(&self, at: (usize, usize), place: PlaceId, token: TokenId) -> bool {
         self.writes
             .lock()
@@ -200,19 +208,19 @@ impl Hold {
             })
     }
 
-    /// Notes that the body wrote into a place with a limit.
+    /// Notes that the transition function wrote into a place with a limit.
     pub(crate) fn note_limited(&self) {
         self.limited
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Whether the body wrote into a place with a limit.
+    /// Whether the transition function wrote into a place with a limit.
     pub(crate) fn wrote_limited(&self) -> bool {
         self.limited.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// How many tokens the body put or moved into `place` of the net `at`
-    /// names, and how many it removed from there, so far.
+    /// How many tokens the transition function put or moved into `place` of
+    /// the net `at` names, and how many it removed from there, so far.
     pub(crate) fn written(&self, at: (usize, usize), place: PlaceId) -> (usize, usize) {
         self.writes
             .lock()
@@ -225,7 +233,7 @@ impl Hold {
             })
     }
 
-    /// Every write the body made, in order, taken out.
+    /// Every write the transition function made, in order, taken out.
     pub(crate) fn take_writes(&self) -> Vec<Write> {
         std::mem::take(&mut *self.writes.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -236,7 +244,7 @@ impl Hold {
     }
 
     /// The entry of the reach of the input arc at `arc` that names `place`,
-    /// with what it lets the body put.
+    /// with what it lets the transition function put.
     fn entry(&self, arc: usize, place: &str) -> Option<(&Reach, OutputRule)> {
         let reaches = self.reach.reaches.get(arc)?;
         let at = reaches.iter().position(|reach| reach.place == place)?;
@@ -273,8 +281,8 @@ impl Hold {
 
     /// Gives the room back: the firing has landed or failed (PROTOCOL.md
     /// §5.3). Called by its net as it ends the firing, never by a thread
-    /// that lets the hold go; a body abandoned keeps the nets held, and no
-    /// room.
+    /// that lets the hold go; a transition function abandoned keeps the
+    /// nets held, and no room.
     pub(crate) fn ended(&self) {
         self.ended.store(true, std::sync::atomic::Ordering::Release);
     }
@@ -299,13 +307,14 @@ impl Hold {
 }
 
 /// What a firing's [`Hold`] keeps of its transition's reach: the entries
-/// and what each lets the body put, shared with the transition, the names
-/// a refusal gives, and how many tokens each input arc took.
+/// and what each lets the transition function put, shared with the
+/// transition, the names a refusal gives, and how many tokens each input
+/// arc took.
 #[derive(Debug)]
 pub(crate) struct Reaching {
     /// Beside the transition's input arcs, each arc's reach.
     pub(crate) reaches: Arc<[Vec<Reach>]>,
-    /// Beside `reaches`, what each entry lets the body put.
+    /// Beside `reaches`, what each entry lets the transition function put.
     pub(crate) rules: Arc<[Vec<OutputRule>]>,
     /// The transition's name.
     pub(crate) transition: String,
@@ -315,15 +324,15 @@ pub(crate) struct Reaching {
     pub(crate) took: Vec<u32>,
 }
 
-/// How a body holds a net: the firing's [`Hold`], and the arc that lent it
-/// the net.
+/// How a transition function holds a net: the firing's [`Hold`], and the
+/// arc that lent it the net.
 #[derive(Debug, Clone)]
 pub(crate) struct Mark {
     /// The firing's hold, which lapses when the firing ends.
     hold: Weak<Hold>,
     /// The input arc at this index, in the transition's arc order, lent the
-    /// body the net, which takes the body's changes at the places the arc
-    /// reaches.
+    /// transition function the net, which takes the function's changes at
+    /// the places the arc reaches.
     arc: usize,
 }
 
@@ -534,38 +543,41 @@ impl Net {
     /// [exposed](crate::NetBuilder::exposed). An encapsulated net that marks no
     /// port takes no token from outside at all.
     ///
-    /// Outside a net, for this rule: a body, guard or key function of a
-    /// transition of the net around it, by any arc; the program and its
-    /// drivers; a runner's requests. Inside it: its own transitions' bodies,
-    /// guards and keys, the commands of its own controls, and the tokens its
-    /// definition starts it with. A write outside the ports of an encapsulated net
-    /// is [`NetError::EncapsulatedNet`], which says the three ways to make it
+    /// Outside a net, for this rule: a transition function, guard or key
+    /// function of a transition of the net around it, by any arc; the
+    /// program and its drivers; a runner's requests. Inside it: its own
+    /// transitions' functions, guards and keys, the commands of its own
+    /// controls, and the tokens its definition starts it with. A write
+    /// outside the ports of an encapsulated net is
+    /// [`NetError::EncapsulatedNet`], which says the three ways to make it
     /// land: mark the place as a port, start the net with the token in its
     /// definition, or declare the net exposed. Reading, stepping and the
-    /// whole-state acts (importing a marking, restoring, duplicating, saving)
-    /// stay allowed for the program.
+    /// whole-state acts (importing a marking, restoring, duplicating,
+    /// saving) stay allowed for the program.
     ///
     /// A question changes no net: a guard, a priority and a selector are
     /// given `&Net` and a key function `&T`, so the compiler refuses them
     /// every change through this library. It cannot see a change through
     /// interior mutability in a token (a `Mutex` reached through `&T`) or
     /// through state the closure captured. A placement function owns the
-    /// body's result, so a net that result carries is under the
-    /// body's rule there.
+    /// transition function's result, so a net that result carries is under
+    /// the transition function's rule there.
     ///
     /// Three more rules, each a [`EncapsulatedRefusal`]:
     ///
-    /// - **A body is held to its arc.** A body writes an encapsulated net it holds
-    ///   only at the ports that the input arc which handed it the net names
-    ///   in its [`reaching`](crate::TakeArc::reaching): an arc that names none lets
-    ///   it write no port ([`EncapsulatedRefusal::Undeclared`]). Naming a port the
-    ///   body never writes, or one the net lacks, is no error.
-    /// - **A body writes no net inside the one it holds**, a net one of its
-    ///   tokens carries or a subnet, at any depth, at a port or not: through
-    ///   a handle to its place, encapsulated or exposed, and through a window
-    ///   of the held net, an encapsulated subnet behind it
-    ///   ([`EncapsulatedRefusal::Deeper`]): an arc names ports of the net it
-    ///   hands over only.
+    /// - **A transition function is held to its arc.** A transition
+    ///   function writes an encapsulated net it holds only at the ports
+    ///   that the input arc which handed it the net names in its
+    ///   [`reaching`](crate::TakeArc::reaching): an arc that names none
+    ///   lets it write no port ([`EncapsulatedRefusal::Undeclared`]).
+    ///   Naming a port the transition function never writes, or one the net
+    ///   lacks, is no error.
+    /// - **A transition function writes no net inside the one it holds**, a
+    ///   net one of its tokens carries or a subnet, at any depth, at a port
+    ///   or not: through a handle to its place, encapsulated or exposed,
+    ///   and through a window of the held net, an encapsulated subnet
+    ///   behind it ([`EncapsulatedRefusal::Deeper`]): an arc names ports of
+    ///   the net it hands over only.
     /// - **An encapsulated net shields the nets inside it.** Lent by
     ///   [`nested_scope`](Net::nested_scope) or
     ///   [`subnet_scope`](Net::subnet_scope) from inside an encapsulated net, at
@@ -582,8 +594,8 @@ impl Net {
     /// at it from outside is judged by the holding net's rule first, so it
     /// is refused when the holding net is encapsulated, and lands, the subnet's
     /// port taking it, when the holding net is exposed (and not shielded). A
-    /// body that holds the exposed net is refused a window onto an encapsulated
-    /// subnet, a net inside the one it holds.
+    /// transition function that holds the exposed net is refused a window
+    /// onto an encapsulated subnet, a net inside the one it holds.
     ///
     /// ```
     /// use petritype::{NetBuilder, NetError};
@@ -605,7 +617,8 @@ impl Net {
         !self.exposed
     }
 
-    /// Whether a firing has lent this net to its body and has not ended.
+    /// Whether a firing has lent this net to its transition function and
+    /// has not ended.
     pub(crate) fn is_held(&self) -> bool {
         self.held.as_ref().is_some_and(Mark::is_live)
     }
@@ -615,7 +628,8 @@ impl Net {
         self.held.as_ref().filter(|mark| mark.is_live())
     }
 
-    /// The hold of the firing whose body holds this net, while it lasts.
+    /// The hold of the firing whose transition function holds this net,
+    /// while it lasts.
     pub(crate) fn holder(&self) -> Option<Arc<Hold>> {
         self.live_mark().and_then(|mark| mark.hold.upgrade())
     }
@@ -684,7 +698,8 @@ impl Net {
             return Some(shield(self));
         }
         if self.is_held() {
-            // A body is on its side of the net its arc lent it.
+            // A transition function is on its side of the net its arc lent
+            // it.
             return None;
         }
         self.live_shield().map(|around| Shield {
@@ -713,7 +728,7 @@ impl Net {
     }
 
     /// The refusal `refusal()` makes, which names `nets`, recorded on the
-    /// mark first when a body holds this net.
+    /// mark first when a transition function holds this net.
     fn refuse(&self, nets: RefusedNets, refusal: impl Fn() -> NetError) -> NetError {
         if let Some(hold) = self.live_mark().and_then(|mark| mark.hold.upgrade()) {
             hold.record(refusal(), nets);
@@ -789,8 +804,9 @@ impl Net {
         }
     }
 
-    /// For a body, a window of this exposed net onto an encapsulated subnet: a net
-    /// inside the one it holds, named with its port.
+    /// For a transition function, a window of this exposed net onto an
+    /// encapsulated subnet: a net inside the one it holds, named with its
+    /// port.
     fn behind_encapsulated_window(&self, slot: &PlaceSlot) -> Option<Refused> {
         let window = slot.meta.window?;
         let subnet = self.subnet_at(window);
@@ -821,17 +837,18 @@ impl Net {
         })
     }
 
-    /// The room the firing whose body holds this net reserved at `place`,
-    /// which the place counts as coming while the firing lasts.
+    /// The room the firing whose transition function holds this net
+    /// reserved at `place`, which the place counts as coming while the
+    /// firing lasts.
     pub(crate) fn reserved_by_holder(&self, place: PlaceId) -> u32 {
         self.holder()
             .map_or(0, |hold| hold.reserved(self.id, place))
     }
 
-    /// The room the firing whose body holds this net reserved in its
-    /// places, by place, while the firing lasts: room this net's own
-    /// transitions find taken, as its places count it coming. Empty for a
-    /// net no firing ever held, which asks nothing more.
+    /// The room the firing whose transition function holds this net
+    /// reserved in its places, by place, while the firing lasts: room this
+    /// net's own transitions find taken, as its places count it coming.
+    /// Empty for a net no firing ever held, which asks nothing more.
     pub(crate) fn held_room(&self) -> Vec<(PlaceId, u32)> {
         if self.held.is_none() {
             return Vec::new();
@@ -840,12 +857,13 @@ impl Net {
             .map_or_else(Vec::new, |hold| hold.room_in(self.id))
     }
 
-    /// Refuses a body's put of one more token into `place`, which its arc
-    /// reaches, `put` tokens put there before by the body: beyond the most
-    /// the arc's reach declares there ([`NetError::BeyondReach`]), or at a
-    /// place with a capacity where it declares no most, which no firing
-    /// could reserve room for ([`NetError::ReachWithoutMost`]). A refusal
-    /// is kept on `hold`, and fails the firing.
+    /// Refuses a transition function's put of one more token into `place`,
+    /// which its arc reaches, `put` tokens put there before by the
+    /// function: beyond the most the arc's reach declares there
+    /// ([`NetError::BeyondReach`]), or at a place with a capacity where it
+    /// declares no most, which no firing could reserve room for
+    /// ([`NetError::ReachWithoutMost`]). A refusal is kept on `hold`, and
+    /// fails the firing.
     pub(crate) fn admit_reach_put(
         &self,
         hold: &Hold,
@@ -885,11 +903,11 @@ impl Net {
         Err(hold.refuse_write(self.id, refusal))
     }
 
-    /// Refuses a body's removal of one more token from `place`, which its
-    /// arc reaches, `removed` tokens removed there before by the body: at a
-    /// place whose entry states no removal, or beyond the most it removes
-    /// ([`NetError::RemovalBeyondReach`]). A refusal is kept on `hold`, and
-    /// fails the firing.
+    /// Refuses a transition function's removal of one more token from
+    /// `place`, which its arc reaches, `removed` tokens removed there
+    /// before by the function: at a place whose entry states no removal, or
+    /// beyond the most it removes ([`NetError::RemovalBeyondReach`]). A
+    /// refusal is kept on `hold`, and fails the firing.
     pub(crate) fn admit_reach_removal(
         &self,
         hold: &Hold,

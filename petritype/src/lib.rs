@@ -13,21 +13,22 @@
 //! the arcs between them), reading it back, and firing it, one transition at
 //! a time or several at once. What a firing does when it goes wrong is
 //! settled too: an expected outcome is *data*, routed to an error place like
-//! any other token, while a body that returns `Err` or panics has **failed**:
-//! the panic is caught, the body goes back to its slot, nothing is
-//! landed, and the tokens the firing took are back where they were, with
-//! their ids, since a body is only lent what it takes ([`Lent`]). The wiring
-//! below is checked when it compiles. A body may return its outputs as a
-//! tuple with one element per output arc, as a struct by name, or as one
-//! value [routed by type](routing) along the output arcs its payloads fit;
-//! or it returns any value, and a
-//! [placement function](PlacementFunction::placement_function) written
-//! beside the net answers a [`Placement`] of `(arc, token)` pairs, leaving
-//! the domain function unchanged. What
-//! the compiler cannot check is checked when the net is built, including two
-//! opt-in assertions, [`NetBuilder::assert_acyclic`] and
-//! [`NetBuilder::assert_no_source_transitions`], which together prove that a
-//! net left to itself stops.
+//! any other token, while a transition function that returns `Err` or
+//! panics has **failed**: the panic is caught, the function goes back to
+//! its slot, nothing is landed, and the tokens the firing took are back
+//! where they were, with their ids, since a transition function is only
+//! lent what it takes ([`Lent`]). The wiring below is checked when it
+//! compiles. A transition function may return its outputs as a tuple with
+//! one element per output arc, as a struct by name, or as one value [routed
+//! by type](routing) along the output arcs its payloads fit; or it returns
+//! any value, and a [placement
+//! function](PlacementFunction::placement_function) written beside the net
+//! answers a [`Placement`] of `(arc, token)` pairs, leaving the domain
+//! function unchanged. What the compiler cannot check is checked when the
+//! net is built, including two opt-in assertions,
+//! [`NetBuilder::assert_acyclic`] and
+//! [`NetBuilder::assert_no_source_transitions`], which together prove that
+//! a net left to itself stops.
 //!
 //! ```
 //! use petritype::{Does, Event, FiringId, InputToken, Launch, Lent, NetBuilder, PlacedToken, ReadArc, TakeArc};
@@ -153,12 +154,12 @@
 //! # Firing: launched, in flight, landed
 //!
 //! The [`fire`](Net::fire) above launches a firing and returns at once: its
-//! tokens are out of their places and its body runs on a thread of its own.
-//! The body's result waits with the net until a call lands it:
-//! [`wait`](Net::wait), which blocks until the firings it is given have
-//! ended, [`catch_up`](Net::catch_up), which lands what has returned and
-//! never blocks, for a program that draws frames, or the next `fire`,
-//! [`step`](Net::step) or [run](drivers).
+//! tokens are out of their places and its transition function runs on a
+//! thread of its own. The transition function's result waits with the net
+//! until a call lands it: [`wait`](Net::wait), which blocks until the
+//! firings it is given have ended, [`catch_up`](Net::catch_up), which lands
+//! what has returned and never blocks, for a program that draws frames, or
+//! the next `fire`, [`step`](Net::step) or [run](drivers).
 //!
 //! ```
 //! use petritype::{Lent, NetBuilder, TakeArc};
@@ -172,7 +173,7 @@
 //!     .id();
 //! let mut net = b.build()?;
 //!
-//! // Launch: the token leaves Inbox now, and the body starts.
+//! // Launch: the token leaves Inbox now, and the transition function starts.
 //! let firing = net.fire(double)?.expect("named: launched, or refused");
 //! assert_eq!(net.count(inbox.id()), 0);
 //! assert_eq!(net.in_flight(), [double]);
@@ -186,16 +187,16 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! A body may be slow, so a program starts it and lands it a frame later,
-//! while the net remains the single writer: it changes only inside a call
-//! the program makes on it. Taking the tokens at launch is also what
-//! resolves conflicts: a peer transition that wanted one of them is simply
-//! not enabled any more, with no locks anywhere. A token a read arc such as
-//! [`ReadArc`] chose stays in its place, and the firing holds a share of it
-//! until it lands: any number of firings may read one token at once, and an
-//! arc that takes passes over it for the oldest free token. So every body
-//! runs while its firing is in flight, and a driver treats every transition
-//! alike.
+//! A transition function may be slow, so a program starts it and lands it a
+//! frame later, while the net remains the single writer: it changes only
+//! inside a call the program makes on it. Taking the tokens at launch is
+//! also what resolves conflicts: a peer transition that wanted one of them
+//! is simply not enabled any more, with no locks anywhere. A token a read
+//! arc such as [`ReadArc`] chose stays in its place, and the firing holds a
+//! share of it until it lands: any number of firings may read one token at
+//! once, and an arc that takes passes over it for the oldest free token. So
+//! every transition function runs while its firing is in flight, and a
+//! driver treats every transition alike.
 //!
 //! # Where things are
 //!
@@ -204,53 +205,54 @@
 //!   the [`NetId`] of its net; [`PlaceId`], [`TransitionId`] and [`TokenId`]
 //!   are the erased ids that events and the read API speak in.
 //! - The input arcs say how a transition reads a place, and so what its
-//!   body is handed. Each is made from its place with `new`, given the
-//!   rest by chainable methods, and named last with `named` ([`NamedArc`]),
-//!   unless the field of a struct of inputs names it: [`TakeArc`] takes a token, the oldest a
-//!   [`Filter`] accepts if it has one, or with [`list_of`](TakeArc::list_of) a list of
-//!   them ([`ListOf`]); [`ResetArc`] takes every token,
-//!   waiting for one only with [`at_least(1)`](ResetArc::at_least);
-//!   [`ReadArc`] and [`SurveyArc`] lend one token or every token to look at
-//!   where they lie, so they ask no `Clone` and read a place of
-//!   net-carrying tokens. [`ArcKind`] is what an arc declares with its type
-//!   forgotten: what it [does](Does) and how many ([`Count`]). An output
-//!   arc is a place with its name, [`PlaceRef::named`], an [`OutputArc`]:
-//!   one new token each firing unless it declares how many
-//!   ([`OutputCount`]) or that it [passes on](OutputArc::passing_on) what an
-//!   input arc took. An arc that takes
-//!   from a place of net-carrying tokens names every place of their nets its
-//!   body changes, each with what it puts and removes there ([`Reach`],
-//!   [`Removal`]), `.reaching([Reach::new("Orders In").passing_on("order")])`:
-//!   a drawing shows them, the body changes those places alone, and a most
-//!   at a place with a capacity, less the least removed, is reserved in the
-//!   net taken.
-//! - [`#[derive(Inputs)]`](Inputs) wires a body's inputs **by name**
-//!   rather than by position: on a struct with one field per input, it
-//!   generates a struct of arcs with the same field names, each field
-//!   wired to any input that [`Reads`] its type. The body takes the struct,
-//!   which names no place and no kind of arc, so one library function
-//!   serves nets that read its inputs differently; the struct of arcs is
-//!   one position of the input tuple, its arcs in field order.
-//!   [`#[derive(Outputs)]`](Outputs) does the same for what a body
-//!   returns: a struct of outputs, each field wired to a place that
-//!   [`Accepts`] its type, which is the whole of the transition's outputs.
-//!   With [`#[derive(Routed)]`](Routed) these are the three ways to wire a
-//!   body: by position (tuples), by name (these), by type (routing).
+//!   transition function is handed. Each is made from its place with `new`,
+//!   given the rest by chainable methods, and named last with `named`
+//!   ([`NamedArc`]), unless the field of a struct of inputs names it:
+//!   [`TakeArc`] takes a token, the oldest a [`Filter`] accepts if it has
+//!   one, or with [`list_of`](TakeArc::list_of) a list of them
+//!   ([`ListOf`]); [`ResetArc`] takes every token, waiting for one only
+//!   with [`at_least(1)`](ResetArc::at_least); [`ReadArc`] and
+//!   [`SurveyArc`] lend one token or every token to look at where they lie,
+//!   so they ask no `Clone` and read a place of net-carrying tokens.
+//!   [`ArcKind`] is what an arc declares with its type forgotten: what it
+//!   [does](Does) and how many ([`Count`]). An output arc is a place with
+//!   its name, [`PlaceRef::named`], an [`OutputArc`]: one new token each
+//!   firing unless it declares how many ([`OutputCount`]) or that it
+//!   [passes on](OutputArc::passing_on) what an input arc took. An arc that
+//!   takes from a place of net-carrying tokens names every place of their
+//!   nets its transition function changes, each with what it puts and
+//!   removes there ([`Reach`], [`Removal`]), `.reaching([Reach::new("Orders
+//!   In").passing_on("order")])`: a drawing shows them, the function
+//!   changes those places alone, and a most at a place with a
+//!   capacity, less the least removed, is reserved in the net taken.
+//! - [`#[derive(Inputs)]`](Inputs) wires a transition function's inputs
+//!   **by name** rather than by position: on a struct with one field per
+//!   input, it generates a struct of arcs with the same field names, each
+//!   field wired to any input that [`Reads`] its type. The transition
+//!   function takes the struct, which names no place and no kind of arc, so
+//!   one library function serves nets that read its inputs differently; the
+//!   struct of arcs is one position of the input tuple, its arcs in field
+//!   order. [`#[derive(Outputs)]`](Outputs) does the same for what a
+//!   transition function returns: a struct of outputs, each field wired to
+//!   a place that [`Accepts`] its type, which is the whole of the
+//!   transition's outputs. With [`#[derive(Routed)]`](Routed) these are the
+//!   three ways to wire a transition function: by position (tuples), by
+//!   name (these), by type (routing).
 //! - [`IntoTokens`] decides how many tokens one returned output is worth, and
 //!   [`IntoOutcome`] tells outputs from failure.
-//! - [`RoutedOutput`] is the second output form: a body that returns a value
-//!   rather than a tuple has each payload sent along the output arc its
-//!   type fits, which is what [`#[derive(Routed)]`](Routed) and [`Either`] are
-//!   for. See the [`routing`] module.
+//! - [`RoutedOutput`] is the second output form: a transition function that
+//!   returns a value rather than a tuple has each payload sent along the
+//!   output arc its type fits, which is what [`#[derive(Routed)]`](Routed)
+//!   and [`Either`] are for. See the [`routing`] module.
 //! - [`Placement`] is what a placement function answers: an ordered list of
 //!   `(arc, token)` pairs, each output arc named by its handle
 //!   ([`OutputArcRef`]), for choosing between output arcs into places of the
 //!   same type, for fanning out, or for the order tokens of several arcs
 //!   arrive in one place. [`PlacementFunction::placement_function`]
-//!   composes the function *after* a body, under a name, so the domain
-//!   function keeps knowing nothing about the net, and a pair along an arc
-//!   that is not one of the transition's is a [`PlacementError`] that fails
-//!   the firing without writing anything.
+//!   composes the function *after* a transition function, under a name, so
+//!   the domain function keeps knowing nothing about the net, and a pair
+//!   along an arc that is not one of the transition's is a
+//!   [`PlacementError`] that fails the firing without writing anything.
 //! - [`Net::places`], [`Net::transitions`], [`Net::tokens`], [`Net::label`]
 //!   and [`Net::token`] read the net. [`Net::observe`] follows it: an
 //!   observer is called at every change, with the event, the way down to the
@@ -262,8 +264,8 @@
 //!   nothing observes builds no event.
 //! - [`Net::arcs`] is that same wiring one arc at a time, as [`ArcInfo`]:
 //!   place → transition with the [`ArcKind`] saying how it is read, or
-//!   transition → place with the name the body's result is given by and
-//!   what the arc declares. It is what a diagram draws.
+//!   transition → place with the name the transition function's result is
+//!   given by and what the arc declares. It is what a diagram draws.
 //! - [`Net::extend`], [`Net::put`], [`Net::set_tokens`], [`Net::remove`],
 //!   [`Net::take`] and [`Net::replace`] change the marking from outside, and
 //!   [`Net::try_extend`], [`Net::try_put`], [`Net::try_set_tokens`] and
@@ -271,19 +273,21 @@
 //!   handles a refusal. A take hands back the oldest tokens of a place, and
 //!   a net one carries leaves the tree, going by a copy of its clock.
 //! - Every net is **encapsulated** unless its definition declares it exposed: from
-//!   outside it (a body of the net around it, the program and its drivers, a
-//!   runner's `inject`), tokens are written only at its [ports](NetBuilder::port),
-//!   and a write anywhere else is [`NetError::EncapsulatedNet`], which says the
-//!   three ways to make it land: mark the place as a port, start the net with the
-//!   token in its definition, or declare the net exposed with
-//!   [`NetBuilder::exposed`]. [`Net::is_encapsulated`] and [`Net::is_exposed`] read
-//!   it. Its own transitions, controls and seeds are inside. A body changes a
-//!   net it holds only at the places its arc names, an encapsulated one at its
-//!   ports, and no encapsulated
-//!   net inside it; an encapsulated net shields the nets inside it from the program
-//!   and the runner ([`EncapsulatedRefusal`] says which refusal it was). A body is
-//!   lent a net it takes as a [`CarriedNet`], which reads it and writes at its
-//!   ports and has no knobs: the knobs and firing by name are the program's.
+//!   outside it (a transition function of the net around it, the program
+//!   and its drivers, a runner's `inject`), tokens are written only at its
+//!   [ports](NetBuilder::port), and a write anywhere else is
+//!   [`NetError::EncapsulatedNet`], which says the three ways to make it
+//!   land: mark the place as a port, start the net with the token in its
+//!   definition, or declare the net exposed with [`NetBuilder::exposed`].
+//!   [`Net::is_encapsulated`] and [`Net::is_exposed`] read it. Its own
+//!   transitions, controls and seeds are inside. A transition function
+//!   changes a net it holds only at the places its arc names, an
+//!   encapsulated one at its ports, and no encapsulated net inside it; an
+//!   encapsulated net shields the nets inside it from the program and the
+//!   runner ([`EncapsulatedRefusal`] says which refusal it was). A
+//!   transition function is lent a net it takes as a [`CarriedNet`], which
+//!   reads it and writes at its ports and has no knobs: the knobs and
+//!   firing by name are the program's.
 //! - [`Command`] is that same input with the types forgotten, for a sender
 //!   that holds no `&mut Net`, across a channel from a UI thread, or from a
 //!   source that never knew the types, and what a control gives: a write,
@@ -299,20 +303,22 @@
 //!   (a secret, a tuning constant, this run's configuration), given with
 //!   [`NetBuilder::param`]. [`Param<T>`](Param) is the input that asks for
 //!   one by name, `Param::<T>::named("rate")`, beside the arcs, and hands
-//!   the body a clone; a name the net lacks is a [`BuildError::MissingParam`].
-//!   [`Net::set_param`] replaces it between steps (an
-//!   [`Event::ParamChanged`], and never a surprise for a firing already in
-//!   flight), [`Net::param`] reads it, a [`Guard`] that names it is handed
-//!   it, and a standard filter compares a key with it ([`Parameter`]).
-//!   Parameters are not nodes: they are in no [`ArcInfo`], and appear in a
-//!   diagram only as the names on [`TransitionInfo::param_names`].
+//!   the transition function a clone; a name the net lacks is a
+//!   [`BuildError::MissingParam`]. [`Net::set_param`] replaces it between
+//!   steps (an [`Event::ParamChanged`], and never a surprise for a firing
+//!   already in flight), [`Net::param`] reads it, a [`Guard`] that names it
+//!   is handed it, and a standard filter compares a key with it
+//!   ([`Parameter`]). Parameters are not nodes: they are in no [`ArcInfo`],
+//!   and appear in a diagram only as the names on
+//!   [`TransitionInfo::param_names`].
 //! - [`Net::snapshot`] is the net's state, owned and independent: the
 //!   marking, the switches, the in-flight set, the parameters and the
 //!   counters, for a renderer on another thread or a test comparing two
-//!   moments. It is a [`Snapshot`] and not a `Net` because bodies cannot be
-//!   cloned (a what-if copy is a second `build()`), and it is a `Result`
-//!   because a [`place_no_clone`](NetBuilder::place_no_clone) place cannot
-//!   copy its tokens ([`NetError::NoClonePlace`]).
+//!   moments. It is a [`Snapshot`] and not a `Net` because transition
+//!   functions cannot be cloned (a what-if copy is a second `build()`), and
+//!   it is a `Result` because a
+//!   [`place_no_clone`](NetBuilder::place_no_clone) place cannot copy its
+//!   tokens ([`NetError::NoClonePlace`]).
 //! - [`NetBuilder::key`] declares a *key* of a place's tokens: a named
 //!   attribute that a function the author writes derives from every token,
 //!   so the token type needs nothing for it. The function's return type,
@@ -353,16 +359,18 @@
 //!   [`Net::step`] a maximal step of the net's own transitions; each
 //!   returns at launch with its [`Firing`]s, which [`Net::wait`] and
 //!   [`Net::catch_up`] land, and [`Net::fire_with`] and [`Net::step_with`]
-//!   wait in the same call ([`Launch`]). A firing whose body returns `Err`
-//!   or panics fails: its [`Outcome`] holds a [`FiringFailed`]. A choice
-//!   that cannot be made is a [`SelectionFailed`]: a priority that is not a
-//!   finite number, or a selector that declined or named a transition it
-//!   was not offered. A named fire of a transition held back by a higher
-//!   one is refused, [`Outranked`].
-//! - A take arc lends its body the token, [`Lent`], which the body may pass
-//!   on to an output ([`PassOn`], beside new tokens in [`Out`]); a failed
-//!   firing has every token it took back where it was. [`Panicked`] is
-//!   what a caught panic looks like once it is a failure like any other.
+//!   wait in the same call ([`Launch`]). A firing whose transition function
+//!   returns `Err` or panics fails: its [`Outcome`] holds a
+//!   [`FiringFailed`]. A choice that cannot be made is a
+//!   [`SelectionFailed`]: a priority that is not a finite number, or a
+//!   selector that declined or named a transition it was not offered. A
+//!   named fire of a transition held back by a higher one is refused,
+//!   [`Outranked`].
+//! - A take arc lends its transition function the token, [`Lent`], which
+//!   the function may pass on to an output ([`PassOn`], beside
+//!   new tokens in [`Out`]); a failed firing has every token it took back
+//!   where it was. [`Panicked`] is what a caught panic looks like once it
+//!   is a failure like any other.
 //! - [`Net::in_flight`] and [`Net::is_in_flight`] name the transitions with
 //!   a firing in flight, and [`Net::firings_in_flight`] the firings. Up to a
 //!   transition's [auto-concurrency](TransitionBuilder::auto_concurrency) of
@@ -377,14 +385,15 @@
 //!   default, take turns, outer first, or passive, which leaves a place's
 //!   inner nets to the program), and [`Net::is_quiescent_deep`] asks
 //!   whether anything can happen at any depth. [`Net::nested_scope`] is the
-//!   reach inside for a caller that is not a body; a net inside is held
-//!   still while a firable transition of the net around waits for the
-//!   token that carries it ([`NetHeld`]). What an inner net records comes out in the
-//!   outer net's record as an [`Event::Nested`], with the place and token it
-//!   happened in and the inner net's own [`NetId`], which does not change as
-//!   the token moves; [`Net::place_ref`] finds an inner place's typed handle
-//!   by name. With the `serde` feature such tokens can be saved, restored
-//!   and copied (below).
+//!   reach inside for a caller that is not a transition function; a net
+//!   inside is held still while a firable transition of the net around
+//!   waits for the token that carries it ([`NetHeld`]). What an inner net
+//!   records comes out in the outer net's record as an [`Event::Nested`],
+//!   with the place and token it happened in and the inner net's own
+//!   [`NetId`], which does not change as the token moves;
+//!   [`Net::place_ref`] finds an inner place's typed handle by name. With
+//!   the `serde` feature such tokens can be saved, restored and copied
+//!   (below).
 //! - The [`style`] module is how a net's tokens and places look, as data a
 //!   viewer draws: [`NetBuilder::styled`] gives a place's tokens their
 //!   [`TokenStyle`](style::TokenStyle), [`Net::style`] reads one token's
@@ -402,16 +411,18 @@
 //!   hands one's function its widget's value and applies the one
 //!   [`Command`] it gives, whole or not at all, every effect an ordinary
 //!   [`Event`]; a press of a fire control is a fire.
-//! - Every body runs on another thread unless its transition is
-//!   [`inline`](TransitionBuilder::inline) or async, within a capacity in threads
-//!   that every launch is judged against, 16 unless the call states
-//!   another ([`Launch`]): a body that would exceed it waits for a
-//!   thread ([`WaitingForThread`]). Every firing keeps to its
-//!   transition's [`real_time_limit`](TransitionBuilder::real_time_limit),
-//!   five minutes unless the net or the transition says otherwise. A firing
-//!   past it fails; a body still running is abandoned, and the net and every
-//!   net inside it launch nothing until it returns ([`Net::abandoned`]). A
-//!   body may ask for its firing with [`AskFiring`].
+//! - Every transition function runs on another thread unless its transition
+//!   is [`inline`](TransitionBuilder::inline) or async, within a capacity
+//!   in threads that every launch is judged against, 16 unless the call
+//!   states another ([`Launch`]): a function that would exceed it
+//!   waits for a thread ([`WaitingForThread`]). Every firing keeps to
+//!   its transition's
+//!   [`real_time_limit`](TransitionBuilder::real_time_limit), five minutes
+//!   unless the net or the transition says otherwise. A firing past it
+//!   fails; a transition function still running is abandoned, and the net
+//!   and every net inside it launch nothing until it returns
+//!   ([`Net::abandoned`]). A transition function may ask for its firing
+//!   with [`AskFiring`].
 //! - A function may be async ([`NetBuilder::transition_async`]): handed
 //!   owned loans ([`Loan`], [`ReadLoan`]), it returns a `Send` future that
 //!   a task of the program's executor runs, through the [`Spawner`] given
@@ -428,18 +439,18 @@
 //!   [`drivers::run_indefinitely`] drives it until its
 //!   [`RunSignal`](drivers::RunSignal) says stop, by rounds in both: each
 //!   launches, lands what has come home, and goes again at once if anything
-//!   changed, else waits for a body, the signal or a time-out, never for a
-//!   fixed time.
-//!   [`Mode`](drivers::Mode) picks the loop: sequential, where the
-//!   selector chooses one transition at a time, or concurrent, where
-//!   everything enabled is launched at once, each launch the selector's
-//!   choice, in the net and in the nets inside it as their stepping rules
-//!   let them go, each only when its body can start within the run's
-//!   capacity in threads, a body using `1 / per_thread` of it
-//!   ([`TransitionBuilder::per_thread`]);
-//!   [`Limits`](drivers::Limits) paces a run or blows a fuse on one that will
-//!   not stop; a failed firing ends the run; and
-//!   [`RunSummary`](drivers::RunSummary) reports what the call did.
+//!   changed, else waits for a transition function, the signal or a
+//!   time-out, never for a fixed time. [`Mode`](drivers::Mode) picks the
+//!   loop: sequential, where the selector chooses one transition at a time,
+//!   or concurrent, where everything enabled is launched at once, each
+//!   launch the selector's choice, in the net and in the nets inside it as
+//!   their stepping rules let them go, each only when its transition
+//!   function can start within the run's capacity in threads, a transition
+//!   function using `1 / per_thread` of it
+//!   ([`TransitionBuilder::per_thread`]); [`Limits`](drivers::Limits) paces
+//!   a run or blows a fuse on one that will not stop; a failed firing ends
+//!   the run; and [`RunSummary`](drivers::RunSummary) reports what the call
+//!   did.
 //! - [`TransitionBuilder::guard`], given a [`Guard`] handed the input
 //!   arcs and parameters it names ([`Guard::function`], [`Guard::same_key`],
 //!   [`Guard::all_of`]), decides what is enabled. A [`Priority`]
@@ -655,14 +666,14 @@ pub const WAITS_FOR_CLOCK: &str = "waits for the clock";
 /// [`RoutedOutput`] and the [`routing`] module.
 pub use petritype_derive::Routed;
 
-/// Wires a body's inputs to a net by field name: generates, for a struct
-/// with one field per input, the struct of arcs that wires it; see
-/// [`Reads`].
+/// Wires a transition function's inputs to a net by field name: generates,
+/// for a struct with one field per input, the struct of arcs that wires it;
+/// see [`Reads`].
 pub use petritype_derive::Inputs;
 
-/// Wires a body's outputs to a net by field name: generates, for a struct
-/// the body returns, the struct of outputs that wires each field to a place;
-/// see [`Accepts`].
+/// Wires a transition function's outputs to a net by field name: generates,
+/// for a struct the function returns, the struct of outputs that wires each
+/// field to a place; see [`Accepts`].
 pub use petritype_derive::Outputs;
 
 /// The `serde_json` this crate was built against, re-exported so that callers
@@ -672,7 +683,7 @@ pub use serde_json;
 
 /// What the library's own unit tests share: one firing launched and waited
 /// for, its failure the error, built on `fire` and `wait`; and a gate that
-/// holds a body.
+/// holds a transition function.
 #[cfg(test)]
 pub(crate) mod test_support {
     use std::sync::{Arc, Condvar, Mutex, PoisonError};

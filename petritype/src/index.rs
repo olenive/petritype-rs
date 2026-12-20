@@ -13,8 +13,9 @@
 //! The index holds no copy of any token's keys. Keys are derived from the
 //! value by the place's key functions, which are pure, so a token's entries are
 //! found again by extracting its keys once more, from the value about to
-//! leave, or from the value as it stood before a body changed it. Every point
-//! where the net moves a token is a point where the value is in hand:
+//! leave, or from the value as it stood before a transition function
+//! changed it. Every point where the net moves a token is a point where the
+//! value is in hand:
 //!
 //! - a token **enters** a place through `insert_erased` (seeds, `put`,
 //!   `extend`, `set_tokens`, the outputs of a firing, an import) and through

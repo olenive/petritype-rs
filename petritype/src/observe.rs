@@ -135,9 +135,9 @@ pub(crate) struct Above {
     /// for the net around to lift.
     keep: bool,
     /// Whether this net's events wait to be told to the nets around until
-    /// they are lifted: the writes a body made into a net its firing
-    /// carries, applied as the firing lands, before the token has the place
-    /// and the id the way down to the net names.
+    /// they are lifted: the writes a transition function made into a net
+    /// its firing carries, applied as the firing lands, before the token
+    /// has the place and the id the way down to the net names.
     defer: bool,
     /// The runs of the nets around that listen for its failures, each with
     /// the way down from its net to this one.
@@ -425,9 +425,9 @@ impl Observation {
     }
 
     /// What a net lends a net its firing carries while it applies the writes
-    /// the firing's body made into it: nothing to call yet, the events kept
-    /// untold for the landing to tell once the token has its place. A write
-    /// fails no firing, so no listener is lent.
+    /// the firing's transition function made into it: nothing to call yet,
+    /// the events kept untold for the landing to tell once the token has
+    /// its place. A write fails no firing, so no listener is lent.
     pub(crate) fn lend_deferred(&self) -> Option<Box<Above>> {
         self.lends().then(|| {
             Box::new(Above {
@@ -581,17 +581,17 @@ impl Net {
     ///
     /// The net calls it once for each [`Event`] of the net, in the order
     /// the events happen, within the call that makes the change and on the
-    /// thread that makes it, a run's included; never on a body's thread,
-    /// and never later in a batch. Each call carries the event; the way
-    /// down from this net to the net it happened in, empty for this net's
-    /// own; and that net, as the event left it, to read. With
-    /// [`Inside::Yes`] it is called for the events of every net inside this
-    /// one as well, at any depth, the nets that arrive later included; with
-    /// [`Inside::No`] for this net's own alone. The writes a body made into
-    /// a net its firing carries are applied as the firing lands, and told
-    /// once the token that carries the net has its place, before the
-    /// firing's [`Landed`](Event::Landed): each with the net as all of them
-    /// left it.
+    /// thread that makes it, a run's included; never on a transition
+    /// function's thread, and never later in a batch. Each call carries the
+    /// event; the way down from this net to the net it happened in, empty
+    /// for this net's own; and that net, as the event left it, to read.
+    /// With [`Inside::Yes`] it is called for the events of every net inside
+    /// this one as well, at any depth, the nets that arrive later included;
+    /// with [`Inside::No`] for this net's own alone. The writes a
+    /// transition function made into a net its firing carries are applied
+    /// as the firing lands, and told once the token that carries the net
+    /// has its place, before the firing's [`Landed`](Event::Landed): each
+    /// with the net as all of them left it.
     ///
     /// It only reads: it is handed `&Net`. It must be `Send`, since a net
     /// moves between threads, and its own state is its to share, behind a

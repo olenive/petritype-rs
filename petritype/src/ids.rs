@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// uses the index, so a handle from another net is caught instead of silently
 /// addressing whatever place happens to sit at that index. This matters as
 /// soon as two nets are in scope at once, as in composition, where one net is
-/// the body of a transition in another.
+/// the transition function of a transition in another.
 ///
 /// The id is unique within one process run only. It is not stable across
 /// runs and means nothing outside the process that minted it.

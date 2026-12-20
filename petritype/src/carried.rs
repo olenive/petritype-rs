@@ -1,7 +1,7 @@
-//! What a body is lent of a net that a token it took carries: a
-//! [`CarriedNet`], to read, and to change at the places its arc reaches. The
-//! writes are kept on the firing and land with it, all or nothing, so a
-//! firing that fails leaves the net as it was.
+//! What a transition function is lent of a net that a token it took
+//! carries: a [`CarriedNet`], to read, and to change at the places its arc
+//! reaches. The writes are kept on the firing and land with it, all or
+//! nothing, so a firing that fails leaves the net as it was.
 //!
 //! ```
 //! use petritype::{Launch, Lent, Net, NetBuilder, Reach, TakeArc};
@@ -54,28 +54,28 @@ use crate::lent::{Lent, Ticket};
 use crate::net::Net;
 use crate::place::ErasedToken;
 
-/// A net a token carries, lent to the body that took the token: what
-/// [`Lent::nets`] and [`Lent::net`] hand it.
+/// A net a token carries, lent to the transition function that took the
+/// token: what [`Lent::nets`] and [`Lent::net`] hand it.
 ///
 /// It reads as the net does, through `Deref`: its places, tokens, keys and
 /// snapshots, as they were when the firing was launched. A carried net
-/// fires on its own turn, never in a body's: nothing here fires, steps,
+/// fires on its own turn, never in a function's: nothing here fires, steps,
 /// launches or lands it, sets its parameters or other knobs, or loads a
 /// marking into it, and it cannot be swapped for another net.
 ///
-/// A body changes only the places its arc
+/// A function changes only the places its arc
 /// [reaches](crate::TakeArc::reaching), at a port of an encapsulated net or
 /// anywhere in a net its definition declares
 /// [exposed](crate::NetBuilder::exposed): [`put`](CarriedNet::put) a new
 /// token, [`remove`](CarriedNet::remove) one, or move in a token the firing
 /// took, [`put_lent`](CarriedNet::put_lent), each where and as many as the
 /// reach allows: a token moved in only where the reach passes on its arc,
-/// and a new one only where it does not. Each write is kept on the
-/// firing and checked with its outputs, the keys of what it puts included,
-/// and they land together, in the order the body wrote, or none does. The
-/// body does not see its own writes: the net reads as it was. A write the
-/// net refuses fails the firing, whatever the body makes of the `Err`
-/// that tells it.
+/// and a new one only where it does not. Each write is kept on the firing
+/// and checked with its outputs, the keys of what it puts included, and
+/// they land together, in the order the function wrote, or none does. The
+/// function does not see its own writes: the net reads as it was. A write
+/// the net refuses fails the firing, whatever the function makes of the
+/// `Err` that tells it.
 pub struct CarriedNet<'a> {
     net: &'a Net,
     /// The ticket of the token that carries the net, and the net's place
@@ -83,7 +83,8 @@ pub struct CarriedNet<'a> {
     at: (Ticket, usize),
 }
 
-/// One write a body made into a net it reaches, as its firing keeps it.
+/// One write a transition function made into a net it reaches, as its
+/// firing keeps it.
 #[derive(Debug)]
 pub(crate) struct Write {
     /// Which net: the position of the token that carries it among those
@@ -137,7 +138,7 @@ impl<'a> CarriedNet<'a> {
     /// the net it hands over alone, and a place of any other net as
     /// [`NetError::NoSuchPlace`]. A refusal fails the firing.
     fn admit<T>(&self, hold: &Hold, place: PlaceRef<T>, act: &'static str) -> Result<(), NetError> {
-        // A body the engine abandoned writes nothing.
+        // A transition function the engine abandoned writes nothing.
         hold.refuse_if_abandoned(self.net.id())?;
         if place.net() != self.net.id() {
             return Err(match inside(self.net, place.net()) {
@@ -157,8 +158,8 @@ impl<'a> CarriedNet<'a> {
     }
 
     /// Refuses one more token put or moved into `place` beyond what the
-    /// arc's reach lets the body put there, its earlier puts there counted:
-    /// [`Net::admit_reach_put`].
+    /// arc's reach lets the transition function put there, its earlier puts
+    /// there counted: [`Net::admit_reach_put`].
     fn within_reach(&self, hold: &Hold, place: PlaceId) -> Result<(), NetError> {
         let (put, _) = hold.written((self.at.0.token, self.at.1), place);
         self.net.admit_reach_put(hold, place, put)
@@ -172,14 +173,14 @@ impl<'a> CarriedNet<'a> {
         self.net.admit_reach_removal(hold, place, removed)
     }
 
-    /// Refuses a write of the body into `place` that would take it over its
-    /// capacity, its earlier writes there counted as they will land,
-    /// together: `adding` tokens put or moved in, `leaving` removed. A
-    /// removal is not judged against the minimum as it is made: the body's
-    /// writes into a place are judged on the whole as the firing lands, so
-    /// that a body may remove a token and put another in its place. Nothing
-    /// is looked at for a place with no limit. A refusal is kept on the
-    /// hold, and fails the firing.
+    /// Refuses a write of the transition function into `place` that would
+    /// take it over its capacity, its earlier writes there counted as they
+    /// will land, together: `adding` tokens put or moved in, `leaving`
+    /// removed. A removal is not judged against the minimum as it is made:
+    /// the function's writes into a place are judged on the whole as the
+    /// firing lands, so that a function may remove a token and put another
+    /// in its place. Nothing is looked at for a place with no limit. A
+    /// refusal is kept on the hold, and fails the firing.
     fn within_limits(
         &self,
         hold: &Hold,
@@ -218,18 +219,18 @@ impl<'a> CarriedNet<'a> {
     /// # Errors
     ///
     /// [`NetError::NoSuchPlace`] for a place of another net,
-    /// [`NetError::EncapsulatedNet`] for a place the body's arc does not
-    /// reach, or that is no port of an encapsulated net,
+    /// [`NetError::EncapsulatedNet`] for a place the transition function's
+    /// arc does not reach, or that is no port of an encapsulated net,
     /// [`NetError::BeyondReach`] for a put beyond the most the reach
     /// declares there, its earlier puts counted,
     /// [`NetError::ReachWithoutMost`] for a place with a capacity where the
-    /// reach declares no most, or a token whose nets the net's own arcs would
-    /// so reach, [`NetError::InFlight`] for a token that carries a net from
-    /// another clock with a firing reserved or in flight, as [`Net::put`]
-    /// refuses it, and [`NetError::PlaceFull`] for a place this and the
-    /// body's earlier writes would take over its
-    /// [capacity](crate::NetBuilder::capacity). Each fails the firing. A new
-    /// token put where the reach passes on fails the firing as it lands
+    /// reach declares no most, or a token whose nets the net's own arcs
+    /// would so reach, [`NetError::InFlight`] for a token that carries a
+    /// net from another clock with a firing reserved or in flight, as
+    /// [`Net::put`] refuses it, and [`NetError::PlaceFull`] for a place
+    /// this and the function's earlier writes would take over its
+    /// [capacity](crate::NetBuilder::capacity). Each fails the firing. A
+    /// new token put where the reach passes on fails the firing as it lands
     /// ([`ReachRefused`](crate::ReachRefused)).
     pub fn put<T: Send + Sync + 'static>(
         &self,
@@ -253,30 +254,32 @@ impl<'a> CarriedNet<'a> {
         Ok(())
     }
 
-    /// Removes `token` from `place` as the firing lands, and lends the body
-    /// what it removes, to read, and to clone what it keeps of it: until
-    /// then the token is in the net, where the body still sees it.
+    /// Removes `token` from `place` as the firing lands, and lends the
+    /// transition function what it removes, to read, and to clone what it
+    /// keeps of it: until then the token is in the net, where the function
+    /// still sees it.
     ///
     /// # Errors
     ///
-    /// As [`put`](CarriedNet::put), but for what the reach lets the body
-    /// put: [`NetError::RemovalBeyondReach`] where the reach states no
-    /// removal there, or for a removal beyond the most it states there, the
-    /// body's earlier removals counted; and [`NetError::NoSuchToken`] for a
-    /// token the place does not hold, [`NetError::BeingRead`] for one a
-    /// firing of the carried net reads, [`NetError::RemovedAlready`] for
-    /// one this body removed already, or [`NetError::InFlight`] for a token
-    /// that carries a net with a firing reserved or in flight, at any
-    /// depth, as [`Net::remove`] refuses it. Each fails the firing. A body
-    /// that removes fewer than the reach's least there, or other than its
-    /// exact number, fails its firing as it lands
-    /// ([`ReachRefused`](crate::ReachRefused)). A removal is judged against
-    /// the place's
+    /// As [`put`](CarriedNet::put), but for what the reach lets the
+    /// function put: [`NetError::RemovalBeyondReach`] where the reach
+    /// states no removal there, or for a removal beyond the most it states
+    /// there, the function's earlier removals counted; and
+    /// [`NetError::NoSuchToken`] for a token the place does not hold,
+    /// [`NetError::BeingRead`] for one a firing of the carried net reads,
+    /// [`NetError::RemovedAlready`] for one this function removed already,
+    /// or [`NetError::InFlight`] for a token that carries a net with a
+    /// firing reserved or in flight, at any depth, as [`Net::remove`]
+    /// refuses it. Each fails the firing. A function that removes fewer
+    /// than the reach's least there, or other than its exact number, fails
+    /// its firing as it lands ([`ReachRefused`](crate::ReachRefused)). A
+    /// removal is judged against the place's
     /// [minimum](crate::NetBuilder::minimum) as the firing lands, on the
-    /// whole of the body's writes there: where they would leave fewer
+    /// whole of the function's writes there: where they would leave fewer
     /// tokens present than before and fewer than the minimum, the firing
-    /// fails then, as [`FailureKind::Unplaced`](crate::FailureKind::Unplaced),
-    /// with [`NetError::BelowMinimum`] naming the net. So a body that
+    /// fails then, as
+    /// [`FailureKind::Unplaced`](crate::FailureKind::Unplaced), with
+    /// [`NetError::BelowMinimum`] naming the net. So a function that
     /// removes puts others there before it returns.
     pub fn remove<T: 'static>(
         &self,
@@ -327,8 +330,8 @@ impl<'a> CarriedNet<'a> {
     /// lands: passed on there, as [`Lent::pass_on`] passes a token on to an
     /// output. It takes an id of this net, since ids are per net; a token
     /// that is a net keeps its own [`NetId`](crate::NetId), and a token that
-    /// carries nets takes them along with what the body wrote into them.
-    /// If the firing fails, nothing moves.
+    /// carries nets takes them along with what the transition function
+    /// wrote into them. If the firing fails, nothing moves.
     ///
     /// # Errors
     ///

@@ -242,9 +242,9 @@ pub enum Pressed {
     Nothing(String),
     /// A [`Command::Fire`] was applied, a [fire control](Control::fire)'s
     /// say: the firing, at launch, as [`Net::fire`](crate::Net::fire)
-    /// hands it back. Its body runs like any other, and a failure is its
-    /// outcome. For a transition that waits for its launch, the firing is
-    /// reserved.
+    /// hands it back. Its transition function runs like any other, and a
+    /// failure is its outcome. For a transition that waits for its launch,
+    /// the firing is reserved.
     Fired(crate::Firing),
     /// A [`Command::Launch`] was applied, a
     /// [launch control](Control::launch)'s say: the firing, at launch, as
@@ -569,8 +569,8 @@ impl Control {
     /// transition and its action [`Action::Fire`]. A press is a
     /// [`fire`](Net::fire) of it: [`Pressed::Fired`] at launch, and a
     /// transition that cannot launch is refused with the reason,
-    /// [`PressError::Fire`], the net untouched; a body that fails is its
-    /// firing's [`Outcome`](crate::Outcome).
+    /// [`PressError::Fire`], the net untouched; a transition function that
+    /// fails is its firing's [`Outcome`](crate::Outcome).
     pub fn fire(
         name: impl Into<String>,
         label: impl Into<String>,
@@ -832,13 +832,13 @@ impl Net {
     /// [`apply`](Net::apply) does, from inside the net.
     ///
     /// A [`Fire`](Command::Fire) returns at launch with the firing,
-    /// [`Pressed::Fired`], the body running like any other and a failure
-    /// its [`Outcome`](crate::Outcome); a [`Launch`](Command::Launch) and a
-    /// [`Cancel`](Command::Cancel) return theirs, [`Pressed::Launched`] and
-    /// [`Pressed::Cancelled`]; any other command [`Pressed::Applied`], its
-    /// effects ordinary [`Event`](crate::Event)s in the log. A function
-    /// that gives no command is [`Pressed::Nothing`], `<name> has nothing
-    /// to do`.
+    /// [`Pressed::Fired`], the transition function running like any other
+    /// and a failure its [`Outcome`](crate::Outcome); a
+    /// [`Launch`](Command::Launch) and a [`Cancel`](Command::Cancel) return
+    /// theirs, [`Pressed::Launched`] and [`Pressed::Cancelled`]; any other
+    /// command [`Pressed::Applied`], its effects ordinary
+    /// [`Event`](crate::Event)s in the log. A function that gives no
+    /// command is [`Pressed::Nothing`], `<name> has nothing to do`.
     ///
     /// The press itself notices nothing of the net's firings: the function
     /// reads the net as it stands, a firing out of time still in flight.

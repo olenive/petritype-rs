@@ -2,13 +2,13 @@
 //! possible: [`Templates`], `Serialize` and `Deserialize` for [`Net`], and
 //! [`Net::duplicate`] (DESIGN §6.6, `serde` feature).
 //!
-//! A `Net` cannot be written out whole: its bodies, guards and priorities
-//! are closures. What can be written is which function built it and what
-//! has happened to it since (the marking, the parameters, the switches),
-//! and that is enough to get it back, by calling the function again and
-//! putting the rest in. A *template* is such a function registered under a
-//! name, and a net built through one is *stamped* with it, so the net knows
-//! how to be rebuilt without a registry in hand.
+//! A `Net` cannot be written out whole: its transition functions, guards
+//! and priorities are closures. What can be written is which function built
+//! it and what has happened to it since (the marking, the parameters, the
+//! switches), and that is enough to get it back, by calling the function
+//! again and putting the rest in. A *template* is such a function
+//! registered under a name, and a net built through one is *stamped* with
+//! it, so the net knows how to be rebuilt without a registry in hand.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -45,11 +45,12 @@ type BoxedError = Box<dyn Error + Send + Sync>;
 ///
 /// A template is how a net that lives inside a token is saved and restored,
 /// and how it is copied: a [`Net`] cannot be cloned or written out whole,
-/// because its bodies are closures, but the function that built it can be
-/// called again. A net built with [`build`](Templates::build) is *stamped*:
-/// it remembers the template's name, the [`Params`] it was given and the
-/// factory itself, so that [`Net::duplicate`] and `Serialize` need no registry.
-/// Restoring does, since a saved net is only text, and finds one through
+/// because its transition functions are closures, but the function that
+/// built it can be called again. A net built with
+/// [`build`](Templates::build) is *stamped*: it remembers the template's
+/// name, the [`Params`] it was given and the factory itself, so that
+/// [`Net::duplicate`] and `Serialize` need no registry. Restoring does,
+/// since a saved net is only text, and finds one through
 /// [`scope`](Templates::scope).
 ///
 /// ```
@@ -383,11 +384,11 @@ impl Net {
     /// A copy of this net: built again by the template that built it, then
     /// given this net's marking, parameters, switches and counts.
     ///
-    /// A `Net` cannot be cloned (its bodies are closures, and an airborne
-    /// body is not even in it), but the factory that built it can be called
-    /// again, and the rest is data. The factory is given the [`Params`] it
-    /// was given first, with every wire parameter's current value over
-    /// them. Then the marking goes across as
+    /// A `Net` cannot be cloned (its transition functions are closures, and
+    /// an airborne transition function is not even in it), but the factory
+    /// that built it can be called again, and the rest is data. The factory
+    /// is given the [`Params`] it was given first, with every wire
+    /// parameter's current value over them. Then the marking goes across as
     /// [`export_marking`](Net::export_marking) writes it, every parameter
     /// value is cloned across (all of them, not only the ones with wire
     /// names: a duplicate never leaves the process), and every switch, each
@@ -416,12 +417,12 @@ impl Net {
     /// The copy is a new net: a new [`NetId`](crate::NetId), fresh token
     /// ids, an empty log, its change counters at zero and its firing ids
     /// from 1, at every level. Changing one changes nothing in the other. A
-    /// firing reserved or in flight here, its body still running included,
-    /// was never made there: its tokens are in their places, a token that
-    /// carries nets with its nets as they were before the body wrote into
-    /// them. It is what [`Nested::duplicate`](crate::Nested::duplicate) is
-    /// for a `Net`, and what a token type's own `duplicate` calls for each
-    /// net it owns.
+    /// firing reserved or in flight here, its transition function still
+    /// running included, was never made there: its tokens are in their
+    /// places, a token that carries nets with its nets as they were before
+    /// the transition function wrote into them. It is what
+    /// [`Nested::duplicate`](crate::Nested::duplicate) is for a `Net`, and
+    /// what a token type's own `duplicate` calls for each net it owns.
     ///
     /// ```
     /// use petritype::{NetBuilder, Params, Templates};

@@ -16,23 +16,23 @@ use crate::style::{PlaceStyle, StyleFn};
 /// A token as the net stores it: type-erased, behind a pointer that can be
 /// shared between threads, and safe to move to another thread with the net.
 ///
-/// Shared so that a body on another thread can hold a share of a token
-/// while the engine keeps it: a firing holds a share of each token it took,
-/// beside the one its place keeps ([`Taken`]), and of each token it reads,
-/// which stays in its place's queue, until it lands. So a token in a queue
-/// that anything else holds a share of is being read ([`is_read`]). Every
-/// path that changes a token where it lies takes exclusive access through
-/// [`exclusive`], which a token being read is refused, and each such path
-/// passes the token over or refuses the act.
+/// Shared so that a transition function on another thread can hold a share
+/// of a token while the engine keeps it: a firing holds a share of each
+/// token it took, beside the one its place keeps ([`Taken`]), and of each
+/// token it reads, which stays in its place's queue, until it lands. So a
+/// token in a queue that anything else holds a share of is being read
+/// ([`is_read`]). Every path that changes a token where it lies takes
+/// exclusive access through [`exclusive`], which a token being read is
+/// refused, and each such path passes the token over or refuses the act.
 pub(crate) type ErasedToken = Arc<dyn Any + Send + Sync>;
 
 /// Whether a token in a place's queue is being read: a firing in flight
 /// holds a share of it. Only the engine's thread makes a share, at a
 /// launch, so a token found free stays free until the engine reads it
-/// again. Beside every share a body's thread holds, the net keeps one of
-/// its own until it lands the firing, or finds that thread done with a
-/// firing that failed, so a token comes free on the engine's thread alone,
-/// at a call on the net, and never as another thread lets go.
+/// again. Beside every share a transition function's thread holds, the net
+/// keeps one of its own until it lands the firing, or finds that thread
+/// done with a firing that failed, so a token comes free on the engine's
+/// thread alone, at a call on the net, and never as another thread lets go.
 pub(crate) fn is_read(token: &ErasedToken) -> bool {
     Arc::strong_count(token) > 1
 }
@@ -52,7 +52,8 @@ pub(crate) fn exclusive(token: &mut ErasedToken) -> Option<&mut (dyn Any + Send 
 ///
 /// If the token is not a `T`, which the typed handle that chose it rules
 /// out, or if anything else holds a share of it, which nothing does: a
-/// parameter's clone is made for one firing and handed to its body alone.
+/// parameter's clone is made for one firing and handed to its transition
+/// function alone.
 pub(crate) fn into_value<T: Send + Sync + 'static>(token: ErasedToken) -> T {
     let token = token
         .downcast::<T>()

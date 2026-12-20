@@ -18,13 +18,13 @@
 //! is *busy* ([`Busy`]) until every one of them has landed: a take or a
 //! read arc passes it over, and a reset arc, which takes
 //! every token of its place, waits for it, so that the way stays good and
-//! the nets in flight are never handed to a body or held by a reader. A
-//! firable transition that waits so on any arc that needs its token free,
-//! one that takes or reads, holds the nets of its binding's tokens still
-//! ([`NetHeld`](crate::NetHeld)): they launch nothing until it has been
-//! offered to the selector, is no longer firable or waits only for firings
-//! reserved. A token a firing reads is passed over the other way: its nets
-//! launch nothing while it is held.
+//! the nets in flight are never handed to a transition function or held by
+//! a reader. A firable transition that waits so on any arc that needs its
+//! token free, one that takes or reads, holds the nets of its binding's
+//! tokens still ([`NetHeld`](crate::NetHeld)): they launch nothing until it
+//! has been offered to the selector, is no longer firable or waits only for
+//! firings reserved. A token a firing reads is passed over the other way:
+//! its nets launch nothing while it is held.
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};

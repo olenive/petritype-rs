@@ -17,14 +17,16 @@ use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::priority::{Priority, PriorityInfo};
 use crate::search::Pin;
 
-/// Where one of the body's arguments comes from (DESIGN §10).
+/// Where one of the transition function's arguments comes from (DESIGN
+/// §10).
 ///
-/// A transition's inputs are written as one tuple, which is also the body's
-/// parameter list, but the two kinds of input are stored apart: the arcs in
-/// [`TransitionSlot::inputs`](TransitionSlot::inputs), which is what
-/// the enabling check, the read API and the build-time checks read, and the
-/// parameters nowhere but here. This is the thread back: one entry per
-/// argument, in tuple order, saying which list the argument comes out of.
+/// A transition's inputs are written as one tuple, which is also the
+/// function's parameter list, but the two kinds of input are stored apart:
+/// the arcs in [`TransitionSlot::inputs`](TransitionSlot::inputs), which is
+/// what the enabling check, the read API and the build-time checks read,
+/// and the parameters nowhere but here. This is the thread back: one entry
+/// per argument, in tuple order, saying which list the argument comes out
+/// of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ArgSource {
     /// The argument of the *i*th input arc of this transition.
@@ -45,16 +47,19 @@ pub(crate) enum ArgSource {
         /// the read API hands it out as a slice.
         type_name: &'static str,
     },
-    /// The body's own firing ([`AskFiring`](crate::AskFiring)).
+    /// The transition function's own firing
+    /// ([`AskFiring`](crate::AskFiring)).
     Firing,
 }
 
-/// One transition as the net holds it, with its body's types erased.
+/// One transition as the net holds it, with its transition function's types
+/// erased.
 ///
-/// There is no `routing` field, although DESIGN §4.4 lists one: a body that routes its outputs by type resolves its
-/// `TypeId -> output index` table when it is declared and the erased body
-/// captures it, so the net itself stores nothing about routing and firing
-/// costs one lookup either way.
+/// There is no `routing` field, although DESIGN §4.4 lists one: a function
+/// that routes its outputs by type resolves its `TypeId -> output index`
+/// table when it is declared and the erased function captures it, so the
+/// net itself stores nothing about routing and firing costs one lookup
+/// either way.
 pub(crate) struct TransitionSlot {
     /// The name given in the builder; unique within a net.
     pub(crate) name: String,
@@ -84,14 +89,16 @@ pub(crate) struct TransitionSlot {
     /// reads only places reads on unchanged.
     pub(crate) filters: Vec<Option<Filter>>,
     /// One entry per input arc, beside [`inputs`](TransitionSlot::inputs):
-    /// the places of its tokens' nets the arc says its body changes
-    /// ([`reaching`](crate::TakeArc::reaching)), empty for an arc that names none.
-    /// Shared, so that a firing that hands its body a net keeps them on its
-    /// [`Hold`](crate::encapsulated::Hold) for the price of a count.
+    /// the places of its tokens' nets the arc says its transition function
+    /// changes ([`reaching`](crate::TakeArc::reaching)), empty for an arc
+    /// that names none. Shared, so that a firing that hands its function a
+    /// net keeps them on its [`Hold`](crate::encapsulated::Hold) for the
+    /// price of a count.
     pub(crate) reaches: std::sync::Arc<[Vec<crate::reach::Reach>]>,
     /// Beside [`reaches`](TransitionSlot::reaches), entry by entry, what
-    /// the body may put there as the landing checks it, filled when the net
-    /// is built: a name alone puts any number of new tokens.
+    /// the transition function may put there as the landing checks it,
+    /// filled when the net is built: a name alone puts any number of new
+    /// tokens.
     pub(crate) reach_rules: std::sync::Arc<[Vec<OutputRule>]>,
     /// Whether an entry of its reach declares a most other than 0, so that
     /// a token whose net has not the room for it is passed over; set when
@@ -119,9 +126,9 @@ pub(crate) struct TransitionSlot {
     /// The names of those parameters, in the same order:
     /// [`TransitionInfo::param_names`](TransitionInfo::param_names).
     pub(crate) param_names: Vec<String>,
-    /// One entry per body argument, in the order the input tuple was
-    /// written: an index into [`inputs`](TransitionSlot::inputs), or a
-    /// parameter type to look up in the net.
+    /// One entry per transition function argument, in the order the input
+    /// tuple was written: an index into [`inputs`](TransitionSlot::inputs),
+    /// or a parameter type to look up in the net.
     pub(crate) args: Vec<ArgSource>,
     /// The place of each output arc, in declaration order. A result tagged
     /// with an index, as a tuple's position, a wiring struct's field and a
@@ -164,8 +171,8 @@ pub(crate) struct TransitionSlot {
     /// Its batch firing, as declared ([`TransitionBuilder::batch`]), or
     /// `None` for a transition that fires one time a firing.
     pub(crate) batch: Option<Batch>,
-    /// How many of its bodies are counted for each thread of a run's
-    /// capacity, at least 1 once the net is built
+    /// How many calls of its transition function are counted for each
+    /// thread of a run's capacity, at least 1 once the net is built
     /// ([`TransitionBuilder::per_thread`]).
     pub(crate) per_thread: u32,
     /// Its firings reserved, launched, landed and failed
@@ -173,9 +180,9 @@ pub(crate) struct TransitionSlot {
     pub(crate) counts: Counts,
     /// The transition's guard, or `None` for no guard.
     pub(crate) guard: Option<GuardInfo>,
-    /// The name of the placement function composed after its body, with the
-    /// function's type, which tells two functions of one name apart; `None`
-    /// for a body without one.
+    /// The name of the placement function composed after its transition
+    /// function, with that function's type, which tells two functions of
+    /// one name apart; `None` for a transition function without one.
     pub(crate) placement_function: Option<(String, std::any::TypeId)>,
     /// Each `same_key` of the guard, its arcs found by name, checked and
     /// found by [`build`](crate::NetBuilder::build): what the search pairs
@@ -201,8 +208,8 @@ pub(crate) struct TransitionSlot {
     /// [`TransitionBuilder::group`] put the transition in, or `None` for a
     /// transition in no group. Only drawings read it.
     pub(crate) group: Option<u32>,
-    /// Whether its body runs on the thread that runs the firing, rather
-    /// than on another ([`TransitionBuilder::inline`]).
+    /// Whether its transition function runs on the thread that runs the
+    /// firing, rather than on another ([`TransitionBuilder::inline`]).
     pub(crate) inline: bool,
     /// Whether its firings wait to be launched once reserved
     /// ([`TransitionBuilder::waits_for_launch`]).
@@ -330,8 +337,9 @@ impl TransitionSlot {
         }
     }
 
-    /// Its `per_thread`, which the build checked is not 0: each body of it
-    /// on a thread uses `1 / per_thread` of a run's capacity.
+    /// Its `per_thread`, which the build checked is not 0: each transition
+    /// function of it on a thread uses `1 / per_thread` of a run's
+    /// capacity.
     pub(crate) fn share(&self) -> std::num::NonZeroU32 {
         std::num::NonZeroU32::new(self.per_thread).unwrap_or(std::num::NonZeroU32::MIN)
     }
@@ -379,7 +387,7 @@ impl TransitionSlot {
 /// What a landing checks of one output arc: how many tokens it allows, and
 /// the input arc whose tokens it passes on, by index among the
 /// transition's input arcs. The same for an entry of an input arc's reach,
-/// of what its body puts there.
+/// of what its transition function puts there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OutputRule {
     /// The fewest tokens along it.
@@ -401,7 +409,7 @@ impl OutputRule {
     /// Whether an entry of a reach with this rule reserves room in a
     /// carried net's place with a capacity: it declares a most, and not the
     /// most of 0 of an entry that states a removal alone, with which the
-    /// body puts nothing there.
+    /// transition function puts nothing there.
     pub(crate) fn reserves_room(&self) -> bool {
         matches!(self.at_most, Some(most) if most != Amount::Number(0))
     }
@@ -452,17 +460,17 @@ pub(crate) struct Flight {
     /// or launched, and when.
     pub(crate) stage: Stage,
     /// The net's own share of each token in `reading`: it keeps the token
-    /// in use until the net ends the firing, whenever the body lets go of
-    /// its own.
+    /// in use until the net ends the firing, whenever the transition
+    /// function lets go of its own.
     pub(crate) shares: Vec<crate::place::ErasedToken>,
-    /// What its body has done, against its real-time limit.
+    /// What its transition function has done, against its real-time limit.
     pub(crate) watch: Arc<FunctionWatch>,
     /// The priority worked out from its binding when it was reserved, which
     /// holds lower transitions back from its launch to its end.
     pub(crate) priority: f64,
-    /// Where its body's result waits once it has returned, and its outcome
-    /// once it has ended, shared with the [`Firing`](crate::Firing)s a
-    /// program holds.
+    /// Where its transition function's result waits once it has returned,
+    /// and its outcome once it has ended, shared with the
+    /// [`Firing`](crate::Firing)s a program holds.
     pub(crate) end: Arc<crate::firing::End>,
     /// The hold it marks the nets it took with, while one lives: what its
     /// end gives the room in those nets back through
@@ -474,9 +482,9 @@ pub(crate) struct Flight {
     /// place.
     pub(crate) room: Vec<(PlaceId, u32)>,
     /// Every room it holds, as it is told: [`room`](Flight::room)'s, then
-    /// that for its body's puts in the nets of the tokens it took, as its
-    /// reach declares, which its hold keeps and gives back as the firing
-    /// ends.
+    /// that for its transition function's puts in the nets of the tokens it
+    /// took, as its reach declares, which its hold keeps and gives back as
+    /// the firing ends.
     pub(crate) room_reserved: Vec<crate::limits::RoomReserved>,
     /// Each arc of every token that took fewer than its filter accepted,
     /// and why.
@@ -487,9 +495,10 @@ pub(crate) struct Flight {
     /// How many tries of its function have been launched: 1 from its
     /// launch, 0 while it is reserved.
     pub(crate) try_number: u32,
-    /// The body's arguments as each try is handed them, the tokens and its
-    /// own firing in their places and each parameter read at the try's
-    /// launch: kept for a transition of more than 1 try, empty otherwise.
+    /// The transition function's arguments as each try is handed them, the
+    /// tokens and its own firing in their places and each parameter read at
+    /// the try's launch: kept for a transition of more than 1 try, empty
+    /// otherwise.
     pub(crate) shape: Vec<crate::firing::Arg>,
 }
 
@@ -569,12 +578,12 @@ impl Flight {
 /// Where a firing the net keeps stands: reserved, launched, or between
 /// tries.
 pub(crate) enum Stage {
-    /// Reserved: its tokens taken, its body not started, and no thread
-    /// taken. The net keeps the firing, with no seat, until its launch
-    /// ([`Net::launch`](crate::Net::launch)) or its cancelling.
+    /// Reserved: its tokens taken, its transition function not started, and
+    /// no thread taken. The net keeps the firing, with no seat, until its
+    /// launch ([`Net::launch`](crate::Net::launch)) or its cancelling.
     Reserved(Box<crate::firing::Launched>),
-    /// Launched at this time, on the net's clock, its first try: its body
-    /// handed to its thread, or run here.
+    /// Launched at this time, on the net's clock, its first try: its
+    /// transition function handed to its thread, or run here.
     Launched(SystemTime),
     /// Between tries: a try failed and another is to come. The net keeps
     /// the firing as it keeps a reservation, its tokens and its room held,
@@ -586,7 +595,8 @@ pub(crate) enum Stage {
 /// What the net keeps of a firing between tries.
 pub(crate) struct BetweenTries {
     /// The firing as its next try takes it up: its tokens, its hold on the
-    /// nets it took, its body and its arguments' shape, with no seat.
+    /// nets it took, its transition function and its arguments' shape, with
+    /// no seat.
     pub(crate) launched: crate::firing::Launched,
     /// When its first try was launched, on the net's clock.
     pub(crate) launched_at: SystemTime,
@@ -598,7 +608,8 @@ pub(crate) struct BetweenTries {
     /// Why its wait failed, worked out again for a changed parameter: the
     /// firing fails at the net's next look, as one past its deadline does.
     pub(crate) wait_failed: Option<crate::error::WaitFailed>,
-    /// The value its launch handed its body, which each try is handed.
+    /// The value its launch handed its transition function, which each try
+    /// is handed.
     pub(crate) launch_value: crate::control::Value,
 }
 
@@ -630,12 +641,12 @@ pub(crate) struct AbandonedFunction {
     pub(crate) shares: Vec<crate::place::ErasedToken>,
 }
 
-/// A failed firing whose function does not run on, but whose body's thread
-/// had not let go of it when it failed: a body not yet started, or one
-/// whose return was on its way. That thread's shares of the tokens the
-/// firing held are out of the net's sight, so the net keeps its own until
-/// it finds the thread done with the firing, and the tokens come free at a
-/// call on the net, never as that thread lets go.
+/// A failed firing whose function does not run on, but whose transition
+/// function's thread had not let go of it when it failed: a function not
+/// yet started, or one whose return was on its way. That thread's shares of
+/// the tokens the firing held are out of the net's sight, so the net keeps
+/// its own until it finds the thread done with the firing, and the tokens
+/// come free at a call on the net, never as that thread lets go.
 #[derive(Debug)]
 pub(crate) struct Unreleased {
     /// The firing, in this net.
@@ -720,12 +731,12 @@ pub(crate) struct FlightMark;
 /// [`TransitionInfo::counts`].
 ///
 /// `reserved` moves when a firing's tokens are taken, `launched` when its
-/// body may start, `landed` when its outputs are placed, and `failed` when
-/// it fails, of whatever [kind](crate::FailureKind), a reservation
-/// cancelled included. For a transition that does not
-/// [wait for its launch](crate::TransitionBuilder::waits_for_launch) the
-/// first two move together. Every firing is reserved once and ends once,
-/// so what has not ended, still reserved or in flight, is what is left,
+/// transition function may start, `landed` when its outputs are placed, and
+/// `failed` when it fails, of whatever [kind](crate::FailureKind), a
+/// reservation cancelled included. For a transition that does not [wait for
+/// its launch](crate::TransitionBuilder::waits_for_launch) the first two
+/// move together. Every firing is reserved once and ends once, so what has
+/// not ended, still reserved or in flight, is what is left,
 /// [`unended`](Counts::unended), worked out and never kept. A firing in a
 /// net inside the net is counted by that net alone.
 ///
@@ -751,7 +762,7 @@ pub(crate) struct FlightMark;
 pub struct Counts {
     /// Firings reserved: their tokens taken.
     pub reserved: u64,
-    /// Firings launched: their bodies free to start.
+    /// Firings launched: their transition functions free to start.
     pub launched: u64,
     /// Firings landed: their outputs placed.
     pub landed: u64,
@@ -850,10 +861,11 @@ pub struct TransitionInfo<'a> {
     /// The transition's name, unique within the net.
     pub name: &'a str,
     /// Input places and how each is read, in declaration order, the
-    /// [inhibitor arcs](TransitionBuilder::inhibitor) after the body's
-    /// inputs. A place stands here once for each arc on it, since input
-    /// arcs of one transition may share a place, each with tokens of its
-    /// own; an inhibitor arc among them only counts what is there.
+    /// [inhibitor arcs](TransitionBuilder::inhibitor) after the transition
+    /// function's inputs. A place stands here once for each arc on it,
+    /// since input arcs of one transition may share a place, each with
+    /// tokens of its own; an inhibitor arc among them only counts what is
+    /// there.
     ///
     /// Arcs only. A [`Param<T>`](crate::Param) is an input of the
     /// transition but not an arc of the net (it reads no place and is no
@@ -874,9 +886,10 @@ pub struct TransitionInfo<'a> {
     pub filters: &'a [Option<Filter>],
     /// One entry per input arc, in the order of
     /// [`inputs`](TransitionInfo::inputs): the places of its tokens' nets
-    /// the arc says its body changes, each with what the body puts there,
-    /// as declared with [`reaching`](crate::TakeArc::reaching), empty for an
-    /// arc that names none.
+    /// the arc says its transition function changes, each with what the
+    /// function puts there, as declared with
+    /// [`reaching`](crate::TakeArc::reaching), empty for an arc that names
+    /// none.
     pub reaches: &'a [Vec<crate::reach::Reach>],
     /// One entry per input arc, in the order of
     /// [`inputs`](TransitionInfo::inputs): whether it cancels the firings
@@ -928,7 +941,8 @@ pub struct TransitionInfo<'a> {
     /// [`auto_concurrency`](TransitionInfo::auto_concurrency) is not
     /// enabled, whatever its places hold. A diagram usually draws it
     /// differently: this is the transition that is *working*. A firing
-    /// whose body has returned is in flight here until a call lands it.
+    /// whose transition function has returned is in flight here until a
+    /// call lands it.
     pub in_flight: bool,
     /// Whether a firing of this transition is reserved right now, waiting
     /// for its launch ([`TransitionBuilder::waits_for_launch`]). A diagram
@@ -942,9 +956,9 @@ pub struct TransitionInfo<'a> {
     /// ([`TransitionBuilder::batch`]), the fewest and the most times each
     /// of its firings does it; `None` for any other.
     pub batch: Option<Batch>,
-    /// How many of its bodies are counted for each thread of the capacity,
-    /// each running on a thread of its own, 1 unless
-    /// [`TransitionBuilder::per_thread`] said more.
+    /// How many calls of its transition function are counted for each
+    /// thread of the capacity, each running on a thread of its own, 1
+    /// unless [`TransitionBuilder::per_thread`] said more.
     pub per_thread: u32,
     /// Its firings launched, landed and failed:
     /// [`Net::transition_counts`](crate::Net::transition_counts).
@@ -958,7 +972,8 @@ pub struct TransitionInfo<'a> {
     /// `None` for none.
     pub guard: Option<&'a GuardInfo>,
     /// The name of the [placement function](crate::PlacementFunction)
-    /// composed after its body, or `None` for a body without one.
+    /// composed after its transition function, or `None` for a transition
+    /// function without one.
     pub placement_function: Option<&'a str>,
     /// Its priority, as [`TransitionBuilder::priority`] gave it: the
     /// number 0 for one that declared none.
@@ -972,7 +987,7 @@ pub struct TransitionInfo<'a> {
     /// ([`TransitionBuilder::waits_for_launch`]).
     pub waits_for_launch: bool,
     /// The real time one of its firings may take, from its launch until its
-    /// body returns: its own, else its net's default, else
+    /// transition function returns: its own, else its net's default, else
     /// [`DEFAULT_REAL_TIME_LIMIT`](crate::DEFAULT_REAL_TIME_LIMIT)
     /// ([`TransitionBuilder::real_time_limit`]).
     pub real_time_limit: Duration,
@@ -1073,9 +1088,9 @@ impl ExternalState {
 /// ```
 ///
 /// `placement_function` is deliberately *not* one of these options: by the
-/// time this handle exists the body's return type has been erased, and a
-/// placement function is handed exactly what the body returns. It is a
-/// method on the body instead:
+/// time this handle exists the transition function's return type has been
+/// erased, and a placement function is handed exactly what the transition
+/// function returns. It is a method on the transition function instead:
 /// [`PlacementFunction::placement_function`](crate::PlacementFunction::placement_function),
 /// applied before `transition()` is called.
 pub struct TransitionBuilder<'a> {
@@ -1096,11 +1111,11 @@ impl TransitionBuilder<'_> {
     /// [enabled](crate::Net::enabled) only while the arc's place holds
     /// fewer than its count of tokens its filter accepts.
     ///
-    /// An inhibitor arc hands the body nothing, so it is added here rather
-    /// than among the inputs the body is handed, and stands after them
-    /// among the transition's input arcs, in the order of the calls. Each
-    /// call adds one arc; its name, written last, is unique among the
-    /// transition's inputs like any input's
+    /// An inhibitor arc hands the transition function nothing, so it is
+    /// added here rather than among the inputs the transition function is
+    /// handed, and stands after them among the transition's input arcs, in
+    /// the order of the calls. Each call adds one arc; its name, written
+    /// last, is unique among the transition's inputs like any input's
     /// ([`BuildError::DuplicateArcName`](crate::BuildError::DuplicateArcName)).
     /// A transition whose inputs are a wiring adds its inhibitor arcs here
     /// as well.
@@ -1265,16 +1280,16 @@ impl TransitionBuilder<'_> {
         self
     }
 
-    /// Runs this transition's body on the thread that launches its firing,
-    /// within the launch, rather than on another: inside
+    /// Runs this transition function on the thread that launches its
+    /// firing, within the launch, rather than on another: inside
     /// [`fire`](crate::Net::fire), [`step`](crate::Net::step), a press or a
     /// run. A `fire` or a `step` lands it before it returns.
     ///
-    /// For a body that must run on that thread: one that touches state
+    /// For a function that must run on that thread: one that touches state
     /// tied to it, or that must not pay for the hand-over to another. Its
     /// real-time limit is checked when it returns, since nothing else can
     /// watch it: a late result is refused and the firing fails as
-    /// [timed out](crate::FailureKind::TimedOut), and a body that never
+    /// [timed out](crate::FailureKind::TimedOut), and a function that never
     /// returns holds the program. In a browser, which has no threads, only
     /// an inline transition can launch.
     ///
@@ -1308,10 +1323,11 @@ impl TransitionBuilder<'_> {
     /// Declares that its firings wait to be launched: when it is chosen, by
     /// a [`fire`](crate::Net::fire), a [`step`](crate::Net::step), a run, a
     /// fire control or a deep step, its firing is reserved, its tokens held
-    /// as a launch holds them, and its body does not start until the
-    /// firing is launched, by [`Net::launch`](crate::Net::launch), a
-    /// [launch control](crate::control::Control::launch) or a request on
-    /// the wire, which may hand it a value
+    /// as a launch holds them, and its transition function does not start
+    /// until the firing is launched, by
+    /// [`Net::launch`](crate::Net::launch), a [launch
+    /// control](crate::control::Control::launch) or a request on the wire,
+    /// which may hand it a value
     /// ([`FiringInfo::launch_value`](crate::FiringInfo::launch_value)).
     ///
     /// A reserved firing counts against the transition's auto-concurrency,
@@ -1366,15 +1382,17 @@ impl TransitionBuilder<'_> {
     }
 
     /// Gives this transition its own real-time limit: the real time one of its
-    /// firings may take, counted from its launch until its body returns,
-    /// whatever happens in between. A result that waits to be landed is not
-    /// late. Without one, the transition keeps to its net's default
+    /// firings may take, counted from its launch until its transition
+    /// function returns, whatever happens in between. A result that waits
+    /// to be landed is not late. Without one, the transition keeps to its
+    /// net's default
     /// ([`NetBuilder::real_time_limit`](crate::NetBuilder::real_time_limit)),
-    /// or else to [`DEFAULT_REAL_TIME_LIMIT`](crate::DEFAULT_REAL_TIME_LIMIT).
+    /// or else to
+    /// [`DEFAULT_REAL_TIME_LIMIT`](crate::DEFAULT_REAL_TIME_LIMIT).
     ///
     /// A firing that runs past it fails as
     /// [timed out](crate::FailureKind::TimedOut): its tokens go back with
-    /// their ids, and a run stops. A body cannot be stopped: it is
+    /// their ids, and a run stops. A function cannot be stopped: it is
     /// abandoned and runs on, its result and every write it tries into a
     /// net refused, and until it returns the net and every net inside it
     /// launch nothing ([`Net::abandoned`](crate::Net::abandoned)). A second
@@ -1563,15 +1581,17 @@ impl TransitionBuilder<'_> {
     /// and a net has no default for it. A second call replaces the first.
     ///
     /// The deadline is the first instant at which the firing is late: one
-    /// whose body has not returned when the clock reads it has failed, of
-    /// kind [`DeadlinePassed`](crate::FailureKind::DeadlinePassed), as one
-    /// that runs out of its
-    /// [real-time limit](TransitionBuilder::real_time_limit) fails: its
-    /// tokens put back, and its body abandoned if it still runs. Both apply,
-    /// and the one the net first finds passed ends it; where one look finds
-    /// both passed, the real-time limit is told. A deadline that fails (answers
-    /// nothing, panics, or answers an instant after the last a clock keeps)
-    /// fails the firing at its launch, before its body starts, of kind
+    /// whose transition function has not returned when the clock reads it
+    /// has failed, of kind
+    /// [`DeadlinePassed`](crate::FailureKind::DeadlinePassed), as one that
+    /// runs out of its [real-time
+    /// limit](TransitionBuilder::real_time_limit) fails: its tokens put
+    /// back, and its transition function abandoned if it still runs. Both
+    /// apply, and the one the net first finds passed ends it; where one
+    /// look finds both passed, the real-time limit is told. A deadline that
+    /// fails (answers nothing, panics, or answers an instant after the last
+    /// a clock keeps) fails the firing at its launch, before its transition
+    /// function starts, of kind
     /// [`NetFunction`](crate::FailureKind::NetFunction)
     /// ([`DeadlineFailed`](crate::DeadlineFailed)).
     ///
@@ -1623,7 +1643,7 @@ impl TransitionBuilder<'_> {
     /// let mut net = b.build()?;
     ///
     /// assert_eq!(net.enabling_degree(cook), 2, "three orders, two cooks");
-    /// // One step launches both, given threads for both bodies.
+    /// // One step launches both, given threads for both functions.
     /// let cooking = net.step_with(Launch { threads: NonZeroUsize::new(2), wait: false })?;
     /// assert_eq!(cooking.len(), 2);
     /// assert!(!net.is_enabled(cook), "both cooks are busy");
@@ -1763,13 +1783,13 @@ impl TransitionBuilder<'_> {
         self
     }
 
-    /// Counts `calls` of this transition's bodies for each thread of the
-    /// capacity in threads, 1 unless this says more: each
-    /// body in flight on a thread uses `1 / calls` of the capacity every
-    /// launch is judged against ([`Launch`](crate::Launch),
-    /// [`Mode`](crate::drivers::Mode)). For bodies that mostly wait on the
-    /// world outside: with 10 to a thread and 2 threads, 20 may run at
-    /// once, within the transition's
+    /// Counts `calls` of this transition's function for each thread of the
+    /// capacity in threads, 1 unless this says more: each transition
+    /// function in flight on a thread uses `1 / calls` of the capacity
+    /// every launch is judged against ([`Launch`](crate::Launch),
+    /// [`Mode`](crate::drivers::Mode)). For transition functions that
+    /// mostly wait on the world outside: with 10 to a thread and 2 threads,
+    /// 20 may run at once, within the transition's
     /// [auto-concurrency](TransitionBuilder::auto_concurrency). Each still
     /// runs on a thread of its own; the number says how much of the cap it
     /// counts for. A second call replaces the first.
@@ -1801,7 +1821,7 @@ impl TransitionBuilder<'_> {
     /// from [`build`](crate::NetBuilder::build) for 0, and
     /// [`BuildError::PerThreadInline`](crate::BuildError::PerThreadInline)
     /// for a number other than 1 on an [inline](TransitionBuilder::inline)
-    /// transition, whose body uses no thread;
+    /// transition, whose function uses no thread;
     /// [`BuildError::AsyncRefused`](crate::BuildError::AsyncRefused) for
     /// one on an async function, which uses none either.
     pub fn per_thread(&mut self, calls: u32) -> &mut Self {

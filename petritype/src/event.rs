@@ -49,8 +49,8 @@ use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 pub enum Event {
     /// A firing of a transition that
     /// [waits for its launch](crate::TransitionBuilder::waits_for_launch)
-    /// was reserved: its tokens are taken and held for it, and its body
-    /// waits for its [`Launched`](Event::Launched).
+    /// was reserved: its tokens are taken and held for it, and its
+    /// transition function waits for its [`Launched`](Event::Launched).
     ///
     /// It holds its tokens from here until the
     /// [`Landed`](Event::Landed) or [`Failed`](Event::Failed) with the same
@@ -90,7 +90,8 @@ pub enum Event {
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         times: Option<u32>,
     },
-    /// A firing was launched: its tokens are taken and its body may run.
+    /// A firing was launched: its tokens are taken and its transition
+    /// function may run.
     ///
     /// The transition is [in flight](crate::Net::in_flight) from here until
     /// the [`Landed`](Event::Landed) or [`Failed`](Event::Failed) with the
@@ -127,7 +128,7 @@ pub enum Event {
         /// not written.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         tokens: Option<Vec<InputToken>>,
-        /// The value its launch handed the body
+        /// The value its launch handed the transition function
         /// ([`Net::launch`](crate::Net::launch)):
         /// [`Value::None`](crate::control::Value::None) for every other
         /// firing; with serde it is then not written.
@@ -137,8 +138,9 @@ pub enum Event {
         )]
         launch_value: crate::control::Value,
         /// The room it reserved in each place with a capacity it may
-        /// produce into, and for its body's puts in the nets its tokens
-        /// carry, as [`FiringInFlight::room_reserved`](crate::FiringInFlight::room_reserved)
+        /// produce into, and for its transition function's puts in the nets
+        /// its tokens carry, as
+        /// [`FiringInFlight::room_reserved`](crate::FiringInFlight::room_reserved)
         /// lists it. Empty for most firings, and for one that was reserved,
         /// whose [`Reserved`](Event::Reserved) told it; with serde then not
         /// written.
@@ -161,9 +163,9 @@ pub enum Event {
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         times: Option<u32>,
     },
-    /// A firing landed: what its body produced is in its output places.
-    /// What it took and read was told by the [`Launched`](Event::Launched)
-    /// with the same `firing`.
+    /// A firing landed: what its transition function produced is in its
+    /// output places. What it took and read was told by the
+    /// [`Launched`](Event::Launched) with the same `firing`.
     Landed {
         /// The firing's id.
         firing: FiringId,
@@ -176,25 +178,28 @@ pub enum Event {
         /// A token passed on keeps the id its launch gave it while it stays
         /// in its net; through a port into another net it has its id there.
         produced: Vec<PlacedToken>,
-        /// The note its body set ([`FiringInfo::note`](crate::FiringInfo::note)):
-        /// what the firing meant. `None` when it set none; with serde it is
-        /// then not written.
+        /// The note its transition function set
+        /// ([`FiringInfo::note`](crate::FiringInfo::note)): what the firing
+        /// meant. `None` when it set none; with serde it is then not
+        /// written.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         note: Option<String>,
     },
-    /// A firing failed: its body failed or did what it may not, or what it
-    /// returned could not be placed (`kind` says which). Nothing landed.
+    /// A firing failed: its transition function failed or did what it may
+    /// not, or what it returned could not be placed (`kind` says which).
+    /// Nothing landed.
     Failed {
         /// The firing's id.
         firing: FiringId,
         /// The transition that failed.
         transition: TransitionId,
-        /// Whether the body failed or its result could not be placed.
+        /// Whether the transition function failed or its result could not
+        /// be placed.
         kind: FailureKind,
         /// The failure, rendered with `Display`, and a later failure of the
         /// same firing after it, if there is one
         /// ([`FiringFailed::error_text`](crate::FiringFailed::error_text)). A
-        /// panicking body reads `"panicked: ..."`
+        /// panicking transition function reads `"panicked: ..."`
         /// ([`Panicked`](crate::Panicked)); the value itself is on the
         /// [`FiringFailed`](crate::FiringFailed) the failing call returns.
         error: String,
@@ -290,11 +295,11 @@ pub enum Event {
         place: PlaceId,
         /// The new token's id, never seen before in this net.
         token: TokenId,
-        /// For a write the body of a firing made into this net, which a
-        /// token that firing took carries: that firing's id, in the net
-        /// that holds the token, whose [`Landed`](Event::Landed) follows.
-        /// `None` for a change a program made. With serde it is written
-        /// only when there is one.
+        /// For a write the transition function of a firing made into this
+        /// net, which a token that firing took carries: that firing's id,
+        /// in the net that holds the token, whose [`Landed`](Event::Landed)
+        /// follows. `None` for a change a program made. With serde it is
+        /// written only when there is one.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         firing: Option<FiringId>,
     },
@@ -307,21 +312,22 @@ pub enum Event {
         place: PlaceId,
         /// The retired token id, which will never be handed out again.
         token: TokenId,
-        /// As for [`Added`](Event::Added): the firing whose body made the
-        /// write, or `None` for a program's.
+        /// As for [`Added`](Event::Added): the firing whose transition
+        /// function made the write, or `None` for a program's.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         firing: Option<FiringId>,
     },
     /// A token changed in place, keeping its id and its position in the
     /// queue: a [`replace`](crate::Net::replace). No firing sends it: a
-    /// body changes a token by taking it and putting a new one back.
+    /// transition function changes a token by taking it and putting a new
+    /// one back.
     Mutated {
         /// The place holding the token.
         place: PlaceId,
         /// The token, whose id is unchanged (its label and JSON are not).
         token: TokenId,
-        /// As for [`Added`](Event::Added). A body changes no token in
-        /// place, so it is `None` here.
+        /// As for [`Added`](Event::Added). A transition function changes no
+        /// token in place, so it is `None` here.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         firing: Option<FiringId>,
     },
@@ -379,8 +385,9 @@ pub enum Event {
     ///    what ends it, within the call, under the place the token sits in;
     /// 2. when a firing produces the token, before its
     ///    [`Landed`](Event::Landed), under the place it landed in and the id
-    ///    that event announces for it, so that what the body wrote into its net
-    ///    is told before the firing ends, as the wire tells it;
+    ///    that event announces for it, so that what the transition function
+    ///    wrote into its net is told before the firing ends, as the wire
+    ///    tells it;
     /// 3. when a token arrives from outside ([`put`](crate::Net::put),
     ///    [`extend`](crate::Net::extend), [`set_tokens`](crate::Net::set_tokens),
     ///    [`replace`](crate::Net::replace), and their
@@ -529,9 +536,9 @@ pub enum FailureKind {
     /// taken, and a reserved firing stays reserved. `"parameter_copy"` with
     /// serde.
     ParameterCopy,
-    /// The body returned, and what it returned could not be placed: a
-    /// [`PlacementError`](crate::PlacementError) (an arc that is no
-    /// output arc of the transition, a token of the wrong type), a
+    /// The transition function returned, and what it returned could not be
+    /// placed: a [`PlacementError`](crate::PlacementError) (an arc that is
+    /// no output arc of the transition, a token of the wrong type), a
     /// [`PassOnRefused`](crate::PassOnRefused), a
     /// [`KeyRefused`](crate::KeyRefused), a write into a net it reaches
     /// that the net refused at landing, or a panic of the net's own code as
@@ -547,17 +554,18 @@ pub enum FailureKind {
     /// cancels. `"cancelled"`
     /// with serde, as on the wire.
     Cancelled,
-    /// The firing ran past its transition's real-time limit: its body had
-    /// not returned when its time was up, or returned late. The error is a
-    /// [`TimedOut`](crate::TimedOut). A body still running is abandoned
-    /// and runs on, and the net launches nothing until it returns
-    /// ([`Event::FunctionReturned`]). `"timed_out"` with serde, as on the
-    /// wire.
+    /// The firing ran past its transition's real-time limit: its transition
+    /// function had not returned when its time was up, or returned late.
+    /// The error is a [`TimedOut`](crate::TimedOut). A function still
+    /// running is abandoned and runs on, and the net launches nothing until
+    /// it returns ([`Event::FunctionReturned`]). `"timed_out"` with serde,
+    /// as on the wire.
     TimedOut,
     /// The firing had not landed when its net's clock read its
     /// [net-time deadline](crate::TransitionBuilder::net_time_deadline):
-    /// its body had not returned by then, or returned late. The error is a
-    /// [`DeadlinePassed`](crate::DeadlinePassed). Ended as a firing that
-    /// ran out of its real-time limit is. `"deadline_passed"` with serde.
+    /// its transition function had not returned by then, or returned late.
+    /// The error is a [`DeadlinePassed`](crate::DeadlinePassed). Ended as a
+    /// firing that ran out of its real-time limit is. `"deadline_passed"`
+    /// with serde.
     DeadlinePassed,
 }

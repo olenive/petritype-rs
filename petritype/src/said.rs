@@ -32,8 +32,8 @@ use crate::placement::PlacementError;
 pub struct NetMention<'a> {
     /// The net's id, when the failure knew it: a net the firing held, the
     /// net a firing failed or a choice was made in, and a net another net
-    /// was launched by. `None` for a net the body came by otherwise, one it
-    /// built itself, say.
+    /// was launched by. `None` for a net the transition function came by
+    /// otherwise, one it built itself, say.
     pub id: Option<NetId>,
     /// The error's own name for the net: the template that built it, or its
     /// id's `Debug` form, `NetId(7)`. `None` for a net the error names by
@@ -275,8 +275,8 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
                 ],
             )
         }
-        // A body's write beyond its arc's reach, which names the net it
-        // holds as the hold recorded it.
+        // A transition function's write beyond its arc's reach, which names
+        // the net it holds as the hold recorded it.
         NetError::BeyondReach { net, .. } | NetError::RemovalBeyondReach { net, .. } => {
             Said::of_pieces(
                 beyond_reach_pieces(error).expect("a refusal of a transition function's reach"),
@@ -296,9 +296,9 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
         ]),
         // A firing reserved or in flight in a net inside one an import was
         // refused into, at any depth, which names that net by where it is.
-        // A body meets it only on a net it did not come by through its
-        // firing, so the net is known to the caller neither by id nor by
-        // name.
+        // A transition function meets it only on a net it did not come by
+        // through its firing, so the net is known to the caller neither by
+        // id nor by name.
         NetError::InFlight {
             name,
             path,
@@ -343,8 +343,8 @@ fn selection(failed: &SelectionFailed) -> Said {
     )
 }
 
-/// What a [`FiringFailed`] a body passed on says: its transition, the net
-/// it failed in by its id, and what its own error said.
+/// What a [`FiringFailed`] a transition function passed on says: its
+/// transition, the net it failed in by its id, and what its own error said.
 fn firing(failed: &FiringFailed) -> Said {
     let mut said = Said::of_pieces(
         [Piece::Text(format!("transition {:?}", failed.name))]

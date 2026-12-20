@@ -2098,8 +2098,11 @@ fn nan_and_infinite_priorities_are_left_out_and_a_nan_is_an_error() {
     assert_eq!(s["marking"]["places"]["In"]["count"], 1);
 }
 
+/// A transition function that panics in the run's own turn stops the run
+/// as any failed firing does, `error_type` `"error"`, the panic in its
+/// words.
 #[test]
-fn a_panicking_body_stops_a_run_as_a_panic() {
+fn a_panicking_transition_function_stops_a_run_as_a_failed_firing() {
     let mut h = H::loaded("pipeline");
     for t in ["Double", "Tally"] {
         h.send("switch_off", json!({ "transition": t }));
@@ -2107,8 +2110,49 @@ fn a_panicking_body_stops_a_run_as_a_panic() {
     h.send("inject", json!({"place": "Panics", "token": 1}));
     let lines = h.send("start", json!({}));
     let stopped = find(&lines, "execution_stopped");
-    assert_eq!(stopped["error_type"], "panic");
+    assert_eq!(stopped["error_type"], "error");
     assert!(stopped["message"].as_str().unwrap().contains("kaboom"));
+}
+
+/// The same panic stops a run with the same `error_type` and words
+/// whichever call found its firing failed: the run's own turn, or the
+/// landing of a firing the program fired while the run's turn was held at
+/// a gate.
+#[test]
+fn a_panic_stops_a_run_alike_whichever_call_finds_its_firing_failed() {
+    let stopped = |lines: &[Value]| {
+        let stopped = find(lines, "execution_stopped");
+        (stopped["error_type"].clone(), stopped["message"].clone())
+    };
+    // The run's own turn fires `Boom`.
+    let mut h = H::loaded("pipeline");
+    for t in ["Double", "Tally"] {
+        h.send("switch_off", json!({ "transition": t }));
+    }
+    h.send("inject", json!({"place": "Panics", "token": 1}));
+    let own = stopped(&h.send("start", json!({})));
+
+    // The program fires `Boom` while the run's turn, `Double`, is held.
+    let gate = Gate::new();
+    let mut h = H::held_at("pipeline", &gate);
+    let started = h.send("start", json!({}));
+    assert_eq!(tags(&started), ["#2", "launched", "enabled"]);
+    gate.arrivals(1);
+    h.send("inject", json!({"place": "Panics", "token": 1}));
+    let fired = h.send("fire", json!({"transition": "Boom"}));
+    assert!(
+        !tags(&fired).contains(&"execution_stopped".to_owned()),
+        "{fired:#?}"
+    );
+    h.wakes.take(1);
+    let other = stopped(&h.feed(Input::Returned));
+    assert_eq!(
+        own,
+        (json!("error"), json!("panicked: kaboom")),
+        "the run's own turn"
+    );
+    assert_eq!(other, own, "a landing of the program's firing");
+    h.let_go(&gate, 1);
 }
 
 #[test]

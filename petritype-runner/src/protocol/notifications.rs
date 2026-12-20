@@ -478,7 +478,12 @@ pub enum Notification {
         /// `"waiting_for_launch"`, `"waiting_for_clock"` or
         /// `"until_reached"`.
         reason: String,
-        /// `"panic"` or `"error"`, for a failure.
+        /// For a failure, the runtime's word for it (PROTOCOL.md §6.3). This
+        /// runner's: `"error"` for a firing that failed, whatever it failed
+        /// with, a panic among them, and for a launch the net refused the
+        /// run; `"panic"` where the net's own code panicked outside any
+        /// firing and the runner caught it; `"selection"` where a choice
+        /// could not be made. The Python runner's is the exception's class.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error_type: Option<String>,
         /// The failure's text.

@@ -9,7 +9,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
-use petritype::{Firing, FiringId, Launch, Net, NetError, NetId, Outcome, Panicked, Reservation};
+use petritype::{Firing, FiringId, Launch, Net, NetError, NetId, Outcome, Reservation};
 
 use crate::errors::{CoreError, code_of};
 use crate::protocol::{ErrorCode, Fired, FiringStatus, Firings, Notification};
@@ -784,9 +784,9 @@ impl Owner {
     /// ran, a cancel excepted, whoever launched the firing (PROTOCOL.md
     /// §6.3), if there was one: true when it stopped. The run's own firing,
     /// `own` or its turn, stops it as [`stop_on_failure`] says; any other
-    /// with `error_type` `"error"` and the words its `failed` was told
-    /// with. A turn that has ended is let go of, so that a later `start`
-    /// does not stop on it.
+    /// with the words its `failed` was told with. Either way `error_type`
+    /// is `"error"`. A turn that has ended is let go of, so that a later
+    /// `start` does not stop on it.
     ///
     /// [`stop_on_failure`]: Owner::stop_on_failure
     fn stop_on_told(&mut self, own: Option<&petritype::Firing>, out: &mut Vec<Outgoing>) -> bool {
@@ -815,15 +815,17 @@ impl Owner {
     }
 
     /// Stops a run whose own firing failed, saying how, in the words its
-    /// `failed` was told with.
+    /// `failed` was told with, with `error_type` `"error"` whatever it
+    /// failed with, a panic among them, as PROTOCOL.md §6.3 says of a
+    /// firing that fails and as for one another call found failed
+    /// ([`stop_on_told`](Owner::stop_on_told)).
     fn stop_on_failure(&mut self, failed: &petritype::FiringFailed, out: &mut Vec<Outgoing>) {
-        let panicked = failed.error.downcast_ref::<Panicked>().is_some();
         let key = (failed_net(failed, self.loaded_ref()), failed.firing);
         let message = match self.loaded_ref().ends.get(&key).map(|end| &end.how) {
             Some(Err((_, error))) => error.clone(),
             _ => failed.error_text(),
         };
-        self.stop_on(if panicked { "panic" } else { "error" }, message, out);
+        self.stop_on("error", message, out);
     }
 
     /// Stops a run that could not go on, with `execution_stopped`, reason

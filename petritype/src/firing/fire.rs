@@ -974,22 +974,15 @@ impl Net {
     /// once it has ([`launch_due_tries`](Net::launch_due_tries)). Hands
     /// back the firings whose tries it launched.
     pub(crate) fn launch_tries_here(&mut self) -> Vec<Firing> {
-        self.launch_tries_waking(None)
-    }
-
-    /// [`launch_tries_here`](Net::launch_tries_here), each try whose net
-    /// gives it nothing to call when its transition function returns
-    /// calling `wake`.
-    pub(crate) fn launch_tries_waking(&mut self, wake: Option<&Wake>) -> Vec<Firing> {
         let capacity = Capacity::with(self.threads, self.in_use_deep());
-        let (capacity, tried) = self.launch_tries_within(capacity, wake);
-        drop(capacity);
-        tried
+        self.launch_tries_within(capacity, None).1
     }
 
     /// [`launch_tries_here`](Net::launch_tries_here) within `capacity`,
-    /// handed back with what it took counted in.
-    fn launch_tries_within(
+    /// handed back with what it took counted in, each try whose net gives
+    /// it nothing to call when its transition function returns calling
+    /// `wake`.
+    pub(super) fn launch_tries_within(
         &mut self,
         capacity: Capacity,
         wake: Option<&Wake>,

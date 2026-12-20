@@ -1209,3 +1209,167 @@ fn a_try_inside_the_loaded_net_launches_at_the_runners_wake() {
         "{landed:#?}"
     );
 }
+
+/// Every capacity in threads `lines` tell, as threads in use: each count
+/// over its share, summed.
+fn capacities_told(lines: &[Value]) -> Vec<f64> {
+    fn each(value: &Value, out: &mut Vec<f64>) {
+        match value {
+            Value::Object(fields) => {
+                if let (Some(_), Some(Value::Array(in_use))) =
+                    (fields.get("threads"), fields.get("in_use"))
+                {
+                    out.push(
+                        in_use
+                            .iter()
+                            .map(|pair| pair[1].as_f64().unwrap() / pair[0].as_f64().unwrap())
+                            .sum(),
+                    );
+                }
+                fields.values().for_each(|field| each(field, out));
+            }
+            Value::Array(items) => items.iter().for_each(|item| each(item, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    lines.iter().for_each(|line| each(line, &mut out));
+    out
+}
+
+/// A try due in a net inside launches at the runner's wake only where it
+/// fits the loaded net's capacity in threads, counted over the whole tree.
+/// Loaded with one thread, `Work`, held at a gate, holds it when the next
+/// try of `Charge` comes due in the net at `Tills`: the wake leaves the try
+/// waiting and tells nothing above the one thread. Once `Work` has
+/// returned, the wake that lands it launches the try.
+#[test]
+fn a_try_inside_waits_at_the_runners_wake_for_a_thread_of_the_tree() {
+    let hand = ManualTime::new(nine());
+    let source = hand.clone();
+    let gate = Gate::new();
+    let held = gate.clone();
+    let mut owner = Owner::new(
+        vec![NetEntry::new("busy-tills", move |_| {
+            let mut inner = NetBuilder::new();
+            let orders = inner.place::<u32>("Orders");
+            let paid = inner.place::<u32>("Paid");
+            inner.seed(orders, [1]);
+            let calls = std::sync::atomic::AtomicBool::new(false);
+            inner
+                .transition(
+                    "Charge",
+                    (TakeArc::new(orders).named("order"),),
+                    (paid.named("paid"),),
+                    move |order: Lent<u32>| {
+                        if calls.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                            Ok((*order,))
+                        } else {
+                            Err(Declined)
+                        }
+                    },
+                )
+                .tries(2);
+            let mut b = NetBuilder::new();
+            b.clock(Clock::real().source(source.clone()));
+            let tills = b.place_nested::<Net>("Tills");
+            let work_in = b.place::<u32>("WorkIn");
+            let out = b.place::<u32>("Out");
+            b.seed(tills, [inner.build()?]);
+            b.seed(work_in, [1]);
+            let held = held.clone();
+            b.transition(
+                "Work",
+                (TakeArc::new(work_in).named("job"),),
+                (out.named("done"),),
+                move |job: Lent<u32>| {
+                    held.pass();
+                    (*job,)
+                },
+            );
+            Ok(b.build()?)
+        })],
+        Default::default(),
+        Duration::from_secs(30),
+    );
+    let wakes = Wakes::of(&mut owner);
+    let mut next = 0;
+    let mut send = |owner: &mut Owner, method: &str, params: Value| {
+        next += 1;
+        lines(settle(
+            owner,
+            &wakes,
+            Input::Request(Request {
+                id: next.to_string(),
+                method: method.into(),
+                params,
+            }),
+            false,
+        ))
+    };
+    let mut told = send(
+        &mut owner,
+        "load",
+        json!({"net": "busy-tills", "threads": 1}),
+    );
+    assert_eq!(told.last().unwrap()["result"]["status"], "loaded");
+    let fired = send(&mut owner, "fire", json!({}));
+    assert!(
+        nested_methods(&fired).contains(&"try_failed".to_owned()),
+        "{fired:#?}"
+    );
+    told.extend(fired);
+    // The first call's thread tells of its return after the fire landed it.
+    wakes.take(1);
+    told.extend(send(&mut owner, "fire", json!({"transition": "Work"})));
+    gate.arrivals(1);
+    assert_eq!(
+        owner.wake_in(),
+        Some(Duration::from_secs(1)),
+        "woken at the next try"
+    );
+
+    hand.move_on(Duration::from_secs(1));
+    let woken = lines(owner.handle(Input::Tick));
+    assert!(
+        !nested_methods(&woken).contains(&"try_launched".to_owned()),
+        "the try waits for the tree's one thread: {woken:#?}"
+    );
+    told.extend(woken);
+    let state = send(&mut owner, "get_state", json!({}));
+    assert_eq!(
+        state[0]["result"]["capacity"]["in_use"],
+        json!([[1, 1]]),
+        "{state:#?}"
+    );
+
+    gate.open();
+    wakes.take(1);
+    let landed = lines(owner.handle(Input::Returned));
+    assert_eq!(
+        landed
+            .iter()
+            .find(|line| line["method"] == "landed")
+            .map(|line| &line["params"]["transition"]),
+        Some(&json!("Work")),
+        "{landed:#?}"
+    );
+    assert!(
+        nested_methods(&landed).contains(&"try_launched".to_owned()),
+        "the wake that lands Work launches the try: {landed:#?}"
+    );
+    told.extend(landed);
+    wakes.take(1);
+    let charged = lines(owner.handle(Input::Returned));
+    assert!(
+        nested_methods(&charged).contains(&"landed".to_owned()),
+        "{charged:#?}"
+    );
+    told.extend(charged);
+    let capacities = capacities_told(&told);
+    assert!(!capacities.is_empty());
+    assert!(
+        capacities.iter().all(|&in_use| in_use <= 1.0),
+        "nothing told above the one thread: {capacities:?}"
+    );
+}

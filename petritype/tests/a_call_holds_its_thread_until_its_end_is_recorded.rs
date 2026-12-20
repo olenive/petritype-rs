@@ -659,6 +659,124 @@ fn a_run_launches_nothing_on_the_thread_of_a_function_come_home_until_it_lands()
     );
 }
 
+/// The net around `Till`, a net in its place `Desk` whose `Charge`, on a
+/// thread, of two tries, declines its first call; and the net's own
+/// `Work`, held at a gate: each with one token, on a simulated clock that
+/// stands still.
+struct Counter {
+    net: Net,
+    desk: PlaceRef<Net>,
+    charge: TransitionId,
+    work: TransitionId,
+    gate: Gate,
+}
+
+fn counter() -> Counter {
+    let gate = Gate::new();
+    let mut inner = NetBuilder::new();
+    let orders = inner.place::<u32>("Orders");
+    let paid = inner.place::<u32>("Paid");
+    inner.seed(orders, [1]);
+    let calls = AtomicBool::new(false);
+    let charge = inner
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid").passing_on("order"),),
+            move |order: Lent<u32>| -> Result<(PassOn<u32>,), Declined> {
+                if calls.swap(true, Ordering::SeqCst) {
+                    Ok((order.pass_on(),))
+                } else {
+                    Err(Declined)
+                }
+            },
+        )
+        .tries(2)
+        .id();
+    let till = inner.build().unwrap();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let desk = b.place_nested::<Net>("Desk");
+    let work_in = b.place::<u32>("WorkIn");
+    let out = b.place::<u32>("Out");
+    b.seed(desk, [till]);
+    b.seed(work_in, [1]);
+    let work = gated(&mut b, "Work", work_in, out, &gate);
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    Counter {
+        net,
+        desk,
+        charge,
+        work,
+        gate,
+    }
+}
+
+/// The calls on threads in use, in threads: each count over its
+/// `per_thread`, summed.
+fn threads_used(net: &Net) -> f64 {
+    net.threads_in_use()
+        .iter()
+        .map(|(per_thread, count)| *count as f64 / f64::from(per_thread.get()))
+        .sum()
+}
+
+/// A deep catch-up launches a try due in a net inside only where it fits
+/// the capacity of the whole tree, the cap of the net asked. With one
+/// thread, `Work` holds it, and `Charge`'s second try comes due in the net
+/// at `Desk`: the catch-up leaves it waiting, between tries, and the count
+/// stays at one call. Once `Work` has returned, the next deep catch-up lands
+/// it and then launches the try on the thread it frees.
+#[test]
+fn a_deep_catch_up_launches_a_try_inside_only_within_the_tree_s_capacity() {
+    let Counter {
+        mut net,
+        desk,
+        charge,
+        work,
+        gate,
+    } = counter();
+    let charging = inside(&mut net, desk, |inner| {
+        let charging = inner.fire_with(charge, capped(1)).unwrap().expect("named");
+        inner.wait(std::slice::from_ref(&charging)).unwrap();
+        charging
+    });
+    assert!(charging.is_between_tries(), "its first call declined");
+    // Heard from here on, by every function in the tree.
+    let returns = Returns::of(&mut net);
+    let working = net.fire_with(work, capped(1)).unwrap().expect("named");
+    assert_eq!(net.threads(), NonZeroUsize::MIN);
+    assert_eq!(net.threads_in_use(), one_at(1), "Work's call");
+    net.advance().unwrap();
+    told(&mut net);
+
+    assert_eq!(net.catch_up_deep(), []);
+    assert_eq!(
+        net.threads_in_use(),
+        one_at(1),
+        "the try waits for the tree's one thread"
+    );
+    assert!(charging.is_between_tries(), "its try is not launched");
+    assert_eq!(told(&mut net), []);
+
+    gate.open();
+    returns.next();
+    let ended = net.catch_up_deep();
+    assert_eq!(ended, std::slice::from_ref(&working));
+    assert!(landed(&working));
+    assert!(
+        threads_used(&net) <= 1.0,
+        "{:?} in use",
+        net.threads_in_use()
+    );
+    assert!(!charging.is_between_tries(), "its try launched");
+    returns.next();
+    net.catch_up_deep();
+    assert!(landed(&charging), "its second call charged");
+    assert!(net.threads_in_use().is_empty());
+}
+
 /// An unnamed fire that tells a return in a net inside as it enters it
 /// judges what follows by the count after it. With one thread, `Work`'s
 /// function, abandoned in the net at `Desk` with its token put back, has

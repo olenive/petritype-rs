@@ -9,6 +9,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Weak};
 
+use crate::capacity::Capacity;
 use crate::clock::{DueKind, SystemTime};
 use crate::encapsulated::{Hold, RefusedNets};
 use crate::error::{FiringFailed, LaterFailure, Panicked, WaitFailed, failure_text};
@@ -551,11 +552,15 @@ fn held_by_switch(id: FiringId, name: &str) -> String {
 
 /// What a walk down a tree from the net asked keeps as it goes
 /// ([`Net::catch_up_deep`]): the nets the nets around the one it is in hold,
-/// by id, and the watch of every function abandoned in the tree, or in a net
-/// around it that lent it or one it replaced, as found so far.
+/// by id; the watch of every function abandoned in the tree, or in a net
+/// around it that lent it or one it replaced, as found so far; and the
+/// capacity in threads of the whole tree, the cap of the net asked and the
+/// count of every call on a thread in it, kept as each net it enters lands,
+/// fails and launches, which every try it launches is judged against.
 struct Walk {
     above: Vec<NetId>,
     abandoned: Vec<Arc<FunctionWatch>>,
+    capacity: Capacity,
 }
 
 impl Walk {
@@ -588,12 +593,16 @@ impl Net {
     /// which launch nothing new, and nowhere while a function the engine
     /// abandoned runs in the tree, or in a net around it that lent it
     /// ([`function_still_running`](Net::function_still_running)), one a net
-    /// found out of time on the way down included. What a program that
-    /// drives a tree from outside does at its wake, a protocol runner among
-    /// them, so that a try of a net inside launches without a call on that
-    /// net. Hands back every firing it ended, each net's in the order of
-    /// their ids and a net's before those inside it, those of a net inside
-    /// with the way down to it ([`Firing::path`]).
+    /// found out of time on the way down included. A try anywhere launches
+    /// only where its call fits the capacity in threads of this net,
+    /// [`threads`](Net::threads), beside what is [in
+    /// use](Net::threads_in_use) here and in every net inside, as the walk
+    /// has left it. What a program that drives a tree from outside does at
+    /// its wake, a protocol runner among them, so that a try of a net inside
+    /// launches without a call on that net. Hands back every firing it
+    /// ended, each net's in the order of their ids and a net's before those
+    /// inside it, those of a net inside with the way down to it
+    /// ([`Firing::path`]).
     pub fn catch_up_deep(&mut self) -> Vec<Firing> {
         let mut ended = Vec::new();
         let wake = self.wake.clone();
@@ -604,6 +613,7 @@ impl Net {
                 .into_iter()
                 .map(|each| each.watch)
                 .collect(),
+            capacity: Capacity::with(self.threads, self.in_use_deep()),
         };
         self.catch_up_from(&[], &mut ended, wake.as_ref(), false, &mut walk);
         ended
@@ -612,9 +622,9 @@ impl Net {
     /// [`catch_up_deep`](Net::catch_up_deep) of this net, `way` the way
     /// down to it from the net asked, into `ended`, each try it launches
     /// calling `wake`, the net asked's, when its transition function
-    /// returns. Where `held`, a net around holds it still
-    /// ([`Net::holds_still`]), and it launches no try, nor while a function
-    /// `walk` knows abandoned runs.
+    /// returns, and judged against the tree's capacity `walk` keeps. Where
+    /// `held`, a net around holds it still ([`Net::holds_still`]), and it
+    /// launches no try, nor while a function `walk` knows abandoned runs.
     fn catch_up_from(
         &mut self,
         way: &[crate::deep::Level],
@@ -623,11 +633,20 @@ impl Net {
         held: bool,
         walk: &mut Walk,
     ) {
+        // What the landings and failures here gave back, or a return told,
+        // is free for the tries the walk launches from here on.
+        let before = self.in_use_deep();
         let mut own = self.land_and_fail();
+        let after = self.in_use_deep();
+        if before != after {
+            walk.capacity.recount(&before, &after);
+        }
         walk.note_abandoned(self);
         if !held && !walk.abandoned_runs() {
+            let (capacity, tried) = self.launch_tries_within(walk.capacity.clone(), wake);
+            walk.capacity = capacity;
             own.extend(
-                self.launch_tries_waking(wake)
+                tried
                     .into_iter()
                     .filter(|firing| firing.outcome().is_some()),
             );

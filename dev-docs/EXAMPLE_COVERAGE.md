@@ -179,7 +179,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | Changed while loaded (`set_param`, `SetNetParam`) | wildlife [06], transit [05], depot [23] | wildlife, rooms | wildlife (?7) | *wildlife* |
 | An unknown or ill-typed parameter refused | transit [05] | | | |
 | A transition's keyword arguments (Python `kwargs`) | | stats-ema | | |
-| Load parameters of a registered factory | transit [05] (declared, with its default, in `describe`); given at `load`: slow-body Py, slow-office Rs | transit | | |
+| Load parameters of a registered factory | transit [05] (declared, with its default, in `describe`); given at `load`: slow-function Py, slow-office Rs | transit | | |
 
 ### 1.8 Transitions
 
@@ -212,7 +212,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | A reservation counting against the auto-concurrency | traffic-light [08], post-office [19] | | | |
 | A reservation of a switched-off transition: not launched, refused `not_enabled` by transition, by firing id and by a press, and standing with its room | kiln [28] (`Load`) | | | |
 | One reservation cancelled, switched on or off: by `cancel` and by a cancel control | kiln [28] (`Load`) | | | |
-| A long transition function watched while it runs | slow-body Py, slow-office Rs (process tests only) | | | *slow-body* |
+| A long transition function watched while it runs | slow-function Py, slow-office Rs (process tests only) | | | *slow-function* |
 | Controls declared on the net (`press`) | traffic-light [08], with a fire control that reserves and a `select` launch control; kiln [28], two buttons with functions of their own and a node but no action, which remove and replace a pot, and a switch, a launch and a cancel control on `Load` | traffic-light (?9), parcel-sorter (a `ControlSpec` map in marimo) | traffic-light | traffic-light, *traffic-light* |
 | Auto-concurrency above 1, and an enabling degree above 1 | roll-call [17] (`Check the Front`), kitchen [30] (`Cover`, a take and a read on one place) | | | |
 | Enabled with degree 0, waiting for a free token: one being read | roll-call [17] (`Dismiss`), traffic-light [08] (also a reservation's read), transit [05] | | | |
@@ -225,7 +225,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | Mechanic | Conformance nets (shared transcripts) | Python examples | Rust examples | Viewer |
 |---|---|---|---|---|
 | Seeds (initial marking) | all but shop, workshop, depot (empty at load) | most | most | all |
-| Port places | all but stepping-rules, ballroom, slow-body | shop, traffic-light, levels, wildlife, transit, traffic-monitor | shop, traffic-light, wildlife, transit, levels | levels-v, traffic-light |
+| Port places | all but stepping-rules, ballroom, slow-function | shop, traffic-light, levels, wildlife, transit, traffic-monitor | shop, traffic-light, wildlife, transit, levels | levels-v, traffic-light |
 | Exposed net | workshop [12], cellar [13], post-office [19] (also a carried net) | | | *post-office* |
 | A write refused by an encapsulated net | levels [09], transit [05], post-office [19] | | traffic-light (tests only) | *post-office* |
 | Subnet places | levels [09], groups [11], workshop [12], cellar [13], harbour [14], odd-names [15] | levels | levels | levels-v, *levels*, ~levels |
@@ -287,7 +287,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | Mechanic | Conformance nets (shared transcripts) | Python examples | Rust examples | Viewer |
 |---|---|---|---|---|
 | `describe` | all but [02]–[04], [21], [26], [27] | | | remote |
-| `load`, with factory parameters | slow-body Py, slow-office Rs (process tests only) | | | remote |
+| `load`, with factory parameters | slow-function Py, slow-office Rs (process tests only) | | | remote |
 | `get_state` and `get_place_tokens` (paged) | parcel-distribution [01, 02, 04], wildlife [06], and most others | | | all remote tests |
 | `get_token` | [02], [04]–[09], [13], [15], [22], [24] | | | |
 | `start` and `execution_stopped` | parcel-distribution [04], stepping-rules [10], ballroom [21], traffic-light [08] and bakery [27] (`waiting_for_launch`); `start` alone, hosted 24/7: shop [07]; `transition_failed` for a host's `launch` that fails while the net runs, after a host's `cancel` of the run's reservation that stopped nothing: workshop [12] (`Pack`, 24/7) | | | test-server |
@@ -326,7 +326,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | `nested` (inner events) | [05], [09], [10], [12], [14], [15], [18], [19] | | | *transit*, *levels* |
 | `idle` | shop [07] | | | |
 | `enabled` telling only the degrees that changed | all with a firing; a degree above 1 in [17] | | | |
-| `heartbeat` | | | | *slow-body* |
+| `heartbeat` | | | | *slow-function* |
 | Refusals | `not_loaded`, `unknown_net`, `unknown_place`, `unknown_method` [01]; `unknown_token`, `invalid_token` [02]; `unknown_transition` [02, 03]; `not_enabled` [02, 08, 28]; `not_due`, `due_first` [25]; `outranked` [17, 25]; `function_still_running` [12]; `encapsulated_net` [05, 09, 19]; `invalid_params` [05, 06, 08, 09, 15, 16, 23]; `unknown_control` [08]; `not_reserved` [08, 28]; `held_by_firing` [19]; `place_full` [18, 28]; in runner tests only: `below_minimum`, `not_serializable`, `waiting_for_thread`, `thread_unavailable`, `net_function_failed`, a launched firing cancelled by `reset` or `load`, a request beside a running net's firing; `net_held` in none (the core's tests, and its word in the runner's) | | | |
 
 ### 1.13 Drawing (Graphviz/dot and the viewer)
@@ -405,7 +405,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 - **stats-ema:** one value named for two arcs; a transition's keyword arguments; the relationship graph.
 - **web-scrape:** a result routed by its type.
 - **shop:** Rust wiring by struct fields (`#[derive(Inputs)]`, `#[derive(Outputs)]`); hosting 24/7, `idle` and `stop` over the wire.
-- **slow-body (Py) and slow-office (Rs), one net in each library, process tests only:** `load` with factory parameters given (also the Rust runner's `owner.rs`, nets `pipeline` and `picky`); slow-office: a transition function's `println!` on stderr over real pipes (`process.rs` `a_session_over_real_pipes`).
+- **slow-function (Py) and slow-office (Rs), one net in each library, process tests only:** `load` with factory parameters given (also the Rust runner's `owner.rs`, nets `pipeline` and `picky`); slow-office: a transition function's `println!` on stderr over real pipes (`process.rs` `a_session_over_real_pipes`).
 
 **Covered by unit tests alone** (by no net above):
 
@@ -421,11 +421,11 @@ nets that each show several mechanics, without losing any mechanic. So:
 - A whole list passed on at once (Rust `PassOnAll`), and a loan compared as its token (Rust `passing_on.rs`).
 - A placement's order into one place against results by position and by name (Rust `output_arcs_sharing_a_place.rs`, the search property `place_limits_reset_arc_truncation`).
 - Large data shared and never copied: Python's `Shared[...]` field (`test_shared.py`). The time-series net, whose tokens hold an array, would be the place to show it.
-- `heartbeat` (Python `test_runner_slow_body.py`, viewer `remote_process.rs`).
+- `heartbeat` (Python `test_runner_slow_function.py`, viewer `remote_process.rs`).
 - Wiring beyond the shop's (`petritype/tests/wiring.rs`): a field filled by a net parameter (`Param`), a struct of arcs as one input position beside a plain arc and a parameter, one wiring reused by two transitions, an `Option` output field (zero or one token).
 - Over the wire, in the Rust runner's tests: `not_serializable` (`owner.rs` `inject_adds_a_token_and_answers_with_its_id`, `net_names.rs` `an_inject_s_answer_names_the_place_alone`); `get_token` of a token with no JSON form, `kind: "text"` (`owner.rs`).
 
-**A runner net in one library only, with no transcript:** `slow-body` (Python), and `slow-office` (Rust runner example `slow_functions.rs`, process tests only).
+**A runner net in one library only, with no transcript:** `slow-function` (Python), and `slow-office` (Rust runner example `slow_functions.rs`, process tests only).
 
 Every other conformance net exists in both libraries, the twins agreeing (section 3).
 
@@ -459,7 +459,7 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
 | bakery | Py + Rs runner; also the viewer's example `bakery`, in process, and its stand-in server | 10/6 | the four timings, two length parameters, a priority over timed transitions, a timed transition that waits for its launch, a net-time deadline, a transition function on a thread held until an inline one lets it go, exposed; [25]–[27] | timed transitions; a net-time deadline; runs by the clock |
 | kiln | Py + Rs runner | 7/5; crate 1/0 | capacities 6 and 3, a minimum of 2 that a firing fills, a crate's capacity of 2, a weight of 2 that waits for its launch with auto-concurrency 2, reset arcs with a least of 1, a take with a reach that passes on, passed on to its own place, a full crate passed over, held back by its own reservation's room, by room in a crate and by a minimum, `left_behind` by a minimum, `place_full` while pots are out, a port, two button controls with functions of their own on `Shelf`, which remove and replace a pot, and a switch, a launch and a cancel control on `Load`, and a batch transition `Throw` that takes two lumps a time, reads the wheel once and throws a pot a time, 2 to 3 times; [28], [29] | batch firing; a minimum; a second firing held back by a reservation's room; a token passed over for want of room in its net; a control's remove and replace; a switched-off reservation not launched; one reservation cancelled |
 | **Runner nets in one library** | | | | |
-| slow-body | Py `tests/protocol_nets/slow_body.py` only | 2/1 | a sleeping transition function, a load parameter | heartbeat while a Python transition function runs (viewer test) |
+| slow-function | Py `tests/protocol_nets/slow_function.py` only | 2/1 | a sleeping transition function, a load parameter | heartbeat while a Python transition function runs (viewer test) |
 | slow-office | Rs `petritype-runner/examples/slow_functions.rs` only | 4/1; clerk 2/1 | a carried net, a read arc whose transition function runs off the owner's thread beside an inner one run inline, load parameters, slow transition functions, a `println!` on stderr | — |
 | **Examples** | | | | |
 | quickstart | Py `examples/quickstart.py` + Rs `quickstart.rs` (differ: arc names, a stop after 3, Rust prints dot) | 2/1 | take, output, run | — |
@@ -488,7 +488,7 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
 - **Nets that show a single mechanic:**
   - quickstart (take and output);
   - odd-names (names);
-  - slow-body and slow-office (a slow transition function).
+  - slow-function and slow-office (a slow transition function).
 - **Nets whose every mechanic another net also shows:** quickstart.
 - **Clusters that overlap heavily:**
   - Levels: one net; the viewer keeps hand-made subnet nets only where a test needs a shape it lacks.

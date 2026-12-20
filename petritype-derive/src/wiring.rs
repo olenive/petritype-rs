@@ -1,5 +1,5 @@
-//! `#[derive(Inputs)]` and `#[derive(Outputs)]`: a body's inputs and
-//! outputs wired to a net by field name (DESIGN §4.4, §4.5).
+//! `#[derive(Inputs)]` and `#[derive(Outputs)]`: a transition function's
+//! inputs and outputs wired to a net by field name (DESIGN §4.4, §4.5).
 //!
 //! Each derive reads a struct with one named field per input or output and
 //! writes a second struct, the *wiring*, with the same field names and one
@@ -28,7 +28,8 @@ struct Side {
     key: &'static str,
     /// How many lifetimes the struct may have.
     lifetimes: usize,
-    /// A union has no fields a body could take or return by name.
+    /// A union has no fields a transition function could take or return by
+    /// name.
     union: &'static str,
     /// An enum is a choice, and a wiring fills every field.
     enumeration: &'static str,
@@ -93,7 +94,7 @@ const OPTION: &str = "expected `arcs = \"Name\"`, `inputs = \"Name\"`, `outputs 
 /// A struct the derive accepts: its name, visibility and fields, and the
 /// names the expansion gives the wiring and its parts.
 struct Shape<'a> {
-    /// The struct the body takes or returns.
+    /// The struct the transition function takes or returns.
     name: &'a Ident,
     /// Its visibility, which the wiring and its fields copy.
     vis: &'a syn::Visibility,
@@ -189,7 +190,8 @@ pub(crate) fn inputs(input: &DeriveInput) -> Result<TokenStream2> {
     let mut describes = Vec::new();
     for ((field, ty), param) in fields.iter().zip(params) {
         // Spanned at the field, so that "required by this bound" points at
-        // the field of the struct the body takes, which names it.
+        // the field of the struct the transition function takes, which
+        // names it.
         let span = field.span();
         let bound = shape.krate_in_bound(span);
         let borrows = lifetime.is_some_and(|lifetime| mentions(ty, lifetime));
@@ -274,8 +276,8 @@ pub(crate) fn inputs(input: &DeriveInput) -> Result<TokenStream2> {
     Ok(quote!(#items #impls))
 }
 
-/// Generates the struct of outputs for a struct a body returns, and the
-/// impl that makes returning it the named form.
+/// Generates the struct of outputs for a struct a transition function
+/// returns, and the impl that makes returning it the named form.
 pub(crate) fn outputs(input: &DeriveInput) -> Result<TokenStream2> {
     let shape = shape(input, &OUTPUTS)?;
     let Shape {

@@ -110,8 +110,9 @@ pub enum Entry {
             serde(deserialize_with = "core_form::placed_tokens")
         )]
         produced: Vec<PlacedToken>,
-        /// The note its body set, which the model does not read: `None`
-        /// when it set none; with serde it is then not written.
+        /// The note its transition function set, which the model does not
+        /// read: `None` when it set none; with serde it is then not
+        /// written.
         #[cfg_attr(
             feature = "serde",
             serde(default, skip_serializing_if = "Option::is_none")
@@ -124,7 +125,8 @@ pub enum Entry {
         firing: FiringId,
         /// The transition that failed.
         transition: TransitionId,
-        /// Whether the body failed or its result could not be placed.
+        /// Whether the transition function failed or its result could not
+        /// be placed.
         #[cfg_attr(feature = "serde", serde(deserialize_with = "core_form::failure_kind"))]
         kind: FailureKind,
         /// The failure, as the event rendered it.

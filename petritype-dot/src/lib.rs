@@ -36,11 +36,11 @@
 //! | highlighted node | `color=magenta` (`color=red` for a failure), `penwidth=2` on a place and `3` on a transition; an in-flight transition keeps its gold, as in Python |
 //! | input arc, the head at the transition: what it does | an arc that takes or reads keeps Graphviz's arrowhead; an [`InhibitorArc`](petritype::InhibitorArc), the literature's small circle, `arrowhead=odot`; an arc of a kind this version does not know, `arrowhead=none, headlabel="?"` |
 //! | input arc, the line: whether tokens stay, and whether there is a filter | `color=black` for an arc that takes; `style=dotted, color=dimgray` for one whose tokens stay, a read and an inhibitor arc; `style=dashed` for an arc with a [filter](petritype::TakeArc::filter), in the same colours (Graphviz has no line of dashes and dots by turns, so a read with a filter is dashed in the read's grey); `penwidth=1` |
-//! | input arc, the tail at the place: how many | nothing for a take or a read arc of one token; `taillabel="<n>"` for one that declares a [list](petritype::TakeArc::list_of), a 1 included, so that a number means the body is handed a list, and for an inhibitor arc's count above 1; `dir=both, arrowtail=obox`, a hollow square, for a [`ResetArc`](petritype::ResetArc) or a [`SurveyArc`](petritype::SurveyArc) with no least; `dir=both, arrowtail=box`, a filled square, for one with a least, and a least above 1 as `taillabel="<n>"` beside the square, since Graphviz cannot write inside it; for an arc that [cancels what is reserved](petritype::TakeArc::cancels_reserved), `cancels reserved` on a line of its own above any number, `taillabel="cancels reserved"` or `taillabel="cancels reserved\n3"` |
-//! | an input arc that names the places it [reaches](petritype::TakeArc::reaching) | drawn as any arc that takes, with no words: what its body changes is drawn as arrows at the place it takes from |
+//! | input arc, the tail at the place: how many | nothing for a take or a read arc of one token; `taillabel="<n>"` for one that declares a [list](petritype::TakeArc::list_of), a 1 included, so that a number means the transition function is handed a list, and for an inhibitor arc's count above 1; `dir=both, arrowtail=obox`, a hollow square, for a [`ResetArc`](petritype::ResetArc) or a [`SurveyArc`](petritype::SurveyArc) with no least; `dir=both, arrowtail=box`, a filled square, for one with a least, and a least above 1 as `taillabel="<n>"` beside the square, since Graphviz cannot write inside it; for an arc that [cancels what is reserved](petritype::TakeArc::cancels_reserved), `cancels reserved` on a line of its own above any number, `taillabel="cancels reserved"` or `taillabel="cancels reserved\n3"` |
+//! | an input arc that names the places it [reaches](petritype::TakeArc::reaching) | drawn as any arc that takes, with no words: what its transition function changes is drawn as arrows at the place it takes from |
 //! | a place that holds nets, which an arc that reaches takes from | `shape=Mrecord`, its fill, style and outline as a place's: one box with rounded corners, its label a record with the place's label as the title and a cell for each place of the carried nets that a reach of any arc at that place names, in the order first named, showing that place's name; the cells are named `reach0`, `reach1`, ... by position, and for a port of a subnet place that holds nets, inside the port's cell, `port<k>reach0`, ... |
-//! | a reach entry: what the body puts | an arrow from the transition to the entry's cell, `color=black, penwidth=1, headport=reach<k>`, with `headlabel` as an output arc of the same numbers writes it: `passes on <arc>` where it passes on, then its count where it is not the default; a name alone, which puts any number, `0..any`; none for an entry that states a removal alone, which puts none |
-//! | a reach entry: what the body removes | an arrow from the entry's cell to the transition, `color=black, penwidth=1, tailport=reach<k>`, with `taillabel` its number where it is not exactly one, `2`, `0..2`, `1..any`; none for an entry that states no removal |
+//! | a reach entry: what the transition function puts | an arrow from the transition to the entry's cell, `color=black, penwidth=1, headport=reach<k>`, with `headlabel` as an output arc of the same numbers writes it: `passes on <arc>` where it passes on, then its count where it is not the default; a name alone, which puts any number, `0..any`; none for an entry that states a removal alone, which puts none |
+//! | a reach entry: what the transition function removes | an arrow from the entry's cell to the transition, `color=black, penwidth=1, tailport=reach<k>`, with `taillabel` its number where it is not exactly one, `2`, `0..2`, `1..any`; none for an entry that states no removal |
 //! | output arc | `color=black, penwidth=1`; its name is the inspector's to show, but where it shares its place (below) |
 //! | output arc, the head at the place: how many, and whose | nothing for an arc of one new token; for an arc that [passes on](petritype::OutputArc::passing_on), `headlabel="passes on <arc>"`; under it, on a line of its own, the [count](petritype::OutputCount) where it is not the default (for an arc that passes on, as many as its input arc took, or 1 where that arc takes 1): `3`, `as many as parcels`, `0..1`, `2..12`, `1..any`, `0..as many as parcels` |
 //! | an arc that shares its place with another arc of its transition in the same direction | its name written at it, `label="<name>"`: an arc that takes or reads beside another that takes or reads, an output arc beside another output arc into the place; an inhibitor arc is neither counted nor named, and every other arc carries no `label` |
@@ -83,26 +83,28 @@
 //! renderer's included. Each part of an input arc says one thing: the head
 //! what the arc does, the line whether its tokens stay and whether it has a
 //! filter, and the tail how many, at most one number and no words. What the
-//! body of an arc that reaches into the nets its tokens carry changes there
-//! is drawn as arrows between its transition and cells of the place it takes
-//! from, one cell for each place it changes, their direction the movement:
-//! to the cell for what the body puts, from it for what it removes, each
-//! with its number as an arc writes one and no sign. A bare
-//! number is exact and a number with a square is a least, and a number is
-//! always in the full colour, so it can be read on a faint line. An output
-//! arc says at its head how many tokens it carries where that is not one,
-//! and the input arc whose tokens it passes on, in the words both libraries
-//! write, so that a token that keeps its identity is told from a new one. An inhibitor arc takes nothing, so its line is a read's: one rule
-//! for every line, over the literature's solid line. What a filter is, an
-//! inspector says. Not taken: the literature's double arrowhead for a reset arc, which
-//! says nothing for an arc that reads all, and puts "how many" on the end
-//! that says what the arc does.
+//! transition function of an arc that reaches into the nets its tokens
+//! carry changes there is drawn as arrows between its transition and cells
+//! of the place it takes from, one cell for each place it changes, their
+//! direction the movement: to the cell for what the transition function
+//! puts, from it for what it removes, each with its number as an arc writes
+//! one and no sign. A bare number is exact and a number with a square is a
+//! least, and a number is always in the full colour, so it can be read on a
+//! faint line. An output arc says at its head how many tokens it carries
+//! where that is not one, and the input arc whose tokens it passes on, in
+//! the words both libraries write, so that a token that keeps its identity
+//! is told from a new one. An inhibitor arc takes nothing, so its line is a
+//! read's: one rule for every line, over the literature's solid line. What
+//! a filter is, an inspector says. Not taken: the literature's double
+//! arrowhead for a reset arc, which says nothing for an arc that reads all,
+//! and puts "how many" on the end that says what the arc does.
 //!
 //! A guard is one bracketed line under its transition's name, as coloured
 //! Petri nets draw one, never cut short; a designer's guard is shown by its
 //! name, which is why it has one. Square brackets mean the guard alone, so
-//! the parameters a body is handed are named in angle brackets: a name says
-//! more than a type, such as a whole number, which was once written there.
+//! the parameters a transition function is handed are named in angle
+//! brackets: a name says more than a type, such as a whole number, which
+//! was once written there.
 //!
 //! # Drawing a net
 //!
@@ -884,7 +886,8 @@ fn place_node(
         "filled"
     };
     // A place that holds nets, with a cell for each place of theirs its arcs
-    // reach, at which the arrows of what a body puts and removes end.
+    // reach, at which the arrows of what a transition function puts and
+    // removes end.
     if let Some(names) = reached.get(&id) {
         return format!(
             "p{index} [shape=Mrecord, style={node_style}, fillcolor=deepskyblue, \
@@ -942,13 +945,13 @@ fn reach_fields(port: Option<usize>, names: &[String]) -> String {
 }
 
 /// The attributes of the arrows of one reach entry, `(puts, removes)`,
-/// either `None` where the entry draws none. What the body puts is an
-/// arrow from the transition to the cell, written as an output arc of the
-/// same numbers writes them at its head, a name alone as `0..any`, any
-/// number; an entry that states a removal alone puts none, and draws no
-/// such arrow. What it removes is an arrow from the cell to the transition,
-/// its number at its tail where it is not exactly one, as an input arc
-/// writes a number: `2`, `0..2`, `1..any`. Neither has a sign.
+/// either `None` where the entry draws none. What the transition function
+/// puts is an arrow from the transition to the cell, written as an output
+/// arc of the same numbers writes them at its head, a name alone as
+/// `0..any`, any number; an entry that states a removal alone puts none,
+/// and draws no such arrow. What it removes is an arrow from the cell to
+/// the transition, its number at its tail where it is not exactly one, as
+/// an input arc writes a number: `2`, `0..2`, `1..any`. Neither has a sign.
 fn reach_arrows(
     reach: &Reach,
     takes_one: &dyn Fn(&str) -> bool,
@@ -1180,27 +1183,25 @@ fn record_text(text: &str) -> String {
 /// its name; its auto-concurrency, `×3`, when it is above 1, as an arc's
 /// weight is drawn only above 1; its [batch firing](petritype::TransitionBuilder::batch),
 /// `batch`, or with a bound `batch 5..any`, `batch 1..10` or `batch 5..10`;
-/// how many of its bodies are counted for each
-/// thread of the capacity, `10 per thread`, when it is not 1; its priority in
-/// words, `priority 5` for a number other than 0, the default, which draws
-/// nothing, and `priority urgency` for a function named `urgency`; its guard
-/// in square brackets; `placement route` for a placement function named
-/// `route`;
-/// `reads external state` when it declares that one of its functions reads
-/// what the net does not hold, with `: the clock` when it says what and
-/// `, rechecked every 1s` when it says how often
-/// ([`Timing::length_words`]); its
-/// [timing](petritype::timing) as the timing writes itself, `after 30s`,
-/// `every 5min from <anchor>`, `daily at 08:00 +01:00` or a designer's
-/// function by its name; its
-/// [net-time deadline](petritype::TransitionBuilder::net_time_deadline) as
-/// `lands by` and the timing words of its function, `lands by after 5min`;
-/// `waits for launch` when
-/// its firings are reserved and wait to be launched; and the names of the net
-/// parameters its body is handed in angle brackets, so that square brackets
-/// on a transition mean its guard alone. The Python renderer words the rows
-/// it has alike (`NodeLabel.transition_rows`). It takes one argument for each
-/// thing the box shows, so that a test names each.
+/// how many calls of its transition function are counted for each thread of
+/// the capacity, `10 per thread`, when it is not 1; its priority in words,
+/// `priority 5` for a number other than 0, the default, which draws
+/// nothing, and `priority urgency` for a function named `urgency`; its
+/// guard in square brackets; `placement route` for a placement function
+/// named `route`; `reads external state` when it declares that one of its
+/// functions reads what the net does not hold, with `: the clock` when it
+/// says what and `, rechecked every 1s` when it says how often
+/// ([`Timing::length_words`]); its [timing](petritype::timing) as the
+/// timing writes itself, `after 30s`, `every 5min from <anchor>`, `daily at
+/// 08:00 +01:00` or a designer's function by its name; its [net-time
+/// deadline](petritype::TransitionBuilder::net_time_deadline) as `lands by`
+/// and the timing words of its function, `lands by after 5min`; `waits for
+/// launch` when its firings are reserved and wait to be launched; and the
+/// names of the net parameters its transition function is handed in angle
+/// brackets, so that square brackets on a transition mean its guard alone.
+/// The Python renderer words the rows it has alike
+/// (`NodeLabel.transition_rows`). It takes one argument for each thing the
+/// box shows, so that a test names each.
 #[allow(clippy::too_many_arguments)]
 fn transition_rows(
     name: &str,
@@ -1472,8 +1473,9 @@ fn guard_label(guard: &GuardInfo) -> String {
 /// `passes on <arc>` for an arc that passes on, and under it how many
 /// tokens, where that is not the arc's default (one, or for an arc that
 /// passes on, as many as its input arc took, which is one where
-/// `passes_on_one`, that arc taking exactly one). Which output a body's
-/// result is given for is the arc's name, which an inspector shows.
+/// `passes_on_one`, that arc taking exactly one). Which output a transition
+/// function's result is given for is the arc's name, which an inspector
+/// shows.
 fn output_attrs(
     count: &OutputCount,
     passes_on: Option<&str>,

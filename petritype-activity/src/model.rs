@@ -103,9 +103,9 @@ pub struct TransitionActivity {
 ///   until the launch, which moves no token.
 /// - A firing moves the flow once, at its landing or failure, with what its
 ///   launch or its reservation took and what it puts back in one balance, so a place a long
-///   body empties and refills reads even rather than draining while the body
-///   runs. Its hits and counts move at each end as they happen. The hit
-///   interface's [`taken`](Activity::taken) and
+///   transition function empties and refills reads even rather than
+///   draining while the function runs. Its hits and counts move at each end
+///   as they happen. The hit interface's [`taken`](Activity::taken) and
 ///   [`added`](Activity::added) move the flow at once.
 ///
 /// # Its account, for a record

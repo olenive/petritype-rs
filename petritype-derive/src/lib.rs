@@ -1,7 +1,7 @@
 //! The derives of [petritype]: `#[derive(Routed)]`, which lets a transition
-//! body return a value routed along the output arc its type fits, and
-//! `#[derive(Inputs)]` and `#[derive(Outputs)]`, which wire a body's inputs
-//! and outputs to a net by field name.
+//! function return a value routed along the output arc its type
+//! fits, and `#[derive(Inputs)]` and `#[derive(Outputs)]`, which wire a
+//! transition function's inputs and outputs to a net by field name.
 //!
 //! The macros are re-exported by the `petritype` crate, which is where they
 //! are documented and where the examples live; there is no reason to depend
@@ -191,7 +191,7 @@ fn variants(data: &DataEnum) -> Result<(Vec<TokenStream2>, Vec<TokenStream2>)> {
     Ok((payloads, arms))
 }
 
-/// Wires a body's inputs to a net by field name.
+/// Wires a transition function's inputs to a net by field name.
 ///
 /// On a struct with one named field per input, it generates a second
 /// struct, the *wiring*, named after the first with `Arcs` appended: the
@@ -223,21 +223,21 @@ fn variants(data: &DataEnum) -> Result<(Vec<TokenStream2>, Vec<TokenStream2>)> {
 /// `TakeArc::new(orders)`, never `.named(..)`, which does not compile
 /// there.
 ///
-/// The wiring is one input position: the body takes a `Pricing<'_>` there, and
-/// the transition's arcs are its fields' arcs in field order, which is
-/// what the read API and the wire report. Like any input it goes in the
-/// input tuple, a lone one with the trailing comma. It is as visible as the
-/// struct, fields included, and `Clone`, `Copy` and `Debug` where its
-/// inputs are (an arc carries its name, so it is `Clone` and not `Copy`).
+/// The wiring is one input position: the transition function takes a
+/// `Pricing<'_>` there, and the transition's arcs are its fields' arcs in
+/// field order, which is what the read API and the wire report. Like any
+/// input it goes in the input tuple, a lone one with the trailing comma. It
+/// is as visible as the struct, fields included, and `Clone`, `Copy` and
+/// `Debug` where its inputs are (an arc carries its name, so it is `Clone`
+/// and not `Copy`).
 ///
 /// The struct may have one lifetime, for the fields that borrow tokens for
 /// a call: `Lent<'a, T>`, which a `TakeArc` fills, `Vec<Lent<'a, T>>`,
 /// which a `ResetArc` or a `TakeArc` that declares `list_of` fills, `&'a T`,
 /// which a `ReadArc` fills, and `Vec<&'a T>`, which a `SurveyArc` or a
-/// `ReadArc` that declares `list_of` fills; the body then takes
-/// `Pricing<'_>`. It may not have type or const
-/// parameters (a field's type is what the net wires against), and needs at
-/// least one named field.
+/// `ReadArc` that declares `list_of` fills; the transition function then
+/// takes `Pricing<'_>`. It may not have type or const parameters (a field's
+/// type is what the net wires against), and needs at least one named field.
 ///
 /// `#[wiring(arcs = "Name")]` names the wiring something else, and
 /// `#[wiring(inputs = "Name")]` does so for this derive alone, for a struct
@@ -260,18 +260,18 @@ pub fn derive_inputs(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Wires a body's outputs to a net by field name.
+/// Wires a transition function's outputs to a net by field name.
 ///
-/// On a struct a body returns, with one named field per output, it
-/// generates the struct of outputs, named after it with `Arcs` appended:
-/// the same field names, one type parameter per field, each bounded by
-/// `petritype::Accepts<field type>`. A net fills each field with a place
-/// that accepts that type (a field `T`, `PassOn<T>` or `Out<T>` one token,
-/// an `Option` of one zero or one, a `Vec` of one any number, into a place
-/// of `T`): the bare place for an arc that declares nothing, which carries
-/// one new token, or `OutputArc::new(place)` with what the arc declares,
-/// how many tokens and whose. It passes the struct of outputs, whole, as
-/// the transition's outputs:
+/// On a struct a transition function returns, with one named field per
+/// output, it generates the struct of outputs, named after it with `Arcs`
+/// appended: the same field names, one type parameter per field, each
+/// bounded by `petritype::Accepts<field type>`. A net fills each field with
+/// a place that accepts that type (a field `T`, `PassOn<T>` or `Out<T>` one
+/// token, an `Option` of one zero or one, a `Vec` of one any number, into a
+/// place of `T`): the bare place for an arc that declares nothing, which
+/// carries one new token, or `OutputArc::new(place)` with what the arc
+/// declares, how many tokens and whose. It passes the struct of outputs,
+/// whole, as the transition's outputs:
 ///
 /// ```ignore
 /// #[derive(Outputs)]

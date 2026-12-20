@@ -508,16 +508,16 @@ impl BodyWatch {
     /// The kind of failure of a firing that ran out of a limit, and its
     /// error: a [`TimedOut`] for its real-time limit, a
     /// [`DeadlinePassed`] for its deadline. `abandoned` says that the
-    /// engine abandoned its function, begun and not returned; otherwise
-    /// whether its body had begun is read here, the engine having given the
-    /// firing up
-    /// ([`given_up`](BodyWatch::given_up)) or its body having returned, so
-    /// that the answer is final.
+    /// engine abandoned its function, begun and not returned, and
+    /// `between` that the firing was between tries; otherwise whether its
+    /// function had begun is read here, the engine having given the firing
+    /// up ([`given_up`](BodyWatch::given_up)) or its function having
+    /// returned, so that the answer is final.
     pub(crate) fn ran_out_failure(
         &self,
         transition: TransitionId,
         name: String,
-        abandoned: bool,
+        (abandoned, between): (bool, bool),
     ) -> (FailureKind, BoxedError) {
         let (begun, stopped, failure) = {
             let phase = self.phase();
@@ -536,6 +536,8 @@ impl BodyWatch {
             (begun, stopped, failure)
         };
         match self.limit_reached() {
+            // A try's real-time limit counts only while it runs, so a
+            // firing between tries never runs out of it.
             Limit::RealTime => (
                 FailureKind::TimedOut,
                 Box::new(TimedOut {
@@ -560,6 +562,7 @@ impl BodyWatch {
                         .expect("a firing past its deadline has one"),
                     begun,
                     abandoned,
+                    between,
                     stopped,
                     failure,
                 }),

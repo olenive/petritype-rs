@@ -834,7 +834,11 @@ fn a_run_names_only_the_functions_it_does_not_wait_for() {
         assert_eq!(named, ["Audit", "Weigh"], "{mode:?}");
         let words = refused.to_string();
         assert!(
-            words.contains("the functions of firing 2 of transition \"Audit\", firing 3 of transition \"Weigh\" still run"),
+            words.contains(
+                "these functions have not returned: the function of firing 2 of transition \
+                 \"Audit\", abandoned when its firing ran out of time; the function of firing 3 \
+                 of transition \"Weigh\", abandoned when its firing ran out of time"
+            ),
             "{mode:?}: {words}"
         );
         meet("the three releases", &gate);
@@ -1772,7 +1776,7 @@ fn a_wait_that_fails_after_a_try_found_out_of_time_fails_the_firing_of_a_net_fun
     assert_eq!(tried, FailureKind::TimedOut, "the try that wait followed");
     assert!(
         words.ends_with(
-            ": its function still runs, abandoned, and no net launches beside it until it returns"
+            ": its function, abandoned, has not returned, and no net launches beside it until it returns"
         ),
         "{words}"
     );
@@ -2814,6 +2818,7 @@ fn a_try_past_both_real_time_limit_and_net_time_deadline_ends_in_one_sweep() {
             .map(|failed| failed.kind),
         Some(FailureKind::DeadlinePassed)
     );
+    assert_between_tries(&firing);
     assert_eq!(net.count(orders.id()), 1, "token returned to Orders");
     let words = told(&mut net);
     assert_eq!(words.len(), 3, "{words:?}");
@@ -2871,7 +2876,22 @@ fn a_try_past_both_real_time_limit_and_net_time_deadline_ends_in_one_sweep() {
             .map(|failed| failed.kind),
         Some(FailureKind::DeadlinePassed)
     );
+    assert_between_tries(&firing);
     assert_eq!(net.count(orders.id()), 1);
+}
+
+/// That `firing` failed past its deadline while it was between tries, as
+/// its words say: no function ran then, and no try runs again.
+fn assert_between_tries(firing: &petritype::Firing) {
+    let words = firing
+        .outcome()
+        .and_then(Outcome::failure)
+        .map(|failed| failed.error.to_string())
+        .unwrap_or_default();
+    assert!(
+        words.ends_with(": it was between tries, and its next try never runs"),
+        "{words}"
+    );
 }
 
 /// A net parameter whose `Clone` panics once after `breaks` is set.

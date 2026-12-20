@@ -1582,8 +1582,8 @@ mod tests {
         assert_eq!(
             failed.error.to_string(),
             "firing 1 of transition 'Work' ran past its real_time_limit of 0.02 s: \
-             its function still runs, abandoned, and no net launches beside it until it \
-             returns"
+             its function, abandoned, has not returned, and no net launches beside it until \
+             it returns"
         );
         assert_eq!(
             net.abandoned().len(),

@@ -42,6 +42,9 @@ pub(crate) struct Elsewhere {
     /// Whether its transition resolves to `switched_off_when_failed`: a
     /// run waits for its return rather than end.
     pub(crate) waited_for: bool,
+    /// Why it was abandoned, as [`Abandoned::kind`](crate::Abandoned::kind)
+    /// says.
+    pub(crate) kind: FailureKind,
 }
 
 /// What the [`Failed`](Event::Failed) of a firing cancelled in flight says.
@@ -290,8 +293,11 @@ impl Net {
                 shares,
             });
         }
-        let (kind, error) =
-            watch.ran_out_failure(transition, self.transition_name(transition), running);
+        let (kind, error) = watch.ran_out_failure(
+            transition,
+            self.transition_name(transition),
+            (running, false),
+        );
         let came_to = watch.take_came_to();
         let tried = super::tries::Tried {
             kind,
@@ -332,6 +338,9 @@ impl Net {
         if let Some(hold) = hold.upgrade() {
             hold.ended();
         }
+        // A firing between tries runs no function: past its deadline, its
+        // next try never runs.
+        let between = matches!(stage, Stage::BetweenTries(_));
         // A reserved firing, which the net kept, is let go of first, as a
         // dropped one was: its hold on the nets it took ends, and its
         // shares of its tokens go.
@@ -423,7 +432,11 @@ impl Net {
             Ending::Dropped => unlanded(DROPPED, own),
             Ending::LetGo => Box::new(LetGo),
             Ending::Cancelled => unlanded(CANCELLED, own),
-            Ending::RanOut => watch.ran_out_failure(transition, name.clone(), running).1,
+            Ending::RanOut => {
+                watch
+                    .ran_out_failure(transition, name.clone(), (running, between))
+                    .1
+            }
             Ending::WaitFailed(failed) | Ending::TryThenWait(failed) => Box::new(failed),
             Ending::ParameterCopy(panicked) => Box::new(panicked),
         };
@@ -432,7 +445,7 @@ impl Net {
         // A wait that failed after a try out of time leads, and the try
         // follows it, as its `TryFailed` would have told it.
         if after_try {
-            let (tried, error) = watch.ran_out_failure(transition, name.clone(), running);
+            let (tried, error) = watch.ran_out_failure(transition, name.clone(), (running, false));
             later = Some(Box::new(LaterFailure::tried(
                 (tried, error, None),
                 later,
@@ -1147,6 +1160,8 @@ impl Net {
                         name: slot.name.clone(),
                         watch: Arc::clone(&flight.watch),
                         waited_for: slot.switches_off_when_failed(),
+                        // As the net it is replaced by lists its own.
+                        kind: FailureKind::Cancelled,
                     });
                 }
             }
@@ -1218,6 +1233,7 @@ impl Net {
             path: each.path.clone(),
             around: false,
             also: Vec::new(),
+            kind: each.kind,
         };
         let mut ending: Vec<FunctionStillRunning> = within
             .iter()
@@ -1235,6 +1251,7 @@ impl Net {
                         around: true,
                         names: None,
                         also: Vec::new(),
+                        kind: other.kind,
                     }),
             )
             .chain(
@@ -1272,6 +1289,7 @@ impl Net {
                 around: true,
                 names: None,
                 also: Vec::new(),
+                kind: other.kind,
             });
         }
         match self.still_running_within() {
@@ -1304,6 +1322,7 @@ impl Net {
                         name: each.name.clone(),
                         watch: Arc::clone(&each.watch),
                         waited_for: each.waited_for,
+                        kind: each.kind,
                     }),
             );
             inner.abandoned_within(out);
@@ -1325,6 +1344,7 @@ impl Net {
                 name: each.name.clone(),
                 watch: Arc::clone(&each.watch),
                 waited_for: each.waited_for,
+                kind: each.kind,
             })
             .collect();
         self.abandoned_within(&mut out);
@@ -2475,8 +2495,8 @@ mod tests {
                 assert_eq!(
                     failed.error.to_string(),
                     "firing 1 of transition 'Work' ran past its real_time_limit of 60 s: \
-                     its function still runs, abandoned, and no net launches beside it until \
-                     it returns"
+                     its function, abandoned, has not returned, and no net launches beside it \
+                     until it returns"
                 );
             }
             assert_eq!(net.count(job.id()), 1, "its token is back");

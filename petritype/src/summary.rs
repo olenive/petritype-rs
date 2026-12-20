@@ -153,6 +153,8 @@ pub(crate) struct StillRunning {
     /// Whether its transition resolves to `switched_off_when_failed`: a
     /// run waits for its return rather than end.
     pub(crate) waited_for: bool,
+    /// Why it was abandoned.
+    pub(crate) kind: crate::FailureKind,
 }
 
 impl Summary {
@@ -178,6 +180,7 @@ impl Summary {
                 around: false,
                 names: None,
                 also: Vec::new(),
+                kind: each.kind,
             })
     }
 
@@ -402,6 +405,7 @@ impl Net {
                 name: each.name.clone(),
                 watch: Arc::clone(&each.watch),
                 waited_for: each.waited_for,
+                kind: each.kind,
             }));
         self.each_inside(&mut |inside| {
             let inner = if fresh {

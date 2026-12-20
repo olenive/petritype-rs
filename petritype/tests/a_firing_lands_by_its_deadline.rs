@@ -479,8 +479,8 @@ fn a_firing_held_open_past_its_deadline_fails_once_the_net_looks() {
     assert_eq!(
         failed.error.to_string(),
         "firing 1 of transition 'Glaze' ran past its net_time_deadline of \
-         2027-01-15T09:05:00.000Z: its function still runs, abandoned, and no net launches \
-         beside it until it returns"
+         2027-01-15T09:05:00.000Z: its function, abandoned, has not returned, and no net \
+         launches beside it until it returns"
     );
     assert_eq!(count(&net, "Job"), 1, "its token is back");
     let abandoned = net.abandoned();

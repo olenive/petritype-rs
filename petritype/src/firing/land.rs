@@ -332,7 +332,11 @@ impl Net {
             let (mut kind, mut error) = if watch.let_go() {
                 (FailureKind::Cancelled, Box::new(super::LetGo) as BoxedError)
             } else {
-                watch.ran_out_failure(transition, self.transition_name(transition), running)
+                watch.ran_out_failure(
+                    transition,
+                    self.transition_name(transition),
+                    (running, false),
+                )
             };
             // What the function came to as it returned late or was stopped,
             // a write refused to it first, follows: the limit or the cancel

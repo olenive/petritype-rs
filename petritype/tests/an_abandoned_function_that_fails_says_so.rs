@@ -766,8 +766,8 @@ fn a_function_found_out_of_time_that_fails_before_the_call_ends_its_firing_is_to
             assert!(failed.later.is_none(), "held {held}: {failed}");
             assert!(
                 failed.error_text().ends_with(
-                    ": its function still runs, abandoned, and no net launches beside it until \
-                     it returns"
+                    ": its function, abandoned, has not returned, and no net launches beside it \
+                     until it returns"
                 ),
                 "held {held}: {failed}"
             );

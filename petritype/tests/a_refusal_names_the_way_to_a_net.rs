@@ -228,8 +228,8 @@ fn a_function_still_running_inside_names_the_way_to_its_net() {
         refused.to_string(),
         format!(
             "the net launches nothing while the function of firing {} of transition \"Slow\" in \
-             net \"{inner:?}\", which token {token} at place \"Desk\" carries, still runs: it was \
-             abandoned when its firing ran out of time or was cancelled",
+             net \"{inner:?}\", which token {token} at place \"Desk\" carries, has not returned: \
+             it was abandoned when its firing was cancelled",
             slow.id()
         )
     );

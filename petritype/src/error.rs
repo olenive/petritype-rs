@@ -2673,27 +2673,27 @@ pub struct NotDue {
     pub(crate) now: crate::SystemTime,
 }
 
-/// A net refusing to launch while a function the engine abandoned still
-/// runs: `fire`, `step`, a press of a fire control and a
-/// run are refused, in the net the program holds
-/// and in every net inside it, wherever the function's firing was.
+/// A net refusing to launch while a function the engine abandoned has not
+/// returned: `fire`, `step`, a press of a fire control and a run are
+/// refused, in the net the program holds and in every net inside it,
+/// wherever the function's firing was.
 ///
-/// A body cannot be stopped. One whose firing ran past its
-/// [real-time limit](crate::TransitionBuilder::real_time_limit), or was
+/// A transition function cannot be stopped. One whose firing ran past its
+/// [real-time limit](crate::TransitionBuilder::real_time_limit) or its
+/// [net-time deadline](crate::TransitionBuilder::net_time_deadline), or was
 /// [cancelled](crate::Net::cancel_in_flight), is abandoned: its firing
-/// fails, and the function runs on. So that runaway
-/// functions cannot pile up, and nothing in the net fires beside one still
-/// acting outside it, the net waits for it. Reads and saves work, and so
-/// does putting a token in. [`Net::abandoned`](crate::Net::abandoned) lists
-/// the functions; each logs [`Event::FunctionReturned`](crate::Event::FunctionReturned)
-/// as it returns, at the net's next call that launches, lands, waits or
-/// cancels. The first one
-/// found is named here.
+/// fails, and the function runs on. So that runaway functions cannot pile
+/// up, and nothing in the net fires beside one still acting outside it, the
+/// net waits for it. Reads and saves work, and so does putting a token in.
+/// [`Net::abandoned`](crate::Net::abandoned) lists the functions; each logs
+/// [`Event::FunctionReturned`](crate::Event::FunctionReturned) as it
+/// returns, at the net's next call that launches, lands, waits or cancels.
+/// The first one found is named here, with why it was abandoned.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error("{}", still_running_words(self))]
 pub struct FunctionStillRunning {
-    /// The firing whose function still runs.
+    /// The firing whose function has not returned.
     pub firing: FiringId,
     /// Its transition, in the net it was in.
     pub transition: TransitionId,
@@ -2714,41 +2714,60 @@ pub struct FunctionStillRunning {
     /// [switched off when its firing fails](crate::TransitionBuilder::switched_off_when_failed).
     /// Empty where one alone is named.
     pub also: Vec<FunctionStillRunning>,
+    /// Why its function was abandoned, as
+    /// [`Abandoned::kind`](crate::Abandoned::kind) says, for the message.
+    pub(crate) kind: crate::event::FailureKind,
 }
 
 /// The words of a [`FunctionStillRunning`]: the function it names, and the
-/// others beside it.
+/// others beside it, each with why the engine abandoned it.
 fn still_running_words(refused: &FunctionStillRunning) -> String {
-    let one = |each: &FunctionStillRunning| {
+    let named = |each: &FunctionStillRunning| {
         format!(
-            "firing {} of transition {:?}{}{}",
+            "firing {} of transition {:?}{}",
             each.firing,
             each.name,
-            way_words(&each.path, each.names.as_deref()),
             if each.around {
-                " in a net around this one or one it replaced"
-            } else if each.path.is_empty() {
-                ""
+                String::from(" in a net around this one or one it replaced")
             } else {
-                ","
+                way_words(&each.path, each.names.as_deref())
             }
         )
     };
+    let why = |each: &FunctionStillRunning| {
+        use crate::event::FailureKind;
+        match each.kind {
+            FailureKind::TimedOut => "ran out of time",
+            FailureKind::DeadlinePassed => "passed its deadline",
+            _ => "was cancelled",
+        }
+    };
     if refused.also.is_empty() {
         return format!(
-            "the net launches nothing while the function of {} still runs: it was abandoned when \
-             its firing ran out of time or was cancelled",
-            one(refused)
+            "the net launches nothing while the function of {}{} has not returned: it was \
+             abandoned when its firing {}",
+            named(refused),
+            if refused.path.is_empty() || refused.around {
+                ""
+            } else {
+                ","
+            },
+            why(refused)
         );
     }
-    let named: Vec<String> = std::iter::once(refused)
+    let each: Vec<String> = std::iter::once(refused)
         .chain(&refused.also)
-        .map(one)
+        .map(|each| {
+            format!(
+                "the function of {}, abandoned when its firing {}",
+                named(each),
+                why(each)
+            )
+        })
         .collect();
     format!(
-        "the net launches nothing while the functions of {} still run: each was abandoned when \
-         its firing ran out of time or was cancelled",
-        named.join(", ")
+        "the net launches nothing while these functions have not returned: {}",
+        each.join("; ")
     )
 }
 
@@ -3302,12 +3321,22 @@ fn thread_words(
     format!("{why}, with a capacity of {cap} threads and functions running on threads: {used}")
 }
 
-/// The end of the words of a [`TimedOut`] or a [`DeadlinePassed`]: what
-/// became of the firing's body, and, for one that ended late, whether it
-/// failed, `raised`, or gave a result, which is refused.
-fn body_after_its_time(begun: bool, abandoned: bool, stopped: bool, raised: bool) -> &'static str {
+/// The end of the words of a [`TimedOut`] or a [`DeadlinePassed`], in the
+/// Python library's words where it has them: what became of the firing's
+/// transition function; for a firing `between` tries, that no try runs
+/// again; and, for one that ended late, whether it failed, `raised`, or
+/// gave a result, which is refused.
+fn function_after_its_time(
+    begun: bool,
+    abandoned: bool,
+    between: bool,
+    stopped: bool,
+    raised: bool,
+) -> &'static str {
     if abandoned {
-        "its function still runs, abandoned, and no net launches beside it until it returns"
+        "its function, abandoned, has not returned, and no net launches beside it until it returns"
+    } else if between {
+        "it was between tries, and its next try never runs"
     } else if stopped {
         "its async function was stopped, and nothing runs on"
     } else if raised {
@@ -3322,12 +3351,13 @@ fn body_after_its_time(begun: bool, abandoned: bool, stopped: bool, raised: bool
 /// What a firing that ran past its transition's real-time limit fails
 /// with: the [`FiringFailed::error`] of a failure of kind
 /// [`FailureKind::TimedOut`](crate::FailureKind::TimedOut). Its words say
-/// what became of its body, in the Python library's words: `firing 3 of
-/// transition 'Glaze' ran past its real_time_limit of 0.05 s: its function
-/// still runs, abandoned, and no net launches beside it until it returns`,
-/// `...: it ended late, and its result is refused`, `...: it failed late`
-/// for a function that failed as it returned late, or whose placement
-/// function did, or `...: its body had not begun, and never runs`.
+/// what became of its transition function, in the Python library's words:
+/// `firing 3 of transition 'Glaze' ran past its real_time_limit of 0.05 s:
+/// its function, abandoned, has not returned, and no net launches beside it
+/// until it returns`, `...: it ended late, and its result is refused`,
+/// `...: it failed late` for a function that failed as it returned late, or
+/// whose placement function did, or `...: its transition function had not
+/// begun, and never runs`.
 ///
 /// Its [`source`](std::error::Error::source) is what the function failed
 /// with as it returned late, its own `Err` or panic or its placement
@@ -3370,11 +3400,13 @@ pub struct TimedOut {
 /// with: the [`FiringFailed::error`] of a failure of kind
 /// [`FailureKind::DeadlinePassed`](crate::FailureKind::DeadlinePassed),
 /// worded as a [`TimedOut`] is: `firing 3 of transition 'Glaze' ran past
-/// its net_time_deadline of 2027-01-15T09:05:00.000Z: its function still
-/// runs, abandoned, and no net launches beside it until it returns`, `...:
-/// it ended late, and its result is refused`, `...: it failed late`, or
-/// `...: its body had not begun, and never runs`. Its
-/// [`source`](std::error::Error::source) is a [`TimedOut`]'s.
+/// its net_time_deadline of 2027-01-15T09:05:00.000Z: its function,
+/// abandoned, has not returned, and no net launches beside it until it
+/// returns`, `...: it ended late, and its result is refused`, `...: it
+/// failed late`, or `...: its transition function had not begun, and never
+/// runs`; for a firing between tries, `...: it was between tries, and its
+/// next try never runs`. Its [`source`](std::error::Error::source) is a
+/// [`TimedOut`]'s.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct DeadlinePassed {
@@ -3395,6 +3427,9 @@ pub struct DeadlinePassed {
     /// it had returned, late, had not begun, or was an async function
     /// stopped.
     pub abandoned: bool,
+    /// Whether it was between tries, its earlier try ended and its next not
+    /// launched: what the words say.
+    pub(crate) between: bool,
     /// Whether it was an async function the engine stopped before it
     /// returned, between the steps of its task, so that nothing runs on:
     /// what the words say.
@@ -3426,9 +3461,10 @@ impl std::fmt::Display for TimedOut {
             self.firing,
             python_repr(&self.name),
             seconds_g(self.limit),
-            body_after_its_time(
+            function_after_its_time(
                 self.begun,
                 self.abandoned,
+                false,
                 self.stopped,
                 self.failure.is_some()
             )
@@ -3454,9 +3490,10 @@ impl std::fmt::Display for DeadlinePassed {
             self.firing,
             python_repr(&self.name),
             crate::clock::written(self.deadline_at),
-            body_after_its_time(
+            function_after_its_time(
                 self.begun,
                 self.abandoned,
+                self.between,
                 self.stopped,
                 self.failure.is_some()
             )
@@ -3494,8 +3531,8 @@ impl PartialEq for DeadlinePassed {
                 &other.name,
                 other.deadline_at,
             )
-            && (self.begun, self.abandoned, self.stopped)
-                == (other.begun, other.abandoned, other.stopped)
+            && (self.begun, self.abandoned, self.between, self.stopped)
+                == (other.begun, other.abandoned, other.between, other.stopped)
             && same_failure(self.failure.as_ref(), other.failure.as_ref())
     }
 }
@@ -4950,7 +4987,7 @@ impl FiringFailed {
         name: String,
         abandoned: bool,
     ) -> FiringFailed {
-        let (kind, error) = watch.ran_out_failure(transition, name.clone(), abandoned);
+        let (kind, error) = watch.ran_out_failure(transition, name.clone(), (abandoned, false));
         FiringFailed {
             firing: watch.firing,
             transition,
@@ -5777,6 +5814,7 @@ mod tests {
             deadline_at: crate::SystemTime::UNIX_EPOCH,
             begun: true,
             abandoned: false,
+            between: false,
             stopped: false,
             failure,
         };
@@ -5787,5 +5825,85 @@ mod tests {
         );
         assert_eq!(cracked, passed(Some(says("cracked"))));
         assert_ne!(cracked, passed(None));
+    }
+
+    /// A firing whose deadline passes between its tries ran no function
+    /// then, and runs none again, as its words say; and it is not equal to
+    /// one whose function had not begun.
+    #[test]
+    fn a_deadline_passed_between_tries_says_no_try_runs_again() {
+        let passed = |between| DeadlinePassed {
+            firing: FiringId(1),
+            transition: TransitionId::new(0),
+            name: "Dry".to_owned(),
+            deadline_at: crate::SystemTime::UNIX_EPOCH,
+            begun: false,
+            abandoned: false,
+            between,
+            stopped: false,
+            failure: None,
+        };
+        assert!(
+            passed(true)
+                .to_string()
+                .ends_with(": it was between tries, and its next try never runs"),
+            "{}",
+            passed(true)
+        );
+        assert!(
+            passed(false)
+                .to_string()
+                .ends_with(": its transition function had not begun, and never runs"),
+            "{}",
+            passed(false)
+        );
+        assert_ne!(passed(true), passed(false));
+    }
+
+    /// A launch refused for an abandoned function says why each it names
+    /// was abandoned.
+    #[test]
+    fn a_function_still_running_says_why_it_was_abandoned() {
+        use super::FunctionStillRunning;
+        use crate::event::FailureKind;
+        let still = |firing, name: &str, kind| FunctionStillRunning {
+            firing: FiringId(firing),
+            transition: TransitionId::new(0),
+            name: name.to_owned(),
+            path: Vec::new(),
+            around: false,
+            names: None,
+            also: Vec::new(),
+            kind,
+        };
+        for (kind, why) in [
+            (FailureKind::TimedOut, "ran out of time"),
+            (FailureKind::DeadlinePassed, "passed its deadline"),
+            (FailureKind::Cancelled, "was cancelled"),
+        ] {
+            assert_eq!(
+                still(1, "Dry", kind).to_string(),
+                format!(
+                    "the net launches nothing while the function of firing 1 of transition \
+                     \"Dry\" has not returned: it was abandoned when its firing {why}"
+                )
+            );
+        }
+        let mut first = still(1, "Dry", FailureKind::TimedOut);
+        first.also = vec![
+            FunctionStillRunning {
+                around: true,
+                ..still(2, "Glaze", FailureKind::DeadlinePassed)
+            },
+            still(3, "Fire", FailureKind::Cancelled),
+        ];
+        assert_eq!(
+            first.to_string(),
+            "the net launches nothing while these functions have not returned: the function of \
+             firing 1 of transition \"Dry\", abandoned when its firing ran out of time; the \
+             function of firing 2 of transition \"Glaze\" in a net around this one or one it \
+             replaced, abandoned when its firing passed its deadline; the function of firing 3 of \
+             transition \"Fire\", abandoned when its firing was cancelled"
+        );
     }
 }

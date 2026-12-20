@@ -350,26 +350,31 @@ fn ended_and_abandoned(shop: &mut Shop, firing: &Firing, ending: Ending, body: &
     );
 }
 
-/// A launch is refused while the thread holds the function; once lot `lot`
-/// opens, the thread lets go of it uncalled, the net's wake on its return
-/// is called, and the next fire tells its return and launches, its body
-/// running and landing.
+/// A launch is refused while the thread holds the function, saying why
+/// `ending` abandoned it; once lot `lot` opens, the thread lets go of it
+/// uncalled, the net's wake on its return is called, and the next fire
+/// tells its return and launches, its body running and landing.
 fn refused_until_its_thread_lets_go(
     shop: &mut Shop,
-    lot: usize,
+    (lot, ending): (usize, Ending),
     returns: &Returns,
     body: &Body,
     first: &Firing,
 ) {
     let refused = still_running(shop.net.fire(shop.work));
     assert_eq!(refused.firing, first.id());
-    assert!(
-        refused.to_string().starts_with(&format!(
+    let why = match ending {
+        Ending::Cancel => "was cancelled",
+        Ending::RealTime => "ran out of time",
+        Ending::Deadline => "passed its deadline",
+    };
+    assert_eq!(
+        refused.to_string(),
+        format!(
             "the net launches nothing while the function of firing {} of transition \"Work\" \
-             still runs",
+             has not returned: it was abandoned when its firing {why}",
             first.id()
-        )),
-        "{refused}"
+        )
     );
     open(lot);
     returns.next();
@@ -415,7 +420,7 @@ fn a_cancel_before_the_thread_called_the_function_abandons_it() {
     assert_eq!(kept_back(LOT), 1, "its thread is held back");
     assert_eq!(shop.net.cancel_in_flight(), std::slice::from_ref(&firing));
     ended_and_abandoned(&mut shop, &firing, Ending::Cancel, &body);
-    refused_until_its_thread_lets_go(&mut shop, LOT, &returns, &body, &firing);
+    refused_until_its_thread_lets_go(&mut shop, (LOT, Ending::Cancel), &returns, &body, &firing);
 }
 
 #[test]
@@ -433,13 +438,13 @@ fn the_real_time_limit_passed_before_the_thread_called_the_function() {
     assert_eq!(
         cause.to_string(),
         format!(
-            "firing {} of transition 'Work' ran past its real_time_limit of 30 s: its function \
-             still runs, abandoned, and no net launches beside it until it returns",
+            "firing {} of transition 'Work' ran past its real_time_limit of 30 s: its function, \
+             abandoned, has not returned, and no net launches beside it until it returns",
             firing.id()
         )
     );
     ended_and_abandoned(&mut shop, &firing, Ending::RealTime, &body);
-    refused_until_its_thread_lets_go(&mut shop, LOT, &returns, &body, &firing);
+    refused_until_its_thread_lets_go(&mut shop, (LOT, Ending::RealTime), &returns, &body, &firing);
 }
 
 #[test]
@@ -461,13 +466,13 @@ fn the_deadline_passed_before_the_thread_called_the_function() {
         cause.to_string(),
         format!(
             "firing {} of transition 'Work' ran past its net_time_deadline of \
-             2027-01-15T09:00:05.000Z: its function still runs, abandoned, and no net launches \
-             beside it until it returns",
+             2027-01-15T09:00:05.000Z: its function, abandoned, has not returned, and no net \
+             launches beside it until it returns",
             firing.id()
         )
     );
     ended_and_abandoned(&mut shop, &firing, Ending::Deadline, &body);
-    refused_until_its_thread_lets_go(&mut shop, LOT, &returns, &body, &firing);
+    refused_until_its_thread_lets_go(&mut shop, (LOT, Ending::Deadline), &returns, &body, &firing);
 }
 
 /// Its thread reaches the function once the limit, or the deadline, has

@@ -394,8 +394,8 @@ fn a_firing_out_of_time_says_whether_its_function_was_abandoned() {
     assert_eq!(
         failure.error.to_string(),
         format!(
-            "firing {} of transition 'Work' ran past its real_time_limit of 0.02 s: its function \
-             still runs, abandoned, and no net launches beside it until it returns",
+            "firing {} of transition 'Work' ran past its real_time_limit of 0.02 s: its function, \
+             abandoned, has not returned, and no net launches beside it until it returns",
             firing.id()
         )
     );

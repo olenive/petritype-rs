@@ -122,7 +122,8 @@ impl Capacity {
 
     /// Whether a transition function of a transition with this `per_thread`
     /// can start now: its share and what is in use are no more than the
-    /// cap, and no thread has been refused since a function last came home.
+    /// cap, and no thread has been refused since a call was last counted
+    /// out.
     pub(crate) fn fits(&self, per_thread: NonZeroU32) -> bool {
         if self.refused {
             return false;
@@ -366,7 +367,7 @@ mod tests {
         assert!(!two.fits(n(5)));
         two.release(n(1));
         assert!(!two.is_busy());
-        assert!(two.fits(n(1)), "a call came home: try again");
+        assert!(two.fits(n(1)), "a call counted out: try again");
         assert_eq!(two.in_use(), &BTreeMap::new());
         assert_eq!(two.cap(), cap(2));
     }

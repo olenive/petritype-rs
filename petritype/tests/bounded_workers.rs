@@ -335,7 +335,7 @@ fn a_reading_transition_function_runs_on_a_worker_like_any_other() {
 
 /// A firing whose transition function cannot start for want of a thread is
 /// not launched: its tokens stay in their places, its real-time limit does
-/// not count, and when a function returns the next launch is chosen afresh,
+/// not count, and once a firing lands the next launch is chosen afresh,
 /// here in declaration order.
 #[test]
 fn a_firing_beyond_the_cap_is_not_launched_and_its_limit_does_not_count() {

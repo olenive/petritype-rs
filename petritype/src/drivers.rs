@@ -82,10 +82,12 @@
 //!   the nets inside the net included ([below](self#nets-inside-the-net)):
 //!   16 for [`Mode::Concurrent`], on every machine, and `threads` for
 //!   [`Mode::ConcurrentWith`]; the functions in flight that the run takes
-//!   over use it too. Each transition function in flight on a thread uses
+//!   over use it too. Each call of a transition function on a thread uses
 //!   `1 / per_thread` of it
 //!   ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)),
-//!   summed exactly, until it has come home, and an
+//!   summed exactly, from the launch of its try until the run records how
+//!   the try ended, its firing landed or failed or the try failed, and an
+//!   abandoned function's until its return is told. An
 //!   [inline](crate::TransitionBuilder::inline) transition function, which
 //!   runs on the driver's thread as it launches, uses none.
 //! - **An async function takes no thread**: its task goes to the
@@ -98,8 +100,8 @@
 //!   holds lower transitions back and is not offered, as one that waits for
 //!   a free token; its tokens stay in their places and no limit counts.
 //!   Where the system refuses a thread while a transition function of the
-//!   run is in flight, that is a wait too, tried again when a transition
-//!   function comes home. With none in flight no landing can free one: the
+//!   run is in flight, that is a wait too, tried again once a call's share
+//!   is given back. With none in flight no landing can free one: the
 //!   launch is refused before it takes anything, and the run stops
 //!   ([`DriverError::ThreadUnavailable`]). A worker thread is reused once
 //!   its transition function has returned and spawned only when none is
@@ -2468,11 +2470,11 @@ type Idle = Mutex<Vec<Sender<Job>>>;
 ///
 /// The workers are threads of their own, not of the call, because a
 /// function the engine abandons at its real-time limit may run on after
-/// the call: an idle one goes home once the crew is dropped, and one running a
-/// function once that function returns. A worker the system refuses while a
-/// function is in flight is a wait, as if the cap were reached, tried again
-/// when a function comes home; with none in flight, the launch is refused
-/// ([`ThreadUnavailable`]) before it takes anything.
+/// the call: an idle one goes home once the crew is dropped, and one running
+/// a function once that function returns. A worker the system refuses while
+/// a function is in flight is a wait, as if the cap were reached, tried
+/// again once a call's share is given back; with none in flight, the launch
+/// is refused ([`ThreadUnavailable`]) before it takes anything.
 struct Crew {
     /// The workers waiting for a transition function, the most recently
     /// freed last. A worker puts itself back as its function returns,
@@ -2609,7 +2611,7 @@ impl Crew {
     /// the driver's thread for an inline transition, else on an idle
     /// worker, or on one started for it. `Ok(None)` when the system refuses
     /// a thread while a transition function is in flight: the run waits for
-    /// a thread from now on, until one comes home.
+    /// a thread from now on, until a call's share is given back.
     ///
     /// An async function's task goes to the tree's spawner, and takes no
     /// worker.
@@ -3473,8 +3475,8 @@ mod tests {
 
     /// A thread the system refuses while a transition function of the run
     /// is in flight is a wait, as if the cap were reached: each launches
-    /// once a function has come home, on the worker that is free, so none
-    /// is launched to wait and none runs out of time.
+    /// once a firing has landed, on the worker its function's return freed,
+    /// so none is launched to wait and none runs out of time.
     #[test]
     fn a_thread_refused_while_a_transition_function_is_in_flight_is_a_wait() {
         let mut net = independent(3, Duration::from_millis(40), Duration::from_millis(70));

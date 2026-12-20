@@ -3334,15 +3334,19 @@ fn not_reserved_words(refused: &NotReserved) -> String {
 /// transition function would take the net past its capacity in threads:
 /// every launch is judged against the capacity its caller states, the
 /// `threads` of [`Launch`](crate::Launch) or of a run's
-/// [`Mode`](crate::drivers::Mode), and the functions of the net and of
-/// every net inside it in flight on a thread, each using `1 / per_thread`
-/// of one. Where the system refuses a thread below the cap while such a
-/// function is in flight, that is the cap reached too, `refused` true.
-/// Nothing changed: it may be asked again once a function has returned.
+/// [`Mode`](crate::drivers::Mode), and the calls of transition functions on
+/// threads in the net and in every net inside it, each using
+/// `1 / per_thread` of one, and, within
+/// [`Net::within_capacity`](crate::Net::within_capacity), in the nets
+/// around it. Where the system refuses a thread below the cap while such a
+/// call is in use, that is the cap reached too, `refused` true. Nothing
+/// changed: it may launch once a call's share is given back, which happens
+/// only as the net records how a call ended, its firing landed or failed or
+/// its try failed, or tells an abandoned function's return.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(
-    "transition {name:?} waits for a thread: {}",
+    "transition {name:?} waits for a thread: {}; it may launch once a call's share is given back",
     thread_words(*.cap, .in_use, *.refused)
 )]
 pub struct WaitingForThread {
@@ -5894,6 +5898,36 @@ mod tests {
             words(garage)
         );
         assert_eq!(refused.message_naming(None, None), refused.to_string());
+    }
+
+    /// A transition waiting for a thread says the cap, what is in use, and
+    /// when it may launch: once a call's share is given back, which no
+    /// function's return does by itself. The system's refusal says so in
+    /// place of the fit.
+    #[test]
+    fn a_wait_for_a_thread_says_when_the_transition_may_launch() {
+        let waiting = |refused| super::WaitingForThread {
+            transition: TransitionId::new(0),
+            name: "Plain".into(),
+            cap: std::num::NonZeroUsize::MIN,
+            in_use: std::collections::BTreeMap::from([
+                (std::num::NonZeroU32::MIN, 1),
+                (std::num::NonZeroU32::new(4).expect("not zero"), 2),
+            ]),
+            refused,
+        };
+        assert_eq!(
+            waiting(false).to_string(),
+            "transition \"Plain\" waits for a thread: its transition function does not fit, \
+             with a capacity of 1 threads and functions running on threads: 1 on a thread of its \
+             own, 2 at 4 to a thread; it may launch once a call's share is given back"
+        );
+        assert_eq!(
+            waiting(true).to_string(),
+            "transition \"Plain\" waits for a thread: the system refused a thread, with a \
+             capacity of 1 threads and functions running on threads: 1 on a thread of its own, 2 \
+             at 4 to a thread; it may launch once a call's share is given back"
+        );
     }
 
     /// A limit error's source is what its function failed with, itself;

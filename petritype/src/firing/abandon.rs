@@ -47,8 +47,10 @@ pub(crate) struct Elsewhere {
     pub(crate) kind: FailureKind,
 }
 
-/// What the [`Failed`](Event::Failed) of a firing cancelled in flight says.
-pub(super) const CANCELLED: &str = "the firing was cancelled in flight";
+/// What the [`Failed`](Event::Failed) of a firing the library cancels
+/// says, the Python library's words: true of one reserved, in flight or
+/// between tries.
+pub(super) const CANCELLED: &str = "the firing was cancelled before it landed";
 
 /// What a firing cancelled or dropped fails with, `words`, and, where its
 /// function came to a failure of its own before then, that failure as its

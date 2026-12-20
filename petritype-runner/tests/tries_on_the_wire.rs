@@ -780,7 +780,7 @@ fn a_cancel_between_tries_is_told_with_the_try_it_ended_after_it() {
         "{fired:#?}"
     );
     let lines = h.send("cancel", json!({"firing": 1}));
-    let told = "the firing was cancelled in flight; its try had failed: declined";
+    let told = "the firing was cancelled before it landed; its try had failed: declined";
     let failed = &H::told(&lines, "failed")["params"];
     assert_eq!(
         (&failed["kind"], &failed["error"]),

@@ -761,7 +761,8 @@ fn a_function_a_cancel_reaches_as_it_returns_is_returned_or_abandoned_and_loses_
         let failed = failure(&firing);
         assert_eq!(failed.kind, FailureKind::Cancelled, "{case}");
         let words = format!(
-            "the firing was cancelled in flight; then its transition function failed: {refusal}"
+            "the firing was cancelled before it landed; then its transition function failed: \
+             {refusal}"
         );
         assert_eq!(
             failed.error_text(),
@@ -904,10 +905,10 @@ fn a_write_judged_as_its_function_is_abandoned_is_told_by_the_moment_its_refusal
         assert_eq!(failed.kind, FailureKind::Cancelled, "{case}");
         let words = match &refusal {
             Some(refusal) => format!(
-                "the firing was cancelled in flight; then its transition function failed: \
+                "the firing was cancelled before it landed; then its transition function failed: \
                  {refusal}"
             ),
-            None => "the firing was cancelled in flight".to_owned(),
+            None => "the firing was cancelled before it landed".to_owned(),
         };
         assert_eq!(failed.error_text(), words, "{case}");
         assert_eq!(net.abandoned().len(), 1, "{case}: it runs on, abandoned");

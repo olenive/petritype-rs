@@ -981,7 +981,7 @@ fn a_cancel_between_tries_leads_and_the_try_it_ended_is_told_after_it() {
             assert_eq!(tried.error.to_string(), failed_alone(kind), "{case}");
             assert!(tried.later.is_none(), "{case}");
             let both = format!(
-                "the firing was cancelled in flight; its try had failed: {}",
+                "the firing was cancelled before it landed; its try had failed: {}",
                 failed_alone(kind)
             );
             assert_eq!(failed.error_text(), both, "{case}");

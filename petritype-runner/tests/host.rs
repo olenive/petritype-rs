@@ -439,7 +439,7 @@ fn a_firing_the_program_cancels_is_told_as_cancelled_and_its_return_later() {
     assert_eq!(
         lines[0]["params"],
         json!({"firing": 2, "transition": "Double", "kind": "cancelled",
-               "error": "the firing was cancelled in flight", "abandoned": true,
+               "error": "the firing was cancelled before it landed", "abandoned": true,
                "put_back": [{"arc": "inbox", "place": "Inbox", "id": "1"}],
                "marking_version": 4, "running": true})
     );

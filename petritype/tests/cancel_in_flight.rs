@@ -26,7 +26,7 @@ const ROOM: Launch = Launch {
 };
 
 /// What the failure of a cancelled firing says.
-const CANCELLED: &str = "the firing was cancelled in flight";
+const CANCELLED: &str = "the firing was cancelled before it landed";
 
 struct Fixture {
     net: Net,

@@ -1655,7 +1655,7 @@ mod tests {
             firing: FiringId::new(1),
             transition: GO,
             kind: FailureKind::Cancelled,
-            error: "the firing was cancelled in flight".to_owned(),
+            error: "the firing was cancelled before it landed".to_owned(),
             put_back: vec![put(IN)],
             abandoned: true,
         });

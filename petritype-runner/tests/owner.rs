@@ -1778,7 +1778,7 @@ fn reset_and_load_cancel_a_firing_in_flight_and_build_anew() {
     assert_eq!(
         lines[0]["params"],
         json!({"firing": 1, "transition": "Double", "kind": "cancelled",
-               "error": "the firing was cancelled in flight", "abandoned": true,
+               "error": "the firing was cancelled before it landed", "abandoned": true,
                "put_back": [{"arc": "inbox", "place": "Inbox", "id": "0"}],
                "marking_version": 2, "running": false})
     );

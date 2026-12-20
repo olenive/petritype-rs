@@ -68,6 +68,18 @@ impl Failure {
     }
 }
 
+/// Whether a failure of `kind`, alone, fails only its try while tries
+/// remain (`rules/firing.md` 25): its transition function's or its
+/// placement function's, or a try past its real-time limit. A result that
+/// cannot be placed, a cancel, a passed deadline and a function the net is
+/// given end the firing whatever tries remain.
+fn tried_again(kind: FailureKind) -> bool {
+    matches!(
+        kind,
+        FailureKind::TransitionFunction | FailureKind::PlacementFunction | FailureKind::TimedOut
+    )
+}
+
 /// What a landing has checked and settled before it writes
 /// ([`prepare`](Net::prepare)): each output resolved, beside the output arc
 /// it goes by, the outputs whose nets were swapped in, and the keys of each
@@ -331,7 +343,10 @@ impl Net {
             // Why its function is abandoned, if it runs on, which a wait
             // that fails below does not change.
             let abandoned_as = kind;
-            if kind == FailureKind::TimedOut && tries_left {
+            if kind == FailureKind::TimedOut
+                && tries_left
+                && later.as_ref().is_none_or(|later| tried_again(later.kind))
+            {
                 match self.next_try_due(transition, id, flight.try_number) {
                     Ok(next_try) => {
                         let tried = super::tries::Tried {
@@ -418,7 +433,8 @@ impl Net {
         // together, each as it was asked as it was made; its placement
         // function panicked; or its deadline failed at the launch, which is
         // no failure of either. A firing with tries left tries again, but
-        // for a failure of a function the net is given.
+        // for a failure of a function the net is given, and one a result
+        // that cannot be placed follows.
         let (produced, mut failure): (_, Option<Failure>) = match outcome {
             ErasedOutcome::Ok(produced) => {
                 let refused = if limited {
@@ -484,10 +500,17 @@ impl Net {
                 (None, Some(failure))
             }
         };
+        // A failure that a later one follows is tried again only where
+        // each alone would be: a refused write and then a result that
+        // cannot be placed end the firing at once.
         if tries_left
-            && failure
-                .as_ref()
-                .is_some_and(|failure| failure.kind != FailureKind::NetFunction)
+            && failure.as_ref().is_some_and(|failure| {
+                tried_again(failure.kind)
+                    && failure
+                        .later
+                        .as_ref()
+                        .is_none_or(|later| tried_again(later.kind))
+            })
             && let Some(Failure {
                 error, kind, later, ..
             }) = failure.take()

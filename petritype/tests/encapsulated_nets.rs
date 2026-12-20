@@ -1361,46 +1361,144 @@ fn a_function_that_passes_the_refusal_on_fails_with_it_alone() {
 }
 
 /// A try that fails so is told with both, and so is the firing when its
-/// last try fails the same way; nothing either try produced is placed,
-/// and the unit goes back to `Field`.
+/// last try fails the same way, each of the two failures alone being one a
+/// try is tried again for; nothing either try produced is placed, and the
+/// unit goes back to `Field`.
 #[test]
 fn a_try_that_fails_after_a_refused_write_tells_both() {
-    let (mut net, file, calls) = filing(true, Then::Strays, 2, false);
-    net.record_events(true);
-    let failed = failed_with(net.fire_and_wait(file).expect_err("File fails"));
-    assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
-        2,
-        "both tries ran"
-    );
-    let both = format!(
-        "{}; then its result could not be placed: {}",
-        failed.error,
-        strays(&net, file)
-    );
-    assert_eq!(failed.error_text(), both);
-    assert_eq!(failed.kind, FailureKind::TransitionFunction);
-    let told: Vec<(FailureKind, String)> = net
-        .drain_events()
-        .filter_map(|event| match event {
-            Event::TryFailed { kind, error, .. } | Event::Failed { kind, error, .. } => {
-                Some((kind, error))
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        told,
-        [
-            (FailureKind::TransitionFunction, both.clone()),
-            (FailureKind::TransitionFunction, both)
-        ]
-    );
-    assert_eq!(net.count(net.place_named("Field").expect("Field")), 1);
-    assert_eq!(
-        net.count(net.place_named("Elsewhere").expect("Elsewhere")),
-        0
-    );
+    for (then, after) in [
+        (Then::Errs, "its transition function failed: the pen broke"),
+        (
+            Then::PlacementPanics,
+            "its placement function failed: panicked: no tray for receipt 7",
+        ),
+    ] {
+        let (mut net, file, calls) = filing(true, then, 2, false);
+        net.record_events(true);
+        let failed = failed_with(net.fire_and_wait(file).expect_err("File fails"));
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "{then:?}: both tries ran"
+        );
+        let both = format!("{}; then {after}", failed.error);
+        assert_eq!(failed.error_text(), both, "{then:?}");
+        assert_eq!(failed.kind, FailureKind::TransitionFunction, "{then:?}");
+        let told: Vec<(FailureKind, String)> = net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::TryFailed { kind, error, .. } | Event::Failed { kind, error, .. } => {
+                    Some((kind, error))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (FailureKind::TransitionFunction, both.clone()),
+                (FailureKind::TransitionFunction, both)
+            ],
+            "{then:?}"
+        );
+        assert_eq!(net.count(net.place_named("Field").expect("Field")), 1);
+        assert_eq!(net.count(net.place_named("Receipts").expect("Receipts")), 0);
+    }
+}
+
+/// Alone, a result that cannot be placed ends the firing whatever tries
+/// remain; told after a refused write, it does the same: one `Failed` at
+/// the first try, no `TryFailed`, the kind and the text as with one try,
+/// on a thread and inline.
+#[test]
+fn a_result_that_cannot_be_placed_after_a_refused_write_ends_the_firing_whatever_tries_remain() {
+    for inline in [false, true] {
+        let (mut net, file, _) = filing(true, Then::Strays, 1, inline);
+        let (once, _) = file_once(&mut net, file);
+        let (mut net, file, calls) = filing(true, Then::Strays, 2, inline);
+        net.record_events(true);
+        let failed = failed_with(net.fire_and_wait(file).expect_err("File fails"));
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "inline {inline}: one try"
+        );
+        let told: Vec<(&str, FailureKind, String)> = net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::TryFailed { kind, error, .. } => Some(("TryFailed", kind, error)),
+                Event::Failed { kind, error, .. } => Some(("Failed", kind, error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [(
+                "Failed",
+                FailureKind::TransitionFunction,
+                failed.error_text()
+            )],
+            "inline {inline}"
+        );
+        assert_eq!(failed.kind, once.kind, "inline {inline}");
+        let (later, alone) = (
+            failed.later.as_ref().expect("the result follows"),
+            once.later.as_ref().expect("the result follows"),
+        );
+        assert_eq!(later.kind, FailureKind::Unplaced, "inline {inline}");
+        assert_eq!(later.to_string(), alone.to_string(), "inline {inline}");
+        assert_eq!(
+            failed.error_text(),
+            format!("{}; then {later}", failed.error),
+            "inline {inline}: as with one try"
+        );
+    }
+}
+
+/// A passed deadline and a cancel each end the firing alone, whatever
+/// tries remain, and so they do with a refused write told after them.
+#[test]
+fn a_refused_write_after_a_deadline_or_a_cancel_ends_the_firing_whatever_tries_remain() {
+    for deadline in [true, false] {
+        let limit = if deadline {
+            Limit::DeadlinePassed
+        } else {
+            Limit::TimedOut
+        };
+        let mut o = overrun(Runs::Thread, limit, Then::Files, 2);
+        let firing = if deadline {
+            o.ended_late(Runs::Thread)
+        } else {
+            let returns = Returns::of(&mut o.net);
+            let firing = o.begun();
+            o.net.cancel_in_flight();
+            o.gate.open();
+            returns.next();
+            o.net.catch_up();
+            firing
+        };
+        let kind = if deadline {
+            FailureKind::DeadlinePassed
+        } else {
+            FailureKind::Cancelled
+        };
+        let failed = firing
+            .outcome()
+            .and_then(petritype::Outcome::failure)
+            .expect("failed")
+            .clone();
+        let told: Vec<(FailureKind, String)> = o
+            .told()
+            .into_iter()
+            .map(|(kind, error, _)| (kind, error))
+            .collect();
+        assert_eq!(
+            told,
+            [(kind, refusal_after(&failed))],
+            "deadline {deadline}"
+        );
+        assert!(!firing.is_between_tries(), "deadline {deadline}");
+    }
 }
 
 /// A try fails after a refused write, and its wait between tries then

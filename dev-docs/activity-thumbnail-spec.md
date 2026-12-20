@@ -24,7 +24,7 @@ keeps the decisions with their reasons, and what was deferred.
 - **A transition in flight holds its pulse at 1**, so a stuck transition
   reads as steady full brightness, which looks different from one firing
   fast. A distribute gives a second hit of half the jump (2026-10-19) so
-  that the end of a long body reads too; with the pulse held, it shows in
+  that the end of a long firing reads too; with the pulse held, it shows in
   the ember and as the start of the pulse's decay, which still reads.
 - **The ember counts events and the pulse counts tokens** (2026-10-20),
   after a quarter per token saturated the ember on a busy run.
@@ -32,8 +32,8 @@ keeps the decisions with their reasons, and what was deferred.
   flow alone, since nothing entered or left (2026-10-19; mutate edges, the
   other cause then, went on 2026-12-05).
 - **A launch and its distribute are one exchange for the flow**, counted at
-  the distribute (2026-10-20), so a place whose token is out while a body
-  runs reads neutral rather than draining.
+  the distribute (2026-10-20), so a place whose token is out while its
+  firing runs reads neutral rather than draining.
 - **Nested events are ignored at the outer level.** An inner net shown in a
   pane has a thumbnail of its own, fed by its own events, the rule the
   in-flight notification follows.

@@ -5,8 +5,8 @@ and `rules/places.md` 11. This file keeps why, as decided with Oleg.
 
 - **Why a removal is stated.** A transition of the outer net could not
   swap the one token at a full place of an inner net it took (a taxi's
-  driver). A reach stated only what the body puts, so the firing
-  reserved room for one more token in a full place and was never
+  driver). A reach stated only what the transition function puts, so the
+  firing reserved room for one more token in a full place and was never
   enabled. From the transition's side the inner place is both taken from
   and put into, and the reach had only the half that puts.
 - **Why the tokens to remove must be there at the firing's first

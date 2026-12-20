@@ -32,44 +32,45 @@ freely; an entry moves out when it is designed.
     runs (Oleg); agreement is within a tolerance.
 - **Fusion places.** One place shared by several modules. The subnet
   design lists a place shared by sibling subnets as out of scope.
-- **Hosting across machines.** A body, or a whole subnet, run on another
-  machine, with hosting kept apart from the net's definition (as a
-  pipeline tool would, without tying the logical net to its hosting). The
-  model keeps this possible; the hard parts (a machine that dies
-  mid-firing, exactly-once delivery across a boundary, a viewer merging
-  several runners' events, a full In port telling its sender to wait)
-  belong to a hosting layer outside the library.
-- **Invocation transitions.** A transition whose body is "run this
+- **Hosting across machines.** A transition function, or a whole subnet,
+  run on another machine, with hosting kept apart from the net's
+  definition (as a pipeline tool would, without tying the logical net to
+  its hosting). The model keeps this possible; the hard parts (a machine
+  that dies mid-firing, exactly-once delivery across a boundary, a viewer
+  merging several runners' events, a full In port telling its sender to
+  wait) belong to a hosting layer outside the library.
+- **Invocation transitions.** A transition whose function is "run this
   template to a dead marking": tokens are handed to a new net instance at
   launch and its results handed back at landing, as arguments and results
   of a call. The third way of putting one net in another, beside a net
   held in a subnet place (long-lived, tokens in and out at any time) and a
-  net carried by a token. Bodies written this way exist today in both
-  libraries, but the library cannot see the inner net, so it is not drawn,
-  reported or stepped. Declared, it needs only the template, which places
-  take the arguments, which give the results, and when it is finished. It
-  lets a transition be defined wholly as data, and is the simplest thing
-  to host on another machine. One of the five hierarchy constructs of the
-  first coloured Petri net proposal.
+  net carried by a token. Transition functions written this way exist
+  today in both libraries, but the library cannot see the inner net, so it
+  is not drawn, reported or stepped. Declared, it needs only the template,
+  which places take the arguments, which give the results, and when it is
+  finished. It lets a transition be defined wholly as data, and is the
+  simplest thing to host on another machine. One of the five hierarchy
+  constructs of the first coloured Petri net proposal.
 - **In-place editing of a net's structure**, as a shorthand for
   replacement.
 - **A visualizer option that makes ports stand out.**
-- **A body run elsewhere is outside the capacity in threads.** Once a
-  body, a transition or a whole net can run on another machine (above),
-  it uses none of the threads its net or its runner is capped at, and
-  the designer must be able to say so for a transition or a net (Oleg,
-  2026-12-07). Today an inline or async body already uses none, and
-  `per_thread` counts many bodies for each thread; work sent elsewhere
-  will want a limit of its own in their place.
+- **A transition function run elsewhere is outside the capacity in
+  threads.** Once a transition function, a transition or a whole net can
+  run on another machine (above), it uses none of the threads its net or
+  its runner is capped at, and the designer must be able to say so for a
+  transition or a net (Oleg, 2026-12-07). Today an inline or async
+  transition function already uses none, and `per_thread` counts many
+  calls of a transition function for each thread; work sent elsewhere will
+  want a limit of its own in their place.
 - **Killing an abandoned function.** A function on a thread that runs
   past its real-time limit runs on (an async one is stopped), and its net
   launches nothing until it returns; one that never returns blocks its
   net until the program ends. Neither language can safely stop a function
-  on a thread, so killing one means running bodies in a process of their
-  own: tokens and results copied across, no memory shared with the
-  program, a dearer firing (Oleg, 2026-12-07). A body can end itself by
-  asking its firing whether it was abandoned, and the viewer says plainly
-  that the net is blocked.
+  on a thread, so killing one means running transition functions in a
+  process of their own: tokens and results copied across, no memory shared
+  with the program, a dearer firing (Oleg, 2026-12-07). A transition
+  function can end itself by asking its firing whether it was abandoned,
+  and the viewer says plainly that the net is blocked.
 - **More of async functions in Rust** (decided 2026-12-18, not built):
   - a "local" kind, whose future need not be `Send`, launched only on an
     executor that says it runs on the calling thread;

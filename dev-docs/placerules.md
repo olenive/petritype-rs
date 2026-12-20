@@ -88,19 +88,18 @@ marked: **model** (decided with the model, 2026-12-01), **decided**
 3. **An output arc says how many tokens one firing produces along it.**
    - Decided (Oleg, 2026-12-12): it takes `count`, an exact number, the
      literature's weight, as an input arc does, and 1 where it declares
-     nothing. Where the body decides the number the arc declares a range
-     instead. Either is drawn where it is not the default, so a plain
-     arc always carries one token, and a transition that answers along
-     one of two arcs shows `0..1` on each. A launch reserves the count
-     or the range's most. This replaces the model's "a most, not a
-     weight".
+     nothing. Where the transition function decides the number the arc
+     declares a range instead. Either is drawn where it is not the default,
+     so a plain arc always carries one token, and a transition that answers
+     along one of two arcs shows `0..1` on each. A launch reserves the count
+     or the range's most. This replaces the model's "a most, not a weight".
    - Model: a range with no most may not point at a place with a
      capacity, refused when the net is built.
    - Proposed: a range is written `at_least` and `at_most`, the most a
      number or `"any"` (our word, not the literature's); a firing that
      produces a number its arc does not allow fails, kind `result`, its
-     tokens put back; a body's type that does not fit the arc is refused
-     when the net is built, where the type tells.
+     tokens put back; a transition function's type that does not fit the arc
+     is refused when the net is built, where the type tells.
    - Decided (Oleg, 2026-12-12): an output arc may take its number
      from a named input arc in place of stating one, as its exact count
      or as its most. The room is reserved at launch from what was taken,
@@ -129,28 +128,28 @@ marked: **model** (decided with the model, 2026-12-01), **decided**
      take a place over its capacity or under its minimum: a put, the
      commands that put several tokens or replace a place's, a load, a
      removal. Refused whole, nothing changed, with a refusal of its own
-     (`place_full`, `below_minimum`). A body's write into a net its token
-     carries is checked as it is made, counting its earlier writes, and a
-     refused one fails its firing as a body's failure. The check is
-     exact: a body's writes land together with its firing, and nothing
-     else changes a net while a body holds it.
+     (`place_full`, `below_minimum`). A transition function's write into a
+     net its token carries is checked as it is made, counting its earlier
+     writes, and a refused one fails its firing as the function's failure.
+     The check is exact: the function's writes land together with its
+     firing, and nothing else changes a net while a firing holds it.
    - Accepted (Oleg leans to it, 2026-12-12; built on, and brought back
      if building shows trouble): an input arc that reaches a port with a
-     capacity declares the most its body writes there, in the output
-     arc's words. Only a token whose net has that room is taken; the
-     room is reserved at launch and the unused part given back at
-     landing. A body that writes more, or writes into a port with a
-     capacity that its arc declares no most for, fails its firing.
-     A net arrives in a token, so the net around it does not know its
-     ports when it is built. Proposed: the most is for each net taken,
-     since each has its own port.
-   - Decided (Oleg, 2026-12-12): every place a body changes in a
-     carried net is named in the arc's reach (`reaches`, `reaching`),
-     whether the net is exposed or encapsulated, a removal as a write.
-     Until now only a port of an encapsulated net had to be named, and
-     a body wrote any place of an exposed net with nothing declared. An
-     encapsulated net is still reached only at its ports. Reading stays
-     free.
+     capacity declares the most its transition function writes there, in the
+     output arc's words. Only a token whose net has that room is taken; the
+     room is reserved at launch and the unused part given back at landing. A
+     transition function that writes more, or writes into a port with a
+     capacity that its arc declares no most for, fails its firing. A net
+     arrives in a token, so the net around it does not know its ports when
+     it is built. Proposed: the most is for each net taken, since each has
+     its own port.
+   - Decided (Oleg, 2026-12-12): every place a transition function changes
+     in a carried net is named in the arc's reach (`reaches`, `reaching`),
+     whether the net is exposed or encapsulated, a removal as a write. Until
+     now only a port of an encapsulated net had to be named, and a
+     transition function wrote any place of an exposed net with nothing
+     declared. An encapsulated net is still reached only at its ports.
+     Reading stays free.
    - Decided (Oleg, 2026-12-12): a net arriving in a place, the initial
      marking included, is refused when an arc there reaches one of its
      ports with a capacity and declares no most; the refusal names the
@@ -167,11 +166,11 @@ marked: **model** (decided with the model, 2026-12-01), **decided**
      does otherwise fails. It is drawn and told on the wire, so a token
      that keeps its identity and a new one are told apart in the
      drawing as they are in the code.
-   - Proposed: the body still says which tokens it passes on where it
-     chooses among several. A token moved into a carried net's port
-     goes along no output arc, so the reach declares it in the same
-     words. Output arcs of one transition may share a place where each
-     carries something else (decided 2026-12-18, `rules/arcs.md` 21).
+   - Proposed: the transition function still says which tokens it passes on
+     where it chooses among several. A token moved into a carried net's port
+     goes along no output arc, so the reach declares it in the same words.
+     Output arcs of one transition may share a place where each carries
+     something else (decided 2026-12-18, `rules/arcs.md` 21).
 
 7. **A net without limits pays nothing.** Proposed: the engine looks at
    the output side of a transition only for places that declare a
@@ -190,8 +189,8 @@ Put to Oleg one at a time; each answer is written into its rule.
 Questions 1 and 2, on an output arc's count, are settled in rule 3,
 question 3, on passing on, in rule 6, and question 4, on the minimum, in
 rule 1. Question 5, on an output arc that follows an input arc, is
-settled in rule 3, and question 6, on a body's write into an exposed
-carried net, in rule 5. None is open.
+settled in rule 3, and question 6, on a transition function's write into an
+exposed carried net, in rule 5. None is open.
 
 ## Settled while building
 
@@ -203,15 +202,16 @@ Step 1, by the assistant, reported to Oleg:
 - A transition that answers along one of several arcs declares 0 to 1 on
   each, a placement function too. "Exactly one in all" is not said,
   and step 2 will reserve room on every such arc.
-- Where the body's type tells, a mismatch with the arc is refused when
-  the net is built; otherwise the firing fails as it lands.
+- Where the transition function's type tells, a mismatch with the arc is
+  refused when the net is built; otherwise the firing fails as it lands.
 - A passed-on arc's number can follow only the arc it passes on.
 - Rust's `carry_on` makes a new token that takes the old one's nets, so
   it has a type of its own and goes along an arc that does not pass on.
 - A token passed on into another net through a port takes an id of that
   net, as before, and its arc still declares passing on.
-- Python: a body that returns `None` gives no arc a token; a count above
-  1 at a list-typed place is refused, since a list is one token there.
+- Python: a transition function that returns `None` gives no arc a token; a
+  count above 1 at a list-typed place is refused, since a list is one token
+  there.
 - Drawn at the arc's place end: `3`, `0..1`, `1..any`, `as many as X`,
   `passes on X`; nothing for the default.
 
@@ -226,10 +226,10 @@ Step 2, Rust, by the assistant:
 - `coming` is the room a firing holds beyond its own tokens out of the
   place, so `held` is `present + out + coming`; `room_reserved` is the same
   number by place, and lists only places where it is more than 0.
-- A body's earlier writes count as they land, together: a put after a
-  removal may fill the room it freed, and a removal after a put keeps the
-  minimum. The landing checks again only where a write went to a place
-  with a limit.
+- A transition function's earlier writes count as they land, together: a put
+  after a removal may fill the room it freed, and a removal after a put
+  keeps the minimum. The landing checks again only where a write went to a
+  place with a limit.
 - An arc of every token held by a limit waits while one of the tokens it
   would take is busy, not one it leaves.
 - `NotEnabledReason` names the place, so it is no longer `Copy`.
@@ -246,12 +246,13 @@ Step 3, Rust, by the assistant:
   (`None` for a name alone) and `passes_on`. `petritype-dot` writes
   `reaches Orders In, Bays passes on bus 0..1`, the number left out where
   it is the default.
-- A body's change at a place its arc does not name, in an exposed net, is
-  the existing `EncapsulatedRefusal::Undeclared`, its message no longer
-  calling the place a port.
-- A put beyond the most is refused as made, as the body's failure
-  (`BeyondReach`); fewer than the least and the passing-on checks are made
-  as the firing lands, kind `result` (`ReachRefused`, an `OutputFault`).
+- A transition function's change at a place its arc does not name, in an
+  exposed net, is the existing `EncapsulatedRefusal::Undeclared`, its
+  message no longer calling the place a port.
+- A put beyond the most is refused as made, as the transition function's
+  failure (`BeyondReach`); fewer than the least and the passing-on checks
+  are made as the firing lands, kind `result` (`ReachRefused`, an
+  `OutputFault`).
 - The room lives on the firing's hold, so it lapses with the firing; the
   carried net's `holding` counts it as coming. A place of a carried net is
   named in `room_reserved` and `left_behind` by `path` (the token's place,

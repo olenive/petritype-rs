@@ -100,9 +100,9 @@ viewers' ways of looking inside.
 - **A place shared by sibling subnets.** A port place is shared by a subnet
   and the net around it, and by no one else. A large flat net whose
   subsystems all read a few hub places stays a flat net.
-- **A net run as a pure function inside a transition.** A body can already
-  build and run a net to completion, unseen; making that visible is a
-  different feature and is not planned.
+- **A net run as a pure function inside a transition.** A transition
+  function can already build and run a net to completion, unseen; making
+  that visible is a different feature and is not planned.
 
 ## Considered and set aside
 

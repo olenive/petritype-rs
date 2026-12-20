@@ -16,26 +16,28 @@ costly or wrong. The model the rules rest on is in
      still and moves only by `advance`; at rate 1 it runs at the speed of
      real time, at 60 an hour a minute. The rate may be changed while the
      net lives. `advance` is a jump forward at any rate, and a clock never
-     goes back. No transition, body or guard moves it. The real clock is a
-     kind of its own, since it follows the machine's time of day.
+     goes back. No transition, nor any of its functions, moves it. The real
+     clock is a kind of its own, since it follows the machine's time of day.
    - Accepted: the clock is chosen when the outermost net is made, and is
      the real clock unless said. The reading a net tells never goes back,
      also when the machine's time of day is set back. A clock reads real
      time from a source it is given, the machine's unless said, and a
-     test gives it one that it moves by hand; the real-time limit and a
-     body's duration read the same source. A net that enters goes by the clock of the
-     net it enters, and its waits start over, since an instant of another
-     clock means nothing on this one. A net that leaves or is copied takes
-     a copy of the clock it had.
+     test gives it one that it moves by hand; the real-time limit and how
+     long a transition function runs read the same source. A net that enters
+     goes by the clock of the net it enters, and its waits start over, since
+     an instant of another clock means nothing on this one. A net that
+     leaves or is copied takes a copy of the clock it had.
 
 2. **All of a net's time is on that clock.**
    - Decided (2026-12-11): every instant a net tells is on its clock. Real
-     time bounds a body through the real-time limit and measures how long a
-     body ran, and does nothing else. On a clock that stands still many
-     firings share an instant, so nothing orders by instant: firing ids do.
+     time bounds a firing through the real-time limit and measures how long
+     its transition function ran, and does nothing else. On a clock that
+     stands still many firings share an instant, so nothing orders by
+     instant: firing ids do.
    - Accepted: the "rechecked every" interval of a transition that reads
-     external state is counted on the net's clock. A body learns the
-     instant of its launch from the firing information it already asks for.
+     external state is counted on the net's clock. A transition function
+     learns the instant of its launch from the firing information it already
+     asks for.
 
 3. **Every time is worked out forward from a start, by a function that
    never reads the clock.** Accepted. There are three starts:
@@ -87,10 +89,10 @@ costly or wrong. The model the rules rest on is in
      - *Done*: it fires once, the earliest due first; its firing tells both
        instants; and its next wait starts from the real instant it was
        chosen, so a cadence is back on its grid and the times missed are
-       not made up. A body is handed both instants, so a net that must
-       make up missed work does so in its own logic. Not taken: starting
-       the next wait from the ideal instant, which makes up every time
-       missed in a burst and cannot be undone by a designer.
+       not made up. A transition function is handed both instants, so a net
+       that must make up missed work does so in its own logic. Not taken:
+       starting the next wait from the ideal instant, which makes up every
+       time missed in a burst and cannot be undone by a designer.
      - *When*: at the engine's first look after the due time. A running
        net looks when its timer for the earliest due time goes off, and at
        any event before that; a stopped net at its next `fire`, `step` or
@@ -139,8 +141,8 @@ each `step` is one look.
 
 **A net that never catches up.**
 - Given `Ping`, timed every 10 seconds, and `Tick`, timed every 60 seconds
-  from 7 seconds past, so the two are never due together; bodies that
-  return at once; a clock starting at 09:00:00.
+  from 7 seconds past, so the two are never due together; transition
+  functions that return at once; a clock starting at 09:00:00.
 - When, 100 times, the test moves time on by 25 seconds and steps.
 - Then:
   1. each step launches `Ping` once: 100 firings, where the ideal clock
@@ -159,9 +161,9 @@ each `step` is one look.
   every `Ping` is on time from the first: the net is back on the ideal
   clock, and nothing is made up.
 
-**A body slower than its cadence.**
-- Given `Ping`, timed every 10 seconds, auto-concurrency 1, its body held
-  open by a gate.
+**A transition function slower than its cadence.**
+- Given `Ping`, timed every 10 seconds, auto-concurrency 1, its transition
+  function held open by a gate.
 - When, repeatedly, time moves to the due time, the net steps, time moves
   on 25 seconds, and the gate opens.
 - Then each firing launches at its own due time, 30 seconds after the
@@ -209,7 +211,7 @@ is built as its first reading meanwhile.
   mean noting every firing each time a clock is moved, which a net moved
   every frame cannot afford.
 - **A deadline the clock already reads at the launch** makes the firing
-  late at once, and its body is never started.
+  late at once, and its transition function is never started.
 
 - **On the wire** the names are the libraries' own and a length is a
   number of seconds; nothing is sent when a transition comes due on a

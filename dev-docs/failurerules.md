@@ -31,11 +31,12 @@ designer says which, and the default loses nothing.
   tokens consumed with nothing put anywhere.
 - **No standard wait is random.**
 - **A function that will not return.** Neither language can stop a
-  function on a thread; killing one would mean bodies in a process of
-  their own (`FUTURE.md`). So the designer chooses what a run does when
-  it needs to launch where one still runs, and the choice is the
-  switch-off: a net that must flag anything unusual gets the error; a
-  net that must keep going is trusted to hold functions that end.
+  function on a thread; killing one would mean transition functions in a
+  process of their own (`FUTURE.md`). So the designer chooses what a run
+  does when it needs to launch where one has not returned, and the
+  choice is the switch-off: a net that must flag anything unusual gets
+  the error; a net that must keep going is trusted to hold functions
+  that end.
 - **Left out, to add if it is missed:** handing the function the number
   of its try. Without it a function cannot tell its last try, so a
   designer who wants both declared tries and a place for what failed

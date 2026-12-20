@@ -14,11 +14,11 @@ three uses:
 - what a runner reports when asked to describe a net;
 - what a caller sends to create a net.
 
-A definition holds no code. It names bodies, guards, priorities, selectors,
-key functions, token types and templates that a programmer registered in
-the runner, and a runner refuses a definition that names one it does not
-have. It holds only what changes what the net does, so two nets with equal
-definitions behave identically.
+A definition holds no code. It names transition functions, guards,
+priorities, selectors, key functions, token types and templates that a
+programmer registered in the runner, and a runner refuses a definition that
+names one it does not have. It holds only what changes what the net does, so
+two nets with equal definitions behave identically.
 
 ## Example
 
@@ -34,7 +34,7 @@ definitions behave identically.
     {"name": "Pass", "type": "Plate", "capacity": 2, "port": "out"}
   ],
   "transitions": [
-    {"name": "Cook order", "body": "cook_order", "auto_concurrency": 2,
+    {"name": "Cook order", "function": "cook_order", "auto_concurrency": 2,
      "inputs": [
        {"name": "order", "place": "Orders", "does": "take"},
        {"name": "cook", "place": "Cooks", "does": "read"}
@@ -93,12 +93,12 @@ if it does, the JSON Schema of its tokens. A caller does not send these.
 | Field | Meaning | If absent |
 |---|---|---|
 | `name` | Unique in the net | Required |
-| `body` | A registered body | Required, unless the transition only moves amounts |
+| `function` | A registered transition function | Required, unless the transition only moves amounts |
 | `guard`, `priority` | Registered names; a priority may also be a number | No guard; priority 0 |
 | `auto_concurrency` | A number, at least 1 | 1 |
-| `per_thread` | How many of its bodies are counted for each thread of a run's capacity, each running on a thread of its own, at least 1; 1 when inline | 1 |
+| `per_thread` | How many calls of its transition function are counted for each thread of a run's capacity, each running on a thread of its own, at least 1; 1 when inline | 1 |
 | `real_time_limit` | Seconds of real time one of its firings may take, more than 0; a firing that runs out fails with `timed_out` | The net's |
-| `inline` | `true`: the body runs on the engine's own thread, and its limit is checked only when it returns | `false`: on another thread |
+| `inline` | `true`: the transition function runs on the engine's own thread, and its limit is checked only when it returns | `false`: on another thread |
 | `waits_for_launch` | `true`: a firing chosen for it is reserved, its tokens held, until a launch is asked for | `false` |
 | `reads_external_state` | `{}`, or with `recheck_every` (seconds) and `what` (a short text): a guard, filter or priority reads what the net does not hold, so its answer is never kept | Unmarked |
 | `amounts` | The amounts function, with its arguments, that gives every named amount on the transition's arcs | Needed only if an arc names an amount |
@@ -110,21 +110,21 @@ if it does, the JSON Schema of its tokens. A caller does not send these.
 
 | Field | Meaning | If absent |
 |---|---|---|
-| `name` | Unique among the transition's inputs; the body's argument | Required |
+| `name` | Unique among the transition's inputs; the transition function's argument | Required |
 | `place` | A place's name, or `{"place", "port"}` for a subnet's port. A subnet place named without a port may only be read: the arc reads its net, with the `quiescent` key | Required, unless `parameter` or `clock` |
 | `does` | `"take"`, `"read"` or `"inhibit"` | `"take"` |
 | `count` | A number (the arc weight) or `"all"` | 1 |
 | `at_least` | With `"all"`: tokens that must be present | 0 |
 | `filter` | A filter function with its arguments: `{"function": "greater_than", "key": "amount", "value": 1000}`; with `"inhibit"`, what counts | Any token |
-| `reaches` | For a token that carries a net: the ports the body may write | None |
-| `parameter` | In place of `place`: the body is handed this net parameter | Not a parameter |
-| `clock` | In place of `place`, `true`: the body is handed the instant of its launch on the net's clock | Not the clock |
-| `firing` | In place of `place`, `true`: the body is handed its firing, read-only: its id, the time left, whether it has been abandoned and the value its launch carried | Not the firing |
+| `reaches` | For a token that carries a net: the ports the transition function may write | None |
+| `parameter` | In place of `place`: the transition function is handed this net parameter | Not a parameter |
+| `clock` | In place of `place`, `true`: the transition function is handed the instant of its launch on the net's clock | Not the clock |
+| `firing` | In place of `place`, `true`: the transition function is handed its firing, read-only: its id, the time left, whether it has been abandoned and the value its launch carried | Not the firing |
 
 The four names follow from two fields: take a number is an **arc**, take all
 a **reset arc**, read a number a **read arc**, read all a **survey arc**. An
-**inhibitor arc** hands the body nothing and enables its transition only
-while fewer than `count` matching tokens are present.
+**inhibitor arc** hands the transition function nothing and enables its
+transition only while fewer than `count` matching tokens are present.
 
 A filter is a registered function. On an arc with a number as its `count`
 it is asked of one token; on an arc whose `count` is `"all"` it may instead
@@ -143,7 +143,7 @@ inputs.
 
 | Field | Meaning | If absent |
 |---|---|---|
-| `name` | Unique among the transition's outputs; names the body's result | Required |
+| `name` | Unique among the transition's outputs; names the transition function's result | Required |
 | `place` | As for an input | Required |
 | `most` | The most tokens one firing may produce along it | 1 |
 | `at_least` | The fewest: 1 for an exact output, 0 for one that may produce nothing | 1 |
@@ -151,7 +151,7 @@ inputs.
 On a quantitative place an arc has no `count` and no `filter`. It has an
 `amount`: a number, the arc weight, or a name that the transition's amounts
 function gives a value at launch. An output may instead leave its amount to
-the body, within its `most`.
+the transition function, within its `most`.
 
 An arc's identity is its transition, its direction and its name:
 `Cook order/in/order`.
@@ -183,9 +183,9 @@ read, reset or inhibitor arcs, and will say so.
 ## The choices and their reasons
 
 - **Every arc has a name.** Callers, events and drawings all need to point
-  at an arc, and a name that is also the body's argument keeps code and
-  drawing saying one thing. Rust bodies take inputs by position, so each
-  Rust arc declares its name beside it.
+  at an arc, and a name that is also the transition function's argument
+  keeps code and drawing saying one thing. Rust transition functions take
+  inputs by position, so each Rust arc declares its name beside it.
 - **An initial marking is part of the definition**, kept apart from the
   structure. A reset needs something to return to, and a net with its
   initial marking is how the field treats a net. Only for types that
@@ -202,12 +202,12 @@ read, reset or inhibitor arcs, and will say so.
   compared by order only and takes no part in pairing: thresholds on
   measured values are common, and equality between fractions gives wrong
   answers.
-- **A body's result is given per output arc, by name.** Routing by position
-  (both libraries) and by type (Python) are idioms that reduce to it. Free
-  routing chooses only among the declared output arcs and within each
-  arc's most, since room is reserved per arc at launch. Left stated, not
-  solved: a transition that routes freely may declare an arc no firing
-  uses.
+- **A transition function's result is given per output arc, by name.**
+  Routing by position (both libraries) and by type (Python) are idioms that
+  reduce to it. Free routing chooses only among the declared output arcs and
+  within each arc's most, since room is reserved per arc at launch. Left
+  stated, not solved: a transition that routes freely may declare an arc no
+  firing uses.
 - **Our own JSON, not PNML.** What PNML standardises is what an export
   carries; everything that makes a net executable would sit in private
   elements either way.

@@ -68,7 +68,7 @@ Each place that holds nets has one rule. The default is inner first.
 | inner first | `inner_first` | the nets in this place fire until they are at rest before the net around them fires |
 | take turns | `take_turns` | the net around them and each net in this place fire in turn |
 | outer first | `outer_first` | the nets in this place fire only when the net around them and its turn-takers have nothing to fire |
-| passive | `passive` | deep stepping never enters this place; the program or a body steps its nets |
+| passive | `passive` | deep stepping never enters this place; the program steps its nets |
 
 One **deep step** of a net `N`, an unnamed `fire`, fires at most one
 transition somewhere in `N` or below it. It tries, in this order, and

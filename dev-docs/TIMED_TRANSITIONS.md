@@ -40,7 +40,7 @@ words, verified, aligned, and then followed by the viewer where it shows.
 - Three calls beyond the rules, the same in both: `set_clock`, which gives
   an outermost net at rest a new clock and is how a runner's `load` gives
   a net the clock it was sent; `clock_rate`; and `real_time`, the source
-  of a net's clock, which a runner needs for a body's duration.
+  of a net's clock, which a runner needs to time a transition function.
 - A fault found and fixed: a runner read the clock once for each input,
   so a landing handled together with an `advance` was told at the reading
   before it. Each instant is now read as it is told, and the owner is
@@ -94,7 +94,7 @@ both libraries, 2026-12-12).
   reached first meant noting every firing whenever a clock is moved,
   which was built in Rust and taken out.
 - A deadline the clock already reads at the launch fails the firing at
-  once, its body never started.
+  once, its transition function never started.
 - What is due at one instant in one net is taken in a fixed order: timed
   transitions, rechecks, deadlines.
 - Faults found and fixed in both: a recheck was counted from the reading
@@ -126,10 +126,10 @@ libraries, 2026-12-12).
   a clock that stands still.
 - One new conformance net, `bakery`, on a clock that stands still, with
   three transcripts whose instants are recorded as they are.
-- Not in a recording: a deadline reached while a body is held open across
-  requests, with its abandonment and return. A replay follows each body
-  to its landing before the next request. Both runners' own tests cover
-  it.
+- Not in a recording: a deadline reached while a transition function is
+  held open across requests, with its abandonment and return. A replay
+  follows each firing to its landing before the next request. Both
+  runners' own tests cover it.
 - A transition not yet due that a firable one of higher priority would
   hold back tells what outranks it too; a refusal names the clock first.
 - Found, and open: on a clock that stands still a parameter set from
@@ -142,8 +142,8 @@ libraries, 2026-12-12).
 - The viewer reads the wire with a lenient reader of its own, so it
   built against the libraries with few changes and read the new things
   wrong: a transition not yet due was drawn as outranked, a deadline's
-  failure as a body's, and lengths of time were counted by its own clock
-  against instants on the net's.
+  failure as a transition function's, and lengths of time were counted by
+  its own clock against instants on the net's.
 - It keeps each net's clock: the library's for a net in process, and for
   one over the wire the last reading told, carried forward at the rate
   told. A transition that comes due with no event lights from that.
@@ -161,8 +161,8 @@ libraries, 2026-12-12).
 
 - Tests of what is on the net's clock moved to a clock that stands still
   or a source moved by hand; what is truly real time stays: the
-  real-time limit, a body's duration, bounds that only stop a hang, a
-  heartbeat's period, a run's pace.
+  real-time limit, how long a transition function runs, bounds that only
+  stop a hang, a heartbeat's period, a run's pace.
 - Each library gave a timing to an existing example in place of a new
   net: Python's traffic monitor samples `every 5min`, Rust's web scraper
   fetches `every 2s`, both on a simulated clock run to `until`.

@@ -18,7 +18,7 @@ Every operation on a net names it by its id.
 
 | Operation | Takes | Answers | Today |
 |---|---|---|---|
-| `describe` | Nothing | What is registered: templates, bodies, guards, key functions, token types (whether each travels, its schema), the versions spoken | `describe` |
+| `describe` | Nothing | What is registered: templates, transition functions, guards, key functions, token types (whether each travels, its schema), the versions spoken | `describe` |
 | `list` | Nothing | Every net the runner holds: id, name, template, where it sits | New |
 | `create` | A definition, or a template's name with values; a drawing document if wanted; the clock, real or simulated with its starting instant | The new net's id | `load`, by name only |
 | `replace` | A net, a new definition | The new structure version; tokens are carried over by place name | New |
@@ -76,8 +76,8 @@ an inner net is an ordinary event of that net; nothing wraps it.
 | Event | Carries | When |
 |---|---|---|
 | `reserved` | The firing's id, the transition, each token taken or read with the arc that did it | A firing of a transition that waits for its launch is chosen |
-| `launched` | The firing's id, the transition, each token taken or read with the arc that did it; for a reserved firing no tokens, and the value its launch carried | A firing's body starts |
-| `landed` | The firing's id, each token produced with its arc, place, label, fill and keys; the body's note if it gave one; how long the body ran | A firing's outputs are placed |
+| `launched` | The firing's id, the transition, each token taken or read with the arc that did it; for a reserved firing no tokens, and the value its launch carried | A firing's transition function starts |
+| `landed` | The firing's id, each token produced with its arc, place, label, fill and keys; the transition function's note if it gave one; how long the function ran | A firing's outputs are placed |
 | `failed` | The firing's id, its kind (its transition function, its placement function or a function of the net's failed, a copy of its token or of a net parameter failed, its result could not be placed, it ran out of time or past its deadline, it was cancelled), the error, the tokens put back | A firing ended without landing |
 | `function_returned` | The firing's id; the error, where it went wrong once let run on | The function of a failed firing, let run on, returned |
 | `added` | The place, the token, the ids of any nets it carries | A caller injected a token |
@@ -167,30 +167,32 @@ never sent by the Python runner.
   with a new id. **A save holds only landed work**: a firing in flight is
   saved as not yet launched, its taken tokens back in their places, which
   is what a failed firing already does to them. So a busy net can be saved
-  without stopping it. The cost, stated: a body with effects outside the
-  net may run twice after a restore, as after a retry.
+  without stopping it. The cost, stated: a transition function with
+  effects outside the net may run twice after a restore, as after a retry.
 - **Four counts, reserved, launched, landed and failed**, one for each
   moment, replace `step_count` and `fired_counts`. What has not ended is
   worked out, not stored. A reservation that a reset or a load ends is
-  failed, kind `cancelled`, as a firing cancelled before its body started
-  is. Not taken: a count of its own for an ended reservation, which
-  leaves the first moment uncounted and adds an event. A reset builds the
-  net anew, so they are zero unless its factory fires; a save keeps
-  landed and failed and writes launched as their sum, since it holds only
-  landed work.
-- **A body that fails stops the net that was
-  started**, with everything inside it, as today; the stop names the net
-  and the firing that failed, firings in flight land, and the failed
-  firing's tokens go back. **The model adds no control for handling
-  failure** (Oleg: leave it to the net's designer rather than add control
-  surfaces). A designer who expects a failure catches it in the body and
-  produces a token along an ordinary output arc to a place such as
-  "Failed orders", so the failure path is drawn with the arcs the model
-  already has. Considered and not taken: a per-transition choice to switch
-  off or retry, and a special arc for failed work.
+  failed, kind `cancelled`, as a firing cancelled before its transition
+  function started is. Not taken: a count of its own for an ended
+  reservation, which leaves the first moment uncounted and adds an event.
+  A reset builds the net anew, so they are zero unless its factory fires;
+  a save keeps landed and failed and writes launched as their sum, since
+  it holds only landed work.
+- **A transition function that fails stops the net that was started**,
+  with everything inside it, unless its transition declares that a failure
+  switches it off; the stop names the net and the firing that failed,
+  firings in flight land, and the failed firing's tokens go back. **The
+  model adds no control for handling failure** but a transition's tries
+  and that switch-off (Oleg: leave it to the net's designer rather than
+  add control surfaces; the two were added on 2026-12-14,
+  `failurerules.md`). A designer who expects a failure catches it in the
+  transition function and produces a token along an ordinary output arc to
+  a place such as "Failed orders", so the failure path is drawn with the
+  arcs the model already has. Considered and not taken: a special arc for
+  failed work.
 - **One list of refusals**, shared by the wire and both libraries: a code
   on the wire, an exception of that name in Python, an error value of that
   name in Rust, which never panics for one. A refusal is an operation that
-  changed nothing; a body that fails is a different thing. The list is
-  written out with the full specification, each refusal with the
-  operations that can give it.
+  changed nothing; a transition function that fails is a different thing.
+  The list is written out with the full specification, each refusal with
+  the operations that can give it.

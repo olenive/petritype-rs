@@ -80,9 +80,9 @@ auto-concurrency is above 1, and the guard as one bracketed line,
     default), the last declared, or round robin, the first declared after
     the one the tie-break chose last, wrapping round. A restored net
     starts round robin afresh.
-15. A firable transition that cannot launch now, for a token in use or no
-    free thread, is not offered to the selector and still holds lower
-    ones back.
+15. A firable transition that cannot launch now, waiting for a token in
+    use or for a thread (`firing.md` 15), is not offered to the selector
+    and still holds lower ones back.
 
 Drawn: `priority 5` in the transition's box, or `priority urgency` for a
 function so named, where not 0; one line under the net,

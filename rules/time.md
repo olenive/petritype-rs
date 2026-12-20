@@ -78,14 +78,17 @@ the largest unit it is whole in, as `90s` or `1500ms`.
     firings, with the same timing functions handed the instant of the
     first launch, so that one deadline covers every try and the waits
     between them (`firing.md` 24). A firing whose transition function
-    has not returned by then, or that waits between tries, fails as past
-    its deadline, its function abandoned or stopped as for the real-time
-    limit (`firing.md` 17 to 19); one whose deadline the clock already
-    reads at the launch fails at once, its function never started.
-18. A firing has both its deadline and its real-time limit. The one the
-    net first finds passed fails it, or only its try where another
-    follows (`firing.md` 25), and the real-time limit where one look
-    finds both.
+    has not returned when the clock reads it, or that waits between tries
+    then, fails as past its deadline, its function abandoned or stopped as
+    for the real-time limit (`firing.md` 17 to 19); one whose deadline the
+    clock already reads at the launch fails at once, its function never
+    started.
+18. A firing has both its deadline and its real-time limit, each passed
+    at its instant: the deadline once the clock reads it, the real-time
+    limit once the real time since the launch, or the try's, reaches it.
+    The one the net first finds passed fails it, or only its try where
+    another follows (`firing.md` 25), and the real-time limit where one
+    look finds both.
 19. How often a transition that reads external state is asked again is
     counted on the net's clock. On a clock that stands still, an advance
     and a run given an instant stop at a recheck as at a due instant. A

@@ -1831,10 +1831,6 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
-       "in_use": []
-      },
       "marking_version": "<version>",
       "running": false
      }
@@ -2363,7 +2359,12 @@
       ],
       "capacity": {
        "threads": 4,
-       "in_use": []
+       "in_use": [
+        [
+         10,
+         1
+        ]
+       ]
       }
      }
     }
@@ -2403,6 +2404,10 @@
         "firable": true,
         "waiting_for_thread": false
        }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "marking_version": "<version>",
       "running": false
@@ -4553,10 +4558,6 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
-       "in_use": []
-      },
       "marking_version": "<version>",
       "running": false
      }
@@ -4597,6 +4598,10 @@
         "firable": true,
         "waiting_for_thread": false
        }
+      },
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       },
       "marking_version": "<version>",
       "running": false

@@ -1178,10 +1178,14 @@ impl Net {
     /// Has the net call `wake`, on the transition function's thread, each
     /// time the function of a firing it launched returns on a thread of its
     /// own: a firing of this net, or one it launched in a net inside it, a
-    /// function the engine abandoned among them. It is called once the
-    /// function's result is with the net, so a [`catch_up`](Net::catch_up)
-    /// that follows finds it. An inline function, which lands within the
-    /// call that launched it, calls nothing.
+    /// function the engine abandoned among them. So does a firing that a
+    /// call launches on a net inside, lent by
+    /// [`nested_scope`](Net::nested_scope) or
+    /// [`subnet_scope`](Net::subnet_scope) at any depth, that has no wake of
+    /// its own: the wake is the tree's. It is called once the function's
+    /// result is with the net, so a [`catch_up`](Net::catch_up) that
+    /// follows finds it. An inline function, which lands within the call
+    /// that launched it, calls nothing.
     ///
     /// For a program that waits on other things as well, requests from
     /// outside say, and must wake when a function returns, with no poll:
@@ -1230,6 +1234,15 @@ impl Net {
     pub fn clear_wake_on_return(&mut self) {
         self.wake = None;
         self.spread_wake();
+    }
+
+    /// What a transition function launched here calls when it returns:
+    /// this net's own wake ([`wake_on_return`](Net::wake_on_return)), else,
+    /// while a scope lends this net, the wake of its tree.
+    pub(crate) fn wake_in_force(&self) -> Option<Wake> {
+        self.wake
+            .clone()
+            .or_else(|| self.wake_lent.as_ref().and_then(std::sync::Weak::upgrade))
     }
 
     /// Gives this net's wake to every transition function it has in flight

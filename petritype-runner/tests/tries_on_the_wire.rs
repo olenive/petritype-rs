@@ -1479,6 +1479,9 @@ fn a_started_net_runs_on_while_a_firing_in_a_passive_place_s_net_is_in_flight() 
         nested_methods(&launched).contains(&"try_failed".to_owned()),
         "{launched:#?}"
     );
+    // The first call's thread tells of its return after the launch landed
+    // it.
+    wakes.take(1);
     let advanced = send(&mut owner, "advance", json!({}));
     assert!(
         advanced.last().unwrap().get("result").is_some(),
@@ -1790,6 +1793,122 @@ fn a_launch_inside_launches_no_try_there_past_the_tree_s_capacity_as_its_firing_
         !nested_methods(&launched).contains(&"try_launched".to_owned()),
         "the try waits for a whole thread: {launched:#?}"
     );
+    // `Approve`'s thread tells of its return after the launch landed it.
+    desk.wakes.take(1);
     assert_eq!(desk.in_use_and_between(), (json!([[2, 1]]), 1));
     desk.finish(&gate);
+}
+
+/// A net whose place `Desk` holds a till: its `Charge`, of 2 tries, declines
+/// its first call, and its second waits at `second`; its `Approve`, inline,
+/// waits for its launch, with one form to approve.
+fn paying_desk(second: &Gate) -> Result<Net, LoadError> {
+    let mut inner = NetBuilder::new();
+    let orders = inner.place::<u32>("Orders");
+    let paid = inner.place::<u32>("Paid");
+    let forms = inner.place::<u32>("Forms");
+    let approved = inner.place::<u32>("Approved");
+    inner.seed(orders, [1]);
+    inner.seed(forms, [1]);
+    let calls = std::sync::atomic::AtomicBool::new(false);
+    let second = second.clone();
+    inner
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid"),),
+            move |order: Lent<u32>| {
+                if calls.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    second.pass();
+                    Ok((*order,))
+                } else {
+                    Err(Declined)
+                }
+            },
+        )
+        .tries(2);
+    inner
+        .transition(
+            "Approve",
+            (TakeArc::new(forms).named("form"),),
+            (approved.named("approved").passing_on("form"),),
+            |form: Lent<u32>| (form.pass_on(),),
+        )
+        .waits_for_launch()
+        .inline();
+    let mut b = NetBuilder::new();
+    let desk = b.place_nested::<Net>("Desk");
+    b.seed(desk, [inner.build()?]);
+    Ok(b.build()?)
+}
+
+/// A try that a `cancel` or a `launch` addressed to a net inside launches
+/// there wakes the runner when its transition function returns, as every
+/// return does (PROTOCOL.md §6.3), and the wake lands it. Loaded on a
+/// clock that stands still, `Charge`'s next try is due in the till at
+/// `Desk` and `Approve` reserved there; the request launches the try, whose
+/// function waits at a gate until the runner has answered.
+#[test]
+fn a_try_a_request_inside_launches_wakes_the_runner_when_its_function_returns() {
+    for method in ["cancel", "launch"] {
+        let second = Gate::new();
+        let held = second.clone();
+        let mut owner = Owner::new(
+            vec![NetEntry::new("paying-desk", move |_| paying_desk(&held))],
+            Default::default(),
+            Duration::from_secs(30),
+        );
+        let wakes = Wakes::of(&mut owner);
+        let mut desk = Desk {
+            owner,
+            wakes,
+            told: Vec::new(),
+            till: Value::Null,
+            next: 0,
+        };
+        let loaded = desk.send(
+            "load",
+            json!({"net": "paying-desk", "threads": 1,
+                   "clock": {"kind": "simulated", "start": "2027-01-15T08:00:00.000Z"}}),
+        );
+        assert_eq!(loaded.last().unwrap()["result"]["status"], "loaded");
+        let fired = desk.send("fire", json!({}));
+        assert!(
+            nested_methods(&fired).contains(&"try_failed".to_owned()),
+            "{method}: {fired:#?}"
+        );
+        // The first call's thread tells of its return after the fire
+        // landed it.
+        desk.wakes.take(1);
+        let reserved = desk.send("fire", json!({}));
+        assert!(
+            nested_methods(&reserved).contains(&"reserved".to_owned()),
+            "{method}: {reserved:#?}"
+        );
+        let advanced = desk.send("advance", json!({}));
+        assert!(
+            advanced.last().unwrap().get("result").is_some(),
+            "{method}: {advanced:#?}"
+        );
+        let state = desk.send("get_state", json!({}));
+        let till =
+            state[0]["result"]["marking"]["places"]["Desk"]["tokens"][0]["nets"][0]["nested_id"]
+                .clone();
+        assert!(till.is_string(), "{method}: {state:#?}");
+
+        let asked = desk.send(method, json!({"transition": "Approve", "nested_id": till}));
+        assert!(
+            nested_methods(&asked).contains(&"try_launched".to_owned()),
+            "{method}: the request launches the try due: {asked:#?}"
+        );
+        second.arrivals(1);
+        desk.wakes.all_taken();
+        second.open();
+        desk.wakes.take(1);
+        let landed = desk.handle(Input::Returned);
+        assert!(
+            nested_methods(&landed).contains(&"landed".to_owned()),
+            "{method}: the wake lands the try: {landed:#?}"
+        );
+    }
 }

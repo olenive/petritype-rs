@@ -2558,7 +2558,7 @@ impl Crew {
             airborne: HashMap::new(),
             inside: HashMap::new(),
             hire,
-            wake: net.wake.clone(),
+            wake: net.wake_in_force(),
             went_on_at: None,
             blocked: None,
         };

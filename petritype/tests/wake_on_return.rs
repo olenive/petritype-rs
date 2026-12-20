@@ -228,3 +228,197 @@ fn a_net_with_no_function_runs_as_before() {
     assert_eq!(summary.counts.landed, 6);
     assert_eq!(net.count(out.id()), 6);
 }
+
+/// `act` on the net `levels` levels down, through the place `Desk` of each
+/// net on the way, lent by a scope at each.
+fn down<R>(net: &mut Net, levels: usize, act: impl FnOnce(&mut Net) -> R) -> R {
+    if levels == 0 {
+        return act(net);
+    }
+    let desk = net.place_named("Desk").expect("a desk");
+    let (token, _) = net.tokens(desk).next().expect("a net at the desk");
+    net.nested_scope(desk, token, |nets| down(&mut *nets[0].1, levels - 1, act))
+        .expect("the desk's net")
+}
+
+/// A transition function that a call on a net inside launches, the net
+/// lent by a scope at any depth, a token's net or a subnet, wakes the
+/// function of its tree, the outermost net's, when it returns, after the
+/// scope has ended: the net inside has none of its own.
+#[test]
+fn a_function_launched_through_a_scope_wakes_the_tree_s_function_when_it_returns() {
+    for (levels, subnet) in [(1, false), (2, false), (1, true)] {
+        let gate = Gate::new();
+        let (mut inner, work, out) = work(&gate, 1, None);
+        let mut level = None;
+        for _ in 0..levels {
+            let mut b = NetBuilder::new();
+            if subnet {
+                level = Some(b.subnet_place("Level", inner));
+            } else {
+                let desk = b.place_nested::<Net>("Desk");
+                b.seed(desk, [inner]);
+            }
+            inner = b.build().unwrap();
+        }
+        let mut net = inner;
+        let returns = Returns::of(&mut net);
+        let firing = match level {
+            Some(level) => net
+                .subnet_scope(level.id(), |inner| inner.fire(work))
+                .unwrap(),
+            None => down(&mut net, levels, |inner| inner.fire(work)),
+        }
+        .unwrap()
+        .expect("named");
+
+        gate.open();
+        returns.next();
+        let landed = match level {
+            Some(level) => net
+                .subnet_scope(level.id(), |inner| inner.catch_up().len())
+                .unwrap(),
+            None => down(&mut net, levels, |inner| inner.catch_up().len()),
+        };
+        assert_eq!(landed, 1, "{levels} {subnet}");
+        assert!(firing.outcome().is_some_and(Outcome::landed));
+        let counted = match level {
+            Some(level) => net.subnet(level.id()).unwrap().count(out.id()),
+            None => down(&mut net, levels, |inner| inner.count(out.id())),
+        };
+        assert_eq!(counted, 1, "{levels} {subnet}");
+    }
+}
+
+/// What [`till_at`]'s one transition is: a plain one, one that waits for
+/// its launch, or one of two tries, due again at once, whose first call
+/// declines.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Plain,
+    Reserved,
+    Retried,
+}
+
+/// What a declined call fails with.
+#[derive(Debug)]
+struct Declined;
+
+impl std::fmt::Display for Declined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("declined")
+    }
+}
+
+impl std::error::Error for Declined {}
+
+/// A till, `levels` nets down through the place `Desk` of each net on the
+/// way: `Orders -Charge-> Paid`, one order, `Charge` of `kind`, its
+/// function on a thread passing `gate` (with [`Kind::Retried`], its second
+/// call); and the transition's id.
+fn till_at(levels: usize, kind: Kind, gate: &Gate) -> (Net, TransitionId) {
+    let gate = gate.clone();
+    let calls = AtomicUsize::new(0);
+    let mut b = NetBuilder::new();
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [1]);
+    let mut charge = b.transition(
+        "Charge",
+        (TakeArc::new(orders).named("order"),),
+        (paid.named("paid").passing_on("order"),),
+        move |order: Lent<u32>| -> Result<_, Declined> {
+            if kind == Kind::Retried && calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(Declined);
+            }
+            gate.pass();
+            Ok((order.pass_on(),))
+        },
+    );
+    match kind {
+        Kind::Plain => {}
+        Kind::Reserved => {
+            charge.waits_for_launch();
+        }
+        Kind::Retried => {
+            charge
+                .tries(2)
+                .wait_between_tries(petritype::Timing::after(Duration::ZERO));
+        }
+    }
+    let charge = charge.id();
+    let mut net = b.build().unwrap();
+    for _ in 0..levels {
+        let mut b = NetBuilder::new();
+        let desk = b.place_nested::<Net>("Desk");
+        b.seed(desk, [net]);
+        net = b.build().unwrap();
+    }
+    (net, charge)
+}
+
+/// Every way a call on a net a scope lends launches a transition function
+/// gives it the tree's wake, the outermost net's, which the nets inside
+/// lack: the launch of a reservation there; a try due there that a
+/// catch-up there launches; one that a deep catch-up of the net around it
+/// launches; and a firing there that an unnamed fire of the net around it,
+/// or a run of that net, launches, each lent by a scope in turn. Where the
+/// call lands the firing within it, the gate is open from the start.
+#[test]
+fn every_launch_through_a_scope_wakes_the_tree_s_function() {
+    let acts: [(&str, Kind, usize); 5] = [
+        ("a launch of a reservation", Kind::Reserved, 1),
+        ("a try a catch-up launches", Kind::Retried, 1),
+        ("a try a deep catch-up around launches", Kind::Retried, 2),
+        ("an unnamed fire around", Kind::Plain, 2),
+        ("a run around", Kind::Plain, 2),
+    ];
+    for (act, kind, levels) in acts {
+        let gate = Gate::new();
+        let (mut net, charge) = till_at(levels, kind, &gate);
+        let returns = Returns::of(&mut net);
+        match act {
+            "a launch of a reservation" => {
+                down(&mut net, 1, |till| {
+                    let reserved = till.fire(charge).unwrap().expect("named");
+                    till.launch(reserved.id(), petritype::control::Value::None)
+                        .unwrap();
+                });
+                gate.open();
+            }
+            "a try a catch-up launches" | "a try a deep catch-up around launches" => {
+                down(&mut net, levels, |till| till.fire(charge).unwrap());
+                // The first call declines, and wakes the tree as it returns.
+                returns.next();
+                if levels == 1 {
+                    down(&mut net, 1, Net::catch_up);
+                } else {
+                    down(&mut net, 1, Net::catch_up_deep);
+                }
+                let between = down(&mut net, levels, |till| till.firings_between_tries().len());
+                assert_eq!(between, 0, "{act}: the try launched");
+                gate.open();
+            }
+            "an unnamed fire around" => {
+                gate.open();
+                let fired = down(&mut net, 1, |around| around.fire(None).unwrap());
+                assert!(fired.is_some_and(|firing| firing.outcome().is_some_and(Outcome::landed)));
+            }
+            _ => {
+                gate.open();
+                let one = Mode::ConcurrentWith {
+                    threads: NonZeroUsize::MIN,
+                };
+                let ran = down(&mut net, 1, |around| {
+                    drivers::run(around, one, Limits::default())
+                });
+                assert_eq!(ran.unwrap().counts.landed, 1, "{act}");
+            }
+        }
+        returns.next();
+        down(&mut net, levels, |till| {
+            till.catch_up();
+            assert_eq!(till.firings_in_flight().len(), 0, "{act}: landed");
+        });
+    }
+}

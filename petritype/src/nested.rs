@@ -561,7 +561,7 @@ impl Watch {
             wait,
             launched: None,
             reserved: None,
-            wake: net.wake.clone(),
+            wake: net.wake_in_force(),
         }
     }
 
@@ -744,7 +744,9 @@ impl Net {
     /// refuses a `fire` or a `step` inside `f` ([`NetError::NetHeld`]). A
     /// launch `f` makes on a net it lends, a try due included, is judged by
     /// the tree's thread limit ([`threads`](Net::threads)) against every call
-    /// on a thread in the tree, those of the nets around it included.
+    /// on a thread in the tree, those of the nets around it included, and
+    /// its function's return calls the tree's
+    /// [`wake_on_return`](Net::wake_on_return) where the net has none.
     ///
     /// # Errors
     ///
@@ -1012,7 +1014,8 @@ impl Net {
     /// port is in flight, and holds the subnet, until a call of this net that
     /// launches, lands, waits or cancels; what `f` calls on the subnet
     /// notices the subnet's own as that call does. A launch there is judged
-    /// by the tree's thread limit and count, as in a
+    /// by the tree's thread limit and count, and wakes the tree's
+    /// [`wake_on_return`](Net::wake_on_return), as in a
     /// [`nested_scope`](Net::nested_scope).
     ///
     /// The subnet is under its own rule: it is [encapsulated](Net::is_encapsulated)

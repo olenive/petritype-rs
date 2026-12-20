@@ -606,7 +606,7 @@ impl Net {
     /// ([`Firing::path`]).
     pub fn catch_up_deep(&mut self) -> Vec<Firing> {
         let mut ended = Vec::new();
-        let wake = self.wake.clone();
+        let wake = self.wake_in_force();
         let mut walk = Walk {
             above: self.held_from_around(),
             abandoned: self

@@ -366,7 +366,7 @@ impl Net {
             let deadline = self.deadline_of(transition, self.next_firing, at);
             watch.launch(Value::None, at, deadline);
         }
-        watch.set_wake(self.wake.clone());
+        watch.set_wake(self.wake_in_force());
         let Launch {
             args,
             took,
@@ -521,7 +521,7 @@ impl Net {
         let at = self.now();
         // Worked out at the launch, from the parameters as they are now.
         let deadline = self.deadline_of(transition, id, at);
-        let wake = self.wake.clone();
+        let wake = self.wake_in_force();
         let flight = self.transitions[index]
             .flights
             .iter_mut()
@@ -616,7 +616,7 @@ impl Net {
     ) -> Launched {
         let index = transition.0 as usize;
         let at = self.now();
-        let wake = self.wake.clone();
+        let wake = self.wake_in_force();
         let flight = self.transitions[index]
             .flights
             .iter_mut()

@@ -103,6 +103,13 @@ pub struct Net {
     /// ([`wake_on_return`](Net::wake_on_return)). In memory only: never
     /// saved, duplicated or copied.
     pub(crate) wake: Option<crate::firing::Wake>,
+    /// The wake of the tree, while a scope has lent this net: what a
+    /// transition function launched here calls when it returns where this
+    /// net has no [`wake`](Net::wake) of its own. A
+    /// [`Weak`](std::sync::Weak) to what the scope keeps, which lapses when
+    /// it ends, as [`around`](Net::around) does; a function launched
+    /// meanwhile keeps the wake itself. Never saved, duplicated or copied.
+    pub(crate) wake_lent: Option<std::sync::Weak<dyn Fn() + Send + Sync>>,
     /// The tie-break's last choice taken to be fired: the cursor of
     /// [`TieBreak::RoundRobin`], moved by each choice of the net's own. In
     /// memory only: never saved or duplicated.

@@ -1073,6 +1073,7 @@ impl NetBuilder {
             clock: crate::clock::NetClock::new(&self.clock),
             thread_starter: crate::firing::start_thread,
             wake: None,
+            wake_lent: None,
             last_pick: None,
             ring_cursor: None,
             holds: Vec::new(),

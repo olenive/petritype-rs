@@ -424,7 +424,8 @@ pub(crate) fn mark(nested: NestedVtable, value: &mut ErasedToken, mark: &Mark) {
 /// [`subnet_scope`](Net::subnet_scope) lends its nets with, for the
 /// closure's time: the shield, when the net the scope is opened on is
 /// encapsulated or shielded itself; the functions abandoned and the holds
-/// that keep them from launching; and the calls on threads in the tree.
+/// that keep them from launching; the calls on threads in the tree; and
+/// the tree's wake.
 ///
 /// The scope keeps it until it ends, also when the closure panics: the
 /// shield lives in it, so every net it shielded is shielded no longer once
@@ -443,6 +444,10 @@ pub(crate) struct Lending {
     /// inside it and in the nets around it: the tree's count, of which each
     /// net lent is lent what its own count leaves out.
     threads: crate::capacity::InUse,
+    /// What a transition function launched in a net lent calls when it
+    /// returns, where that net has no wake of its own: the wake in force on
+    /// the net the scope is opened on ([`Net::wake_in_force`]).
+    wake: Option<crate::firing::Wake>,
 }
 
 /// What holds still the nets a scope lends, and the nets inside them: the
@@ -483,6 +488,7 @@ pub(crate) struct Found {
     held_still: Option<Weak<HeldStill>>,
     threads_lent: Option<Weak<ThreadsLent>>,
     lent: Option<Arc<ThreadsLent>>,
+    wake_lent: Option<Weak<dyn Fn() + Send + Sync>>,
 }
 
 impl Lending {
@@ -503,6 +509,10 @@ impl Lending {
                 lent.as_ref().map(Arc::downgrade),
             ),
             lent,
+            wake_lent: std::mem::replace(
+                &mut net.wake_lent,
+                self.wake.as_ref().map(Arc::downgrade),
+            ),
         }
     }
 
@@ -531,6 +541,7 @@ impl Lending {
         net.around = found.around;
         net.held_still = found.held_still;
         net.threads_lent = found.threads_lent;
+        net.wake_lent = found.wake_lent;
         drop(found.lent);
     }
 
@@ -560,6 +571,7 @@ impl Lending {
                     held_still: None,
                     threads_lent: None,
                     lent: None,
+                    wake_lent: None,
                 }),
             );
         }
@@ -704,6 +716,7 @@ impl Net {
             abandoned: (!abandoned.is_empty()).then(|| Arc::new(abandoned)),
             held: self.held_lent(),
             threads: self.in_use_counted(),
+            wake: self.wake_in_force(),
         }
     }
 

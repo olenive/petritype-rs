@@ -920,11 +920,15 @@ fn the_runner_wakes_for_the_limits_of_a_firing_in_flight_inside() {
                 .expect("the state, once Shelve has landed");
             let kiln =
                 state["marking"]["places"]["Shelf"]["tokens"][0]["nets"][0]["nested_id"].clone();
-            send(
+            let launched = send(
                 &mut owner,
                 "launch",
                 json!({"transition": "Dry", "nested_id": kiln}),
-            )
+            );
+            // The first call's thread tells of its return after the launch
+            // landed it.
+            wakes.take(1);
+            launched
         } else {
             let fired = send(&mut owner, "fire", json!({}));
             // The first call's thread tells of its return after the fire

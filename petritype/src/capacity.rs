@@ -13,11 +13,49 @@
 //! net, never as a function returns. A firing whose function needs a thread
 //! launches only when its share, added to what is in use, is no more than
 //! the cap. The sum is a sum of fractions, compared exactly in whole
-//! numbers, never in floating point.
+//! numbers, never in floating point. While
+//! [`Net::within_capacity`](crate::Net::within_capacity) lasts, a call on a
+//! net a scope lends counts the calls in the nets around it too.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroUsize};
+
+/// How many calls of transition functions are on threads at each
+/// `per_thread`, none at 0.
+pub(crate) type InUse = BTreeMap<NonZeroU32, u64>;
+
+/// The capacity in threads a net is judged by while
+/// [`Net::within_capacity`](crate::Net::within_capacity) lasts, lent to it
+/// by that call or by a scope opened within it: the cap, and the calls on
+/// threads in the nets around it, by their `per_thread`, which its own
+/// count leaves out. What is in use around a net does not change while it
+/// is lent: a call on it changes only it and the nets inside it.
+#[derive(Debug)]
+pub(crate) struct ThreadsLent {
+    pub(crate) cap: NonZeroUsize,
+    pub(crate) around: InUse,
+}
+
+/// `counts` with `more` added, at each `per_thread`.
+pub(crate) fn added(mut counts: InUse, more: &InUse) -> InUse {
+    for (&per_thread, &count) in more {
+        *counts.entry(per_thread).or_default() += count;
+    }
+    counts
+}
+
+/// `counts` less `fewer`, at each `per_thread`, none below 0 and no entry
+/// at 0.
+pub(crate) fn less(mut counts: InUse, fewer: &InUse) -> InUse {
+    for (per_thread, &count) in fewer {
+        if let Some(left) = counts.get_mut(per_thread) {
+            *left = left.saturating_sub(count);
+        }
+    }
+    counts.retain(|_, count| *count > 0);
+    counts
+}
 
 /// What a launching call has of its threads: the cap, and the functions
 /// in flight on a thread by their `per_thread`.

@@ -573,8 +573,9 @@ promised order; `net.enabling_degree(t)` says how many more could start now. A t
 its own unless its transition is `inline`, which runs it on the thread of the call that launches it, or it is
 [async](#async-functions). Transition functions running on threads count against a capacity in threads, the call's
 (`Launch`, `Mode::ConcurrentWith`), else 16 on every machine, across the net and the nets inside it, each using `1 / per_thread` of a thread
-until its firing lands or fails, or its try fails, and an abandoned one until its return is told. A firing
-launches only when its function can start at once; until then a step or a run leaves its transition waiting, firable,
+until its firing lands or fails, or its try fails, and an abandoned one until its return is told; within
+`Net::within_capacity`, a call on a net inside counts the whole tree. A firing launches only when its function can start
+at once; until then a step or a run leaves its transition waiting, firable,
 its tokens in their places, and a fire by name is refused.
 
 ```rust

@@ -1512,3 +1512,284 @@ fn a_started_net_runs_on_while_a_firing_in_a_passive_place_s_net_is_in_flight() 
         .unwrap_or_else(|| panic!("at rest once it lands: {landed:#?}"));
     assert_eq!(stopped["params"]["reason"], "no_enabled_transitions");
 }
+
+/// A net whose place `Desk` holds a till: its `Charge`, of 2 tries and
+/// the higher priority, declines its first call, and its `Approve` waits
+/// for its launch, with two forms to approve and room for both at once. The
+/// net's own `Work` takes the one token of `WorkIn` and waits at `held`.
+/// Where `half`, `Work` and `Approve` each count half a thread, `Approve`
+/// on a thread of its own; otherwise `Approve` is inline and `Work` counts
+/// a whole thread. `Charge` always counts a whole one.
+fn busy_desk(held: &Gate, half: bool) -> Result<Net, LoadError> {
+    let mut inner = NetBuilder::new();
+    let orders = inner.place::<u32>("Orders");
+    let paid = inner.place::<u32>("Paid");
+    let forms = inner.place::<u32>("Forms");
+    let approved = inner.place::<u32>("Approved");
+    inner.seed(orders, [1]);
+    inner.seed(forms, [1, 2]);
+    let calls = std::sync::atomic::AtomicBool::new(false);
+    inner
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid"),),
+            move |order: Lent<u32>| {
+                if calls.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    Ok((*order,))
+                } else {
+                    Err(Declined)
+                }
+            },
+        )
+        .tries(2)
+        .priority(1.0);
+    let mut approve = inner.transition(
+        "Approve",
+        (TakeArc::new(forms).named("form"),),
+        (approved.named("approved").passing_on("form"),),
+        |form: Lent<u32>| (form.pass_on(),),
+    );
+    approve.waits_for_launch().auto_concurrency(2);
+    if half {
+        approve.per_thread(2);
+    } else {
+        approve.inline();
+    }
+    let mut b = NetBuilder::new();
+    let desk = b.place_nested::<Net>("Desk");
+    let work_in = b.place::<u32>("WorkIn");
+    let out = b.place::<u32>("Out");
+    b.seed(desk, [inner.build()?]);
+    b.seed(work_in, [1]);
+    let held = held.clone();
+    let mut work = b.transition(
+        "Work",
+        (TakeArc::new(work_in).named("job"),),
+        (out.named("done"),),
+        move |job: Lent<u32>| {
+            held.pass();
+            (*job,)
+        },
+    );
+    if half {
+        work.per_thread(2);
+    }
+    Ok(b.build()?)
+}
+
+/// An owner loaded with [`busy_desk`], with every line it has told and the
+/// till's nested id.
+struct Desk {
+    owner: Owner,
+    wakes: Wakes,
+    told: Vec<Value>,
+    till: Value,
+    next: u64,
+}
+
+impl Desk {
+    /// Loaded with one thread and a simulated clock that stands still, and
+    /// brought to where `Charge`'s next try is due in the till and waits
+    /// for a thread: its first call declined within an unnamed `fire`,
+    /// `Approve` reserved by `reservations` more, `Work` launched and held
+    /// at `gate`, the clock advanced to the next try, and the wake that
+    /// leaves the try waiting.
+    fn at_a_try_due(gate: &Gate, half: bool, reservations: usize) -> Desk {
+        let held = gate.clone();
+        let mut owner = Owner::new(
+            vec![NetEntry::new("busy-desk", move |_| busy_desk(&held, half))],
+            Default::default(),
+            Duration::from_secs(30),
+        );
+        let wakes = Wakes::of(&mut owner);
+        let mut desk = Desk {
+            owner,
+            wakes,
+            told: Vec::new(),
+            till: Value::Null,
+            next: 0,
+        };
+        let loaded = desk.send(
+            "load",
+            json!({"net": "busy-desk", "threads": 1,
+                   "clock": {"kind": "simulated", "start": "2027-01-15T08:00:00.000Z"}}),
+        );
+        assert_eq!(loaded.last().unwrap()["result"]["status"], "loaded");
+        let fired = desk.send("fire", json!({}));
+        assert!(
+            nested_methods(&fired).contains(&"try_failed".to_owned()),
+            "{fired:#?}"
+        );
+        // The first call's thread tells of its return after the fire
+        // landed it.
+        desk.wakes.take(1);
+        for _ in 0..reservations {
+            let reserved = desk.send("fire", json!({}));
+            assert!(
+                nested_methods(&reserved).contains(&"reserved".to_owned()),
+                "{reserved:#?}"
+            );
+        }
+        let worked = desk.send("fire", json!({"transition": "Work"}));
+        assert_eq!(worked[0]["method"], "launched", "{worked:#?}");
+        gate.arrivals(1);
+        let advanced = desk.send("advance", json!({}));
+        assert!(
+            advanced.last().unwrap().get("result").is_some(),
+            "{advanced:#?}"
+        );
+        let woken = desk.handle(Input::Tick);
+        assert!(
+            !nested_methods(&woken).contains(&"try_launched".to_owned()),
+            "the wake leaves the try waiting for the tree's thread: {woken:#?}"
+        );
+        let state = desk.send("get_state", json!({}));
+        desk.till =
+            state[0]["result"]["marking"]["places"]["Desk"]["tokens"][0]["nets"][0]["nested_id"]
+                .clone();
+        assert!(desk.till.is_string(), "{state:#?}");
+        desk
+    }
+
+    fn handle(&mut self, input: Input) -> Vec<Value> {
+        let lines = lines(self.owner.handle(input));
+        self.told.extend(lines.iter().cloned());
+        lines
+    }
+
+    fn send(&mut self, method: &str, params: Value) -> Vec<Value> {
+        self.next += 1;
+        let lines = lines(settle(
+            &mut self.owner,
+            &self.wakes,
+            Input::Request(Request {
+                id: self.next.to_string(),
+                method: method.into(),
+                params,
+            }),
+            false,
+        ));
+        self.told.extend(lines.iter().cloned());
+        lines
+    }
+
+    /// The capacity's `in_use`, and how many of `Charge`'s firings are
+    /// between tries, as the states say them.
+    fn in_use_and_between(&mut self) -> (Value, usize) {
+        let result = |lines: Vec<Value>| {
+            lines
+                .into_iter()
+                .find_map(|line| line.get("result").cloned())
+                .expect("the state")
+        };
+        let outer = result(self.send("get_state", json!({})));
+        let till = self.till.clone();
+        let inner = result(self.send("get_state", json!({"nested_id": till})));
+        (
+            outer["capacity"]["in_use"].clone(),
+            inner["transitions"]["Charge"]["between_tries"]
+                .as_array()
+                .map_or(0, Vec::len),
+        )
+    }
+
+    /// Lets `Work` go, lands it and the try its landing frees a thread for,
+    /// and checks that no line told more in use than the one thread.
+    fn finish(mut self, gate: &Gate) {
+        gate.open();
+        self.wakes.take(1);
+        let landed = self.handle(Input::Returned);
+        assert!(
+            nested_methods(&landed).contains(&"try_launched".to_owned()),
+            "the wake that lands Work launches the try: {landed:#?}"
+        );
+        self.wakes.take(1);
+        let charged = self.handle(Input::Returned);
+        assert!(
+            nested_methods(&charged).contains(&"landed".to_owned()),
+            "{charged:#?}"
+        );
+        let capacities = capacities_told(&self.told);
+        assert!(!capacities.is_empty());
+        assert!(
+            capacities.iter().all(|&in_use| in_use <= 1.0),
+            "nothing told above the one thread: {capacities:?}"
+        );
+    }
+}
+
+/// A `cancel` and a `launch` addressed to a net inside launch the tries due
+/// there only where they fit the loaded net's capacity in threads, counted
+/// over the whole tree, as the runner's wake does. Loaded with one thread,
+/// `Work` holds it; `Charge`'s next try is due in the net at `Desk`. A
+/// cancel of one reservation of `Approve` there, and a launch of the
+/// other, inline, each leave the try waiting and tell nothing above the
+/// one thread. Once `Work` lands, the try launches.
+#[test]
+fn a_cancel_or_a_launch_inside_launches_a_try_there_only_within_the_tree_s_capacity() {
+    let gate = Gate::new();
+    let mut desk = Desk::at_a_try_due(&gate, false, 2);
+    let till = desk.till.clone();
+
+    let cancelled = desk.send(
+        "cancel",
+        json!({"transition": "Approve", "nested_id": till}),
+    );
+    assert_eq!(
+        cancelled.last().unwrap()["result"]["firings"][0]["status"],
+        "failed",
+        "{cancelled:#?}"
+    );
+    assert!(
+        !nested_methods(&cancelled).contains(&"try_launched".to_owned()),
+        "the cancel leaves the try waiting: {cancelled:#?}"
+    );
+    assert_eq!(desk.in_use_and_between(), (json!([[1, 1]]), 1));
+
+    let launched = desk.send(
+        "launch",
+        json!({"transition": "Approve", "nested_id": till}),
+    );
+    assert_eq!(
+        launched.last().unwrap()["result"]["firings"][0]["status"],
+        "landed",
+        "{launched:#?}"
+    );
+    assert!(
+        !nested_methods(&launched).contains(&"try_launched".to_owned()),
+        "the launch leaves the try waiting: {launched:#?}"
+    );
+    assert_eq!(desk.in_use_and_between(), (json!([[1, 1]]), 1));
+    desk.finish(&gate);
+}
+
+/// A `launch` addressed to a net inside, whose firing runs and lands
+/// within the request, launches a try due there as its firing lands only
+/// where the try fits the loaded net's capacity in threads, counted over
+/// the whole tree. Loaded with one thread, `Work` holds half of it;
+/// `Charge`'s next try, which needs a whole thread, is due in the net at
+/// `Desk`. `Approve`, half a thread, launches there and lands, and the try
+/// still waits.
+#[test]
+fn a_launch_inside_launches_no_try_there_past_the_tree_s_capacity_as_its_firing_lands() {
+    let gate = Gate::new();
+    let mut desk = Desk::at_a_try_due(&gate, true, 1);
+    let till = desk.till.clone();
+
+    let launched = desk.send(
+        "launch",
+        json!({"transition": "Approve", "nested_id": till}),
+    );
+    assert_eq!(
+        launched.last().unwrap()["result"]["firings"][0]["status"],
+        "landed",
+        "{launched:#?}"
+    );
+    assert!(
+        !nested_methods(&launched).contains(&"try_launched".to_owned()),
+        "the try waits for a whole thread: {launched:#?}"
+    );
+    assert_eq!(desk.in_use_and_between(), (json!([[2, 1]]), 1));
+    desk.finish(&gate);
+}

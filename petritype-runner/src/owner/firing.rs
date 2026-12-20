@@ -4,8 +4,7 @@
 //! function's return lands its firing; a running net fires one transition
 //! at a time.
 
-use std::collections::BTreeMap;
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
@@ -22,7 +21,7 @@ use super::args::{Args, flag, optional, optional_string, u64_arg};
 use super::clock::next_due_of;
 use super::dispatch::Method;
 use super::events::AfterLaunch;
-use super::room::{Room, fits_beside, share};
+use super::room::Room;
 use super::{
     Loaded, Outgoing, Owner, RpcError, Waiting, lock, panic_message, path_text, push, respond,
 };
@@ -229,12 +228,11 @@ impl Owner {
     /// within the request, since no call of the loaded net lands a firing
     /// of a net inside it. The answer is about that net, as an `inject`'s
     /// is: its version, `path` and `nested_id`, the firing listed with its
-    /// end. The capacity in threads is the loaded tree's: the library
-    /// judges a launch made in a net inside against the functions running
-    /// on threads in that net and the nets inside it, so the runner first
-    /// counts the functions running on threads anywhere in the tree
-    /// ([`waits_in_tree`]), and refuses as a named `fire` is refused for
-    /// want of a thread, the reservation standing.
+    /// end. The capacity in threads is the loaded tree's: the launch, the
+    /// tries due there it launches first, and those its wait launches as
+    /// its firing lands, are judged against the calls on threads anywhere
+    /// in the tree ([`Net::within_capacity`]), and a launch that does not
+    /// fit is refused as a named `fire` is, the reservation standing.
     fn launch_inside(
         &mut self,
         id: &str,
@@ -244,16 +242,13 @@ impl Owner {
         out: &mut Vec<Outgoing>,
     ) -> Result<(), RpcError> {
         self.mirror_running();
-        let loaded = self.loaded_ref();
-        let began = loaded.net.real_time().elapsed();
-        let (threads, in_use) = (loaded.threads, loaded.net.threads_in_use());
+        let began = self.loaded_ref().net.real_time().elapsed();
         let net = &mut self.loaded_mut().net;
         let called = catch_unwind(AssertUnwindSafe(|| {
-            descend_mut(net, &found.levels, |inner| {
-                match waits_in_tree(inner, reservation, threads, &in_use) {
-                    Some(name) => Err(name),
-                    None => Ok(inner.launch_with(reservation, value, launch)),
-                }
+            net.within_capacity(launch.threads, |net| {
+                descend_mut(net, &found.levels, |inner| {
+                    inner.launch_with(reservation, value, launch)
+                })
             })
         }));
         let no_net = || {
@@ -263,12 +258,8 @@ impl Owner {
             )
         };
         let firing = match called {
-            Ok(Some(Ok(Ok(firing)))) => firing,
-            Ok(Some(Err(name))) => {
-                self.tell_now(None, None, out);
-                return Err(no_thread_in_tree(act, &name, threads, &in_use));
-            }
-            Ok(Some(Ok(Err(error)))) => {
+            Ok(Some(Ok(firing))) => firing,
+            Ok(Some(Err(error))) => {
                 self.tell_now(None, None, out);
                 return Err(self.refusal(act, &error).answer);
             }
@@ -308,8 +299,10 @@ impl Owner {
         if after.is_some() {
             let net = &mut self.loaded_mut().net;
             let landed = catch_unwind(AssertUnwindSafe(|| {
-                descend_mut(net, &found.levels, |inner| {
-                    inner.wait(std::slice::from_ref(&firing)).map(drop)
+                net.within_capacity(launch.threads, |net| {
+                    descend_mut(net, &found.levels, |inner| {
+                        inner.wait(std::slice::from_ref(&firing)).map(drop)
+                    })
                 })
             }));
             if let Err(panic) = landed {
@@ -342,6 +335,8 @@ impl Owner {
     /// library's scopes as a `launch` there is (PROTOCOL.md §12.3): the
     /// firing's `failed` told inside `nested` lines, and the answer about
     /// that net, as a `launch`'s there is, the firing listed with its end.
+    /// The tries due there that it launches first are judged against the
+    /// loaded tree's capacity, as a launch's are.
     fn cancel_inside(
         &mut self,
         id: &str,
@@ -350,9 +345,12 @@ impl Owner {
         act: &str,
         out: &mut Vec<Outgoing>,
     ) -> Result<(), RpcError> {
+        let threads = self.launch().threads;
         let net = &mut self.loaded_mut().net;
         let called = catch_unwind(AssertUnwindSafe(|| {
-            descend_mut(net, &found.levels, |inner| inner.cancel(reservation))
+            net.within_capacity(threads, |net| {
+                descend_mut(net, &found.levels, |inner| inner.cancel(reservation))
+            })
         }));
         self.tell_now(None, None, out);
         let firing = match called {
@@ -1156,113 +1154,5 @@ fn panicked(act: &str, payload: &(dyn std::any::Any + Send)) -> Refusal {
             ),
         ),
         error_type: "panic",
-    }
-}
-
-/// The name of the transition whose firing `reservation` names in `inner`,
-/// a net inside the loaded one, when its launch would come as far as a
-/// thread and its transition function does not fit a cap of `threads`
-/// beside `in_use`, the functions on threads anywhere in the loaded tree.
-/// `None` when it fits, when its function runs inline, or when the library
-/// refuses the launch for an earlier reason, in the library's order: a
-/// function abandoned that has not returned, nothing so reserved, then its
-/// transition switched off.
-fn waits_in_tree(
-    inner: &Net,
-    reservation: Reservation,
-    threads: u64,
-    in_use: &BTreeMap<NonZeroU32, u64>,
-) -> Option<String> {
-    if inner.function_still_running().is_some() {
-        return None;
-    }
-    let transition = inner
-        .firings_reserved()
-        .into_iter()
-        .find(|each| match reservation {
-            Reservation::Oldest(transition) => each.transition == transition,
-            Reservation::Firing(firing) => each.firing == firing,
-        })?
-        .transition;
-    if !inner.is_switched_on(transition) {
-        return None;
-    }
-    let per_thread = share(inner, transition)?;
-    if fits_beside(threads, in_use, per_thread) {
-        return None;
-    }
-    let (_, info) = inner.transitions().nth(transition.index() as usize)?;
-    Some(info.name.to_owned())
-}
-
-/// The refusal of `act`, a launch in a net inside, when the loaded tree has
-/// no thread free for the transition function of the transition `name`:
-/// `waiting_for_thread`, in the words the library gives a named `fire`
-/// refused so, with the cap and the functions on threads anywhere in the
-/// tree.
-fn no_thread_in_tree(
-    act: &str,
-    name: &str,
-    threads: u64,
-    in_use: &BTreeMap<NonZeroU32, u64>,
-) -> RpcError {
-    let used: Vec<String> = in_use
-        .iter()
-        .map(|(per_thread, count)| match per_thread.get() {
-            1 => format!("{count} on a thread of its own"),
-            share => format!("{count} at {share} to a thread"),
-        })
-        .collect();
-    RpcError::new(
-        ErrorCode::WaitingForThread,
-        format!(
-            "{act} is refused: transition {name:?} waits for a thread: its transition function \
-             does not fit, with a capacity of {threads} threads and functions running on threads: \
-             {}",
-            used.join(", ")
-        ),
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use petritype::{Lent, NetBuilder, TakeArc};
-
-    /// A reservation of a transition switched off is left to the library,
-    /// which refuses it `not_enabled` before any thread is asked for: the
-    /// tree is not counted for it, though no thread is free. Switched on,
-    /// the same reservation waits for a thread of the tree. Switching a
-    /// transition off inside a token's net after it reserved is a write
-    /// only the program can make, so it is made here.
-    #[test]
-    fn a_switched_off_reservation_is_not_counted_against_the_tree() {
-        let mut b = NetBuilder::new();
-        let sofa = b.place::<u32>("Sofa");
-        let rested = b.place::<u32>("Rested");
-        b.seed(sofa, [1]);
-        let rest = b
-            .transition(
-                "Rest",
-                (TakeArc::new(sofa).named("guest"),),
-                (rested.named("rested").passing_on("guest"),),
-                |guest: Lent<u32>| (guest.pass_on(),),
-            )
-            .waits_for_launch()
-            .id();
-        let mut lounge = b.build().unwrap();
-        let reserved = lounge.fire(rest).unwrap().expect("named");
-        let one_busy = BTreeMap::from([(NonZeroU32::MIN, 1)]);
-        let named = Reservation::Firing(reserved.id());
-        assert_eq!(
-            waits_in_tree(&lounge, named, 1, &one_busy),
-            Some("Rest".to_owned())
-        );
-        lounge.switch_off(rest).unwrap();
-        assert_eq!(waits_in_tree(&lounge, named, 1, &one_busy), None);
-        assert!(matches!(
-            lounge.launch(named, petritype::control::Value::None),
-            Err(petritype::NetError::NotEnabled { .. })
-        ));
     }
 }

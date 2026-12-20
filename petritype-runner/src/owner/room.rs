@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
-use petritype::{Net, TransitionId};
+use petritype::Net;
 
 use crate::protocol;
 
@@ -71,27 +71,13 @@ impl Room {
 /// to a thread fits a cap of `threads` beside `in_use`,
 /// how many functions are on threads at each `per_thread`: `Σ n / p + 1 /
 /// per_thread ≤ threads`, exactly.
-pub(super) fn fits_beside(
-    threads: u64,
-    in_use: &BTreeMap<NonZeroU32, u64>,
-    per_thread: NonZeroU32,
-) -> bool {
+fn fits_beside(threads: u64, in_use: &BTreeMap<NonZeroU32, u64>, per_thread: NonZeroU32) -> bool {
     let mut counts: BTreeMap<u64, u64> = in_use
         .iter()
         .map(|(each, count)| (u64::from(each.get()), *count))
         .collect();
     *counts.entry(u64::from(per_thread.get())).or_default() += 1;
     within(threads, &counts)
-}
-
-/// The `per_thread` of `transition` of `net`, or `None` for an inline or an
-/// async one, whose transition function runs on no thread of its own.
-pub(super) fn share(net: &Net, transition: TransitionId) -> Option<NonZeroU32> {
-    let (_, info) = net.transitions().nth(transition.index() as usize)?;
-    if info.runs != petritype::Runs::Thread {
-        return None;
-    }
-    Some(NonZeroU32::new(info.per_thread).unwrap_or(NonZeroU32::MIN))
 }
 
 /// Whether `Σ n / p ≤ cap` over `counts`, `n` functions at each `p`: in

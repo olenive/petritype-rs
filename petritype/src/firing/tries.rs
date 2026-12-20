@@ -615,7 +615,7 @@ impl Net {
                 .into_iter()
                 .map(|each| each.watch)
                 .collect(),
-            capacity: Capacity::with(self.threads, self.in_use_deep()),
+            capacity: self.account(self.cap_in_force()),
         };
         self.catch_up_from(&[], &mut ended, wake.as_ref(), false, &mut walk);
         ended

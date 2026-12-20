@@ -2696,7 +2696,7 @@ impl Crew {
     /// one count, a function abandoned until its return is told among it. A
     /// thread the system refused stays refused while nothing in use changed.
     fn recount(&mut self, net: &Net) {
-        let in_use = net.in_use_deep();
+        let in_use = net.in_use_counted();
         let refused = self.capacity.is_refused() && &in_use == self.capacity.in_use();
         self.capacity = Capacity::with(self.capacity.cap(), in_use);
         if refused {

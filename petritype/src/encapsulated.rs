@@ -59,6 +59,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use crate::capacity::ThreadsLent;
 use crate::carried::{Act, Write};
 use crate::error::{EncapsulatedRefusal, NetError};
 use crate::ids::{NetId, PlaceId, TokenId};
@@ -422,7 +423,9 @@ pub(crate) fn mark(nested: NestedVtable, value: &mut ErasedToken, mark: &Mark) {
 /// What a [`nested_scope`](Net::nested_scope) or a
 /// [`subnet_scope`](Net::subnet_scope) lends its nets with, for the
 /// closure's time: the shield, when the net the scope is opened on is
-/// encapsulated or shielded itself.
+/// encapsulated or shielded itself; the functions abandoned and the holds
+/// that keep them from launching; and a capacity in threads lent to that
+/// net.
 ///
 /// The scope keeps it until it ends, also when the closure panics: the
 /// shield lives in it, so every net it shielded is shielded no longer once
@@ -437,6 +440,11 @@ pub(crate) struct Lending {
     /// What holds the nets lent still, none when
     /// nothing does.
     held: Option<Arc<HeldStill>>,
+    /// While the net the scope is opened on is lent a capacity in threads
+    /// ([`Net::within_capacity`]), its cap, and what is in use in it, in
+    /// the nets inside it and in the nets around it: each net lent is lent
+    /// the cap and this less its own count.
+    threads: Option<(std::num::NonZeroUsize, crate::capacity::InUse)>,
 }
 
 /// What holds still the nets a scope lends, and the nets inside them: the
@@ -469,16 +477,25 @@ pub(crate) struct Shield {
     pub(crate) id: NetId,
 }
 
-/// What a [`Lending`] found on one net, for [`Lending::restore`].
+/// What a [`Lending`] found on one net, for [`Lending::restore`], and the
+/// capacity in threads it lent that net, kept until then.
 pub(crate) struct Found {
     shield: Option<Weak<Shield>>,
     around: Option<Weak<Vec<crate::firing::Elsewhere>>>,
     held_still: Option<Weak<HeldStill>>,
+    threads_lent: Option<Weak<ThreadsLent>>,
+    lent: Option<Arc<ThreadsLent>>,
 }
 
 impl Lending {
     /// Lends `net` with this lending's shield, and gives back what it had.
     pub(crate) fn lend(&self, net: &mut Net) -> Found {
+        let lent = self.threads.as_ref().map(|(cap, in_use)| {
+            Arc::new(ThreadsLent {
+                cap: *cap,
+                around: crate::capacity::less(in_use.clone(), &net.in_use_deep()),
+            })
+        });
         Found {
             shield: std::mem::replace(&mut net.shield, self.shield.as_ref().map(Arc::downgrade)),
             around: std::mem::replace(&mut net.around, self.abandoned.as_ref().map(Arc::downgrade)),
@@ -486,6 +503,11 @@ impl Lending {
                 &mut net.held_still,
                 self.held.as_ref().map(Arc::downgrade),
             ),
+            threads_lent: std::mem::replace(
+                &mut net.threads_lent,
+                lent.as_ref().map(Arc::downgrade),
+            ),
+            lent,
         }
     }
 
@@ -507,11 +529,14 @@ impl Lending {
             .collect()
     }
 
-    /// Puts back on `net` what [`lend`](Lending::lend) found there.
+    /// Puts back on `net` what [`lend`](Lending::lend) found there; the
+    /// capacity it lent lapses.
     pub(crate) fn restore(net: &mut Net, found: Found) {
         net.shield = found.shield;
         net.around = found.around;
         net.held_still = found.held_still;
+        net.threads_lent = found.threads_lent;
+        drop(found.lent);
     }
 
     /// [`restore`](Lending::restore) for every net of the token, matched by
@@ -538,6 +563,8 @@ impl Lending {
                     shield: None,
                     around: None,
                     held_still: None,
+                    threads_lent: None,
+                    lent: None,
                 }),
             );
         }
@@ -681,6 +708,9 @@ impl Net {
             shield: self.shield_for(window).map(Arc::new),
             abandoned: (!abandoned.is_empty()).then(|| Arc::new(abandoned)),
             held: self.held_lent(),
+            threads: self
+                .threads_lent()
+                .map(|lent| (lent.cap, self.in_use_counted())),
         }
     }
 

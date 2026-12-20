@@ -5,10 +5,11 @@
 
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroUsize};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use crate::capacity::Capacity;
+use crate::capacity::{Capacity, InUse, ThreadsLent};
 use crate::control::Value;
 use crate::error::{
     NetError, NetHeld, NoSpawner, NotEnabledReason, NotReserved, PathStep, ThreadUnavailable,
@@ -979,12 +980,13 @@ impl Net {
     }
 
     /// Launches every try due in this net, within the capacity of the last
-    /// call that launched here, each inline one landed here, and again
-    /// until none is due: what a call that lands and fails firings does
+    /// call that launched here, or the one lent
+    /// ([`within_capacity`](Net::within_capacity)), each inline one landed
+    /// here, and again until none is due: what a call that lands and fails firings does
     /// once it has ([`launch_due_tries`](Net::launch_due_tries)). Hands
     /// back the firings whose tries it launched.
     pub(crate) fn launch_tries_here(&mut self) -> Vec<Firing> {
-        let capacity = Capacity::with(self.threads, self.in_use_deep());
+        let capacity = self.account(self.cap_in_force());
         self.launch_tries_within(capacity, None).1
     }
 
@@ -1097,10 +1099,116 @@ impl Net {
 
     /// The capacity in threads of the last call that launched here: what
     /// a transition is judged [waiting for a
-    /// thread](Net::is_waiting_for_thread) against between
-    /// calls. 16 until a call states another ([`Launch`]).
+    /// thread](Net::is_waiting_for_thread) against between calls. 16 until a
+    /// call states another ([`Launch`]), or
+    /// [`within_capacity`](Net::within_capacity) does.
     pub fn threads(&self) -> NonZeroUsize {
         self.threads
+    }
+
+    /// Calls `f` with this net, judging every launch made within it on a
+    /// net inside this one that [`nested_scope`](Net::nested_scope) or
+    /// [`subnet_scope`](Net::subnet_scope) lends, at any depth, a try due
+    /// included, by what is [in use](Net::threads_in_use) here and in every
+    /// net inside this one, whichever of them the call is on: by the whole
+    /// tree, as a launch on this net is judged. Outside it, a call on a net
+    /// a scope lends counts that net and the nets inside it alone.
+    ///
+    /// A call there that states its capacity ([`Launch`]) is judged
+    /// against that one; one that states none, a [`wait`](Net::wait), a
+    /// [`catch_up`](Net::catch_up) or a [`cancel`](Net::cancel), and
+    /// [`is_waiting_for_thread`](Net::is_waiting_for_thread), against
+    /// `threads`, else 16. `threads` is this net's cap in force from then
+    /// on ([`threads`](Net::threads)), as the one a launching call states
+    /// is. Called on a net that is itself lent so, the nets around it count
+    /// too. Whatever `f` does, panics included, nothing is lent once it
+    /// returns.
+    ///
+    /// For a program that drives a tree from outside and makes its calls
+    /// on the nets inside as calls on the tree, as the protocol runner
+    /// does, whose capacity is the loaded tree's.
+    ///
+    /// ```
+    /// use std::num::NonZeroUsize;
+    ///
+    /// use petritype::{Launch, Lent, NetBuilder, NetError, TakeArc};
+    ///
+    /// let mut inner = NetBuilder::new();
+    /// let todo = inner.place::<u32>("Todo");
+    /// let done = inner.place::<u32>("Done");
+    /// inner.seed(todo, [1]);
+    /// let work = inner
+    ///     .transition("Work", (TakeArc::new(todo).named("todo"),), (done.named("done"),), |n: Lent<u32>| (*n,))
+    ///     .id();
+    /// let mut b = NetBuilder::new();
+    /// let inbox = b.place::<u32>("Inbox");
+    /// let out = b.place::<u32>("Out");
+    /// b.seed(inbox, [1]);
+    /// let own = b
+    ///     .transition("Own", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |n: Lent<u32>| (*n,))
+    ///     .id();
+    /// let level = b.subnet_place("Level", inner.build()?);
+    /// let mut net = b.build()?;
+    ///
+    /// let one = Launch { threads: NonZeroUsize::new(1), wait: false };
+    /// let own = net.fire_with(own, one)?.expect("named");
+    /// let refused = net.within_capacity(one.threads, |net| {
+    ///     net.subnet_scope(level.id(), |level| level.fire_with(work, one))
+    /// })?;
+    /// assert!(matches!(refused, Err(NetError::WaitingForThread(_))), "Own holds the one thread");
+    /// net.wait(&[own])?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn within_capacity<R>(
+        &mut self,
+        threads: Option<NonZeroUsize>,
+        f: impl FnOnce(&mut Net) -> R,
+    ) -> R {
+        let cap = threads.unwrap_or(Capacity::DEFAULT_CAP);
+        self.threads = cap;
+        let lent = Arc::new(ThreadsLent {
+            cap,
+            around: self
+                .threads_lent()
+                .map(|lent| lent.around.clone())
+                .unwrap_or_default(),
+        });
+        let was = self.threads_lent.replace(Arc::downgrade(&lent));
+        let result = catch_unwind(AssertUnwindSafe(|| f(&mut *self)));
+        self.threads_lent = was;
+        drop(lent);
+        result.unwrap_or_else(|panic| resume_unwind(panic))
+    }
+
+    /// The capacity in threads this net is lent while
+    /// [`within_capacity`](Net::within_capacity) lasts.
+    pub(crate) fn threads_lent(&self) -> Option<Arc<ThreadsLent>> {
+        self.threads_lent
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+    }
+
+    /// What a launch here is counted against: the calls on threads here and
+    /// in every net inside ([`in_use_deep`](Net::in_use_deep)), and, while
+    /// a capacity is lent, those in the nets around.
+    pub(crate) fn in_use_counted(&self) -> InUse {
+        let in_use = self.in_use_deep();
+        match self.threads_lent() {
+            Some(lent) => crate::capacity::added(in_use, &lent.around),
+            None => in_use,
+        }
+    }
+
+    /// The account a launching call here that states `cap` is judged
+    /// against, begun from [`in_use_counted`](Net::in_use_counted).
+    pub(crate) fn account(&self, cap: NonZeroUsize) -> Capacity {
+        Capacity::with(cap, self.in_use_counted())
+    }
+
+    /// The cap a call that states none is judged against: the one lent,
+    /// else the last stated here.
+    pub(crate) fn cap_in_force(&self) -> NonZeroUsize {
+        self.threads_lent().map_or(self.threads, |lent| lent.cap)
     }
 
     /// What of the capacity in threads is in use: how many calls of
@@ -1125,11 +1233,14 @@ impl Net {
     /// launch as far as its tokens go, and its transition function would
     /// take the net past the capacity of the last call that launched here,
     /// [`threads`](Net::threads), with what is [in
-    /// use](Net::threads_in_use). A named [`fire`](Net::fire) of it is
-    /// refused [`NetError::WaitingForThread`], and a `step` passes over it.
+    /// use](Net::threads_in_use); while
+    /// [`within_capacity`](Net::within_capacity) lends this net a capacity,
+    /// past that one, the nets around counted too. A named
+    /// [`fire`](Net::fire) of it is refused [`NetError::WaitingForThread`],
+    /// and a `step` passes over it.
     pub fn is_waiting_for_thread(&self, transition: TransitionId) -> bool {
         self.begin_need();
-        let capacity = Capacity::with(self.threads, self.in_use_deep());
+        let capacity = self.account(self.cap_in_force());
         self.waits_for_thread(transition, &capacity)
     }
 
@@ -1221,12 +1332,12 @@ impl Net {
     /// What every launching call does first: lands what has returned,
     /// fails what is out of time or dropped, keeps `threads` as the cap in
     /// force, and hands back the account it is judged against, begun from
-    /// what the net has in use.
+    /// what is in use ([`in_use_counted`](Net::in_use_counted)).
     pub(crate) fn begin_launching(&mut self, threads: Option<NonZeroUsize>) -> Capacity {
         self.land_returned();
         self.sweep_firings();
         self.threads = threads.unwrap_or(Capacity::DEFAULT_CAP);
-        let capacity = Capacity::with(self.threads, self.in_use_deep());
+        let capacity = self.account(self.threads);
         // The tries due launch before anything new is chosen.
         self.launch_tries_within(capacity, None).0
     }

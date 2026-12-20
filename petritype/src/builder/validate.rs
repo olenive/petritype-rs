@@ -1078,6 +1078,7 @@ impl NetBuilder {
             threads: crate::capacity::Capacity::DEFAULT_CAP,
             holds: Vec::new(),
             held_still: None,
+            threads_lent: None,
             resettable: self.resettable,
             label_limit: self.label_limit,
             observation: crate::observe::Observation::default(),

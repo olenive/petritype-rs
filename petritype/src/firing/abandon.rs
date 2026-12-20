@@ -20,7 +20,7 @@ use crate::place::ErasedToken;
 use crate::place::exclusive;
 use crate::transition::{Abandoned, AbandonedFunction, Flight, Stage, Unreleased};
 
-use super::hand_over::{CameTo, Limit, Overdue, told_after};
+use super::hand_over::{CameTo, Limit, Overdue, SharedError, own_failure, told_after};
 use super::{BodyWatch, Firing, Outcome, Reservation};
 
 /// A failure's error, erased.
@@ -46,6 +46,36 @@ pub(crate) struct Elsewhere {
 
 /// What the [`Failed`](Event::Failed) of a firing cancelled in flight says.
 pub(super) const CANCELLED: &str = "the firing was cancelled in flight";
+
+/// What a firing cancelled or dropped fails with, `words`, and, where its
+/// function came to a failure of its own before then, that failure as its
+/// [`source`](std::error::Error::source), as a limit keeps it
+/// ([`TimedOut`](crate::TimedOut)).
+fn unlanded(words: &'static str, own: Option<SharedError>) -> BoxedError {
+    match own {
+        Some(failure) => Box::new(Unlanded { words, failure }),
+        None => words.into(),
+    }
+}
+
+/// See [`unlanded`].
+#[derive(Debug)]
+struct Unlanded {
+    words: &'static str,
+    failure: SharedError,
+}
+
+impl std::fmt::Display for Unlanded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.words)
+    }
+}
+
+impl std::error::Error for Unlanded {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&*self.failure)
+    }
+}
 
 /// What a firing whose async function's executor let go of its task fails
 /// with, as cancelled: no cancel was asked for, so it ends a run.
@@ -338,15 +368,11 @@ impl Net {
         // is let go of.
         let dropped = matches!(ending, Ending::Dropped | Ending::LetGo);
         let after_try = matches!(ending, Ending::TryThenWait(_));
-        let (kind, error): (FailureKind, BoxedError) = match ending {
-            Ending::Dropped => (FailureKind::Cancelled, DROPPED.into()),
-            Ending::LetGo => (FailureKind::Cancelled, Box::new(LetGo)),
-            Ending::Cancelled => (FailureKind::Cancelled, CANCELLED.into()),
-            Ending::RanOut => watch.ran_out_failure(transition, name.clone(), running),
-            Ending::WaitFailed(failed) | Ending::TryThenWait(failed) => {
-                (FailureKind::NetFunction, Box::new(failed))
-            }
-            Ending::ParameterCopy(panicked) => (FailureKind::ParameterCopy, Box::new(panicked)),
+        let kind = match &ending {
+            Ending::Dropped | Ending::LetGo | Ending::Cancelled => FailureKind::Cancelled,
+            Ending::RanOut => watch.ran_out_kind(),
+            Ending::WaitFailed(_) | Ending::TryThenWait(_) => FailureKind::NetFunction,
+            Ending::ParameterCopy(_) => FailureKind::ParameterCopy,
         };
         // Why its function is abandoned, if it runs on: why its firing
         // failed, but for a try out of time whose wait then failed, which
@@ -363,6 +389,7 @@ impl Net {
         // firing.
         let waiting = end.take();
         let mut away = waiting.is_none() && !dropped;
+        let mut own = None;
         let came_to = match kind {
             // A wait that failed between tries follows no function but
             // the try it was asked for, and a try whose parameter could not
@@ -373,12 +400,32 @@ impl Net {
             _ => watch.take_came_to().or_else(|| {
                 let waiting = waiting.filter(|_| !running)?;
                 let nets = waiting.hold.as_deref().and_then(Hold::refused_nets);
-                let (told, _) = told_after(waiting.outcome?);
-                told.map(|(later, refused)| CameTo {
+                let (told, mut rest) = told_after(waiting.outcome?);
+                let (later, refused) = told?;
+                // After a refusal, the function's own failure is the
+                // cancel's source.
+                own = if refused {
+                    own_failure(&mut rest)
+                } else {
+                    Some(Arc::clone(&later.error))
+                };
+                Some(CameTo {
                     later,
                     nets: if refused { nets } else { None },
                 })
             }),
+        };
+        // What the function failed with of its own, as it returned late or
+        // was stopped, or in its result that waits here: the source of a
+        // cancel or a drop, as of a limit.
+        let own = own.or_else(|| watch.failed_late());
+        let error: BoxedError = match ending {
+            Ending::Dropped => unlanded(DROPPED, own),
+            Ending::LetGo => Box::new(LetGo),
+            Ending::Cancelled => unlanded(CANCELLED, own),
+            Ending::RanOut => watch.ran_out_failure(transition, name.clone(), running).1,
+            Ending::WaitFailed(failed) | Ending::TryThenWait(failed) => Box::new(failed),
+            Ending::ParameterCopy(panicked) => Box::new(panicked),
         };
         let later_nets = came_to.as_ref().and_then(|came_to| came_to.nets);
         let mut later = came_to.map(|came_to| Box::new(came_to.later));
@@ -2238,6 +2285,14 @@ mod tests {
                     later.error
                 ),
                 "fails {fails}"
+            );
+            // The function's own failure after the refusal is the cancel's
+            // source.
+            let own = std::error::Error::source(&*failed.error);
+            assert_eq!(
+                own.is_some_and(|own| own.is::<std::fmt::Error>()),
+                fails,
+                "fails {fails}: {own:?}"
             );
             assert_eq!(net.count(field.id()), 1, "the unit is back");
         }

@@ -676,6 +676,12 @@ impl BodyWatch {
         super::with_refusal(outcome, refusal)
     }
 
+    /// What the function failed with of its own as it returned late, or as
+    /// the engine stopped it ([`failed_late`](BodyWatch#structfield.failed_late)).
+    pub(crate) fn failed_late(&self) -> Option<SharedError> {
+        self.failed_late.get().cloned()
+    }
+
     /// Keeps `failure`, a panic of an async function's future as the
     /// engine or its executor stopped it, as what it came to, of its
     /// transition function, told after what ended its firing and the
@@ -1159,7 +1165,7 @@ pub(crate) fn told_after(outcome: ErasedOutcome) -> (Option<(LaterFailure, bool)
 /// The function's own failure, or its placement function's, taken out of
 /// `rest`, what is left of its outcome once a refused write is told
 /// ([`told_after`]): `None` for a result, which stays.
-fn own_failure(rest: &mut ErasedOutcome) -> Option<SharedError> {
+pub(crate) fn own_failure(rest: &mut ErasedOutcome) -> Option<SharedError> {
     match std::mem::replace(rest, ErasedOutcome::Ok(Vec::new())) {
         ErasedOutcome::Err(error) if !error.is::<DeadlineFailed>() => Some(Arc::from(error)),
         ErasedOutcome::PlacementPanicked(panicked) => Some(Arc::new(panicked)),

@@ -581,8 +581,9 @@ fn an_async_function_whose_future_panics_as_it_is_stopped_is_told_after_the_stop
                 later,
                 "{case}"
             );
-            // A limit that stopped it keeps the panic as its source.
-            if kind != FailureKind::Cancelled {
+            // A limit or a cancel that stopped it keeps the panic as its
+            // source; its executor's letting go has none.
+            if !matches!(stop, Stop::LetGo) {
                 assert_eq!(
                     Error::source(&*failed.error).map(ToString::to_string),
                     later.as_ref().map(|(_, said)| said.clone()),

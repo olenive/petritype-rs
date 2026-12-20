@@ -3892,7 +3892,9 @@ pub enum TemplateError {
 /// function, which the function did not pass on, fails it whatever came
 /// after; what failed after it is kept in [`later`](FiringFailed::later),
 /// and the message goes on with it: `... failed: <the refusal>; then its
-/// placement function failed: panicked: <message>`.
+/// placement function failed: panicked: <message>`. What ends a firing from
+/// outside its function, its real-time limit, its deadline or a cancel,
+/// comes first of all, and the function's own failure follows it.
 ///
 /// The transition's name travels with its id. A failure is the error most
 /// likely to leave the net behind (a `?` in `main` prints it and exits), and
@@ -3931,7 +3933,9 @@ pub struct FiringFailed {
     /// What failed after [`error`](FiringFailed::error) in the same firing:
     /// what a transition function that went on after a write refused to it
     /// came to, its own failure, its placement function's, or a result that
-    /// could not be placed. `None` when nothing did.
+    /// could not be placed; or, for a firing its real-time limit, its
+    /// deadline or a cancel ended, the function's own failure as it
+    /// returned late or was stopped. `None` when nothing did.
     pub later: Option<Box<LaterFailure>>,
     /// Where the transition is, when it is not in the net that was asked:
     /// one [`PathStep`] per level, outer to inner, each naming the net one
@@ -3984,6 +3988,17 @@ pub struct LaterFailure {
 }
 
 impl LaterFailure {
+    /// A later failure of `kind`, saying `error`.
+    pub(crate) fn of(
+        kind: crate::event::FailureKind,
+        error: Box<dyn std::error::Error + Send + Sync>,
+    ) -> LaterFailure {
+        LaterFailure {
+            kind,
+            error: std::sync::Arc::from(error),
+        }
+    }
+
     /// How its message names it, before what it says.
     pub(crate) fn words(&self) -> &'static str {
         later_words(self.kind)
@@ -4730,7 +4745,7 @@ impl FiringFailed {
             transition,
             kind,
             error: std::sync::Arc::from(error),
-            later: None,
+            later: watch.take_came_to().map(Box::new),
             name: name.into_boxed_str(),
             path: Vec::new(),
             nested_ids: Vec::new(),

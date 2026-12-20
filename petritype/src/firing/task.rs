@@ -30,7 +30,8 @@ use std::task::{Context, Poll, Waker};
 
 use crate::encapsulated::Hold;
 use crate::erased::{ErasedFuture, ErasedOutcome, Function, OwnedInputs};
-use crate::error::Panicked;
+use crate::error::{LaterFailure, Panicked};
+use crate::event::FailureKind;
 use crate::place::ErasedToken;
 
 use super::hand_over::{Done, Job, Returned, Work, hand_on};
@@ -221,6 +222,31 @@ struct Running {
     watch: Arc<BodyWatch>,
 }
 
+impl Running {
+    /// Lets go of a function stopped between steps, by the engine or by its
+    /// executor: its future dropped first, a panic of it kept as what the
+    /// function came to ([`BodyWatch::keep_came_to`]) before the firing's
+    /// mark lapses with what its job held, which is dropped after it, a
+    /// panic of that let go.
+    fn let_go(self) {
+        let Running {
+            future,
+            hold,
+            taken,
+            reads,
+            then,
+            watch,
+        } = self;
+        if let Some(payload) = let_go_of(Some(Box::new(future))) {
+            watch.keep_came_to(LaterFailure::of(
+                FailureKind::TransitionFunction,
+                Box::new(Panicked::from_payload(payload)),
+            ));
+        }
+        let _ = let_go_of(Some(Box::new((hold, taken, reads, then))));
+    }
+}
+
 /// What the net found as it stopped a function ([`TaskCell::stop`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stopped {
@@ -246,9 +272,10 @@ impl TaskCell {
     /// Stops the function: drops its future, or its job, at once when the
     /// task is between steps, and wakes the task to end; marks it to drop
     /// once the step it is in returns otherwise. The future's `Drop` runs
-    /// here, and should it panic, the panic is let go.
+    /// here: should it panic, the panic is the function's failure
+    /// ([`Running::let_go`]). A job's, which no function began, is let go.
     pub(crate) fn stop(&self) -> Stopped {
-        let (left, waker): (Option<Box<dyn Send>>, Option<Waker>) = {
+        let (job, running, waker) = {
             let mut state = self.lock();
             match std::mem::replace(&mut *state, TaskState::Over) {
                 TaskState::Stepping { .. } => {
@@ -256,14 +283,17 @@ impl TaskCell {
                     return Stopped::InStep;
                 }
                 TaskState::Over => return Stopped::Over,
-                TaskState::Waiting { waker } => (None, waker),
-                TaskState::Handed { job, waker } => (Some(Box::new(job)), waker),
-                TaskState::Idle { running, waker } => (Some(running), waker),
+                TaskState::Waiting { waker } => (None, None, waker),
+                TaskState::Handed { job, waker } => (Some(Box::new(job)), None, waker),
+                TaskState::Idle { running, waker } => (None, Some(running), waker),
             }
         };
         // Stopped between steps or before it began, the function is not
-        // abandoned, and no return of it is told: a panic here is let go.
-        let _ = let_go_of(left);
+        // abandoned, and no return of it is told.
+        let _ = let_go_of(job);
+        if let Some(running) = running {
+            (*running).let_go();
+        }
         if let Some(waker) = waker {
             waker.wake();
         }
@@ -414,7 +444,11 @@ impl Drop for FiringTask {
             }
             TaskState::Idle { running, .. } => {
                 let watch = Arc::clone(&running.watch);
-                let_go_by_executor(&watch, running);
+                watch.let_go_by_executor();
+                let _done = Done(Arc::clone(&watch));
+                // A task its executor lets go of holds no abandoned
+                // function: a panic of its future is what it came to.
+                (*running).let_go();
             }
             // A step that unwound took what it held with it.
             TaskState::Waiting { .. } | TaskState::Stepping { .. } | TaskState::Over => {}
@@ -469,11 +503,10 @@ fn begin(job: Job, cx: &mut Context<'_>) -> Progress {
             cx,
         ),
         Err(payload) => {
-            watch.finish();
-            let outcome = Some(ErasedOutcome::Err(Box::new(Panicked::from_payload(
+            let outcome = watch.finish(ErasedOutcome::Err(Box::new(Panicked::from_payload(
                 payload,
             ))));
-            Progress::Done(finished(hold, taken, reads, outcome, then, watch))
+            Progress::Done(finished(hold, taken, reads, Some(outcome), then, watch))
         }
     }
 }
@@ -486,7 +519,7 @@ fn step(mut running: Box<Running>, cx: &mut Context<'_>) -> Progress {
         Ok(Poll::Ready(outcome)) => outcome,
         Err(payload) => ErasedOutcome::Err(Box::new(Panicked::from_payload(payload))),
     };
-    running.watch.finish();
+    let outcome = running.watch.finish(outcome);
     let Running {
         future,
         hold,

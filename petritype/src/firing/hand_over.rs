@@ -15,7 +15,9 @@ use crate::clock::{RealTime, SharedClock, SystemTime};
 use crate::control::Value;
 use crate::encapsulated::Hold;
 use crate::erased::{ErasedOutcome, Function};
-use crate::error::{DeadlineFailed, DeadlinePassed, Panicked, TimedOut, failure_text};
+use crate::error::{
+    DeadlineFailed, DeadlinePassed, LaterFailure, Panicked, TimedOut, failure_text,
+};
 use crate::event::FailureKind;
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::place::ErasedToken;
@@ -101,6 +103,13 @@ pub(crate) struct BodyWatch {
     /// thread or task is done with the firing, so that a net that finds it
     /// returned finds this too.
     late_error: OnceLock<String>,
+    /// What the function came to that a firing its limit or a cancel ends
+    /// tells after that, as its later failure
+    /// ([`FiringFailed::later`](crate::FiringFailed::later)): its own
+    /// failure as it returned late, kept as it is marked returned
+    /// ([`finish`](BodyWatch::finish)), or a panic of its future as the
+    /// engine's stop, or its executor, drops it. The first kept stays.
+    came_to: Mutex<Option<LaterFailure>>,
 }
 
 /// What a net calls on a body's thread when the body of a firing it
@@ -140,6 +149,7 @@ impl std::fmt::Debug for BodyWatch {
             .field("note", &self.note)
             .field("wakes", &self.has_wake())
             .field("late_error", &self.late_error.get())
+            .field("came_to", &self.came_to)
             .finish()
     }
 }
@@ -218,6 +228,7 @@ impl BodyWatch {
             task: OnceLock::new(),
             loans: Arc::new(()),
             late_error: OnceLock::new(),
+            came_to: Mutex::default(),
         }
     }
 
@@ -530,10 +541,48 @@ impl BodyWatch {
         true
     }
 
-    /// Marks the body returned, late if it has run out of a limit.
-    pub(super) fn finish(&self) {
+    /// Marks the function returned with `outcome`, late if it has run out
+    /// of a limit, and hands back what goes on with its result. A function
+    /// that returned late, and that the engine has not abandoned, fails its
+    /// firing by the limit whatever it came to: its own failure, or its
+    /// placement function's, is kept here
+    /// ([`take_came_to`](BodyWatch::take_came_to)) under the lock that
+    /// marks it returned, so that whichever call ends the firing tells it,
+    /// and what goes on holds no failure. A token it made is let go of
+    /// with its result, outside the lock.
+    pub(super) fn finish(&self, outcome: ErasedOutcome) -> ErasedOutcome {
         let late = self.ran_out();
-        self.phase().returned = Some(late);
+        let mut phase = self.phase();
+        let outcome = if late.is_some() && !phase.abandoned {
+            let (failure, rest) = own_failure(outcome);
+            if let Some(failure) = failure {
+                self.keep_came_to(failure);
+            }
+            rest
+        } else {
+            outcome
+        };
+        phase.returned = Some(late);
+        outcome
+    }
+
+    /// Keeps `later` as what the function came to, unless something is
+    /// kept already ([`came_to`](BodyWatch#structfield.came_to)).
+    pub(crate) fn keep_came_to(&self, later: LaterFailure) {
+        self.came_to
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(later);
+    }
+
+    /// What the function came to that a firing its limit or a cancel
+    /// ended tells after that, taken out: `None` when it came to nothing
+    /// such, or has not returned.
+    pub(crate) fn take_came_to(&self) -> Option<LaterFailure> {
+        self.came_to
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     /// Marks a firing whose deadline failed at its launch as returned in
@@ -681,8 +730,8 @@ impl BodyWatch {
     /// function on a thread has begun once handed to it, called or not; an
     /// async function is stopped here ([`TaskCell::stop`]): its future
     /// dropped at once when its task is between steps, the task done with
-    /// the firing, and it runs on, abandoned, only while the step it is in
-    /// has not returned.
+    /// the firing, a panic of it kept as what it came to, and it runs on,
+    /// abandoned, only while the step it is in has not returned.
     pub(crate) fn abandon(&self) -> bool {
         let running = {
             let mut phase = self.phase();
@@ -875,6 +924,33 @@ fn went_wrong(outcome: &ErasedOutcome) -> Option<String> {
     }
 }
 
+/// The function's own failure in `outcome`, as a later failure of its
+/// firing, and what is left of `outcome` without it: its `Err` or panic,
+/// or its placement function's panic, after any refused write it went on
+/// from. `None` for a result, and for a deadline that failed at the launch,
+/// which no function came to.
+pub(crate) fn own_failure(outcome: ErasedOutcome) -> (Option<LaterFailure>, ErasedOutcome) {
+    match outcome {
+        ErasedOutcome::Err(error) if !error.is::<DeadlineFailed>() => (
+            Some(LaterFailure::of(FailureKind::TransitionFunction, error)),
+            ErasedOutcome::Ok(Vec::new()),
+        ),
+        ErasedOutcome::PlacementPanicked(panicked) => (
+            Some(LaterFailure::of(
+                FailureKind::PlacementFunction,
+                Box::new(panicked),
+            )),
+            ErasedOutcome::Ok(Vec::new()),
+        ),
+        ErasedOutcome::Refused(refused) => {
+            let (refusal, then) = *refused;
+            let (failure, rest) = own_failure(then);
+            (failure, ErasedOutcome::Refused(Box::new((refusal, rest))))
+        }
+        outcome @ (ErasedOutcome::Ok(_) | ErasedOutcome::Err(_)) => (None, outcome),
+    }
+}
+
 /// Marks a body's thread, a driver's worker among them, or an async
 /// function's task, done with its firing as it goes, and calls what the
 /// body's return calls.
@@ -943,8 +1019,7 @@ impl Work {
                     )
                 };
                 let args = loans(args, &taken, &reads, net, id, &watch);
-                let outcome = call_body(body, args, hold.as_deref());
-                watch.finish();
+                let outcome = watch.finish(call_body(body, args, hold.as_deref()));
                 watch.keep_late_outcome(&outcome);
                 outcome
             })

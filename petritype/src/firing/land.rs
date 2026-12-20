@@ -319,6 +319,10 @@ impl Net {
             } else {
                 watch.ran_out_failure(transition, self.transition_name(transition), running)
             };
+            // What the function came to as it returned late or was stopped
+            // follows: the limit or the cancel leads, whichever call ends
+            // the firing. Its result is refused.
+            let mut later = watch.take_came_to().map(Box::new);
             // Why its function is abandoned, if it runs on, which a wait
             // that fails below does not change.
             let abandoned_as = kind;
@@ -328,7 +332,7 @@ impl Net {
                         let tried = super::tries::Tried {
                             kind,
                             error,
-                            later: None,
+                            later,
                             abandoned: running,
                             watch,
                             hold: hold.or(kept_hold),
@@ -349,6 +353,7 @@ impl Net {
                     Err(failed) => {
                         kind = FailureKind::NetFunction;
                         error = Box::new(failed);
+                        later = None;
                     }
                 }
             }
@@ -380,7 +385,8 @@ impl Net {
             } else {
                 self.let_go_unless_held(id, watch, away, (flight.reading, flight.shares))
             };
-            let failed = self.fail_so(firing, Failure::alone(error, kind), held_by, None);
+            let failure = Failure { error, kind, later };
+            let failed = self.fail_so(firing, failure, held_by, None);
             return Err(failed);
         }
         let outcome = outcome.expect("a body that returned in time has an outcome");

@@ -17,7 +17,7 @@ use crate::place::ErasedToken;
 use crate::place::exclusive;
 use crate::transition::{Abandoned, AbandonedFunction, Flight, Stage, Unreleased};
 
-use super::hand_over::{Limit, Overdue};
+use super::hand_over::{Limit, Overdue, own_failure};
 use super::{BodyWatch, Firing, Outcome, Reservation};
 
 /// A failure's error, erased.
@@ -243,7 +243,7 @@ impl Net {
         let tried = super::tries::Tried {
             kind,
             error,
-            later: None,
+            later: watch.take_came_to().map(Box::new),
             abandoned: running,
             watch,
             hold,
@@ -323,13 +323,28 @@ impl Net {
             FailureKind::NetFunction => watch.ran_out_kind(),
             kind => kind,
         };
+        // What the function came to follows what ended the firing: kept as
+        // it returned late or was stopped, or, for a cancel of a function
+        // that returned in time, in its result that waits here, which is
+        // let go of with the firing.
+        let waiting = end.take();
+        let mut away = waiting.is_none() && !dropped;
+        let later = match kind {
+            // A wait that failed between tries follows no function.
+            FailureKind::NetFunction => None,
+            _ => watch.take_came_to().or_else(|| {
+                waiting
+                    .and_then(|completed| completed.outcome)
+                    .and_then(|outcome| own_failure(outcome).0)
+            }),
+        };
         let mut failed = FiringFailed {
             firing: id,
             transition,
             name: name.into_boxed_str(),
             kind,
             error: Arc::from(error),
-            later: None,
+            later: later.map(Box::new),
             path: Vec::new(),
             nested_ids: Vec::new(),
             names: None,
@@ -337,11 +352,11 @@ impl Net {
         };
         self.marks_switch(transition, &mut failed);
         // Ended before it is told, for an observer to read there; then a
-        // result that came back and waits is let go of with the firing, and
+        // result that came back meanwhile is let go of with the firing, and
         // one that comes back later is let go of as it comes, on its body's
         // thread, which keeps the firing's shares until then.
         end.ended(Outcome::Failed(failed.clone()));
-        let away = end.take().is_none() && !dropped;
+        away &= end.take().is_none();
         // Listed before the `Failed`, for an observer to read there.
         let held_by = if running {
             let launched_at = launched_at.expect("a function that runs was launched");
@@ -360,7 +375,10 @@ impl Net {
             (consumed, arcs),
             (kind, held_by),
             &failed,
-            || None,
+            || {
+                crate::said::Said::of_failure(&*failed.error, failed.later.as_deref(), None)
+                    .map(Box::new)
+            },
         );
         // Its tokens are where they will stay: the loans still out keep
         // them in use.
@@ -2012,6 +2030,86 @@ mod tests {
         );
         assert_eq!(net.abandoned().len(), 1, "its function runs on");
         gate.open();
+    }
+
+    /// A cancel that finds a function returned in time, its result waiting
+    /// to land, as one that comes between a cancel's landing of what had
+    /// returned and its cancel of the rest does: the firing is cancelled
+    /// whatever its function came to, and the function's failure follows
+    /// the cancel. A result that would have landed is told by the cancel
+    /// alone.
+    #[test]
+    fn a_cancel_that_finds_a_function_returned_in_time_tells_its_failure_after_it() {
+        #[derive(Debug)]
+        struct Broke;
+        impl std::fmt::Display for Broke {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("the pen broke")
+            }
+        }
+        impl std::error::Error for Broke {}
+
+        for fails in [true, false] {
+            let mut b = NetBuilder::new();
+            let inbox = b.place::<u32>("Inbox");
+            let out = b.place::<u32>("Out");
+            b.seed(inbox, [7]);
+            let work = b
+                .transition(
+                    "Work",
+                    (TakeArc::new(inbox).named("inbox"),),
+                    (out.named("out").passing_on("inbox"),),
+                    move |n: Lent<u32>| {
+                        if fails {
+                            Err(Broke)
+                        } else {
+                            Ok((n.pass_on(),))
+                        }
+                    },
+                )
+                .id();
+            let mut net = b.build().expect("one transition");
+            net.record_events(true);
+            let (tell, returned) = mpsc::channel();
+            net.wake_on_return(move || {
+                let _ = tell.send(());
+            });
+
+            let firing = net.fire(work).expect("enabled").expect("named");
+            returned
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the function returns");
+            assert_eq!(net.cancel_own(), std::slice::from_ref(&firing));
+            let Some(Outcome::Failed(failed)) = firing.outcome() else {
+                panic!("cancelled, not {:?}", firing.outcome());
+            };
+            assert_eq!(failed.kind, FailureKind::Cancelled, "fails {fails}");
+            let later = failed
+                .later
+                .as_ref()
+                .map(|later| (later.kind, later.error.to_string()));
+            let expected =
+                fails.then(|| (FailureKind::TransitionFunction, "the pen broke".to_owned()));
+            assert_eq!(later, expected, "fails {fails}");
+            let told: Vec<String> = net
+                .drain_events()
+                .filter_map(|event| match event {
+                    Event::Failed { error, .. } => Some(error),
+                    _ => None,
+                })
+                .collect();
+            let words = if fails {
+                format!(
+                    "{}; then its transition function failed: the pen broke",
+                    super::CANCELLED
+                )
+            } else {
+                super::CANCELLED.to_owned()
+            };
+            assert_eq!(told, [words], "fails {fails}");
+            assert_eq!(values(&net, inbox.id()), [7], "its token is back");
+            assert_eq!(net.count(out.id()), 0, "nothing landed");
+        }
     }
 
     /// A try that `run` gave up on at its real-time limit, a try left and

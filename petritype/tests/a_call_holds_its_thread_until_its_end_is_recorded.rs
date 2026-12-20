@@ -658,3 +658,36 @@ fn a_run_launches_nothing_on_the_thread_of_a_function_come_home_until_it_lands()
         ]
     );
 }
+
+/// An unnamed fire that tells a return in a net inside as it enters it
+/// judges what follows by the count after it. With one thread, `Work`'s
+/// function, abandoned in the net at `Desk` with its token put back, has
+/// returned, its return not yet told: the fire enters that net first,
+/// tells the return there, and launches `Work` again on the thread that
+/// frees, landing it within the call.
+#[test]
+fn an_unnamed_fire_that_tells_a_return_inside_launches_on_the_thread_it_frees() {
+    let Office {
+        mut net,
+        desk,
+        work,
+        gate,
+        ..
+    } = office();
+    inside(&mut net, desk, |inner| {
+        inner.fire_with(work, capped(1)).unwrap().expect("named");
+    });
+    let returns = Returns::of(&mut net);
+    gate.arrivals(1);
+    inside(&mut net, desk, Net::cancel_in_flight);
+    gate.open();
+    returns.next();
+    assert_eq!(net.threads_in_use(), one_at(1), "its return not yet told");
+
+    let fired = net.fire_with(None, capped(1)).unwrap().expect("Work again");
+    assert_eq!(fired.transition(), work);
+    assert!(landed(&fired), "a firing inside lands within the fire");
+    assert!(net.threads_in_use().is_empty());
+    let abandoned = inside(&mut net, desk, |inner| inner.abandoned().len());
+    assert_eq!(abandoned, 0, "the fire told the return inside");
+}

@@ -19,7 +19,8 @@ Removed:
   four transcripts over them, whose checks are now in the shared
   transcripts and the runner's tests;
 - as teaching what the model rules out: Python `net_in_a_transition`, a net
-  built and run inside a body, where the drawing cannot show it;
+  built and run inside a transition function, where the drawing cannot
+  show it;
 - on Oleg's choice: the caching example in both libraries, whose Python net
   kept its cache between firings; `coloured_balls` in both, a
   single-mechanic net whose placement function transit also shows; and
@@ -170,7 +171,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 |---|---|---|---|---|
 | Declared | wildlife [06], transit [05], depot [23], levels [09] | wildlife, transit, levels, rooms | wildlife, transit, levels | *wildlife* |
 | Parameters of a subnet or a carried net | transit [05] (the cabin's `seats` and `capacity`), levels [09] (`reward` per instance) | transit, levels (`reward` per instance) | transit, levels (`reward` per instance) | |
-| Read by a body | transit [05], levels [09] | transit, levels, rooms | transit, levels | |
+| Read by a transition function | transit [05], levels [09] | transit, levels, rooms | transit, levels | |
 | Read by a filter | wildlife [06], depot [23] | wildlife | wildlife | ~wildlife |
 | Read by a guard | wildlife [06], transit [05] | wildlife, transit, rooms | wildlife, transit | *wildlife* |
 | Read by a priority | wildlife [06] | wildlife | wildlife | |
@@ -194,7 +195,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | `per_thread` other than 1 (declared and sent; the cap is unit tests only) | workshop [12] | | | |
 | Switched off and on | parcel-distribution [03], workshop [12], odd-names [15] | parcel-sorter | | *transit* |
 | Switching an inner net's transition over the wire (refused) | transit [05] | | | |
-| A body that fails | workshop [12], couriers [16], post-office [19], ballroom [20, 21], kitchen [30] | | wildlife (?10), transit (?11) | *post-office* |
+| A transition function that fails | workshop [12], couriers [16], post-office [19], ballroom [20, 21], kitchen [30] | | wildlife (?10), transit (?11) | *post-office* |
 | A placement function that fails, `placement_function` | kitchen [31] (`Line Up`, a dropped salad) | | | |
 | A failure that stops a running net | ballroom [21] | | | |
 | Declared tries: a try that fails and the next that lands, on the default doubling wait; a due try launched by a step before anything new, and by a running net once the clock reads it | workshop [12] (`Polish`, inline, 2 tries) | | | |
@@ -204,20 +205,20 @@ nets that each show several mechanics, without losing any mechanic. So:
 | A designer's wait, a wait on a simulated clock, tries with a real-time limit or a deadline, tries in a net inside (unit tests only) | | | | |
 | A failed firing's token back where it stood | workshop [12], couriers [16], post-office [19] (a token that carries a net), kitchen [30] (from three arcs on one place), [31] (a placement refused as it lands) | | | *post-office* |
 | An async function: a launch with no change of `capacity`, a landing, and one stopped at its limit, `failed` with no `abandoned` | workshop [12] (`Ship`, `runs` `"async"`) | two-branch | | |
-| An inline body (any other runs on a thread) | roll-call [17] | | | |
+| An inline transition function (any other runs on a thread, or as a task where it is async) | roll-call [17] | | | |
 | Waits for its launch: reserved, then launched on request | traffic-light [08] (`Hold`), cellar [13] (`Inspect`), harbour [14] (`Settle`), post-office [19] (`Audit`) | traffic-light | traffic-light | |
-| A launch value read by the body | traffic-light [08] | traffic-light | traffic-light | |
+| A launch value read by the transition function | traffic-light [08] | traffic-light | traffic-light | |
 | A reservation holding a read token, a taker waiting for it | traffic-light [08] | | | |
 | A reservation counting against the auto-concurrency | traffic-light [08], post-office [19] | | | |
 | A reservation of a switched-off transition: not launched, refused `not_enabled` by transition, by firing id and by a press, and standing with its room | kiln [28] (`Load`) | | | |
 | One reservation cancelled, switched on or off: by `cancel` and by a cancel control | kiln [28] (`Load`) | | | |
-| A long body watched while it runs | slow-body Py, slow-office Rs (process tests only) | | | *slow-body* |
+| A long transition function watched while it runs | slow-body Py, slow-office Rs (process tests only) | | | *slow-body* |
 | Controls declared on the net (`press`) | traffic-light [08], with a fire control that reserves and a `select` launch control; kiln [28], two buttons with functions of their own and a node but no action, which remove and replace a pot, and a switch, a launch and a cancel control on `Load` | traffic-light (?9), parcel-sorter (a `ControlSpec` map in marimo) | traffic-light | traffic-light, *traffic-light* |
 | Auto-concurrency above 1, and an enabling degree above 1 | roll-call [17] (`Check the Front`), kitchen [30] (`Cover`, a take and a read on one place) | | | |
 | Enabled with degree 0, waiting for a free token: one being read | roll-call [17] (`Dismiss`), traffic-light [08] (also a reservation's read), transit [05] | | | |
 | Waiting for a free token: one whose own net has a firing in flight | transit [05], harbour [14] (a subnet of the carried net) | | | |
 | Waiting for a free token: one an abandoned function still holds | workshop [12] (`Dry`) | | | |
-| Body that keeps state between firings (to be forbidden) | | two-branch | | |
+| A transition function that keeps state between firings (to be forbidden) | | two-branch | | |
 
 ### 1.9 Places
 
@@ -252,9 +253,9 @@ nets that each show several mechanics, without losing any mechanic. So:
 | A net instance injected as JSON (its template's saved form) | transit [05] | | | |
 | Save and restore in mid-run | | | levels, transit | |
 | Nested ids and paths over the wire | transit [05], levels [09], workshop [12], cellar [13], harbour [14], odd-names [15], post-office [19] | levels, transit (paths in the log) | levels, transit | *transit*, *levels*, *harbour* |
-| Body writes or takes at a carried net's ports | trays [18], post-office [19], transit [05] | transit | transit | *trays*, *post-office* |
-| Body writing a carried net's private place fails | post-office [19] | | | *post-office* |
-| Body moves a token it took into a carried net's port | trays [18], post-office [19], transit [05] | transit | transit | |
+| A transition function writes or takes at a carried net's ports | trays [18], post-office [19], transit [05] | transit | transit | *trays*, *post-office* |
+| A transition function writing a carried net's private place fails | post-office [19] | | | *post-office* |
+| A transition function moves a token its firing took into a carried net's port | trays [18], post-office [19], transit [05] | transit | transit | |
 | A carrier's data changed by a new token that carries its net on | transit [05] (`Depart`, `Arrive`) | transit | transit | |
 | A token passed on back to its own place keeps its position | | | | |
 | Stepping rules (to be removed) | stepping-rules [10] (all four), transit [05] (outer first) | transit (outer first) | transit (outer first) | |
@@ -296,12 +297,12 @@ nets that each show several mechanics, without losing any mechanic. So:
 | `fire` with no name, answered at its end (`wait`) | every net with a firing | | | |
 | `fire` with no name, its landing told after the answer | parcel-distribution [02] | | | |
 | `fire` naming a transition | parcel-distribution [02]; refused in [02], roll-call [17] | | | |
-| `step`: a maximal step of several firings; with `wait`, an inline body beside one on a thread; a reservation beside a launch | roll-call [17]; traffic-light [08] (a reservation) | | | |
+| `step`: a maximal step of several firings; with `wait`, an inline transition function beside one on a thread; a reservation beside a launch | roll-call [17]; traffic-light [08] (a reservation) | | | |
 | `load` with `threads`; `capacity` and `waiting_for_thread` in the state and in `enabled` | every load states 4; the state in [02] | | | |
-| A token that says who holds it; a `failed` whose function still runs; why and since when a function is abandoned | workshop [12] (`Dry`) | | | |
+| A token that says who holds it; a `failed` whose function, abandoned, has not returned; why and since when a function is abandoned; the error an abandoned function ends with, as `function_returned`'s `error` | workshop [12] (`Dry`, and a cracked pot whose function panics once abandoned) | | | |
 | What outranks, an enabled transition or a firing in flight, in the state and in `enabled` | [06], roll-call [17] | | | |
 | A priority function that failed | roll-call [17] (`Muster`) | | | |
-| A body's write into a carried net told with its firing's id | [05], [18], [19] | | | |
+| A transition function's write into a carried net told with its firing's id | [05], [18], [19] | | | |
 | A `launched` with its time | every recording with a firing | | | |
 | A firing reserved in the state; a token's `held_by` with `reserved` | traffic-light [08], cellar [13] | | | |
 | A held net read at once, and who holds it; `held_by_firing` | post-office [19] | | | |
@@ -336,7 +337,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | Groups drawn as frames or boxes | groups [11] (topology) | hike (`hike_day`) | hike (tests) | hike-v, *groups* |
 | Arcs drawn by symbol: circle for an inhibitor, square for all, number for a weight, diamond for a reach | | hike, traffic-light, transit, match-lengths, shop | shop, traffic-light, wildlife, transit; parcel-distribution, match-up (tests) | *kitchen*, *depot*, *shop* |
 | Guard line under a transition | | traffic-light, wildlife, transit, match-lengths, rooms | traffic-light, wildlife, transit | |
-| A body's parameters as `<name>` | | | transit | |
+| The net parameters a transition function reads, as `<name>` | | | transit | |
 | Auto-concurrency above 1 as a `×n` row, and a tooltip for each row of a transition's box | | (unit tests only) | (unit tests only) | |
 | Subnets and carried nets drawn | | levels (`levels_journey`), transit (`transit_journey`) | | levels-v, *levels*, *transit*, *harbour* |
 | Several arcs on one place drawn as a fan | | | | *ballroom* |
@@ -354,18 +355,18 @@ nets that each show several mechanics, without losing any mechanic. So:
 | A length parameter in a timing, changed while loaded, moving `due` from the same start | bakery [25] (`rising`) | | | |
 | `not_due`; `advance` refused `due_first`; a timed transition outranked before it is due | bakery [25] | | | bakery (a refused Advance told in words) |
 | Due order in a `step`; `due_at` in `reserved`, `launched` and the log | bakery [25], [27] (`Open` waits for its launch) | | | bakery (the inspector), *bakery* |
-| A body that reads its firing's `due_at` | | traffic-monitor (each reading stamped with it) | web-scrape (each scrape stamped with it) | |
+| A transition function that reads its firing's `due_at` | | traffic-monitor (each reading stamped with it) | web-scrape (each scrape stamped with it) | |
 | A net-time deadline: `deadline_at`; a firing failed `deadline_passed`, its token put back; a deadline no clock keeps failing its firing at the launch, `net_function` | bakery [26] (`Proof`) | | | bakery |
-| A body held open until another body lets it go, in one step | bakery [26] (`Proof`, `Ring`) | | | |
+| A transition function held open until another lets it go, in one step | bakery [26] (`Proof`, `Ring`) | | | |
 | A run to `until` through several due instants on a clock that stands still; `start {until}` refused, `until_reached`, `waiting_for_clock` with `next_due` | bakery [27] | traffic-monitor | web-scrape | |
-| The real clock read from a source of its own (`ManualTime`), which a body moves past its firing's real-time limit | workshop [12] (`Dry`) | | | |
+| The real clock read from a source of its own (`ManualTime`), which a transition function moves past its firing's real-time limit | workshop [12] (`Dry`) | | | |
 | A recheck of external state due on the clock | none: each runtime's own tests | | | |
 | A clock that moves, `set_clock_rate`, a run woken when something is due | none: each runtime's own tests | | | bakery (a clock rate control; Activate sleeps until due) |
-| A deadline reached while a body is held open across requests; its abandonment and its return | none: each runtime's own tests, since a replay follows each body to its landing before the next request | | | |
+| A deadline reached while a transition function is held open across requests; its abandonment and its return | none: each runtime's own tests, since a replay follows each firing to its landing before the next request | | | |
 
 ### 1.15 Planned in later stages, not built, no example yet
 
-- **A body's note**, specified with stage 3 and built in neither library.
+- **A transition function's note**, specified with stage 3 and built in neither library.
 - **Timed transitions:** what a save keeps.
 - **Stage 4, places:** the viewer's drawing of limits; which further limit mechanics get a recording.
 - **Stage 5:** quantitative places and the amounts function, with the planned example of a reaction.
@@ -389,7 +390,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 - **kiln:** a minimum, filled by a firing, holding arcs back and leaving tokens behind; a second firing held back by a reservation's room; a token passed over for want of room in its net; `place_full` while a reservation holds tokens out; a control's remove, refused by a minimum, and replace; a reservation a switched-off transition does not launch, and one cancelled by `cancel` and by a press.
 - **crew:** a weight sharing a place; an `all_of` guard; a transition with no binding though each arc has a token.
 - **bakery:** everything in 1.14 that a recording shows.
-- **roll-call:** a read arc on a place of nets; a key worked out from a carried net; a number priority, and a transition firable while it waits for a free token; a `step` of several firings; an inline body.
+- **roll-call:** a read arc on a place of nets; a key worked out from a carried net; a number priority, and a transition firable while it waits for a free token; a `step` of several firings; an inline transition function.
 - **harbour:** a subnet inside a carried net; `launch` by `nested_id`.
 - **groups:** a group inside a subnet.
 - **stepping-rules:** the stepping rules take-turns and passive.
@@ -404,7 +405,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 - **stats-ema:** one value named for two arcs; a transition's keyword arguments; the relationship graph.
 - **web-scrape:** a result routed by its type.
 - **shop:** Rust wiring by struct fields (`#[derive(Inputs)]`, `#[derive(Outputs)]`); hosting 24/7, `idle` and `stop` over the wire.
-- **slow-body (Py) and slow-office (Rs), one net in each library, process tests only:** `load` with factory parameters given (also the Rust runner's `owner.rs`, nets `pipeline` and `picky`); slow-office: a body's `println!` on stderr over real pipes (`process.rs` `a_session_over_real_pipes`).
+- **slow-body (Py) and slow-office (Rs), one net in each library, process tests only:** `load` with factory parameters given (also the Rust runner's `owner.rs`, nets `pipeline` and `picky`); slow-office: a transition function's `println!` on stderr over real pipes (`process.rs` `a_session_over_real_pipes`).
 
 **Covered by unit tests alone** (by no net above):
 
@@ -424,7 +425,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 - Wiring beyond the shop's (`petritype/tests/wiring.rs`): a field filled by a net parameter (`Param`), a struct of arcs as one input position beside a plain arc and a parameter, one wiring reused by two transitions, an `Option` output field (zero or one token).
 - Over the wire, in the Rust runner's tests: `not_serializable` (`owner.rs` `inject_adds_a_token_and_answers_with_its_id`, `net_names.rs` `an_inject_s_answer_names_the_place_alone`); `get_token` of a token with no JSON form, `kind: "text"` (`owner.rs`).
 
-**A runner net in one library only, with no transcript:** `slow-body` (Python), and `slow-office` (Rust runner example `slow_bodies.rs`, process tests only).
+**A runner net in one library only, with no transcript:** `slow-body` (Python), and `slow-office` (Rust runner example `slow_functions.rs`, process tests only).
 
 Every other conformance net exists in both libraries, the twins agreeing (section 3).
 
@@ -436,34 +437,34 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
 |---|---|---|---|---|
 | **Conformance nets** | | | | |
 | parcel-distribution | Py `tests/protocol_nets/parcel_distribution.py` + Rs `examples/parcel_distribution/net.rs`, which the example, the runner and the viewer include | 4/4 | reset arcs with leasts 2 and 1, two inhibitor arcs that hold the last truck back, two outputs by name, output back to its place, list and empty list, a port, seeds; [01]–[04] | — |
-| transit (?5) | Py `examples/tokens_as_nets/transit.py` (+ `transit_journey`) + Rs `examples/transit/net.rs` | 10/13; Cabin 6/6, Deck 6/6, Pod 5/4 | read, survey, many inhibitors, take with reach, passed on to its own place, a placement function, sinks, guards on the carried net and its parameters, body reads a parameter, load parameter, templates, outer-first stepping, ports in the cabin; [05] | reach on a take; net injected as JSON; guard on a carried net's parameters |
+| transit (?5) | Py `examples/tokens_as_nets/transit.py` (+ `transit_journey`) + Rs `examples/transit/net.rs` | 10/13; Cabin 6/6, Deck 6/6, Pod 5/4 | read, survey, many inhibitors, take with reach, passed on to its own place, a placement function, sinks, guards on the carried net and its parameters, a transition function reads a parameter, load parameter, templates, outer-first stepping, ports in the cabin; [05] | reach on a take; net injected as JSON; guard on a carried net's parameters |
 | wildlife | Py `examples/token_view_filtering/wildlife.py` (+ `wildlife_filter`) + Rs `examples/wildlife/net.rs` | 6/6 | filtered takes putting a species back changed, `equal`, `greater_than`, `all_of`, a parameter in a filter, a guard asking a parameter only, a placement function (?10), text and whole keys as functions, a function priority asking a token and a parameter, query and `distinct` in code, sinks, ports; [06] | query in code (with its Rust twin) |
 | shop | Py `examples/arcs_on_empty_places/shop.py` (+ `shop_day`, with an inbox) + Rs `examples/shop.rs` with `examples/shop/net.rs`, which the runner's example includes | 4/1 | a survey of all with least 0 on a place usually empty, two outputs by name (Rs: wiring structs `Pricing` and `Priced` round a library function that names no place and no arc), a list along one arc and nothing along it, ports, no seed, hosted 24/7 with `start`, `idle`, an `inject` while running and `stop`; [07] | Rust wiring by struct fields; `idle`, `stop`, 24/7 hosting |
 | traffic-light | Py `examples/arcs_on_empty_places/traffic_light.py` (+ `traffic_light_junction`) + Rs `examples/traffic_light/net.rs`; also viewer `traffic_light.rs` | 4/3 | reset arc with no least (?1), a read arc of one, a guard on two arcs, a self-loop, controls, fill, never quiesces, a read that waits for its launch, a launch value, a launch control, `not_reserved`, a run stopping `waiting_for_launch`, a step that reserves beside a launch; [08] | reset arc with no least; `press`; fill; a launch value; a launch control; `not_reserved`; a run stopping for a launch; a step reserving beside a launch |
 | stepping-rules | Py `tests/protocol_nets/stepping_rules.py` + Rs runner | 6/1; Worker 2/1, Team 3/1 | all four stepping rules, two levels, registered templates; [10] | take-turns and passive stepping |
-| levels | Py `examples/subnet_places/levels.py` (+ `levels_journey`), which `tests/protocol_nets/levels.py` imports, + Rs `examples/levels.rs` with `examples/levels/net.rs`, which the runner's example and the viewer's `levels.rs` include | 4/3; Level 3/3 | subnet places, arcs from and into ports, a registered template building two levels with different `reward` parameters, a body reading `reward`, a token passed on into a port (`Enter`) and a new one (`Climb`), designer's filters, a self-loop, injects refused by pair and by path, a stated run in each library; Rs: saved part of the way and loaded; [09] | template instances with different parameters |
+| levels | Py `examples/subnet_places/levels.py` (+ `levels_journey`), which `tests/protocol_nets/levels.py` imports, + Rs `examples/levels.rs` with `examples/levels/net.rs`, which the runner's example and the viewer's `levels.rs` include | 4/3; Level 3/3 | subnet places, arcs from and into ports, a registered template building two levels with different `reward` parameters, a transition function reading `reward`, a token passed on into a port (`Enter`) and a new one (`Climb`), designer's filters, a self-loop, injects refused by pair and by path, a stated run in each library; Rs: saved part of the way and loaded; [09] | template instances with different parameters |
 | groups | Py + Rs runner | 3/2; Box 2/1 | groups in the net and in a subnet, output into a port; [11] | a group in a subnet |
-| workshop | Py + Rs runner | 8/7; Kiln 1/0 | failing bodies whose tokens come back, a failure from a port place, an exposed net, inject by path, switch off, the real clock on a source of its own, a firing tried again and a failure that switches its transition off; `Ship`, an async function (`runs` `"async"`): a launch with no change of `capacity`, a landing, and a lost pot stopped at its limit, `failed` with no `abandoned`; [12] | declared tries; a failure that switches a transition off; an async function |
+| workshop | Py + Rs runner | 8/7; Kiln 1/0 | failing transition functions whose tokens come back, a failure from a port place, an exposed net, inject by path, switch off, the real clock on a source of its own, `Dry`'s function abandoned past its limit and, for a cracked pot, panicking once abandoned, told as `function_returned`'s `error`, a firing tried again and a failure that switches its transition off; `Ship`, an async function (`runs` `"async"`): a launch with no change of `capacity`, a landing, and a lost pot stopped at its limit, `failed` with no `abandoned`; [12] | declared tries; a failure that switches a transition off; an async function; an abandoned function's late error |
 | cellar | Py + Rs runner | 2/2; Cellar 1/0 | a take and a new token back on a subnet port, a read arc at a port that waits for its launch, a sink, a whole key, exposed, filter and query on an inner port; [13] | `removed`; a filter on an inner net by path; a token held from the other side of a port |
 | harbour | Py + Rs runner | 2/2; Ship 2/1, Hold 2/1 | carried net holding a subnet, two levels, a sink, paths that end, a deep step launching `Stow` in the carried net and one reserving `Settle` in its subnet, launched by nested id, and a second voyage that moves the ship with `Settle` reserved and scraps it through an arc that `cancels_reserved`; [14]. Deep steps that launch are also in [05], [09], [10], [15], [18], none into a subnet inside a carried net | a subnet inside a carried net; `launch` by `nested_id` |
 | odd-names | Py + Rs runner | 2/1; Cabinet 2/1 | odd names, a subnet, switch, inject at a port; [15] | odd names |
 | couriers | Py + Rs runner | 5/2 | `same_key` beside two takes, a new courier back in its place, a guard passing over the oldest, a failure whose token goes back where it stood, text keys; [16] | — |
 | roll-call | Py + Rs runner | 6/4; Squad 1/0 | read arc and survey on a place of nets, a key from a carried net, `same_key` with a read arc, auto-concurrency 2 on `Check the Front`, `Dismiss`, of priority 1 with an inhibitor arc on `Calls`, taking a squad and waiting, firable, while the roll call reads them all; [17] | key from a carried net; read arcs on nets |
-| trays | Py + Rs runner | 3/2; Unit 2/1 | take with reach, passed on to its own place, a guard reading the carried net, a body passing an order into one of the carried net's ports and taking from the other, a sink, a list, capacity 1 on its port and the unit's, room reserved and held back in the carried net, `place_full`; [18] | room at a port of a carried net |
-| post-office | Py + Rs runner; also served by the viewer's test server | 3/3; Post 2/0, Exposed Post 2/0 | exposed and encapsulated carried nets, a body's refused write failing its firing, inject by nested id landing, take with reach, passed on to its own place, a held net read, `held_by_firing`, a reservation cancelled by `reset`; [19] | an exposed carried net; inject by nested id that lands; a held net read; `held_by_firing`; a reservation cancelled by `reset` |
+| trays | Py + Rs runner | 3/2; Unit 2/1 | take with reach, passed on to its own place, a guard reading the carried net, a transition function passing an order into one of the carried net's ports and taking from the other, a sink, a list, capacity 1 on its port and the unit's, room reserved and held back in the carried net, `place_full`; [18] | room at a port of a carried net |
+| post-office | Py + Rs runner; also served by the viewer's test server | 3/3; Post 2/0, Exposed Post 2/0 | exposed and encapsulated carried nets, a transition function's refused write failing its firing, inject by nested id landing, take with reach, passed on to its own place, a held net read, `held_by_firing`, a reservation cancelled by `reset`; [19] | an exposed carried net; inject by nested id that lands; a held net read; `held_by_firing`; a reservation cancelled by `reset` |
 | ballroom | Py + Rs runner | 3/2 | two takes on one place (filtered, and plain), arcs in declared order, failure, run stopped by failure; [20], [21] | arcs listed in declared order; a failure stopping a run |
 | kitchen | Py + Rs runner | 17/13 | weights on take and read, inhibitors (count 2, filter, sharing a place), leasts 1 and 2, reset arcs with a filter, surveys with a least; a survey, a reset and a take on one place, the search going back for the survey, a failure putting them back; a take and a read on one place paired by `same_key`, auto-concurrency 3; a token passed on and a new one into `Pass`, capacity 3, held back for room; two passed back; a batch of 1 to 3 whose survey limits `times`; true/false keys; two soups and a salad passed on into `Counter` by a placement function, interleaved, one refused for a soup left out, and one failing as the placement function's for a dropped salad; [22], [30], [31] | weight on a read; inhibitor count and sharing; survey with a least; arcs of every kind on one place; output arcs sharing a place; a survey limiting a batch; a placement interleaving two arcs into one place |
 | depot | Py + Rs runner | 8/7 | eight standard filter forms, a parameter in a filter (changed while loaded), a designer's filter, a filter over all, real and optional keys, reset arcs with a filter, an inhibitor with `one_of`, a capacity of 5 on `Crane` that `lift` fills, leaving the rest, then is held back by; [23] | real key, optional key, `not_equal`, `at_most`, `absent`, `present`, over all; a take-all limited by room |
 | crew | Py + Rs runner | 4/2 | a weight and a take on one place with filters, the search going back, an `all_of` guard of `same_key` and a designer's guard, a guard passing over the oldest, true/false and text keys, a port; [24] | a weight sharing a place; `all_of` guard |
-| bakery | Py + Rs runner; also the viewer's example `bakery`, in process, and its stand-in server | 10/6 | the four timings, two length parameters, a priority over timed transitions, a timed transition that waits for its launch, a net-time deadline, a body on a thread held until an inline one lets it go, exposed; [25]–[27] | timed transitions; a net-time deadline; runs by the clock |
+| bakery | Py + Rs runner; also the viewer's example `bakery`, in process, and its stand-in server | 10/6 | the four timings, two length parameters, a priority over timed transitions, a timed transition that waits for its launch, a net-time deadline, a transition function on a thread held until an inline one lets it go, exposed; [25]–[27] | timed transitions; a net-time deadline; runs by the clock |
 | kiln | Py + Rs runner | 7/5; crate 1/0 | capacities 6 and 3, a minimum of 2 that a firing fills, a crate's capacity of 2, a weight of 2 that waits for its launch with auto-concurrency 2, reset arcs with a least of 1, a take with a reach that passes on, passed on to its own place, a full crate passed over, held back by its own reservation's room, by room in a crate and by a minimum, `left_behind` by a minimum, `place_full` while pots are out, a port, two button controls with functions of their own on `Shelf`, which remove and replace a pot, and a switch, a launch and a cancel control on `Load`, and a batch transition `Throw` that takes two lumps a time, reads the wheel once and throws a pot a time, 2 to 3 times; [28], [29] | batch firing; a minimum; a second firing held back by a reservation's room; a token passed over for want of room in its net; a control's remove and replace; a switched-off reservation not launched; one reservation cancelled |
 | **Runner nets in one library** | | | | |
-| slow-body | Py `tests/protocol_nets/slow_body.py` only | 2/1 | a sleeping body, a load parameter | heartbeat while a Python body runs (viewer test) |
-| slow-office | Rs `petritype-runner/examples/slow_bodies.rs` only | 4/1; clerk 2/1 | a carried net, a read arc whose body runs off the owner's thread beside an inner body run inline, load parameters, slow bodies, a body's `println!` on stderr | — |
+| slow-body | Py `tests/protocol_nets/slow_body.py` only | 2/1 | a sleeping transition function, a load parameter | heartbeat while a Python transition function runs (viewer test) |
+| slow-office | Rs `petritype-runner/examples/slow_functions.rs` only | 4/1; clerk 2/1 | a carried net, a read arc whose transition function runs off the owner's thread beside an inner one run inline, load parameters, slow transition functions, a `println!` on stderr | — |
 | **Examples** | | | | |
 | quickstart | Py `examples/quickstart.py` + Rs `quickstart.rs` (differ: arc names, a stop after 3, Rust prints dot) | 2/1 | take, output, run | — |
 | hike | Py `groups/hike.py` (+ `hike_day`), Rs `hike.rs` with `hike/net.rs`, one net, which the viewer's `hike.rs` includes | 7/3 | groups, takes with designer's filters, an inhibitor arc in `Rest`, a stated run in each library | — |
-| two-branch | Py `execution_modes/shared_net.py` + `01_sequential`, `02_concurrent`; Rs `execution_modes.rs` (+ `Yard` 1/0 holding two 4/3 nets) | 8/6 | sequential and concurrent, async bodies (Py), worker threads (Rs) | concurrent mode |
+| two-branch | Py `execution_modes/shared_net.py` + `01_sequential`, `02_concurrent`; Rs `execution_modes.rs` (+ `Yard` 1/0 holding two 4/3 nets) | 8/6 | sequential and concurrent, async transition functions (Py), worker threads (Rs) | concurrent mode |
 | web-scrape | Py `illustrations/hypothetical_web_scrape.py` + Rs `web_scrape.rs` | 5/3 | routing by type or enum; two transitions feed one place; Rs: `Scrape` every 2 s on a clock that stands still, a run to `until`, each scrape stamped with its `due_at` | a result routed by its type |
 | parcel-sorter | Py `interactive/parcel_sorter.py` | 2/1 | switch, a declared control map with a fire control, an inbox, ports, a refresh clock | a declared control map in a notebook |
 | empty-list | Py `special_cases/returning_empty_list.py` | 3/2 | list into a place of its element type, empty list, a list kept as one token in a place of lists | a list kept as one token |
@@ -475,7 +476,7 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
 **Twins that differ:**
 - **shop, traffic-light, wildlife, transit, and the 15 runner conformance twins:** the same net. The differences are idiom only:
   - Rust marks places serializable, and returns a tuple (the shop a struct of outputs) where Python gives `Results`.
-  - Rust's `Settle` and `Arrive` return what their placement functions are handed, the habitat or the destination beside the token, where Python's bodies return the token and its placement function reads its destination.
+  - Rust's `Settle` and `Arrive` return what their placement functions are handed, the habitat or the destination beside the token, where Python's transition functions return the token and its placement function reads its destination.
   - Rust's `Line Up` hands each dish on beside its name, since a `PassOn` holds nothing of its token for the placement function to read.
   - Rust's traffic light declares `resettable`.
 - **hike** and **levels:** one net in both libraries, held to one stated run by a test in each; Rust's levels declares `resettable`.
@@ -487,7 +488,7 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
 - **Nets that show a single mechanic:**
   - quickstart (take and output);
   - odd-names (names);
-  - slow-body and slow-office (a slow body).
+  - slow-body and slow-office (a slow transition function).
 - **Nets whose every mechanic another net also shows:** quickstart.
 - **Clusters that overlap heavily:**
   - Levels: one net; the viewer keeps hand-made subnet nets only where a test needs a shape it lacks.
@@ -519,9 +520,11 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
    - It never fires `Board Airport`, `Alight Depot`, `Depart Airport` or the Deck's `Go To Door`.
 6. Unused: the wholesaler was removed.
 7. Rust wildlife's `main` sets `season` on a fresh net before running it, not while it runs.
-8. Unused: the unreachable error in match-lengths' body was removed.
+8. Unused: the unreachable error in match-lengths' transition function was
+   removed.
 9. The Python traffic light declares its controls and place style on the factory for the runner. The example's own scripts never use them.
 10. wildlife's `Settle` only ever routes to `Wetland`, so four of its five outputs are unused. The `Err` results of the Rust `Settle` are unreachable.
-11. The `Err` results of Rust transit's bodies are unreachable.
+11. The `Err` results of Rust transit's transition functions are
+    unreachable.
 12. Unused: the viewer's `oxygen` example was removed.
-13. No Python unit test was found in which a body fires its carried net. One may exist under another name.
+13. No Python unit test was found in which a transition function fires its carried net. One may exist under another name.

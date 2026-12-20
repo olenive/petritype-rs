@@ -1935,8 +1935,9 @@ exposed: the override exposes the places, not the controls. A transition
 function holds a carried net only as `CarriedNet`, a `&Net` (§7), so the
 compiler refuses it all of them; a setting it wants goes to a transition
 of the net's own, which is inside it, or is left to the program. Until
-2026-12-05 it held `&mut Net` and a run-time check refused them
-(`HeldByBody`); the check and the error went once nothing could meet them.
+2026-12-05 it held `&mut Net` and a run-time check refused them with an
+error of its own; the check and the error went once nothing could meet
+them.
 
 **The mark.** A transition function is told apart from the program by a
 mark on the nets it holds, `Net::held`, an `encapsulated::Mark`: a `Weak`

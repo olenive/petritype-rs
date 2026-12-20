@@ -1709,7 +1709,7 @@ mod tests {
         net.launch_by_hand(copy)
             .expect("enabled")
             .start(move |completed| done.send(completed).expect("the test listens"));
-        drop(came.recv().expect("the body returns"));
+        drop(came.recv().expect("the function returns"));
         net.catch_up();
         let events: Vec<Event> = net.drain_events().collect();
         assert_eq!(
@@ -2190,8 +2190,8 @@ mod tests {
         let mut net = b.build().expect("one transition");
         net.record_events(true);
 
-        // `run` waits for the body until its limit and no longer: the body
-        // is held at its gate meanwhile.
+        // `run` waits for the transition function until its limit and no
+        // longer: the function is held at its gate meanwhile.
         let completed = net.launch_by_hand(work).expect("enabled").run();
         assert!(!completed.succeeded());
         drop(completed);
@@ -3451,7 +3451,8 @@ mod tests {
     }
 
     /// A thread starter that starts nothing yet: it keeps the work for
-    /// [`run_parked`], so that the test chooses when a body's thread runs.
+    /// [`run_parked`], so that the test chooses when a transition
+    /// function's thread runs.
     fn park(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
         PARKED.with_borrow_mut(|parked| parked.push(work));
         Ok(())

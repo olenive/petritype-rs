@@ -3284,9 +3284,10 @@ mod tests {
 
     /// With no worker to be had, a concurrent run launches nothing that is
     /// not inline: the launch is refused before it takes anything, and the
-    /// run stops with the refusal, having run the inline bodies it could.
+    /// run stops with the refusal, having run the inline functions it
+    /// could.
     #[test]
-    fn without_a_worker_a_run_launches_only_inline_bodies_and_stops() {
+    fn without_a_worker_a_run_launches_only_inline_functions_and_stops() {
         let mut b = NetBuilder::new();
         let inbox = b.place::<u32>("Inbox");
         let near = b.place::<u32>("Near");
@@ -3327,9 +3328,10 @@ mod tests {
         assert!(net.in_flight().is_empty());
     }
 
-    /// A run takes over a firing in flight whose body the net started, and
-    /// leaves to the protocol runner one it launched and runs itself: the
-    /// run ends with that one still in flight, and the runner lands it.
+    /// A run takes over a firing in flight whose transition function the
+    /// net started, and leaves to the protocol runner one it launched and
+    /// runs itself: the run ends with that one still in flight, and the
+    /// runner lands it.
     #[test]
     fn a_run_leaves_a_firing_the_runner_runs_itself_to_it() {
         let mut b = NetBuilder::new();
@@ -3357,8 +3359,8 @@ mod tests {
     }
 
     /// `count` independent transitions, `Work0`, `Work1`, ..., each with
-    /// one token, each body holding `hold`, each with real-time limit
-    /// `limit`.
+    /// one token, each transition function holding `hold`, each with
+    /// real-time limit `limit`.
     fn independent(count: usize, hold: Duration, limit: Duration) -> Net {
         let mut b = NetBuilder::new();
         for i in 0..count {
@@ -3379,12 +3381,12 @@ mod tests {
         b.build().unwrap()
     }
 
-    /// A thread the system refuses while a body of the run is in flight is
-    /// a wait, as if the cap were reached: each launches once a body
-    /// has come home, on the worker that is free, so none is launched to
-    /// wait and none runs out of time.
+    /// A thread the system refuses while a transition function of the run
+    /// is in flight is a wait, as if the cap were reached: each launches
+    /// once a function has come home, on the worker that is free, so none
+    /// is launched to wait and none runs out of time.
     #[test]
-    fn a_thread_refused_while_a_body_is_in_flight_is_a_wait() {
+    fn a_thread_refused_while_a_transition_function_is_in_flight_is_a_wait() {
         let mut net = independent(3, Duration::from_millis(40), Duration::from_millis(70));
         let mut started = 0;
         let one_worker: Hire = Box::new(move |work| {
@@ -3399,15 +3401,15 @@ mod tests {
 
         let crew = Crew::new(&mut net, cap, one_worker, None);
         let summary = run_concurrent_with(&mut net, Limits::default(), &mut tally, crew)
-            .expect("a refusal with a body in flight is a wait");
+            .expect("a refusal with a function in flight is a wait");
 
         assert!(summary.quiesced);
         assert_eq!(summary.counts.landed, 3);
-        assert_eq!(summary.counts.failed, 0, "no body was left waiting");
+        assert_eq!(summary.counts.failed, 0, "no function was left waiting");
     }
 
     /// Two transitions on threads, `First` and `Second`, one token each,
-    /// each body waiting for its own channel to say go.
+    /// each transition function waiting for its own channel to say go.
     fn gated() -> (Net, [TransitionId; 2], [mpsc::Sender<()>; 2]) {
         let mut b = NetBuilder::new();
         let mut ids = Vec::new();
@@ -3480,11 +3482,11 @@ mod tests {
         assert_eq!(landed, [first, second]);
     }
 
-    /// A body's share of the capacity is free once the body has come home,
-    /// before its firing lands: with one thread, `Second` can start while
-    /// `First`, come home, is still in flight.
+    /// A transition function's share of the capacity is free once the
+    /// function has come home, before its firing lands: with one thread,
+    /// `Second` can start while `First`, come home, is still in flight.
     #[test]
-    fn a_share_is_free_once_the_body_has_come_home() {
+    fn a_share_is_free_once_the_transition_function_has_come_home() {
         let (mut net, [first, second], [go_first, _go_second]) = gated();
         let mut crew = Crew::new(&mut net, NonZeroUsize::new(1), Box::new(hire), None);
         launch(&mut net, &mut crew, first);
@@ -3695,7 +3697,7 @@ mod tests {
     /// What the capacity tells: the cap, what is in use by `per_thread`, and
     /// whether a transition waits for a thread, firable and able to launch
     /// but for the cap. An inline transition never waits for one, and a
-    /// body come home frees its share.
+    /// transition function come home frees its share.
     #[test]
     fn the_crew_tells_the_cap_what_is_in_use_and_who_waits_for_a_thread() {
         use std::collections::BTreeMap;
@@ -3959,7 +3961,8 @@ mod tests {
             moved.move_on(Duration::from_secs(31));
             assert_eq!(heard.recv_timeout(patience), Ok("failed"));
             // The worker, run at last, lets go of the function uncalled,
-            // and waits for its next body until the crew is gone.
+            // and waits for its next transition function until the crew is
+            // gone.
             let life = lives.lock().unwrap().pop().expect("a worker held back");
             life();
         });

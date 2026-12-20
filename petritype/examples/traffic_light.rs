@@ -1093,9 +1093,9 @@ mod tests {
     /// `hold` reserves `Hold`, whose reservation reads the light and holds
     /// it: `Change`, which would take it, is refused, and the light stays.
     /// `release` launches the reservation with the reason chosen, which
-    /// `Hold`'s body notes, in `Holds` and as its firing's note; a launch
-    /// with no value notes the hold alone, with no firing's note, and a
-    /// release with nothing reserved is refused.
+    /// `Hold`'s transition function notes, in `Holds` and as its firing's
+    /// note; a launch with no value notes the hold alone, with no firing's
+    /// note, and a release with nothing reserved is refused.
     #[test]
     fn a_hold_keeps_the_light_until_its_release_launches_it() {
         let mut light = build_traffic_light().expect("the net builds");

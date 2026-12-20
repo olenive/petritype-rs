@@ -1035,9 +1035,10 @@ mod tests {
     }
 
     /// Should a net change after it arrived, so that a reach with no most
-    /// meets a place with a capacity, the body's put there is refused as it
-    /// is made. No call of the program changes a token's net in place (a
-    /// scope refuses the swap), so the change is made here by hand.
+    /// meets a place with a capacity, the transition function's put there
+    /// is refused as it is made. No call of the program changes a token's
+    /// net in place (a scope refuses the swap), so the change is made here
+    /// by hand.
     #[test]
     fn a_put_where_a_net_changed_after_it_arrived_is_refused_as_it_is_made() {
         use crate::{FailureKind, Launch, Lent, NetError, Outcome, PassOn, TakeArc};

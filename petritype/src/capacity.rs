@@ -217,7 +217,7 @@ mod tests {
         NonZeroUsize::new(value).expect("not zero")
     }
 
-    /// How many bodies at `per_thread` start, one after another, from
+    /// How many calls at `per_thread` start, one after another, from
     /// nothing in flight.
     fn how_many(capacity: &mut Capacity, per_thread: NonZeroU32) -> u64 {
         let mut started = 0;
@@ -228,10 +228,10 @@ mod tests {
         started
     }
 
-    /// With 10 to a thread and 2 threads, 20 bodies start and the 21st
+    /// With 10 to a thread and 2 threads, 20 calls start and the 21st
     /// waits; at 1 to a thread, as many as the cap.
     #[test]
-    fn a_cap_lets_as_many_bodies_start_as_their_shares_allow() {
+    fn a_cap_lets_as_many_calls_start_as_their_shares_allow() {
         let mut two = Capacity::new(cap(2));
         assert_eq!(how_many(&mut two, n(10)), 20);
         assert_eq!(two.in_use(), &BTreeMap::from([(n(10), 20)]));
@@ -257,7 +257,7 @@ mod tests {
         assert!(!one.fits(n(1_000_000)), "nothing more fits a full thread");
 
         // Sums floating point gets wrong: added one share at a time, a
-        // hundredth would seem to leave no room for the hundredth body, and
+        // hundredth would seem to leave no room for the hundredth call, and
         // a tenth for the twentieth in two threads.
         let mut hundredths = Capacity::new(cap(1));
         assert_eq!(how_many(&mut hundredths, n(100)), 100);
@@ -265,7 +265,7 @@ mod tests {
         assert_eq!(how_many(&mut tenths, n(10)), 20);
 
         // Shares whose denominators multiply far past 2^128 still compare
-        // exactly: at each of seven large primes `p`, `p` bodies fill one
+        // exactly: at each of seven large primes `p`, `p` calls fill one
         // thread, so 7 of 8 are in use.
         let primes = [
             4_294_967_291,
@@ -287,7 +287,7 @@ mod tests {
         assert!(eight.fits(n(4_294_967_291)), "one share freed, one fits");
     }
 
-    /// A body counted out frees its share; a refused thread is a wait until
+    /// A call counted out frees its share; a refused thread is a wait until
     /// then.
     #[test]
     fn a_release_frees_a_share_and_ends_a_refusal() {
@@ -303,7 +303,7 @@ mod tests {
         assert!(!two.fits(n(5)));
         two.release(n(1));
         assert!(!two.is_busy());
-        assert!(two.fits(n(1)), "a body came home: try again");
+        assert!(two.fits(n(1)), "a call came home: try again");
         assert_eq!(two.in_use(), &BTreeMap::new());
         assert_eq!(two.cap(), cap(2));
     }

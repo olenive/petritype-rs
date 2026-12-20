@@ -1079,7 +1079,7 @@ mod tests {
         fire(&mut net, "Herd").unwrap();
         check(&net);
         assert_eq!(net.count(field.id()), 0);
-        fire(&mut net, "Fail").expect_err("the body fails, the token goes back");
+        fire(&mut net, "Fail").expect_err("the function fails, the token goes back");
         check(&net);
 
         net.apply(Command::put(field, animal("Elk", "Mammal", 4)))
@@ -1136,7 +1136,7 @@ mod tests {
         // The barn holds Cat~ (sheared), Hen, Duck; a failing pick of a bird
         // puts the hen back behind the cat, where it stood.
         let before: Vec<TokenId> = net.tokens(barn.id()).map(|(token, _)| token).collect();
-        fire(&mut net, "Drop a bird").expect_err("the body fails, the hen goes back");
+        fire(&mut net, "Drop a bird").expect_err("the function fails, the hen goes back");
         check(&net);
         let after: Vec<TokenId> = net.tokens(barn.id()).map(|(token, _)| token).collect();
         assert_eq!(after, before, "the hen is where it was, with its id");

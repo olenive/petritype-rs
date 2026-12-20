@@ -2259,7 +2259,7 @@ mod tests {
         let handed_back = handed_back.expect("a refused firing is handed back");
         assert_eq!(handed_back.transition, elsewhere);
         there.land(handed_back).expect("its own net");
-        assert!(there.in_flight().is_empty(), "the body is home");
+        assert!(there.in_flight().is_empty(), "the function is home");
         assert_eq!(there.counts().landed, 1);
 
         // The net that was written to at least still works.
@@ -2308,8 +2308,8 @@ mod tests {
         as_net_error(&mut here, own).expect("its own net");
     }
 
-    /// `land` reports a body's failure as its error, with nothing handed
-    /// back: the firing is no longer in flight.
+    /// `land` reports a transition function's failure as its error, with
+    /// nothing handed back: the firing is no longer in flight.
     #[test]
     fn a_failure_landed_by_hand_hands_nothing_back() {
         #[derive(Debug)]
@@ -2338,7 +2338,7 @@ mod tests {
         let mut net = b.build().expect("one transition");
 
         let completed = net.launch_by_hand(fussy).expect("enabled").run();
-        assert!(!completed.succeeded(), "the body returned Err");
+        assert!(!completed.succeeded(), "the function returned Err");
         match net.land(completed).map_err(LandError::into_parts) {
             Err((NetError::FiringFailed(failure), None)) => {
                 assert_eq!(failure.transition, fussy);

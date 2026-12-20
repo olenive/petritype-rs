@@ -572,7 +572,7 @@ mod tests {
                     .collect(),
             )
         };
-        // Every template's ports: where the city's bodies reach.
+        // Every template's ports: where the city's functions reach.
         let ports = |net: &Net| -> Vec<String> {
             net.places()
                 .filter(|(_, info)| info.port)
@@ -1174,8 +1174,8 @@ mod tests {
                 "{template}: built open"
             );
             let run = |net: &mut Net| {
-                let summary =
-                    drivers::run(net, Mode::Sequential, Limits::default()).expect("no body fails");
+                let summary = drivers::run(net, Mode::Sequential, Limits::default())
+                    .expect("no function fails");
                 assert!(summary.quiesced, "{template}");
             };
             let door = net.place_ref::<String>("Door").expect("a door");

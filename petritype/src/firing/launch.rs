@@ -1378,9 +1378,9 @@ mod tests {
     }
 
     /// A `Launched` and a `Completed` are `Send`, whatever the transition,
-    /// since `start` hands the `Completed` over from the body's thread: the
-    /// body is `Send + Sync` and the inputs in flight are owned tokens.
-    /// Checked when this compiles.
+    /// since `start` hands the `Completed` over from the transition
+    /// function's thread: the function is `Send + Sync` and the inputs in
+    /// flight are owned tokens. Checked when this compiles.
     #[test]
     fn a_launched_and_a_completed_can_cross_threads() {
         const fn assert_send<T: Send>() {}
@@ -1388,9 +1388,9 @@ mod tests {
         assert_send::<Completed>();
     }
 
-    /// `Launched::run` and `Launched::start` run a body where the net
-    /// would: on a thread of its own, or on the caller's for an inline
-    /// transition, `start` then running it within the call.
+    /// `Launched::run` and `Launched::start` run a transition function
+    /// where the net would: on a thread of its own, or on the caller's for
+    /// an inline transition, `start` then running it within the call.
     #[test]
     fn a_firing_run_by_hand_runs_on_another_thread_unless_inline() {
         for inline in [false, true] {
@@ -1425,13 +1425,13 @@ mod tests {
             if inline {
                 assert!(
                     came.try_recv().is_ok(),
-                    "an inline body runs within `start`"
+                    "an inline function runs within `start`"
                 );
             } else {
                 net.land(came.recv().unwrap()).unwrap();
             }
             let seen = seen.lock().unwrap();
-            assert_eq!(seen.len(), 2, "inline {inline}: each body ran");
+            assert_eq!(seen.len(), 2, "inline {inline}: each function ran");
             let here = thread::current().id();
             assert!(
                 seen.iter().all(|id| (*id == here) == inline),
@@ -1492,11 +1492,12 @@ mod tests {
         assert_eq!(told.try_recv(), Ok(true), "the mark had lapsed");
     }
 
-    /// The clone of a parameter a body gets is taken at the launch: here
-    /// the parameter changes between the launch and the body's run, which
-    /// keeps the value it was launched with; the next launch sees the new.
+    /// The clone of a parameter a transition function gets is taken at the
+    /// launch: here the parameter changes between the launch and the
+    /// function's run, which keeps the value it was launched with; the next
+    /// launch sees the new.
     #[test]
-    fn the_clone_a_body_gets_is_taken_at_launch() {
+    fn the_clone_a_transition_function_gets_is_taken_at_launch() {
         #[derive(Clone, Debug)]
         struct ApiToken(String);
 
@@ -1533,7 +1534,7 @@ mod tests {
             "the firing kept the value it was launched with"
         );
 
-        net.step_one().expect("a working body");
+        net.step_one().expect("a working function");
         assert_eq!(pages_of(&net), ["a/first", "b/second"]);
     }
 
@@ -1602,9 +1603,10 @@ mod tests {
         assert_eq!(net.count(inbox.id()), 1);
     }
 
-    /// Where no thread can be had for a body that is not inline, the launch
-    /// is refused before it takes anything: no token moves, no firing is
-    /// made, no id is spent and nothing is logged or counted.
+    /// Where no thread can be had for a transition function that is not
+    /// inline, the launch is refused before it takes anything: no token
+    /// moves, no firing is made, no id is spent and nothing is logged or
+    /// counted.
     #[test]
     fn without_a_thread_a_launch_takes_nothing_and_spends_no_id() {
         let mut b = NetBuilder::new();

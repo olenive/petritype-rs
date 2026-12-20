@@ -406,10 +406,11 @@ mod tests {
     use crate::test_support::Waiting;
     use crate::{EncapsulatedRefusal, Lent, Net, NetBuilder, NetError, TakeArc};
 
-    /// A body writes only at the net its arc hands it: a place of a net
-    /// inside that one, here a subnet's port, encapsulated or exposed, is
-    /// refused as [`EncapsulatedRefusal::Deeper`], naming the inner net's
-    /// place, and the firing fails with the garage and its bay as they were.
+    /// A transition function writes only at the net its arc hands it: a
+    /// place of a net inside that one, here a subnet's port, encapsulated
+    /// or exposed, is refused as [`EncapsulatedRefusal::Deeper`], naming
+    /// the inner net's place, and the firing fails with the garage and its
+    /// bay as they were.
     #[test]
     fn a_write_into_a_net_inside_the_one_lent_is_refused_as_deeper() {
         for exposed in [false, true] {
@@ -418,7 +419,7 @@ mod tests {
     }
 
     /// A write into the dock of a bay, `exposed` or not, inside the garage a
-    /// body holds, refused.
+    /// transition function holds, refused.
     fn write_into_a_bay(exposed: bool) {
         let mut bay = NetBuilder::new();
         let dock = bay.place::<String>("Dock");

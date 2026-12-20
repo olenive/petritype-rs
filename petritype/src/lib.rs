@@ -737,18 +737,18 @@ pub(crate) mod test_support {
         }
     }
 
-    /// A gate bodies wait at until the test opens it, for good; its clones
-    /// are the same gate. The integration tests' own is in
+    /// A gate functions wait at until the test opens it, for good; its
+    /// clones are the same gate. The integration tests' own is in
     /// `tests/support/gate.rs`.
     #[derive(Clone, Default)]
     pub(crate) struct Gate(Arc<(Mutex<bool>, Condvar)>);
 
-    /// How long a body waits at a shut gate before it panics, so that a
-    /// test that fails does so rather than hang.
+    /// How long a transition function waits at a shut gate before it
+    /// panics, so that a test that fails does so rather than hang.
     const PATIENCE: Duration = Duration::from_secs(20);
 
     impl Gate {
-        /// What a body calls: waits until the gate is open.
+        /// What a transition function calls: waits until the gate is open.
         pub(crate) fn pass(&self) {
             let (open, changed) = &*self.0;
             let open = open.lock().unwrap_or_else(PoisonError::into_inner);
@@ -759,8 +759,8 @@ pub(crate) mod test_support {
             assert!(!waited.timed_out(), "the test never opened the gate");
         }
 
-        /// Opens the gate: every body waiting there goes on, and every one
-        /// that comes later passes at once.
+        /// Opens the gate: every transition function waiting there goes on,
+        /// and every one that comes later passes at once.
         pub(crate) fn open(&self) {
             let (open, changed) = &*self.0;
             *open.lock().unwrap_or_else(PoisonError::into_inner) = true;

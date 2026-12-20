@@ -1268,34 +1268,34 @@ mod tests {
 
     use super::handed::{new, take, taken};
 
-    /// Wraps a body exactly as `NetBuilder::transition` does, without needing
-    /// a net: the tuples are only there to pin the type parameters. Panics
-    /// on a routing problem, which the tests that expect one ask for with
-    /// [`routing_of`] instead.
-    fn erase<Arcs, Outputs, M, F>(_inputs: Arcs, _outputs: Outputs, body: F) -> ErasedFn
+    /// Wraps a transition function exactly as `NetBuilder::transition`
+    /// does, without needing a net: the tuples are only there to pin the
+    /// type parameters. Panics on a routing problem, which the tests that
+    /// expect one ask for with [`routing_of`] instead.
+    fn erase<Arcs, Outputs, M, F>(_inputs: Arcs, _outputs: Outputs, function: F) -> ErasedFn
     where
         Arcs: InputArcs,
         Outputs: OutputPlaces,
         F: TransitionFn<Arcs, Outputs, M>,
     {
-        let (body, problem) = TransitionFnSealed::into_erased(body);
-        assert_eq!(problem, None, "this body's outputs resolve");
-        body
+        let (function, problem) = TransitionFnSealed::into_erased(function);
+        assert_eq!(problem, None, "this function's outputs resolve");
+        function
     }
 
-    /// What resolving this body's return type against those output places
-    /// found, without a net and without firing.
+    /// What resolving this transition function's return type against those
+    /// output places found, without a net and without firing.
     fn routing_of<Arcs, Outputs, M, F>(
         _inputs: Arcs,
         _outputs: Outputs,
-        body: F,
+        function: F,
     ) -> Option<RoutingProblem>
     where
         Arcs: InputArcs,
         Outputs: OutputPlaces,
         F: TransitionFn<Arcs, Outputs, M>,
     {
-        TransitionFnSealed::into_erased(body).1
+        TransitionFnSealed::into_erased(function).1
     }
 
     fn place<T>(index: u32) -> PlaceRef<T> {
@@ -1303,10 +1303,10 @@ mod tests {
     }
 
     #[test]
-    fn a_body_is_called_with_one_argument_per_arc() {
+    fn a_transition_function_is_called_with_one_argument_per_arc() {
         let counter = place::<u32>(0);
         let notes = place::<String>(1);
-        let body = erase(
+        let function = erase(
             (
                 ReadArc::new(counter).named("counter"),
                 ResetArc::new(counter).at_least(1).named("counter_2"),
@@ -1324,7 +1324,7 @@ mod tests {
         let token: ErasedToken = Arc::new(10_u32);
         let (mut one, mut two): (ErasedToken, ErasedToken) = (Arc::new(1_u32), Arc::new(2_u32));
         let mut hi: ErasedToken = Arc::new(String::from("hi"));
-        let outcome = body(ErasedInputs::new(vec![
+        let outcome = function(ErasedInputs::new(vec![
             ErasedInput::Lent(&token),
             ErasedInput::TakenMany(vec![taken(&mut one, 0), taken(&mut two, 1)]),
             take(&mut hi, 2),
@@ -1345,7 +1345,7 @@ mod tests {
     #[test]
     fn an_output_arc_may_be_given_one_maybe_one_or_many() {
         let numbers = place::<u32>(0);
-        let body = erase(
+        let function = erase(
             (),
             (
                 numbers.named("numbers"),
@@ -1354,7 +1354,7 @@ mod tests {
             ),
             || (1_u32, None::<u32>, vec![2_u32, 3]),
         );
-        match body(ErasedInputs::new(Vec::new())) {
+        match function(ErasedInputs::new(Vec::new())) {
             ErasedOutcome::Ok(tokens) => {
                 let targets: Vec<OutputTarget> =
                     tokens.iter().map(|(target, _)| target.clone()).collect();
@@ -1384,16 +1384,16 @@ mod tests {
         impl Error for Sad {}
 
         let numbers = place::<u32>(0);
-        let body = erase(
+        let function = erase(
             (),
             (numbers.named("numbers"),),
             || -> Result<(u32,), Sad> { Err(Sad) },
         );
-        match body(ErasedInputs::new(Vec::new())) {
+        match function(ErasedInputs::new(Vec::new())) {
             ErasedOutcome::Ok(tokens) => panic!("expected a failure, got {tokens:?} tokens"),
             ErasedOutcome::Err(error) => assert_eq!(error.to_string(), "sad"),
             other @ (ErasedOutcome::PlacementPanicked(_) | ErasedOutcome::Refused(_)) => {
-                panic!("expected the body's failure, got {other:?}")
+                panic!("expected the function's failure, got {other:?}")
             }
         }
     }
@@ -1423,11 +1423,12 @@ mod tests {
     }
 
     #[test]
-    fn a_routed_body_sends_each_payload_along_the_arc_its_type_fits() {
+    fn a_routed_transition_function_sends_each_payload_along_the_arc_its_type_fits() {
         let numbers = place::<u32>(0);
         let notes = place::<String>(1);
-        // Declared notes first: a routed body does not care about the order.
-        let body = erase(
+        // Declared notes first: a routed transition function does not care
+        // about the order.
+        let function = erase(
             (TakeArc::new(numbers).named("numbers"),),
             (notes.named("notes"), numbers.named("numbers")),
             |n: Lent<u32>| {
@@ -1445,7 +1446,7 @@ mod tests {
         };
 
         let mut zero: ErasedToken = Arc::new(0_u32);
-        let tokens = landed(body(ErasedInputs::new(vec![take(&mut zero, 0)])));
+        let tokens = landed(function(ErasedInputs::new(vec![take(&mut zero, 0)])));
         assert_eq!(tokens.len(), 1);
         assert_eq!(
             tokens[0].0,
@@ -1455,7 +1456,7 @@ mod tests {
         assert_eq!(*new(&tokens[0].1).downcast_ref::<u32>().unwrap(), 7);
 
         let mut one: ErasedToken = Arc::new(1_u32);
-        let tokens = landed(body(ErasedInputs::new(vec![take(&mut one, 0)])));
+        let tokens = landed(function(ErasedInputs::new(vec![take(&mut one, 0)])));
         assert_eq!(tokens[0].0, OutputTarget::Index(0), "the String place");
         assert_eq!(new(&tokens[0].1).downcast_ref::<String>().unwrap(), "hi");
     }
@@ -1464,17 +1465,17 @@ mod tests {
     fn a_unit_variant_produces_nothing() {
         let numbers = place::<u32>(0);
         let notes = place::<String>(1);
-        let body = erase((), (numbers.named("numbers"), notes.named("notes")), || {
+        let function = erase((), (numbers.named("numbers"), notes.named("notes")), || {
             Outcome::Nothing
         });
-        match body(ErasedInputs::new(Vec::new())) {
+        match function(ErasedInputs::new(Vec::new())) {
             ErasedOutcome::Ok(tokens) => assert!(tokens.is_empty()),
             failed => panic!("unexpected failure: {failed:?}"),
         }
     }
 
     #[test]
-    fn routing_is_resolved_when_the_body_is_wrapped() {
+    fn routing_is_resolved_when_the_transition_function_is_wrapped() {
         let numbers = place::<u32>(0);
         // No place for the `String` payload, and the problem is found
         // without firing anything.
@@ -1484,20 +1485,20 @@ mod tests {
         ));
     }
 
-    /// A body keeps no state between firings: what it must remember is a
-    /// token, which it takes and hands on, so each call starts from what
-    /// the last one left in the place.
+    /// A transition function keeps no state between firings: what it must
+    /// remember is a token, which it takes and hands on, so each call
+    /// starts from what the last one left in the place.
     #[test]
-    fn a_body_remembers_through_a_token() {
+    fn a_transition_function_remembers_through_a_token() {
         let numbers = place::<u32>(0);
-        let body = erase(
+        let function = erase(
             (TakeArc::new(numbers).named("numbers"),),
             (numbers.named("numbers"),),
             |count: Lent<u32>| (*count + 1,),
         );
         let mut count: ErasedToken = Arc::new(0_u32);
         for expected in 1..=3_u32 {
-            match body(ErasedInputs::new(vec![take(&mut count, 0)])) {
+            match function(ErasedInputs::new(vec![take(&mut count, 0)])) {
                 ErasedOutcome::Ok(mut tokens) => {
                     assert_eq!(tokens.len(), 1);
                     let (target, token) = tokens.pop().unwrap();
@@ -1543,9 +1544,9 @@ mod several_arcs_per_position {
         count: Count::All { at_least: 0 },
     };
 
-    /// Two inputs in one position, the body handed both as a pair: what a
-    /// struct of arcs is to the engine, without the names. Test-only, and
-    /// not public API in any form.
+    /// Two inputs in one position, the transition function handed both as a
+    /// pair: what a struct of arcs is to the engine, without the names.
+    /// Test-only, and not public API in any form.
     struct Pair<A, B>(A, B);
 
     impl<A: InputArc, B: InputArc> ArcSealed for Pair<A, B> {
@@ -1567,14 +1568,15 @@ mod several_arcs_per_position {
     #[derive(Clone)]
     struct Scale(u32);
 
-    /// As `tests::erase`: wraps a body as `NetBuilder::transition` does.
-    fn erase<Arcs, Outputs, M, F>(_inputs: Arcs, _outputs: Outputs, body: F) -> ErasedFn
+    /// As `tests::erase`: wraps a transition function as
+    /// `NetBuilder::transition` does.
+    fn erase<Arcs, Outputs, M, F>(_inputs: Arcs, _outputs: Outputs, function: F) -> ErasedFn
     where
         Arcs: InputArcs,
         Outputs: OutputPlaces,
         F: TransitionFn<Arcs, Outputs, M>,
     {
-        TransitionFnSealed::into_erased(body).0
+        TransitionFnSealed::into_erased(function).0
     }
 
     fn place<T>(index: u32) -> PlaceRef<T> {
@@ -1611,10 +1613,10 @@ mod several_arcs_per_position {
     /// described, a borrowed one included, and the next position starts
     /// where it stopped.
     #[test]
-    fn a_body_is_handed_one_argument_per_position() {
+    fn a_transition_function_is_handed_one_argument_per_position() {
         let counter = place::<u32>(0);
         let notes = place::<String>(1);
-        let body = erase(
+        let function = erase(
             (
                 Pair(
                     ReadArc::new(counter).named("counter"),
@@ -1634,7 +1636,7 @@ mod several_arcs_per_position {
         let token: ErasedToken = Arc::new(10_u32);
         let (mut one, mut two): (ErasedToken, ErasedToken) = (Arc::new(1_u32), Arc::new(2_u32));
         let mut hi: ErasedToken = Arc::new(String::from("hi"));
-        let outcome = body(ErasedInputs::new(vec![
+        let outcome = function(ErasedInputs::new(vec![
             ErasedInput::Lent(&token),
             ErasedInput::TakenMany(vec![taken(&mut one, 0), taken(&mut two, 1)]),
             take(&mut hi, 2),
@@ -1707,10 +1709,10 @@ mod several_arcs_per_position {
         assert_eq!(net.step_one().unwrap(), None, "no order left");
     }
 
-    /// A failing body has back what the arcs inside a position took, with
-    /// their ids, as it does for any arc.
+    /// A failing transition function has back what the arcs inside a
+    /// position took, with their ids, as it does for any arc.
     #[test]
-    fn a_failing_body_has_back_the_tokens_a_position_took() {
+    fn a_failing_transition_function_has_back_the_tokens_a_position_took() {
         let mut b = NetBuilder::new();
         let left = b.place::<u32>("Left");
         let right = b.place::<u32>("Right");
@@ -1740,7 +1742,7 @@ mod several_arcs_per_position {
             })
             .collect();
 
-        let failure = net.fire_and_wait(jam).expect_err("the body fails");
+        let failure = net.fire_and_wait(jam).expect_err("the function fails");
         assert!(matches!(failure, NetError::FiringFailed(_)));
         let after: Vec<_> = [left, right]
             .iter()

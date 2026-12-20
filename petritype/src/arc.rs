@@ -2921,8 +2921,8 @@ mod tests {
     }
 
     /// A tuple may mix the two kinds of input, and it describes them in the
-    /// order they were written, which is the order the body's parameters
-    /// are in.
+    /// order they were written, which is the order the transition
+    /// function's parameters are in.
     #[test]
     fn a_tuple_may_mix_arcs_and_parameters() {
         #[derive(Clone)]

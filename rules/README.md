@@ -9,19 +9,19 @@ truth.
 
 - `nets-and-tokens.md`: nets, places, tokens, keys, and the functions a
   net is given.
-- `arcs.md`: what input arcs and output arcs declare, and how a body's
-  result reaches its output arcs.
+- `arcs.md`: what input arcs and output arcs declare, and how a
+  transition function's result reaches its output arcs.
 - `enabling.md`: enabled and firable, readers and takers, priority and
   choice.
 - `firing.md`: fire, step and run, the life of a firing, threads, tasks
   and the real-time limit, failure, tries and batch firing.
 - `places.md`: a place's capacity and minimum.
 - `nets-inside-nets.md`: tokens that carry nets, subnet places, ports,
-  encapsulated and exposed nets, a body's reach, turns.
+  encapsulated and exposed nets, a transition function's reach, turns.
 - `time.md`: the clock and timed transitions.
 - `from-outside.md`: writes, parameters, controls, observers, saving and
   loading.
 - `in-python.md` and `in-rust.md`: how each library reads its language's
-  types: what a body is handed, what a list or an absent value it returns
-  means, and when each is checked; and how an async body runs. Each is
-  true of its own library alone.
+  types: what a transition function is handed, what a list or an absent
+  value it returns means, and when each is checked; and how an async one
+  runs. Each is true of its own library alone.

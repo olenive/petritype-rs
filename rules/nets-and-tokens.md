@@ -12,9 +12,9 @@
    name, nor does a designer's filter, guard, priority, selector, timing,
    deadline or placement function.
 3. A net may carry named parameters. Its guards, priorities, selector,
-   timings, deadlines and bodies are handed the ones they name, and a
-   standard filter may compare a key with one. A designer's filter and a
-   key are handed their token alone.
+   timings, deadlines and transition functions are handed the ones they
+   name, and a standard filter may compare a key with one. A designer's
+   filter and a key are handed their token alone.
 4. A group is a named set of places and transitions of one net. A node is
    in one group or in none, and groups change nothing about how a net
    runs.

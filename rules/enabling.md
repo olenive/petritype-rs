@@ -15,8 +15,8 @@
    first binding it finds. A token in use is passed over for as long as
    it stays in use.
 4. A guard is a function handed the tokens of the input arcs it names, as
-   each hands its body (`arcs.md`), and the net parameters it names, never
-   the net.
+   each hands the transition function (`arcs.md`), and the net parameters
+   it names, never the net.
 5. The standard guard "same key" pairs two input arcs of one token each,
    neither declaring a list, by a key of each. A token that lacks its
    key, or whose partner is not there, waits without holding back the

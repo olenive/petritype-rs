@@ -88,11 +88,11 @@ a capacity where tokens are out or coming has a line
     and fewer than the minimum, is refused whole, with nothing changed.
 18. A load restores what was saved, below a minimum or not, but never
     over a capacity.
-19. A body's write into a net its token carries that would take a place
-    over its capacity, counting the body's earlier writes, is refused as it
-    is made and fails the firing. Where all the body's writes into a place
-    would leave fewer tokens than before and fewer than the minimum, the
-    firing fails as it lands.
+19. A transition function's write into a net its token carries that
+    would take a place over its capacity, counting its earlier writes, is
+    refused as it is made and fails the firing. Where all its writes into
+    a place would leave fewer tokens than before and fewer than the
+    minimum, the firing fails as it lands.
 
 ## Batch firings
 

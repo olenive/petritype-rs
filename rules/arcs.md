@@ -6,8 +6,8 @@
    arcs or among its output arcs. No input arc has the name of a net
    parameter.
 2. What an arc declares is checked before the net runs, and so is the
-   body's type where it tells how many tokens an arc hands over or
-   carries: a type that disagrees with the arc is refused.
+   transition function's type where it tells how many tokens an arc
+   hands over or carries: a type that disagrees with the arc is refused.
 
 ## Input arcs
 
@@ -22,21 +22,21 @@
    number, a reset arc takes all, a read arc reads a number, a survey arc
    reads all. Whatever only counts tokens reads the weight, 1 where no
    list is declared.
-5. An arc that declares no list hands its body one token, a list itself
-   at a place of lists; one that declares a list, a 1 included, hands a
-   list, oldest first. A guard or a priority asking for the arc is handed
-   the same. An arc of a number hands that many tokens its filter
-   accepts, those the search for a binding settles on (`enabling.md`),
-   and its transition waits until there are that many. In a batch firing
-   it hands that many for each time (`firing.md` 32).
-6. An arc of all hands its body every token its filter accepts, within
-   its place's limits (`places.md`). With `at least` n its transition
-   waits until there are n. With none it never keeps its transition from
-   being enabled, so a reset arc is enabled on an empty place and a
-   survey arc needs no token. A survey arc leaves out a token in use, and
-   a reset arc cannot launch while a token it would take is in use, or,
-   where its filter is handed the tokens (rule 11), while any token the
-   other arcs leave is.
+5. An arc that declares no list hands the transition function one
+   token, a list itself at a place of lists; one that declares a list, a
+   1 included, hands a list, oldest first. A guard or a priority asking
+   for the arc is handed the same. An arc of a number hands that many
+   tokens its filter accepts, those the search for a binding settles on
+   (`enabling.md`), and its transition waits until there are that many.
+   In a batch firing it hands that many for each time (`firing.md` 32).
+6. An arc of all hands the function every token its filter accepts,
+   within its place's limits (`places.md`). With `at least` n its
+   transition waits until there are n. With none it never keeps its
+   transition from being enabled, so a reset arc is enabled on an empty
+   place and a survey arc needs no token. A survey arc leaves out a token
+   in use, and a reset arc cannot launch while a token it would take is
+   in use, or, where its filter is handed the tokens (rule 11), while any
+   token the other arcs leave is.
 7. A taken token is out of its place from the firing's first moment, its
    reservation or else its launch. It is gone once the firing lands,
    unless it is passed on. If the firing fails it is back in its place,
@@ -48,7 +48,7 @@
 9. An inhibitor arc enables its transition only while its place holds
    fewer than its count, 1 unless declared, of the tokens its filter
    accepts. It counts a token being read and a token its own transition
-   would take or read, not a token out with a firing. It hands the body
+   would take or read, not a token out with a firing. It hands over
    nothing and holds nothing.
 10. Input arcs of one transition may share a place, each with tokens of
     its own (`enabling.md` 1). The arcs of a number choose by the search.
@@ -61,14 +61,14 @@
 Drawn: at the transition, an arrowhead for an arc that takes or reads and
 a small circle for an inhibitor arc. At the place, nothing for one token;
 the number wherever a list is declared, a 1 included, so that a number
-says the body gets a list; an inhibitor arc's count above 1; a square
-for all, hollow for a least of 0 and filled for more, a least above 1
-written in or beside it. An arc that cancels what is reserved writes
-`cancels reserved` there, on a line above any number. An arc that takes
-is a solid line, dashed where it has a filter; a read or inhibitor arc
-with no filter is dotted grey. An arc that takes or reads has its name
-written at it where another arc of its transition takes or reads at its
-place; an inhibitor arc is neither named nor counted.
+says the transition function gets a list; an inhibitor arc's count above
+1; a square for all, hollow for a least of 0 and filled for more, a least
+above 1 written in or beside it. An arc that cancels what is reserved
+writes `cancels reserved` there, on a line above any number. An arc that
+takes is a solid line, dashed where it has a filter; a read or inhibitor
+arc with no filter is dotted grey. An arc that takes or reads has its
+name written at it where another arc of its transition takes or reads at
+its place; an inhibitor arc is neither named nor counted.
 
 ## Filters
 
@@ -90,18 +90,19 @@ place; an inhibitor arc is neither named nor counted.
 
 ## Output arcs
 
-15. A body may return its results by output arc name, or by type, each
-    value then going along the one output arc whose place it fits; or a
-    placement function says what goes along which output arc and in
-    what order. It is handed what the body returned and nothing else, and
-    reads and changes no net; it answers an ordered list of output arcs
-    and tokens, and only it may. It runs right after the body, where the
-    body ran, as one with it: its time counts under the real-time limit
-    and its failure is the body's (`firing.md` 17, 20). What it answers
-    is judged as the firing lands. A transition with no output arc
-    returns nothing. A value given by type that fits two output arcs is
-    refused: when the net is built where the body's type shows it, else
-    as the firing lands.
+15. A transition function may return its results by output arc name, or
+    by type, each value then going along the one output arc whose place
+    it fits; or a placement function says what goes along which output
+    arc and in what order. It is handed what the transition function
+    returned and nothing else, and reads and changes no net; it answers
+    an ordered list of output arcs and tokens, and only it may. It runs
+    right after the transition function, where that ran, as one with it:
+    its time counts under the real-time limit, and its failure fails the
+    firing as the transition function's would (`firing.md` 17, 20). What
+    it answers is judged as the firing lands. A transition with no output
+    arc returns nothing. A value given by type that fits two output arcs
+    is refused: when the net is built where the function's type shows
+    it, else as the firing lands.
 16. An output arc carries exactly one new token per firing unless it
     declares otherwise. In a batch firing its numbers are for one time
     (`firing.md` 33).
@@ -116,7 +117,7 @@ place; an inhibitor arc is neither named nor counted.
 19. A token is passed on only along an output arc or a reach entry that
     declares it. Every token passed on is one its input arc took, passed
     on once. Its value is unchanged, but for any nets it carries that the
-    body changed through its reach.
+    transition function changed through its reach.
 20. A token passed on within its net keeps its id. Passed back to the
     place it came from, it takes its old position; anywhere else in its
     net, it is the newest. Passed on through a port into another net, it
@@ -139,20 +140,20 @@ place; an inhibitor arc is neither named nor counted.
     a new token along an arc that passes on, or a passed-on token along
     one that does not, fails as it lands: nothing is produced and its
     tokens go back.
-24. A list a body gives along an output arc is a token per element, none
-    for an empty list. At a place whose tokens are lists it may be one
-    token instead, an empty list included, as each language reads it
-    (`in-python.md` 9, `in-rust.md` 7). An
-    absent value (`None`) is no token along an arc that may carry none;
-    along an arc that must carry a token it is the token where the
-    place's type admits it, and where it does not the net is refused
-    when built or the firing fails.
-25. The body's type, where it shows how many tokens an arc gets, needs
-    an arc of exactly 1 for one token, of 0 to 1 for none or one, one
-    that declares how many for a list of the place's elements, one that
-    passes on for tokens passed on, and one that does not for new
-    tokens. How each language's types are read is in `in-python.md` and
-    `in-rust.md`.
+24. A list a transition function gives along an output arc is a token
+    per element, none for an empty list. At a place whose tokens are
+    lists it may be one token instead, an empty list included, as each
+    language reads it (`in-python.md` 9, `in-rust.md` 7). An absent value
+    (`None`) is no token along an arc that may carry none; along an arc
+    that must carry a token it is the token where the place's type admits
+    it, and where it does not the net is refused when built or the firing
+    fails.
+25. The transition function's type, where it shows how many tokens an
+    arc gets, needs an arc of exactly 1 for one token, of 0 to 1 for none
+    or one, one that declares how many for a list of the place's
+    elements, one that passes on for tokens passed on, and one that does
+    not for new tokens. How each language's types are read is in
+    `in-python.md` and `in-rust.md`.
 
 Drawn: at the arc's head, nothing for one new token; otherwise the
 number, `3`, `as many as parcels`, `0..1`, `2..12`, `1..any` or

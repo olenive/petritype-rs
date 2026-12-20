@@ -27,9 +27,9 @@ beside its firings. Firing it is in `firing.md`.
 
 6. A caller may set a net's parameters, each to a value of the kind it
    was declared or built with, and switch its transitions on and off; a
-   switched-off transition is not enabled. A body sets neither. A
-   transition may also be switched off by a failure of its firing
-   (`firing.md` 28).
+   switched-off transition is not enabled. A transition function sets
+   neither. A transition may also be switched off by a failure of its
+   firing (`firing.md` 28).
 7. A net may declare controls. A control's function is handed the
    value pressed and the net; it reads what it likes, changes nothing,
    and gives one command or none. The nine commands: put tokens into a
@@ -46,8 +46,8 @@ beside its firings. Firing it is in `firing.md`.
 8. An observer attached to a net is called once for every event from
    then on, in order, within the call that makes the change and on its
    thread. What a firing does is told on the thread that lands it, never
-   on its body's. Unless told otherwise it is called for the nets inside
-   too; a net that arrives inside is told as it stands.
+   on its transition function's. Unless told otherwise it is called for
+   the nets inside too; a net that arrives inside is told as it stands.
 9. An observer that fails never disturbs the change it was told of: the
    change is made whole and every other observer is called. By default
    the net then carries on.
@@ -60,7 +60,7 @@ beside its firings. Firing it is in `firing.md`.
     saved within it and restored through its template.
 11. A save holds only landed work: a token a firing reserved or in flight
     took is written in its place, where it was among the others, and the
-    nets it carries as they were before the body wrote into them. The
+    nets it carries as they were before the firing wrote into them. The
     firing is not saved, so after a restore its tokens are free and its
     transition may fire again.
 12. A restored net counts the sum of landed and failed as both reserved

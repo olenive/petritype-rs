@@ -40,40 +40,41 @@ ends at its cell.
 7. A net is encapsulated unless its definition declares it exposed. From
    outside, an encapsulated net is written only at its ports, and an
    exposed one at any place.
-8. Outside a net are the bodies and controls of the nets around it, the
-   program and its drivers, and a runner's requests. Inside are its own
-   transitions, its own controls and the tokens its definition starts it
-   with.
+8. Outside a net are the transition functions and controls of the nets
+   around it, the program and its drivers, and a runner's requests.
+   Inside are its own transitions, its own controls and the tokens its
+   definition starts it with.
 9. An encapsulated net shields the nets inside it, at any depth: the
    program and a runner write no place of theirs, ports included, and
    load no marking into them alone, unless every net around is exposed. A
    marking loaded into the net around, as a whole, sets theirs too.
 10. The program may set a parameter or a switch, and fire or step a net,
-    on every net. A body does none of these on a net it holds, exposed or
-    not.
+    on every net. A transition function does none of these on a net it
+    holds, exposed or not.
 
 Drawn: in an exposed net's drawing, each place that is neither a port nor
 a subnet place has a dashed outline.
 
-## A body's reach
+## A transition function's reach
 
-11. A body changes a net a token carries only through an input arc that
-    takes the token, and only at the places that arc names in its reach:
-    every place where the body puts a token, removes one, or moves a taken
-    token in. An encapsulated net is reached only at its ports, an exposed
-    one at any place it declares. Reading needs no reach.
-12. A reach entry is a place's name, which lets the body put any number of
-    new tokens there and remove none; or a name with what the body puts
-    there, in an output arc's words (`arcs.md`), where a least alone has a
-    most of any, or of as many as the arc it passes on took, and what it
-    removes there: an exact number of 1 or more, or a least, 0 unless
-    given, and a most of 1 or more or any, which a least alone has. An
-    entry that states a removal and no put puts nothing; one that states
-    no removal removes nothing. An entry may pass on the tokens of a named
-    input arc, which the body moves there, all of them unless it says
-    otherwise.
-13. An entry's numbers count what the body puts and removes in each net
-    taken.
+11. A transition function changes a net a token carries only through an
+    input arc that takes the token, and only at the places that arc names
+    in its reach: every place where the function puts a token, removes
+    one, or moves a taken token in. An encapsulated net is reached only at
+    its ports, an exposed one at any place it declares. Reading needs no
+    reach.
+12. A reach entry is a place's name, which lets the function put any
+    number of new tokens there and remove none; or a name with what the
+    function puts there, in an output arc's words (`arcs.md`), where a
+    least alone has a most of any, or of as many as the arc it passes on
+    took, and what it removes there: an exact number of 1 or more, or a
+    least, 0 unless given, and a most of 1 or more or any, which a least
+    alone has. An entry that states a removal and no put puts nothing; one
+    that states no removal removes nothing. An entry may pass on the
+    tokens of a named input arc, which the function moves there, all of
+    them unless it says otherwise.
+13. An entry's numbers count what the function puts and removes in each
+    net taken.
 14. Refused when the net is built: a reach on an arc that does not take or
     on a place that holds no nets; a place named twice; what an output arc
     may not declare, but for a least alone, so a most of 0 too; an exact
@@ -87,45 +88,49 @@ a subnet place has a dashed outline.
     does not hold, a removal of a token a firing of that net holds, and a
     removal of a token whose net has a firing reserved or in flight at
     any depth are refused as they are made, and fail the firing, whatever
-    the body makes of the refusal.
-16. A firing fails as it lands where, for an entry, its body put or
-    removed fewer than its least or other than its exact count, put a new
-    token where the entry passes on, or a passed-on token where it does
-    not.
-17. What a body writes into a carried net lands with its firing, all or
-    nothing with its outputs: a failed firing leaves the net as it was.
+    the function makes of the refusal. Where its real-time limit, its
+    deadline or a cancel then ends the firing, that is its failure, and
+    the refusal is told after it (`firing.md` 20).
+16. A firing fails as it lands where, for an entry, its transition
+    function put or removed fewer than its least or other than its exact
+    count, put a new token where the entry passes on, or a passed-on
+    token where it does not.
+17. What a transition function writes into a carried net lands with its
+    firing, all or nothing with its outputs: a failed firing leaves the
+    net as it was.
 18. As a firing takes a token, it reserves in each net the token carries,
     for an entry into a place with a capacity, room for the entry's most
-    less the least it removes, never below 0, so that a body that removes
-    first swaps the token at a full place. A token whose net lacks the
-    room, or holds at an entry's place fewer tokens than the least it
+    less the least it removes, never below 0, so that a function that
+    removes first swaps the token at a full place. A token whose net lacks
+    the room, or holds at an entry's place fewer tokens than the least it
     removes, a token a firing of that net holds not counted, is passed
     over as one its filter refuses. Where the entry's number follows an
     arc of all, that arc takes no more than the room in the net of the
     token taken plus that least.
 19. A net arriving in a place by any path, the initial marking included,
     is refused when an arc that takes from that place reaches one of the
-    net's places that has a capacity with no most for what the body puts
-    there. At a subnet's port the arcs of both nets count.
+    net's places that has a capacity with no most for what the transition
+    function puts there. At a subnet's port the arcs of both nets count.
 
 Drawn: the place that holds the nets has a cell for each place a reach of
 an arc at it names, in the order first named, as a subnet place has one
 for each port; a port so reached holds them under its name. Each entry is
-an arrow from the transition into its cell for what the body puts and one
-out of the cell to the transition for what it removes, each writing its
-number at the cell as an arc of the same numbers would: nothing for
+an arrow from the transition into its cell for what its function puts and
+one out of the cell to the transition for what it removes, each writing
+its number at the cell as an arc of the same numbers would: nothing for
 exactly one, `0..any` for a put of any number, and `passes on bus` on the
 arrow in where the entry passes on. The arc that takes the token is drawn
 as any arc.
 
 ## Readers, holders and turns
 
-20. A body that only reads a carrier only reads its nets. No body fires or
-    steps a net it took or read, and a carried net does not run while a
-    firing reads its token. While a firing, reserved or in flight, has
-    taken or reads a token, nothing but its body changes the nets the
-    token carries, at any depth: a write, a setting, a fire, a launch, a
-    cancel, a control's press and a load there are refused until it lands.
+20. A transition function that only reads a carrier only reads its nets.
+    No transition function fires or steps a net its firing took or read,
+    and a carried net does not run while a firing reads its token. While
+    a firing, reserved or in flight, has taken or reads a token, nothing
+    but its transition function changes the nets the token carries, at
+    any depth: a write, a setting, a fire, a launch, a cancel, a control's
+    press and a load there are refused until it lands.
     As a firing whose arc cancels what is reserved lands, and before its
     landing is told, every firing reserved or between tries in the nets
     of the tokens that arc took, at any depth, is cancelled, whether they

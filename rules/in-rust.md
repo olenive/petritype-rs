@@ -2,41 +2,45 @@
 
 Rust settles when the program compiles what Python settles as a net is
 built or run: what a list or an absent value means, read from the types
-of an arc and of a body. These rules say which types say what;
-`in-python.md` is its twin.
+of an arc and of a transition function. These rules say which types say
+what; `in-python.md` is its twin.
 
-## What a body is handed
+## What a transition function is handed
 
-1. Each arc that takes or reads fixes its body parameter by its type when
-   the program compiles: a `TakeArc` hands `Lent<T>`; a `TakeArc` with
-   `list_of`, and a `ResetArc`, hand `Vec<Lent<T>>`; a `ReadArc` hands
-   `&T`; a `ReadArc` with `list_of`, and a `SurveyArc`, hand `Vec<&T>`;
-   each list oldest first. A `list_of(1)` hands a list of one. A
-   parameter of another type does not compile, and a closure's parameter
-   types are written out. A `Param<T>` hands `T`, a clone; one of another
-   type than the net's parameter is refused when the net is built.
+1. Each arc that takes or reads fixes the transition function's parameter
+   for it by its type when the program compiles: a `TakeArc` hands
+   `Lent<T>`; a `TakeArc` with `list_of`, and a `ResetArc`, hand
+   `Vec<Lent<T>>`; a `ReadArc` hands `&T`; a `ReadArc` with `list_of`,
+   and a `SurveyArc`, hand `Vec<&T>`; each list oldest first. A
+   `list_of(1)` hands a list of one. A parameter of another type does not
+   compile, and a closure's parameter types are written out. A `Param<T>`
+   hands `T`, a clone; one of another type than the net's parameter is
+   refused when the net is built. A clone that panics as a later try
+   launches fails the firing there, whatever tries remain, of kind
+   `FailureKind::ParameterCopy`, its tokens back.
 2. A `Lent<T>` reads its token through `&T` and compares with `==` and
    `<` as the token does, though it is not `Ord`; neither gives `&mut T`,
-   and a `Lent` lasts the body's call.
+   and a `Lent` lasts the function's call.
 3. At a place of `Vec<U>`, a take that declares no list hands
    `Lent<Vec<U>>` and one with `list_of` hands `Vec<Lent<Vec<U>>>`: the
    arc's type says which, so no value is read two ways.
-4. No arc copies a token: a body borrows each token the engine keeps, so
-   no arc needs a token type to be `Clone`. A body clones what it keeps.
+4. No arc copies a token: a transition function borrows each token the
+   engine keeps, so no arc needs a token type to be `Clone`. It clones
+   what it keeps.
 
-## What a body returns
+## What a transition function returns
 
 5. The return type picks the form: a tuple, one position per output arc
    in order, `(x,)` for one; a struct deriving `Outputs`, a field per arc
    by name; or a type deriving `Routed`, or an `Either`, `Option` or
    `Vec` of such types, by type. A `Result` of any of them, its error a
    `std::error::Error`, fails the firing on `Err`, and never routes. With
-   a placement function, the body may return any type but a `Placement`,
-   which is refused when the net is built; the function is handed it and
-   answers a `Placement` of output arcs and tokens, each
-   arc named by a handle taken from it as declared, which carries its
-   place's type, in the order its tokens land. A bare value is no form
-   and does not compile.
+   a placement function, the transition function may return any type but
+   a `Placement`, which is refused when the net is built; the placement
+   function is handed it and answers a `Placement` of output arcs and
+   tokens, each arc named by a handle taken from it as declared, which
+   carries its place's type, in the order its tokens land. A bare value
+   is no form and does not compile.
 6. For an arc to a place of `T`, a position or a field holds `T`,
    `PassOn<T>`, `CarryOn<T>` or `Out<T>` for one token, an `Option` of
    one for none or one, and a `Vec` of one for any number, in order. A
@@ -63,7 +67,7 @@ of an arc and of a body. These rules say which types say what;
    no output arc fits, two output arcs that fit one type, and an output
    arc no payload reaches.
 10. `pass_on` takes the loan by value, so a token is passed on once; a
-    value for two arcs is two values, the body cloning it. Both are
+    value for two arcs is two values, the function cloning it. Both are
     settled when the program compiles.
 
 ## Bounds
@@ -73,9 +77,9 @@ of an arc and of a body. These rules say which types say what;
     refused when asked; a `place_nested` type implements `Nested` in
     place of `Clone`. A snapshot is an owned copy of everything a reader
     of the net can see, its marking, switches, firings in flight,
-    parameters and counts, taken without changing the net. A body is
-    `Fn + Send + Sync + 'static`, so it keeps no state and may run on
-    another thread, and an async body's future owns all it uses
+    parameters and counts, taken without changing the net. A transition
+    function is `Fn + Send + Sync + 'static`, so it keeps no state and may
+    run on another thread, and an async one's future owns all it uses
     (`'static`) and is `Send`, on every target; a parameter is
     `Clone + Send + Sync + 'static`. Each bound is settled when the
     program compiles.
@@ -88,15 +92,15 @@ of an arc and of a body. These rules say which types say what;
 ## Batch firing
 
 13. On a batch transition (`firing.md` 29) every output position or
-    field of the body is a `Vec`, an arc that declares nothing included.
-    Refused when the net is built: one token or an `Option` along an
-    output arc of a batch transition. `batch_at_most_any` unsets a most.
-    The firing a body asks for has `times`, `None` on any other
-    transition.
+    field of what the transition function returns is a `Vec`, an arc that
+    declares nothing included. Refused when the net is built: one token
+    or an `Option` along an output arc of a batch transition.
+    `batch_at_most_any` unsets a most. The firing the function asks for
+    has `times`, `None` on any other transition.
 
-## An async body
+## An async transition function
 
-14. A body is async where the builder declares it so,
+14. A transition function is async where the builder declares it so,
     `transition_async`, its closure returning a future (`firing.md` 14).
 15. Its executor is a `Spawner` the program hands the net after it is
     built, made as one of two kinds: one that runs work on threads of its
@@ -104,23 +108,25 @@ of an arc and of a body. These rules say which types say what;
     is held in memory only, as `wake_on_return` is: the outermost net's
     serves every net in its tree, and a net rebuilt, restored, duplicated
     or taken out of its tree has none until given one. `wake_on_return`
-    is called at an async body's return as at a thread's.
-16. An async body is handed an owned loan of each token it takes or
-    reads, `Loan<T>` or `ReadLoan<T>`, read and compared as a `Lent` is;
-    a list of loans where a body on a thread is handed a list (a list
-    arc, a batch firing); a parameter's clone; and its firing. A loan
-    moved out of the future keeps its token in use until it is dropped.
-17. A stopped async body's future is dropped (`firing.md` 18): at once
-    if it is waiting, else as soon as the step it is in returns, the body
-    abandoned until then. None of its code runs after that but its
-    `Drop`.
+    is called at an async function's return as at a thread's.
+16. An async transition function is handed an owned loan of each token
+    it takes or reads, `Loan<T>` or `ReadLoan<T>`, read and compared as a
+    `Lent` is; a list of loans where a function on a thread is handed a
+    list (a list arc, a batch firing); a parameter's clone; and its
+    firing. A loan moved out of the future keeps its token in use until
+    it is dropped.
+17. A stopped async transition function's future is dropped
+    (`firing.md` 18): at once if it is waiting, else as soon as the step
+    it is in returns, the function abandoned until then. None of its code
+    runs after that but its `Drop`, a panic of which is its failure
+    (`firing.md` 19, 20).
 18. Where the net's executor runs work only on the calling thread, a
-    call that would block on an async body is refused, nothing changed,
-    saying why: a wait for a firing in flight, for a try not yet
-    launched or for an abandoned body's return, a fire that waits
+    call that would block on an async function is refused, nothing
+    changed, saying why: a wait for a firing in flight, for a try not yet
+    launched or for an abandoned function's return, a fire that waits
     included. A step that waits is refused before it launches anything
-    where any firable transition's body is async, since which of them it
-    would launch is known only once it has launched. A call so refused
-    still lands what has returned and launches the tries that are due,
-    as every call does (`firing.md` 2). A run that comes to such a wait
-    ends with that error, its firings in flight left for `catch_up`.
+    where any firable transition's function is async, since which of
+    them it would launch is known only once it has launched. A call so
+    refused still lands what has returned and launches the tries that are
+    due, as every call does (`firing.md` 2). A run that comes to such a
+    wait ends with that error, its firings in flight left for `catch_up`.

@@ -1481,7 +1481,9 @@ impl Net {
     /// net inside is reserved, waiting for its [launch](Net::launch): the
     /// words `waits for a launch`
     /// ([`WAITS_FOR_LAUNCH`](crate::WAITS_FOR_LAUNCH)), though such a net
-    /// is quiescent. The clock: nothing is in flight and something a run
+    /// is quiescent; [`waiting_for_clock`](Net::waiting_for_clock) then says
+    /// whether a run sleeps for the clock all the same. The clock: nothing
+    /// is in flight and something a run
     /// wakes for is due later, a [timed](crate::timing) transition here or
     /// in a net a deep step enters, enabled and not yet due, or the next try
     /// or the net-time deadline of a firing between tries here or in any net
@@ -1578,8 +1580,58 @@ impl Net {
         self.first_in_use().or_else(|| self.first_held())
     }
 
-    /// What [`waiting`](Net::waiting) says of the clock, nothing here or in
-    /// a net a deep step enters able to launch. Where nothing is in flight and
+    /// Whether a run of this net at rest sleeps for the clock on one that
+    /// moves, in words: what [`waiting`](Net::waiting) says of the clock,
+    /// `waits for the clock: ` and what is first due, and when, said where,
+    /// whatever is reserved. A firing reserved, which no run launches, does
+    /// not keep a run from sleeping for what is due later and doing it there,
+    /// though `waiting` tells the reservation first. `None` where something
+    /// here or in a net a deep step enters can launch, something is in
+    /// flight, or nothing a run wakes for is due later.
+    ///
+    /// What a program that runs the net itself asks to sleep where the
+    /// library's run would, as the protocol runner does.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use petritype::{Clock, Lent, NetBuilder, SystemTime, TakeArc, Timing};
+    ///
+    /// let nine = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    /// let mut b = NetBuilder::new();
+    /// b.clock(Clock::simulated(nine));
+    /// let desk = b.place::<u32>("Desk");
+    /// let bell = b.place::<u32>("Bell");
+    /// b.seed(desk, [1]);
+    /// b.seed(bell, [1]);
+    /// let hold = b
+    ///     .transition("Hold", (TakeArc::new(desk).named("desk"),), (), |_: Lent<u32>| {})
+    ///     .waits_for_launch()
+    ///     .id();
+    /// b.transition("Ring", (TakeArc::new(bell).named("bell"),), (), |_: Lent<u32>| {})
+    ///     .timing(Timing::after(Duration::from_secs(10)));
+    /// let mut net = b.build()?;
+    ///
+    /// let _reserved = net.fire(hold)?.expect("reserved");
+    /// assert_eq!(net.waiting().as_deref(), Some(petritype::WAITS_FOR_LAUNCH));
+    /// assert_eq!(
+    ///     net.waiting_for_clock().as_deref(),
+    ///     Some("waits for the clock: transition \"Ring\" is due to fire at 2027-01-15T08:00:10.000Z"),
+    /// );
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn waiting_for_clock(&self) -> Option<String> {
+        self.begin_need();
+        if self.can_launch_deep() {
+            return None;
+        }
+        self.clock_words()
+    }
+
+    /// What [`waiting`](Net::waiting) and
+    /// [`waiting_for_clock`](Net::waiting_for_clock) say of the clock,
+    /// nothing here or in a net a deep step enters able to launch. Where
+    /// nothing is in flight and
     /// something a run at rest wakes for is due later
     /// ([`due_later`](Net::due_later)), the one it wakes for first: a
     /// recheck in this net or a net a step enters, held still by nothing,

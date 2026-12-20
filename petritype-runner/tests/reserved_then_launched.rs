@@ -12,10 +12,10 @@
 //! one reservation as cancelled. Every transition function that must still
 //! run when the test looks is held at a gate; none sleeps.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use petritype::control::{Control, ControlKind};
-use petritype::{Lent, Net, NetBuilder, ReadArc, TakeArc};
+use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, ReadArc, TakeArc, Timing};
 use petritype_runner::protocol::Request;
 use petritype_runner::{
     Host, Hosting, InFlightNow, Input, LoadError, NetEntry, Outgoing, Owner, Params, StatusCell,
@@ -1243,6 +1243,218 @@ fn a_continuous_run_with_only_reservations_left_idles() {
     let lines = h.send("launch", json!({"transition": "Go"}));
     assert_eq!(told(&lines, "landed").len(), 1);
     assert_eq!(lines.last().unwrap()["result"]["running"], true);
+}
+
+/// `Hold`, inline, waits for its launch, on `Desk`'s one token; `Ring`,
+/// inline, is timed ten seconds after it is enabled, on `Bell`'s; on
+/// `clock`.
+fn bell_desk(clock: Clock) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    b.clock(clock);
+    let desk = b.place::<u32>("Desk");
+    let bell = b.place::<u32>("Bell");
+    b.seed(desk, [1]);
+    b.seed(bell, [1]);
+    b.transition(
+        "Hold",
+        (TakeArc::new(desk).named("desk"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .inline()
+    .waits_for_launch();
+    b.transition(
+        "Ring",
+        (TakeArc::new(bell).named("bell"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .inline()
+    .timing(Timing::after(Duration::from_secs(10)));
+    Ok(b.build()?)
+}
+
+/// How a [`beside_a_reservation`] goes: `Hold` reserved by a `fire` first
+/// where `held`, the run given `until` where it is given, on a clock that
+/// moves where `moves`, and the net `"24/7"` where `continuous`.
+#[derive(Debug, Clone, Copy)]
+struct Beside {
+    held: bool,
+    until: Option<&'static str>,
+    moves: bool,
+    continuous: bool,
+}
+
+/// What a started net of [`bell_desk`] tells, in short, going as `beside`
+/// says, its clock's source moved by hand to the instant the runner's timer
+/// is set for, which the words say, while it runs: reservations, launches,
+/// landings, idles and the stop.
+fn beside_a_reservation(beside: Beside) -> Vec<String> {
+    let case = format!("{beside:?}");
+    let Beside {
+        held,
+        until,
+        moves,
+        continuous,
+    } = beside;
+    let hosting = if continuous {
+        Hosting::Continuous
+    } else {
+        Hosting::Manual
+    };
+    // 2027-01-15T08:00:00Z.
+    let hand = ManualTime::new(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000));
+    let source = hand.clone();
+    let mut owner = Owner::new(
+        vec![
+            NetEntry::new("desk", move |_| {
+                bell_desk(Clock::real().source(source.clone()))
+            })
+            .hosting(hosting),
+        ],
+        StatusCell::default(),
+        Duration::from_secs(30),
+    );
+    let wakes = Wakes::of(&mut owner);
+    let send = |owner: &mut Owner, method: &str, params: Value| -> Vec<Value> {
+        let input = Input::Request(Request {
+            id: method.into(),
+            method: method.into(),
+            params,
+        });
+        settle(owner, &wakes, input, false)
+            .into_iter()
+            .filter_map(|outgoing| match outgoing {
+                Outgoing::Line(line) => Some(serde_json::from_str(&line).unwrap()),
+                Outgoing::Exit => None,
+            })
+            .collect()
+    };
+    // Loaded with no clock, the net goes by the real clock on the source its
+    // own read, moved by hand.
+    let mut load = json!({"net": "desk", "threads": 4});
+    if !moves {
+        load["clock"] = json!({"kind": "simulated", "start": "2027-01-15T08:00:00.000Z"});
+    }
+    let loaded = send(&mut owner, "load", load);
+    assert_eq!(
+        loaded.last().unwrap()["result"]["status"],
+        "loaded",
+        "{case}"
+    );
+    if held {
+        let fired = send(&mut owner, "fire", json!({"transition": "Hold"}));
+        assert_eq!(
+            fired.last().unwrap()["result"]["reserved"][0]["transition"],
+            "Hold",
+            "{case}: {fired:#?}"
+        );
+    }
+    let start = match until {
+        Some(until) => json!({"until": until}),
+        None => json!({}),
+    };
+    let mut told = send(&mut owner, "start", start);
+    let stopped = |told: &[Value]| {
+        told.iter()
+            .any(|line| line["method"] == "execution_stopped")
+    };
+    let mut timer = Vec::new();
+    if !stopped(&told) {
+        let woken = owner.wake_in();
+        timer.push(format!("timer {woken:?}"));
+        if let Some(after) = woken {
+            hand.move_on(after);
+            told.extend(
+                settle(&mut owner, &wakes, Input::Tick, false)
+                    .into_iter()
+                    .filter_map(|outgoing| match outgoing {
+                        Outgoing::Line(line) => Some(serde_json::from_str(&line).unwrap()),
+                        Outgoing::Exit => None,
+                    }),
+            );
+        }
+    }
+    let lines = told.iter().filter_map(|line| {
+        let params = &line["params"];
+        let transition = params["transition"].as_str().unwrap_or_default();
+        match line["method"].as_str()? {
+            method @ ("reserved" | "launched" | "landed") => Some(format!("{method} {transition}")),
+            "idle" => Some("idle".to_owned()),
+            "execution_stopped" => Some(format!("stopped {}", params["reason"].as_str().unwrap())),
+            _ => None,
+        }
+    });
+    let mut words: Vec<String> = lines.collect();
+    if !timer.is_empty() {
+        let at = words
+            .iter()
+            .position(|word| !word.starts_with("reserved"))
+            .unwrap_or(words.len());
+        words.splice(at..at, timer);
+    }
+    words
+}
+
+/// A started net with a firing reserved, which no run launches, and `Ring`
+/// due later runs on as the library's run does. On a clock that moves it
+/// neither stops nor idles: its timer is set for `Ring`'s instant, where it
+/// fires `Ring`, and only then, nothing more due, does it stop,
+/// `waiting_for_launch`. On a clock that stands still the library's run
+/// ends at once saying it waits for a launch, and the started net stops
+/// so; given `until`, it moves the clock to `Ring`'s instant, fires it, and
+/// stops at `until`. A `"24/7"` net does not idle until `Ring` has fired.
+/// Whether the program reserved `Hold` or the run did.
+#[test]
+fn a_started_net_beside_a_reservation_runs_on_for_what_is_due_later() {
+    let told = |held, until, moves, continuous| {
+        beside_a_reservation(Beside {
+            held,
+            until,
+            moves,
+            continuous,
+        })
+    };
+    for held in [true, false] {
+        let reserved: &[&str] = if held { &[] } else { &["reserved Hold"] };
+        let expect = |rest: &[&str]| -> Vec<String> {
+            reserved
+                .iter()
+                .chain(rest)
+                .map(|word| (*word).to_owned())
+                .collect()
+        };
+        assert_eq!(
+            told(held, None, true, false),
+            expect(&[
+                "timer Some(10s)",
+                "launched Ring",
+                "landed Ring",
+                "stopped waiting_for_launch"
+            ]),
+            "held {held}, on a clock that moves"
+        );
+        assert_eq!(
+            told(held, None, false, false),
+            expect(&["stopped waiting_for_launch"]),
+            "held {held}, on a clock that stands still"
+        );
+        assert_eq!(
+            told(held, Some("2027-01-15T08:00:20.000Z"), false, false),
+            expect(&["launched Ring", "landed Ring", "stopped until_reached"]),
+            "held {held}, on a clock that stands still, until"
+        );
+        assert_eq!(
+            told(held, None, true, true),
+            expect(&["timer Some(10s)", "launched Ring", "landed Ring", "idle"]),
+            "held {held}, 24/7, on a clock that moves"
+        );
+        assert_eq!(
+            told(held, None, false, true),
+            expect(&["timer None", "idle"]),
+            "held {held}, 24/7, on a clock that stands still"
+        );
+    }
 }
 
 // ----- E: a reset ends a reservation ------------------------------------------

@@ -656,7 +656,7 @@ pub const DEFAULT_REAL_TIME_LIMIT: std::time::Duration = std::time::Duration::fr
 /// [launch](Net::launch): `waits for a launch`.
 pub const WAITS_FOR_LAUNCH: &str = "waits for a launch";
 
-/// What [`Net::waiting`] and a run's
+/// What [`Net::waiting`], [`Net::waiting_for_clock`] and a run's
 /// [`RunSummary::waiting`](drivers::RunSummary::waiting) begin with when
 /// nothing is firable and nothing in flight, and something a run wakes for
 /// is due later: a [timed](crate::timing) transition enabled and not yet

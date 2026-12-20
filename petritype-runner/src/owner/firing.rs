@@ -896,13 +896,15 @@ impl Owner {
     /// unless it waits for the clock.
     ///
     /// Without `until`, a net that waits for the clock as
-    /// [`Net::waiting`](petritype::Net::waiting) says, for a timed
-    /// transition or for a try or the deadline of a firing between tries,
-    /// wherever the library's run wakes for one, on a clock that
-    /// moves, goes on and does not idle; on one that stands still, a
-    /// `"24/7"` net idles and any other stops, `waiting_for_clock`. Otherwise
-    /// a `"24/7"` net idles and any other stops, `waiting_for_launch` while
-    /// a firing in its tree is reserved and `no_enabled_transitions` else.
+    /// [`Net::waiting_for_clock`](petritype::Net::waiting_for_clock) says,
+    /// for a timed transition or for a try or the deadline of a firing
+    /// between tries, wherever the library's run wakes for one, whatever is
+    /// reserved, on a clock that moves, goes on and does not idle, as the
+    /// library's run sleeps and does what is due there. Otherwise a
+    /// `"24/7"` net idles and any other stops: `waiting_for_launch` while a
+    /// firing in its tree is reserved, as the library's run ends saying it
+    /// waits for a launch, `waiting_for_clock` for a net that waits for the
+    /// clock on one that stands still, and `no_enabled_transitions` else.
     /// An `idle` and a stop for the clock carry `next_due`.
     fn at_rest(&mut self, continuous: bool, out: &mut Vec<Outgoing>) {
         let loaded = self.loaded_ref();
@@ -912,13 +914,10 @@ impl Owner {
             .ok()
             .flatten();
         let reserved = net.in_flight_summary().reserved > 0;
-        // The words go on after the head with what is first due
-        // (`Net::waiting`).
-        let waits_for_clock = !reserved
-            && catch_unwind(AssertUnwindSafe(|| net.waiting()))
-                .ok()
-                .flatten()
-                .is_some_and(|words| words.starts_with(petritype::WAITS_FOR_CLOCK));
+        let waits_for_clock = catch_unwind(AssertUnwindSafe(|| net.waiting_for_clock()))
+            .ok()
+            .flatten()
+            .is_some();
         if let Some(until) = loaded.until {
             if !still {
                 if continuous && !waits_for_clock {

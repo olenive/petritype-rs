@@ -105,8 +105,11 @@ Drawn: a row in the transition's box, `lands by after 5min`.
     in a net the run does not fire in (`nets-inside-nets.md` 22), or a
     try that waits (`firing.md` 27).
 21. On a clock that moves, a waiting net is not at rest: a run sleeps
-    until the next instant due in a net it fires in, or a sooner recheck
-    there.
+    until the next instant due in a net it fires in, the deadline of a
+    firing between tries there, or a recheck there, whichever is first.
+    The tries and those deadlines in the nets of passive places count
+    too, since it launches and fails them there (`nets-inside-nets.md`
+    22).
 22. A save holds no clock. A restored or duplicated net starts every wait
     over at its clock's reading then. A load is one change: a transition
     enabled before it and after it keeps its wait (rule 11).

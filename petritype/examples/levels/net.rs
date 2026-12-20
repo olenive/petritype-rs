@@ -174,8 +174,8 @@ pub fn levels_builder() -> Result<NetBuilder, BoxedError> {
         Ok(templates.build(LEVEL, &params)?)
     };
     let mut b = NetBuilder::new();
-    // Its bodies touch nothing outside the net, so building it again is a
-    // true reset.
+    // Its transition functions touch nothing outside the net, so building
+    // it again is a true reset.
     b.resettable();
     let door = b.place::<Hero>("Door");
     let level_1 = b.subnet_place("Level 1", level(1)?);

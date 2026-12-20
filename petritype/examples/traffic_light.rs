@@ -21,10 +21,10 @@
 //! `Hold` reads `Light` and waits for its launch: a firing chosen for it is
 //! reserved, not launched, and holds the light it reads, so `Change`, which
 //! takes the light, waits for a free token and the light stays as it is. A
-//! launch lets it go, handing it a reason: only then does its body run,
-//! reading the reason as its firing's launch value, and note the hold in
-//! `Holds`, `"held at red for the parade"`, and as its firing's note,
-//! `"held for the parade"`.
+//! launch lets it go, handing it a reason: only then does its transition
+//! function run, reading the reason as its firing's launch value, and note
+//! the hold in `Holds`, `"held at red for the parade"`, and as its firing's
+//! note, `"held for the parade"`.
 //!
 //! The net also declares, as data a viewer draws without knowing it, how
 //! the light looks (its token a [`Colour`](net::Colour) drawn as the lamp
@@ -224,7 +224,7 @@ fn script(light: &mut TrafficLight) -> Result<Vec<Row>, Box<dyn Error>> {
         );
     }
     // `release` launches the reservation with the reason chosen: `Hold`'s
-    // body notes the hold, and the light is free to change.
+    // transition function notes the hold, and the light is free to change.
     press(
         light,
         "release",

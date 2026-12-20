@@ -22,12 +22,12 @@
 //! [`Saving`] per promotion that applies to `Savings`, so none when nothing
 //! applies.
 //!
-//! The body is a library function, [`price_order`], that names no place and
-//! no kind of arc: it takes a [`Pricing`] and returns a [`Priced`], and
-//! `#[derive(Inputs)]` and `#[derive(Outputs)]` generate `PricingArcs` and
-//! `PricedArcs`, the same fields as structs of arcs, which [`build_shop`]
-//! fills. Each field names its arc: `order` and `promotions` in, `priced`
-//! and `savings` out.
+//! The transition function is a library function, [`price_order`], that
+//! names no place and no kind of arc: it takes a [`Pricing`] and returns a
+//! [`Priced`], and `#[derive(Inputs)]` and `#[derive(Outputs)]` generate
+//! `PricingArcs` and `PricedArcs`, the same fields as structs of arcs,
+//! which [`build_shop`] fills. Each field names its arc: `order` and
+//! `promotions` in, `priced` and `savings` out.
 
 use petritype::{
     BuildError, Inputs, Lent, Net, NetBuilder, OutputArc, Outputs, PlaceRef, SurveyArc, TakeArc,
@@ -124,10 +124,10 @@ pub struct Priced {
     pub savings: Vec<Saving>,
 }
 
-/// `Price Order`'s body: each promotion's saving worked out on the order as
-/// it stands, independently of the others, and kept where it is above
-/// nothing; the receipt's total never comes to less than nothing. The order
-/// goes into its receipt, a new token.
+/// `Price Order`'s transition function: each promotion's saving worked out
+/// on the order as it stands, independently of the others, and kept where
+/// it is above nothing; the receipt's total never comes to less than
+/// nothing. The order goes into its receipt, a new token.
 pub fn price_order(p: Pricing<'_>) -> Priced {
     let order: Order = (*p.order).clone();
     let savings: Vec<Saving> = p

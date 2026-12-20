@@ -12,8 +12,8 @@
 //!   runs to completion, and the loop asks again (branch A all the way down,
 //!   then branch B). Six stages, so about the **sum**, `6 × STEP`.
 //! - [`Mode::Concurrent`]: everything enabled is launched at once, as far
-//!   as the run's threads allow, 16 by default, each body on a worker
-//!   thread. A run spawns a worker only when no other is free, so
+//!   as the run's threads allow, 16 by default, each transition function on
+//!   a worker thread. A run spawns a worker only when no other is free, so
 //!   two here, one per branch. The branches advance in lockstep, so about
 //!   the **max**, `3 × STEP`.
 //!
@@ -23,8 +23,8 @@
 //! The same two branches can also ride inside a net, each the inner net of
 //! a token in one place, `Yard`, as a game's characters or a room's
 //! machines do (a part the Python notebooks do not have). The concurrent
-//! driver launches the bodies of the nets inside a net beside one another
-//! too, so the run inside takes about the max as well.
+//! driver launches the transition functions of the nets inside a net beside
+//! one another too, so the run inside takes about the max as well.
 
 use std::time::{Duration, Instant};
 

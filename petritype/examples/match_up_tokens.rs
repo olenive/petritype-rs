@@ -53,9 +53,9 @@ type Matched = (
     Option<(String, usize)>,
 );
 
-/// `Match Lengths`'s body: the pair the domain function found, a new token
-/// built from a copy of the string, and everything else passed on to where
-/// it came from.
+/// `Match Lengths`'s transition function: the pair the domain function
+/// found, a new token built from a copy of the string, and everything else
+/// passed on to where it came from.
 fn match_lengths(mut strings: Vec<Lent<'_, String>>, mut lengths: Vec<Lent<'_, usize>>) -> Matched {
     let found = {
         let looked: Vec<&String> = strings.iter().map(|s| &**s).collect();

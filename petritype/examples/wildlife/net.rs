@@ -150,7 +150,7 @@ impl fmt::Display for Habitat {
     }
 }
 
-/// What a body can find wrong.
+/// What a transition function can find wrong.
 #[derive(Debug)]
 pub enum WildlifeError {
     /// A species settling with nowhere to go.
@@ -372,8 +372,8 @@ pub fn build_wildlife() -> Result<Wildlife, BuildError> {
     let migrate_tundra = migrate(&mut b, Habitat::Tundra, tundra, migrating);
 
     // One output arc into each habitat, a species settling along the one
-    // for its destination: the body says where it settles, and the
-    // placement function `route_settlement` puts it along that arc.
+    // for its destination: the transition function says where it settles,
+    // and the placement function `route_settlement` puts it along that arc.
     let settling = (
         forest.named("forest").at_most(1),
         wetland.named("wetland").at_most(1),

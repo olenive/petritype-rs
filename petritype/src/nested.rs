@@ -746,7 +746,10 @@ impl Net {
     /// the tree's thread limit ([`threads`](Net::threads)) against every call
     /// on a thread in the tree, those of the nets around it included, and
     /// its function's return calls the tree's
-    /// [`wake_on_return`](Net::wake_on_return) where the net has none.
+    /// [`wake_on_return`](Net::wake_on_return) where the net has none. Of
+    /// the token's other nets, each net lent counts what they had in use as
+    /// the scope began: a launch `f` makes on one is not counted by a later
+    /// call of `f` on another.
     ///
     /// # Errors
     ///

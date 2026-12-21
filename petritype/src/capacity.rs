@@ -28,9 +28,10 @@ use std::num::{NonZeroU32, NonZeroUsize};
 pub(crate) type InUse = BTreeMap<NonZeroU32, u64>;
 
 /// What a scope lends a net of the calls on threads in the nets around
-/// it, by their `per_thread`, which its own count leaves out. What is in
-/// use around a net does not change while it is lent: a call on it changes
-/// only it and the nets inside it.
+/// it, by their `per_thread`, which its own count leaves out, as they were
+/// when the scope began. The nets around cannot change while it is lent: a
+/// call on it changes only it and the nets inside it. The other nets of a
+/// token lent beside it can, and their later calls are not counted here.
 #[derive(Debug)]
 pub(crate) struct ThreadsLent {
     pub(crate) around: InUse,

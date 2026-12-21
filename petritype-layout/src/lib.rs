@@ -209,9 +209,9 @@ use crate::boxes::{BoxPlan, BoxSide};
 use crate::cells::{CellPlan, CellSide};
 use crate::layer::layer;
 
-/// How many tokens a place draws: one at the centre, a ring of 6 around it
+/// The most tokens a place draws: one at the centre, a ring of 6 around it
 /// and a ring of 12 around that. Further tokens are counted, not drawn.
-pub const TOKEN_CAPACITY: usize = 19;
+pub const TOKENS_DRAWN: usize = 19;
 
 /// Room between a group's nodes and its frame.
 const FRAME_PAD: f32 = 24.0;
@@ -1502,22 +1502,23 @@ impl Layout {
         self.position_of(LayoutNode::Transition(transition))
     }
 
-    /// Where the `index`th token of a place goes, or `None` past
-    /// [`TOKEN_CAPACITY`] or for an unknown place.
+    /// Where the `index`th token of a place goes, or `None` for an index of
+    /// [`TOKENS_DRAWN`] or more, or for an unknown place.
     pub fn position_of_token(&self, place: PlaceId, index: usize) -> Option<Point> {
         Some(self.position_of_place(place)? + self.token_offset(index)?)
     }
 
     /// Where the `index`th token sits relative to its place's centre: the
     /// centre first, then a ring of 6 and a ring of 12, each starting at the
-    /// top and going clockwise. `None` past [`TOKEN_CAPACITY`].
+    /// top and going clockwise. `None` for an index of [`TOKENS_DRAWN`] or
+    /// more.
     pub fn token_offset(&self, index: usize) -> Option<Point> {
         // Neighbours on a ring sit one diameter and a hair apart.
         let ring = 2.0 * self.token_radius + 1.0;
         let (radius, slot, count) = match index {
             0 => return Some(Point::ZERO),
             1..=6 => (ring, index - 1, 6),
-            7..TOKEN_CAPACITY => (2.0 * ring, index - 7, 12),
+            7..TOKENS_DRAWN => (2.0 * ring, index - 7, 12),
             _ => return None,
         };
         let angle =

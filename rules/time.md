@@ -115,8 +115,7 @@ Drawn: a row in the transition's box, `lands by after 5min`.
     asked down, the first that holds of: a firing reserved (`firing.md`
     9), with the clock beside it; the clock; a firing between tries
     whose transition is switched off; a transition for a token in use,
-    and what holds it; one enabled as last asked whose search for a
-    launch finds no binding; a net a firing holds still with something
+    and what holds it; a net a firing holds still with something
     enabled.
 21. On a clock that moves, a waiting net is not at rest: a run sleeps
     until the next instant due in a net it fires in, the deadline of a

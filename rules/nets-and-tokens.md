@@ -63,12 +63,17 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
 
 13. A guard, filter, key, priority, selector, timing or deadline must
     change nothing and give the same answer for the same inputs: the
-    engine may ask it any number of times, or keep its answer until what
-    it reads changes.
+    engine may keep its answer until what it reads changes.
 14. A transition whose guard, filter or priority reads what the net does
     not hold, such as the time of day, declares that it reads external
     state, and may say how often to ask again. Its net then asks it again
-    at every choice.
+    in each piece of work: a choice of what to fire, a step, a round of a
+    run, a state told. The engine asks a function again only about other
+    tokens, after a change in the net that reaches it, or, where it reads
+    external state, in a new piece of work: never twice with the same
+    inputs within one. Its one answer stands there: a transition whose
+    guard says no is not enabled in that piece of work, and holds no
+    lower priority back.
 15. Within one net, one name stands for one function among its filters,
     guards, priorities, selector, timings, deadlines and placement
     functions. No designer's function takes the name of a standard

@@ -552,22 +552,31 @@ impl Owner {
             return;
         };
         // A firing between tries is waited for through its tries on a clock
-        // that moves, and answered as it stands on one that stands still, as
-        // the Python runner does (PROTOCOL.md §6.3).
+        // that moves, and answered as it stands on one that stands still,
+        // unless its try is due and waits for a thread a firing in flight
+        // may give back (`firing.md` 27, PROTOCOL.md §6.3).
         let net = &loaded.net;
         let still = net.clock_rate() == Some(0.0);
         let between = |key: &(NetId, petritype::FiringId)| {
-            let firings = if key.0 == net.id() {
-                net.firings_between_tries()
+            let inner = if key.0 == net.id() {
+                Some(net)
             } else {
-                super::address::find(net, |each| each.id() == key.0)
-                    .map(|(_, inner)| inner.firings_between_tries())
-                    .unwrap_or_default()
+                super::address::find(net, |each| each.id() == key.0).map(|(_, inner)| inner)
             };
-            firings.iter().any(|each| each.firing == key.1)
+            inner.and_then(|inner| {
+                let firing = inner
+                    .firings_between_tries()
+                    .into_iter()
+                    .find(|each| each.firing == key.1)?;
+                Some((inner, firing))
+            })
         };
         let ended = |key: &(NetId, petritype::FiringId)| {
-            loaded.ends.contains_key(key) || (still && between(key))
+            loaded.ends.contains_key(key)
+                || (still
+                    && between(key).is_some_and(|(inner, firing)| {
+                        !try_waits_for_a_thread(net, loaded.threads, inner, &firing)
+                    }))
         };
         let mut ready = Vec::new();
         for each in std::mem::take(&mut loaded.waits) {
@@ -1037,6 +1046,31 @@ impl Owner {
                 in_flight_now(&loaded.net, &loaded.names, &loaded.inner)
             })
     }
+}
+
+/// Whether the try of `firing`, between tries in `inner`, a net of the tree
+/// of the loaded net `outer` whose thread limit is `threads`, is due and
+/// waits for a thread alone, which a firing in flight in the tree may give
+/// back: its transition is switched on and runs on a thread, `inner` is
+/// held still by nothing around it, and the call does not fit what is left
+/// of the limit, or a thread was refused.
+fn try_waits_for_a_thread(
+    outer: &Net,
+    threads: u64,
+    inner: &Net,
+    firing: &petritype::FiringBetweenTries,
+) -> bool {
+    if firing.next_try_at > inner.now() || !inner.is_switched_on(firing.transition) {
+        return false;
+    }
+    let Some((_, info)) = inner.transitions().find(|(id, _)| *id == firing.transition) else {
+        return false;
+    };
+    let held = inner.id() != outer.id() && !outer.net_held_by(inner.id()).is_empty();
+    info.runs == petritype::Runs::Thread
+        && !held
+        && Room::of(threads, outer).waits(false, info.per_thread, true, 1)
+        && outer.in_flight_summary().in_flight > 0
 }
 
 /// Whether a net that waits for `waiting` waits for the clock: for it, or

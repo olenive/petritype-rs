@@ -17,7 +17,7 @@ use crate::translate::{self, Names};
 use super::address::{Level, Target, descend};
 use super::args::{Args, filter_error, optional, page_limit};
 use super::clock::{clock_of, next_due_of};
-use super::events::{enabling, is_enabled};
+use super::events::enabling;
 use super::room::Room;
 use super::{Inner, Outgoing, Owner, ProgressKept, RpcError, Seat, path_text, respond};
 
@@ -549,8 +549,8 @@ impl Owner {
             .transitions
             .iter()
             .map(|t| {
-                let standing = standing[t.id.index() as usize];
-                let enabling = enabling(net, view.names, t.id, standing);
+                let standing = &standing[t.id.index() as usize];
+                let enabling = enabling(view.names, t.id, standing);
                 // A firing that waits for its launch is reserved, which
                 // takes no thread (PROTOCOL.md §6.3).
                 let waiting_for_thread = room.waits(
@@ -563,7 +563,7 @@ impl Owner {
                     t.name.clone(),
                     protocol::TransitionState {
                         switched_on: net.is_switched_on(t.id),
-                        enabled: is_enabled(net, t.id),
+                        enabled: standing.enabled,
                         enabling_degree: enabling.enabling_degree,
                         waiting_for_free_token: enabling.waiting_for_free_token,
                         firable: enabling.firable,

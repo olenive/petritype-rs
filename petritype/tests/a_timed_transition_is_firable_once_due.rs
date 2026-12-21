@@ -97,7 +97,7 @@ fn not_yet_due_it_holds_nothing_back_and_outranked_it_waits_all_the_same() {
     let low = with_token(&mut b, "Low").id();
     let mut net = b.build().unwrap();
     assert_eq!(net.firable().unwrap(), [low]);
-    let stood = net.standing()[high.index() as usize];
+    let stood = net.standing()[high.index() as usize].clone();
     assert_eq!(stood.priority, Some(2.0), "its priority is told");
     assert!(!stood.firable);
     assert_eq!(stood.outranked_by, None, "nothing firable is above it");
@@ -121,7 +121,7 @@ fn not_yet_due_it_holds_nothing_back_and_outranked_it_waits_all_the_same() {
         "outranked before it is due, as it will be once due"
     );
     assert_eq!(net.advance().unwrap(), nine() + secs(10));
-    let stood = net.standing()[later.index() as usize];
+    let stood = net.standing()[later.index() as usize].clone();
     assert!(!stood.firable);
     assert_eq!(stood.outranked_by.map(|by| by.transition), Some(urgent));
     assert_eq!(net.fire(None).unwrap().unwrap().transition(), urgent);

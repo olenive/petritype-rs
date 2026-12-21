@@ -331,6 +331,9 @@ impl Owner {
             Method::GetState => {
                 let limit = page_limit(args, "token_limit")?;
                 let target = self.target(args, method)?;
+                // One piece of work for the tree: each designer's function
+                // is asked once in telling it.
+                let _work = self.loaded_ref().net.piece_of_work();
                 let state = self.state(&target, limit)?;
                 respond(out, id, state);
             }

@@ -309,6 +309,8 @@ impl Net {
         transition: impl Into<Option<TransitionId>>,
         launch: Launch,
     ) -> Result<Option<Firing>, NetError> {
+        // One piece of work, the choice and the launch alike.
+        let _work = self.begin_need();
         let thread_limit = self.begin_launching(launch.threads);
         let fired = match transition.into() {
             Some(transition) => Some(self.fire_named(transition, &thread_limit, launch.wait)?),
@@ -377,6 +379,7 @@ impl Net {
         launch: Launch,
         mut at_inner_launch: impl FnMut(&Firing, &Net),
     ) -> Result<Option<Firing>, NetError> {
+        let _work = self.begin_need();
         let thread_limit = self.begin_launching(launch.threads);
         let fired = self.fire_choice(thread_limit, launch.wait, Some(&mut at_inner_launch))?;
         if launch.wait
@@ -473,6 +476,8 @@ impl Net {
     ///
     /// As [`step`](Net::step)'s.
     pub fn step_with(&mut self, launch: Launch) -> Result<Vec<Firing>, NetError> {
+        // One piece of work, its launches included.
+        let _work = self.begin_need();
         let thread_limit = self.begin_launching(launch.threads);
         self.refuse_while_abandoned()?;
         self.refuse_while_held()?;
@@ -1376,7 +1381,7 @@ impl Net {
     /// it is refused [`NetError::WaitingForThread`], and a `step` passes
     /// over it.
     pub fn is_waiting_for_thread(&self, transition: TransitionId) -> bool {
-        self.begin_need();
+        let _work = self.begin_need();
         let thread_limit = self.thread_limit(self.limit_in_force());
         self.waits_for_thread(transition, &thread_limit)
     }

@@ -533,30 +533,6 @@ fn over_all_matches(
         .collect()
 }
 
-/// Whether `busy` holds a token of `place` that `filter` accepts (any
-/// token, for an arc without one, and for one with a filter over all, which
-/// cannot be asked about a token it is not handed): what holds a reset arc
-/// back, which waits for the busy tokens it would take and for no other.
-pub(crate) fn busy_match(
-    places: &[PlaceSlot],
-    params: &[ParamSlot],
-    index: &KeyIndex,
-    place: PlaceId,
-    filter: Option<&Filter>,
-    busy: Option<Busy>,
-) -> bool {
-    let (Some(busy), Some(slot)) = (busy, slot_of(places, place)) else {
-        return false;
-    };
-    match filter {
-        Some(filter) if filter.over_all().is_none() => {
-            let resolved = filter.resolve_in(params);
-            all_resolved(places, index, place, &resolved).any(|(at, _)| busy.holds(slot, at))
-        }
-        _ => Busy::any_in(Some(busy), slot),
-    }
-}
-
 /// [`first_resolved`] for an arc that passes over busy tokens: the first
 /// match, and when `busy` holds it, the first of the others in queue order
 /// that it does not.
@@ -630,6 +606,57 @@ pub(crate) fn all_resolved<'a>(
         let value = &*slot.tokens[at].1;
         resolved.accepts(&keys_or_none(slot, value), value)
     };
+    let equalities = resolved.equalities();
+    if equalities.is_empty() || slot.meta.keys.is_none() {
+        return Box::new(every.filter(move |&(at, _)| accepts(at)));
+    }
+    let candidates = index.all_in(slot, place, &equalities);
+    if resolved.by_index() {
+        return candidates;
+    }
+    Box::new(candidates.filter(move |&(at, _)| accepts(at)))
+}
+
+/// The tokens of `place` that `resolved` accepts, in queue order, with
+/// where each stands, as [`all_resolved`] gives them, but asking
+/// `accepts`, by the token's position, wherever that would ask the filter
+/// of a token itself: what a search asks, reading what the working-out of
+/// its transition noted. Lazy, so the search reads no further than it
+/// needs. The iterator does not borrow `resolved`.
+pub(crate) fn matching<'a>(
+    places: &'a [PlaceSlot],
+    index: &'a KeyIndex,
+    place: PlaceId,
+    resolved: &Resolved<'_>,
+    accepts: impl Fn(usize) -> bool + 'a,
+) -> Box<dyn Iterator<Item = (usize, TokenId)> + 'a> {
+    let Some(slot) = places.get(place.0 as usize) else {
+        return Box::new(std::iter::empty());
+    };
+    if let Some(window) = slot.meta.window {
+        let Some(subnet) = places
+            .get(window.subnet.0 as usize)
+            .and_then(|holder| holder.subnet.as_deref())
+        else {
+            return Box::new(std::iter::empty());
+        };
+        let subnet = &subnet.net;
+        return matching(
+            &subnet.places,
+            &subnet.index,
+            window.port,
+            resolved,
+            accepts,
+        );
+    }
+    let every = slot
+        .tokens
+        .iter()
+        .enumerate()
+        .map(|(at, (token, _))| (at, *token));
+    if resolved.is_everything() {
+        return Box::new(every);
+    }
     let equalities = resolved.equalities();
     if equalities.is_empty() || slot.meta.keys.is_none() {
         return Box::new(every.filter(move |&(at, _)| accepts(at)));

@@ -331,7 +331,8 @@ impl Net {
     /// - a net in a token a firing of its net holds, which takes no turn
     ///   while it is held, has something enabled ([`HeldWaiting`]).
     ///
-    /// It asks again what reads external state, here and inside.
+    /// It is one piece of work: what reads external state, here and inside,
+    /// is asked again, once.
     ///
     /// ```
     /// use std::sync::{Arc, Barrier};
@@ -371,7 +372,7 @@ impl Net {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn waiting(&self) -> Option<Waiting> {
-        self.begin_need();
+        let _work = self.begin_need();
         if self.can_launch_deep() {
             return None;
         }
@@ -391,7 +392,7 @@ impl Net {
     /// Hidden: for the runner crate, whose started net says it once at rest.
     #[doc(hidden)]
     pub fn waiting_at_rest(&self, until: Option<SystemTime>) -> Option<Waiting> {
-        self.begin_need();
+        let _work = self.begin_need();
         let now = self.now();
         let stuck = until
             .filter(|&until| self.clock_rate() == Some(0.0) && now < until)

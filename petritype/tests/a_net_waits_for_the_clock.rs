@@ -372,19 +372,16 @@ fn on_a_still_clock_a_run_that_goes_on_idles_until_its_signal() {
 
 /// On a clock that moves, a run that goes on sleeps until the next due
 /// instant, woken by a move of its source of real time, and fires what came
-/// due. The test moves the source once the run has read the clock for its
-/// wait: as the run works out its wake, it reads the nets inside after its
-/// own transitions, and the guard of `Look`, inside, which reads external
-/// state, is asked then; the program arms it once a round has changed
-/// nothing.
+/// due. The test moves the source once a round has changed nothing and the
+/// net says it waits for `Ring`, which its program tells: the run then
+/// sleeps until `Ring` is due, or, where the move comes first, finds it due
+/// as it works out its wake. `Look`, inside, reads external state and is
+/// never enabled.
 #[test]
 fn on_a_moving_clock_a_run_that_goes_on_sleeps_until_the_next_due() {
     for mode in MODES {
         let hand = ManualTime::new(nine());
-        let armed = Arc::new(AtomicBool::new(false));
         let (go, ready) = mpsc::channel::<()>();
-        let go = Mutex::new(go);
-        let trigger = Arc::clone(&armed);
         let mut inner = NetBuilder::new();
         let lamp = inner.place::<u32>("Lamp");
         inner.seed(lamp, [1]);
@@ -395,12 +392,7 @@ fn on_a_moving_clock_a_run_that_goes_on_sleeps_until_the_next_due() {
                 (),
                 |_: Lent<u32>| {},
             )
-            .guard(Guard::function("dark", ("lamp",), move |_: &u32| {
-                if trigger.swap(false, Ordering::SeqCst) {
-                    let _ = go.lock().unwrap().send(());
-                }
-                false
-            }))
+            .guard(Guard::function("dark", ("lamp",), |_: &u32| false))
             .reads_external_state(ExternalState::new());
         let mut b = going_by(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
         b.subnet_place("Tower", inner.build().unwrap());
@@ -409,7 +401,6 @@ fn on_a_moving_clock_a_run_that_goes_on_sleeps_until_the_next_due() {
         net.record_events(true);
         let signal = RunSignal::new();
         let run_signal = signal.clone();
-        let arm = Arc::clone(&armed);
         let running = thread::spawn(move || {
             let _deadline = Deadline::on(&run_signal);
             let mut last = None;
@@ -423,7 +414,7 @@ fn on_a_moving_clock_a_run_that_goes_on_sleeps_until_the_next_due() {
                             "transition \"Ring\" is due to fire at 2027-01-15T09:00:10.000Z",
                         ))
                 {
-                    arm.store(true, Ordering::SeqCst);
+                    let _ = go.send(());
                 }
                 last = Some(counter);
             });
@@ -658,10 +649,11 @@ fn a_run_asleep_for_a_timed_transition_wakes_for_a_sooner_recheck() {
 }
 
 /// `Probe`, declared after `Look`, inline, reads external state and is never
-/// enabled: as it is asked it opens `Look`.
-fn probe(b: &mut NetBuilder, open: Arc<AtomicBool>) {
+/// enabled: as it is asked it opens `Look`, and says so on `asked`.
+fn probe(b: &mut NetBuilder, open: Arc<AtomicBool>, asked: mpsc::Sender<()>) {
     let probe = b.place::<u32>("Probe in");
     b.seed(probe, [1]);
+    let asked = Mutex::new(asked);
     b.transition(
         "Probe",
         (TakeArc::new(probe).named("in"),),
@@ -671,20 +663,21 @@ fn probe(b: &mut NetBuilder, open: Arc<AtomicBool>) {
     .inline()
     .guard(Guard::function("opens Look", ("in",), move |_: &u32| {
         open.store(true, Ordering::SeqCst);
+        let _ = asked.lock().unwrap().send(());
         false
     }))
     .reads_external_state(ExternalState::new().recheck_every(secs(10)));
 }
 
-/// A run about to sleep that finds something can launch does not sleep: as
-/// it works out its wake it asks what reads external state again, and an
-/// answer by which something can launch now has it go on at once. Here
-/// `Probe`, declared after `Look`, opens `Look` as it is asked, so `Look`
-/// is closed when the round asks it and open when the run works out its
-/// wake; it launches at once, with the clock still at nine. Both a run that
-/// ends and one that goes on.
+/// A run about to sleep asks nothing again: it sleeps on what its round
+/// found, and asks what reads external state again in its next round.
+/// Here `Probe`, declared after `Look`, opens `Look` as it is asked, so
+/// `Look` is closed when the round asks it; the run sleeps until their
+/// recheck ten seconds on, which the test moves the clock's source to once
+/// `Probe` is asked, and `Look` launches then. Both a run that ends and one
+/// that goes on.
 #[test]
-fn a_run_about_to_sleep_that_finds_something_can_launch_goes_on() {
+fn a_run_about_to_sleep_asks_again_in_its_next_round() {
     for (mode, endless) in [
         (Mode::Sequential, false),
         (Mode::Concurrent, false),
@@ -694,11 +687,12 @@ fn a_run_about_to_sleep_that_finds_something_can_launch_goes_on() {
         let hand = ManualTime::new(nine());
         let open = Arc::new(AtomicBool::new(false));
         let (launched, launches) = mpsc::channel::<SystemTime>();
+        let (asked, heard) = mpsc::channel::<()>();
         let mut b = going_by(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
         with_token(&mut b, "Ring").timing(Timing::after(secs(60)));
         let is_open = Arc::clone(&open);
         look(&mut b, move || is_open.load(Ordering::SeqCst), launched);
-        probe(&mut b, open);
+        probe(&mut b, open, asked);
         let mut net = b.build().unwrap();
         let signal = RunSignal::new();
         let run_signal = signal.clone();
@@ -712,18 +706,24 @@ fn a_run_about_to_sleep_that_finds_something_can_launch_goes_on() {
                 summary.map(|summary| summary.counts.launched)
             }
         });
+        heard.recv_timeout(PATIENCE).expect("the round asks Probe");
+        hand.move_on(secs(10));
         let at = launches.recv_timeout(PATIENCE);
         if endless {
             signal.stop();
         } else {
             // On to Ring, after which the run ends; far on, should Look not
             // have launched, to fail rather than hang.
-            hand.move_on(if at.is_ok() { secs(60) } else { secs(3_600) });
+            hand.move_on(if at.is_ok() { secs(50) } else { secs(3_600) });
         }
         // A run that ends takes no signal, so the deadline cannot end it:
         // should it miss that move, it sleeps for good.
         let launched = within_patience("the run", move || running.join()).unwrap();
-        assert_eq!(at, Ok(nine()), "{mode:?}, endless {endless}: at once");
+        assert_eq!(
+            at,
+            Ok(nine() + secs(10)),
+            "{mode:?}, endless {endless}: at the recheck"
+        );
         assert_eq!(
             launched.unwrap(),
             if endless { 1 } else { 2 },
@@ -732,15 +732,13 @@ fn a_run_about_to_sleep_that_finds_something_can_launch_goes_on() {
     }
 }
 
-/// A run about to end that finds something can launch does not end either:
-/// as it works out that it ends it asks what reads external state again,
-/// and goes on at once where the answer lets something launch. Here, with
-/// nothing timed to sleep for, `Probe` opens `Look` as it is asked, so
-/// `Look` is closed when the round asks it and open when the run would
-/// end; it launches at the clock's reading, on a clock that moves and on
-/// one that stands still, and the run ends after it, at rest.
+/// A run about to end ends on what its round found: it asks nothing again.
+/// Here, with nothing timed to sleep for, `Probe` opens `Look` as it is
+/// asked, so `Look` is closed when the round asks it; the run ends at rest
+/// without launching it, on a clock that moves and on one that stands
+/// still.
 #[test]
-fn a_run_about_to_end_that_finds_something_can_launch_goes_on() {
+fn a_run_about_to_end_ends_on_what_its_round_found() {
     for mode in MODES {
         for moves in [false, true] {
             let clock = Clock::simulated(nine());
@@ -751,21 +749,26 @@ fn a_run_about_to_end_that_finds_something_can_launch_goes_on() {
             };
             let open = Arc::new(AtomicBool::new(false));
             let (launched, launches) = mpsc::channel::<SystemTime>();
+            let (asked, heard) = mpsc::channel::<()>();
             let mut b = going_by(clock);
             let is_open = Arc::clone(&open);
             look(&mut b, move || is_open.load(Ordering::SeqCst), launched);
-            probe(&mut b, open);
+            probe(&mut b, open, asked);
             let mut net = b.build().unwrap();
             // On the source moved by hand, a run that slept would sleep for
             // good.
             let run = move || drivers::run(&mut net, mode, Limits::default());
             let summary = within_patience("the run", run).unwrap();
             assert_eq!(
-                launches.try_recv(),
-                Ok(nine()),
-                "{mode:?}, moves {moves}: Look, at once"
+                heard.try_iter().count(),
+                1,
+                "{mode:?}, moves {moves}: Probe, once"
             );
-            assert_eq!(summary.counts.launched, 1, "{mode:?}, moves {moves}");
+            assert!(
+                launches.try_recv().is_err(),
+                "{mode:?}, moves {moves}: no Look"
+            );
+            assert_eq!(summary.counts.launched, 0, "{mode:?}, moves {moves}");
             assert!(summary.quiesced, "{mode:?}, moves {moves}");
         }
     }

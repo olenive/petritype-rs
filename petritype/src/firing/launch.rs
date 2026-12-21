@@ -124,7 +124,7 @@ impl Net {
         if !self.knows(transition) {
             return Err(NetError::UnknownTransition { transition });
         }
-        self.begin_need();
+        let _work = self.begin_need();
         if !self.kept_enabled(index) {
             return Err(self.not_enabled(transition));
         }
@@ -142,7 +142,7 @@ impl Net {
         priority: f64,
     ) -> Result<Firing, NetError> {
         self.sweep_firings();
-        self.begin_need();
+        let _work = self.begin_need();
         let index = transition.0 as usize;
         if !self.kept_enabled(index) {
             return Err(self.not_enabled(transition));

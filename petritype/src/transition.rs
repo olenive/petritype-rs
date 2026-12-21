@@ -1032,8 +1032,9 @@ pub struct TransitionInfo<'a> {
 /// What a transition declares when its guard, a filter or its priority reads
 /// something the net does not hold, a clock for one
 /// ([`TransitionBuilder::reads_external_state`]): the net then asks it again
-/// at each choice and each reading rather than keep its answer (the crate
-/// docs say what a net keeps).
+/// in each piece of work, a choice, a step, a round of a run or a reading,
+/// rather than keep its answer, and once only within one (the crate docs
+/// say what a net keeps).
 ///
 /// Both parts are optional. `recheck_every` is how long an answer holds:
 /// a run that waits with nothing to do wakes then and asks again, for state
@@ -1519,8 +1520,9 @@ impl TransitionBuilder<'_> {
 
     /// Declares that its guard, a filter of one of its arcs or its priority
     /// reads something the net does not hold ([`ExternalState`]): the net
-    /// asks it again at each choice and each reading rather than keep its
-    /// answer, and the drawing shows it. A second call replaces the first.
+    /// asks it again in each piece of work, a choice, a step, a round of a
+    /// run or a reading, rather than keep its answer, and the drawing shows
+    /// it. A second call replaces the first.
     ///
     /// ```
     /// use std::time::Duration;

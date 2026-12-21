@@ -3,7 +3,7 @@
 //! raise.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use std::time::Duration;
 
 use petritype::{
@@ -213,7 +213,7 @@ pub(super) fn enablings(net: &Net, names: &Names, room: &Room) -> Vec<(String, E
     net.transitions()
         .zip(standing)
         .map(|((transition, info), standing)| {
-            let mut entry = enabling(net, names, transition, standing);
+            let mut entry = enabling(names, transition, &standing);
             // A firing that waits for its launch is reserved, which takes
             // no thread (PROTOCOL.md §6.3).
             entry.waiting_for_thread = room.waits(
@@ -227,26 +227,19 @@ pub(super) fn enablings(net: &Net, names: &Names, room: &Room) -> Vec<(String, E
         .collect()
 }
 
-/// One transition's enabling degree, whether it waits for a free token:
-/// enabled with degree 0, and whether it is firable, what outranks it and
-/// whether its priority function failed, as [`Net::standing`] read them,
-/// not yet whether it waits for a thread. A guard that panics leaves its
-/// transition not enabled, as a guard that says no would, and the runner
-/// goes on, so that a guard which panics is met as a refused step, never
-/// as a lost runner.
-pub(super) fn enabling(
-    net: &Net,
-    names: &Names,
-    transition: TransitionId,
-    standing: Standing,
-) -> Enabling {
-    let degree = catch_unwind(AssertUnwindSafe(|| net.enabling_degree(transition)));
-    let Ok(enabling_degree) = degree else {
-        return Enabling::default();
-    };
+/// One transition's entry as [`Net::standing`] read it: its enabling
+/// degree, whether it waits for a free token, whether it is firable, what
+/// outranks it, whether its priority function failed, a timed one's wait,
+/// and what a place's limit alone holds it back by, told only of a
+/// transition an arc of which touches a limit (PROTOCOL.md §5.2); not yet
+/// whether it waits for a thread. A guard that panics leaves its transition
+/// not enabled, as a guard that says no would, and the runner goes on, so
+/// that a guard which panics is met as a refused step, never as a lost
+/// runner.
+pub(super) fn enabling(names: &Names, transition: TransitionId, standing: &Standing) -> Enabling {
     Enabling {
-        enabling_degree,
-        waiting_for_free_token: enabling_degree == 0 && is_enabled(net, transition),
+        enabling_degree: standing.enabling_degree,
+        waiting_for_free_token: standing.waiting_for_free_token,
         firable: standing.firable,
         waiting_for_thread: false,
         outranked_by: standing
@@ -258,38 +251,15 @@ pub(super) fn enabling(
             }),
         priority_failed: standing.priority_failed,
         // A timed transition's wait, as the library notes it (§5.2).
-        enabled_since: catch_unwind(AssertUnwindSafe(|| net.enabled_since(transition)))
-            .ok()
-            .flatten()
-            .map(iso8601),
-        due: catch_unwind(AssertUnwindSafe(|| net.due(transition)))
-            .ok()
-            .flatten()
-            .map(iso8601),
-        timing_failed: catch_unwind(AssertUnwindSafe(|| net.timing_failed(transition)))
-            .unwrap_or(false),
-        held_back: held_back(net, names, transition, enabling_degree),
+        enabled_since: standing.enabled_since.map(iso8601),
+        due: standing.due.map(iso8601),
+        timing_failed: standing.timing_failed,
+        held_back: standing
+            .held_back
+            .as_ref()
+            .filter(|_| names.is_limited(transition))
+            .and_then(|reason| names.held_back(reason)),
     }
-}
-
-/// The limit that alone holds `transition` back, as its state and its
-/// `enabled` entry tell it (PROTOCOL.md §5.2): asked only of a transition
-/// that is not enabled and an arc of which touches a limit, so that a net
-/// without limits asks nothing more. A guard that panics as it is asked
-/// leaves none told.
-fn held_back(
-    net: &Net,
-    names: &Names,
-    transition: TransitionId,
-    enabling_degree: u32,
-) -> Option<protocol::HeldBack> {
-    if enabling_degree > 0 || !names.is_limited(transition) {
-        return None;
-    }
-    catch_unwind(AssertUnwindSafe(|| net.why_held_back(transition)))
-        .ok()
-        .flatten()
-        .and_then(|reason| names.held_back(&reason))
 }
 
 /// The entries of `now` that differ from `last`, in the order of `now`: a
@@ -310,12 +280,6 @@ pub(super) fn changed_since(
         })
         .cloned()
         .collect()
-}
-
-/// Whether one transition is enabled, a guard that panics saying no; see
-/// [`enabled`].
-pub(super) fn is_enabled(net: &Net, transition: TransitionId) -> bool {
-    catch_unwind(AssertUnwindSafe(|| net.is_enabled(transition))).unwrap_or(false)
 }
 
 /// A token event (`Added`, `Removed` or `Mutated`) as the notification the

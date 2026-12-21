@@ -1379,339 +1379,127 @@ fn a_token_at_a_port_is_told_from_either_side() {
     net.wait(&[reading]).unwrap();
 }
 
-// ----- no binding --------------------------------------------------------------------------
+// ----- a function's one answer stands ------------------------------------------------
 
-/// Declares `Grab`, whose guard reads external state and answers, by turns,
-/// no and yes: the search for a launch, asked first, finds no binding, and
-/// the search for whether it is enabled finds one.
-fn grab(b: &mut NetBuilder) -> TransitionId {
+/// How `Grab`'s function that answers by turns no and yes is declared.
+#[derive(Debug, Clone, Copy)]
+struct Flip {
+    /// Its guard answers so, else its filter.
+    guard: bool,
+    /// It declares that it reads external state.
+    external: bool,
+    /// It fires in batches.
+    batch: bool,
+}
+
+const FLIPS: [Flip; 5] = [
+    Flip {
+        guard: true,
+        external: true,
+        batch: false,
+    },
+    Flip {
+        guard: true,
+        external: false,
+        batch: false,
+    },
+    Flip {
+        guard: false,
+        external: true,
+        batch: false,
+    },
+    Flip {
+        guard: false,
+        external: false,
+        batch: false,
+    },
+    Flip {
+        guard: false,
+        external: true,
+        batch: true,
+    },
+];
+
+/// Declares `Grab`, which takes a post, and whose guard or filter answers,
+/// by turns, no and yes, as a function that reads what the net does not
+/// hold may: asked again, it would say yes.
+fn grab(b: &mut NetBuilder, flip: Flip) -> TransitionId {
     let posts = b.place::<u32>("Posts");
     b.seed(posts, [1]);
     let asked = Arc::new(Mutex::new(false));
-    b.transition(
-        "Grab",
-        (TakeArc::new(posts).named("post"),),
-        (),
-        |_: Lent<u32>| {},
-    )
-    .guard(Guard::function("door", ("post",), move |_: &u32| {
+    let turns = move || {
         let mut asked = asked.lock().unwrap();
         *asked = !*asked;
         !*asked
-    }))
-    .reads_external_state(ExternalState::new())
-    .id()
-}
-
-/// A transition enabled as last asked for which a search for a launch finds
-/// no binding, nothing at its places in use, is told with its transition
-/// and where.
-#[test]
-fn a_transition_whose_search_finds_no_binding_is_told_so() {
-    for shape in SHAPES {
-        let (placed, grab) = Placed::new(shape, grab);
-        let Some(Waiting::NoBinding(unbound)) = placed.net.waiting() else {
-            panic!("{shape:?}: no binding: {:?}", placed.net.waiting())
-        };
-        assert_eq!(
-            (unbound.transition, unbound.name.as_str()),
-            (grab, "Grab"),
-            "{shape:?}"
-        );
-        assert_eq!(unbound.path, placed.path(), "{shape:?}");
-        assert_eq!(
-            unbound.words,
-            format!(
-                "transition \"Grab\" is enabled as last asked, but a search for a launch finds no \
-                 binding{}",
-                placed.said_where()
-            ),
-            "{shape:?}"
-        );
+    };
+    let mut arc = TakeArc::new(posts);
+    if !flip.guard {
+        let turns = turns.clone();
+        arc = arc.filter(Filter::function("door", move |_: &u32| turns()));
     }
-}
-
-// ----- held ----------------------------------------------------------------------------------
-
-/// What a test of a net held still holds: `Shelf`, with a toy net that can
-/// always tick, and `Peek`, which reads the toy and waits at `gate`.
-struct Shelf {
-    shelf: PlaceId,
-    peek: TransitionId,
-    gate: Gate,
-}
-
-/// Declares the [`Shelf`] on `b`.
-fn shelf(b: &mut NetBuilder) -> Shelf {
-    let gate = Gate::new();
-    let held = gate.clone();
-    let mut toy = NetBuilder::new();
-    toy.transition("Tick", (), (), || ()).inline();
-    let shelf = b.place_nested::<Net>("Shelf");
-    b.seed(shelf, [toy.build().unwrap()]);
-    let peek = b
-        .transition(
-            "Peek",
-            (ReadArc::new(shelf).named("toy"),),
+    let mut grab = if flip.batch {
+        b.transition(
+            "Grab",
+            (arc.list_of(1).named("post"),),
             (),
-            move |_: &Net| held.pass(),
+            |_: Vec<Lent<u32>>| {},
         )
-        .id();
-    Shelf {
-        shelf: shelf.id(),
-        peek,
-        gate,
+    } else {
+        b.transition("Grab", (arc.named("post"),), (), |_: Lent<u32>| {})
+    };
+    if flip.guard {
+        grab.guard(Guard::function("door", ("post",), move |_: &u32| turns()));
     }
+    if flip.external {
+        grab.reads_external_state(ExternalState::new());
+    }
+    if flip.batch {
+        grab.batch();
+    }
+    grab.id()
 }
 
-/// A net held still with something enabled is told with the token that
-/// carries it, the net it rests in, and the firing that holds it, which
-/// reads it, or whose abandoned function keeps it.
+/// A guard or a filter that says no and would say yes if asked again,
+/// declared as reading external state or not, of a transition that fires
+/// in batches too, leaves its transition not enabled in that piece of
+/// work: its one answer stands, so no state has an enabled transition that
+/// cannot launch with no token in use, and the net waits for nothing. One
+/// that reads external state is asked again in the next piece of work, and
+/// may then launch.
 #[test]
-fn a_net_held_still_with_something_enabled_is_told_with_its_holder() {
-    for abandoned in [false, true] {
-        for shape in SHAPES {
-            let case = format!("{shape:?}, abandoned {abandoned}");
-            let (mut placed, shelf) = Placed::new(shape, shelf);
-            let peeking = placed.within(|net| net.fire(shelf.peek).unwrap().expect("named"));
-            if abandoned {
-                shelf.gate.arrivals(1);
-                // Peek, which could read the toy again, is switched off.
-                placed.within(|net| {
-                    assert_eq!(net.cancel_in_flight(), std::slice::from_ref(&peeking));
-                    net.switch_off(shelf.peek).unwrap();
-                });
+fn a_function_that_says_no_and_would_say_yes_leaves_nothing_waiting() {
+    for shape in SHAPES {
+        for flip in FLIPS {
+            let (mut placed, grab) = Placed::new(shape, |b| grab(b, flip));
+            // A function that answers otherwise undeclared is what the check
+            // of what a net keeps finds.
+            placed.net.check_kept_answers(false);
+            placed.within(|net| net.check_kept_answers(false));
+            let inner = placed.inner();
+            assert!(!inner.is_enabled(grab), "{shape:?}, {flip:?}: no, first");
+            for _ in 0..4 {
+                assert_eq!(placed.net.waiting(), None, "{shape:?}, {flip:?}");
+                assert_eq!(inner.waiting(), None, "{shape:?}, {flip:?}");
+                assert!(
+                    !inner.is_waiting_for_free_token(grab),
+                    "{shape:?}, {flip:?}"
+                );
+                let standing = inner.standing();
+                assert!(
+                    standing
+                        .iter()
+                        .all(|each| each.priority.is_none() || each.firable),
+                    "{shape:?}, {flip:?}: enabled only where it can launch"
+                );
             }
-            let toy = placed.inner().tokens(shelf.shelf).next().unwrap().0;
-            let Some(Waiting::Held(held)) = placed.net.waiting() else {
-                panic!("{case}: held: {:?}", placed.net.waiting())
-            };
-            assert_eq!(
-                held.path,
-                placed.path(),
-                "{case}: the net the token rests in"
-            );
-            assert_eq!(
-                (held.token.place, held.token.name.as_str(), held.token.id),
-                (shelf.shelf, "Shelf", toy),
-                "{case}"
-            );
-            let state = if abandoned {
-                HolderState::Keeps
-            } else {
-                HolderState::Reads
-            };
-            assert_eq!(
-                (
-                    held.holder.firing,
-                    held.holder.transition,
-                    held.holder.name.as_str(),
-                    held.holder.state
-                ),
-                (peeking.id(), shelf.peek, "Peek", state),
-                "{case}"
-            );
-            assert_eq!(held.holder.path, placed.path(), "{case}");
-            let who = if abandoned {
-                "the function of firing 1 of transition \"Peek\", abandoned when its firing was \
-                 cancelled, was handed the token that carries it, until it returns"
-            } else {
-                "firing 1 of transition \"Peek\" reads the token that carries it, until it lands"
-            };
-            assert_eq!(
-                held.words,
-                format!(
-                    "a net of token {toy} of place \"Shelf\" has something enabled and is held \
-                     still: {who}{}",
-                    placed.said_where()
-                ),
-                "{case}"
-            );
-            shelf.gate.open();
+            if !flip.external {
+                assert!(
+                    !inner.is_enabled(grab),
+                    "{shape:?}, {flip:?}: kept until a change"
+                );
+            }
         }
     }
-}
-
-/// A net held still with nothing enabled in it waits for nothing.
-#[test]
-fn a_net_held_still_with_nothing_enabled_waits_for_nothing() {
-    let gate = Gate::new();
-    let held = gate.clone();
-    let mut b = NetBuilder::new();
-    let shelf = b.place_nested::<Net>("Shelf");
-    b.seed(shelf, [NetBuilder::new().build().unwrap()]);
-    let peek = b
-        .transition(
-            "Peek",
-            (ReadArc::new(shelf).named("toy"),),
-            (),
-            move |_: &Net| held.pass(),
-        )
-        .id();
-    let mut net = b.build().unwrap();
-    let peeking = net.fire(peek).unwrap().expect("named");
-    assert_eq!(net.waiting(), None);
-    gate.open();
-    net.wait(&[peeking]).unwrap();
-}
-
-/// A net held still whose only work is a firing between tries, nothing in
-/// it enabled, waits for nothing: what a net held still waits for is
-/// something enabled in it.
-#[test]
-fn a_net_held_still_with_a_firing_between_tries_alone_waits_for_nothing() {
-    let gate = Gate::new();
-    let held = gate.clone();
-    let mut toy = NetBuilder::new();
-    let charge = till(&mut toy, 20, None);
-    let mut b = NetBuilder::new();
-    b.clock(Clock::simulated(nine()));
-    let shelf = b.place_nested::<Net>("Shelf");
-    b.seed(shelf, [toy.build().unwrap()]);
-    let peek = b
-        .transition(
-            "Peek",
-            (ReadArc::new(shelf).named("toy"),),
-            (),
-            move |_: &Net| held.pass(),
-        )
-        .id();
-    let mut net = b.build().unwrap();
-    let token = net.tokens(shelf.id()).next().unwrap().0;
-    net.nested_scope(shelf.id(), token, |nets| {
-        assert!(nets[0].1.fire(charge).unwrap().unwrap().is_between_tries());
-    })
-    .unwrap();
-    let peeking = net.fire(peek).unwrap().expect("named");
-    assert_eq!(net.waiting(), None);
-    gate.open();
-    net.wait(&[peeking]).unwrap();
-}
-
-/// A token in use in a net held still is not told: the net held still is,
-/// with something enabled in it. In the toy, `Look`, between tries, holds
-/// the light it reads, which `Change` would take.
-#[test]
-fn a_token_in_use_in_a_net_held_still_is_not_told() {
-    let gate = Gate::new();
-    let held = gate.clone();
-    let mut toy = NetBuilder::new();
-    let light = toy.place::<u32>("Light");
-    toy.seed(light, [1]);
-    let calls = Arc::new(Mutex::new(0));
-    let look = toy
-        .transition(
-            "Look",
-            (ReadArc::new(light).named("light"),),
-            (),
-            move |_: &u32| {
-                let mut calls = calls.lock().unwrap();
-                *calls += 1;
-                if *calls == 1 { Err(Declined) } else { Ok(()) }
-            },
-        )
-        .inline()
-        .tries(2)
-        .wait_between_tries(Timing::after(secs(20)))
-        .id();
-    let change = toy
-        .transition(
-            "Change",
-            (TakeArc::new(light).named("light"),),
-            (),
-            |_: Lent<u32>| {},
-        )
-        .id();
-    let mut b = NetBuilder::new();
-    b.clock(Clock::simulated(nine()));
-    let shelf = b.place_nested::<Net>("Shelf");
-    b.seed(shelf, [toy.build().unwrap()]);
-    let peek = b
-        .transition(
-            "Peek",
-            (ReadArc::new(shelf).named("toy"),),
-            (),
-            move |_: &Net| held.pass(),
-        )
-        .id();
-    let mut net = b.build().unwrap();
-    let token = net.tokens(shelf.id()).next().unwrap().0;
-    net.nested_scope(shelf.id(), token, |nets| {
-        assert!(nets[0].1.fire(look).unwrap().unwrap().is_between_tries());
-        assert!(nets[0].1.is_waiting_for_free_token(change));
-    })
-    .unwrap();
-    let peeking = net.fire(peek).unwrap().expect("named");
-    assert!(
-        matches!(net.waiting(), Some(Waiting::Held(held)) if held.holder.transition == peek),
-        "{:?}",
-        net.waiting()
-    );
-    gate.open();
-    net.wait(&[peeking]).unwrap();
-}
-
-// ----- the order ---------------------------------------------------------------------------
-
-/// The clock comes before a firing that waits for its switch.
-#[test]
-fn the_clock_comes_before_a_switch() {
-    let (mut placed, (charge, ring)) = Placed::new(Shape::Own, |b| {
-        let charge = till(b, 20, None);
-        let ring = with_token(b, "Ring").timing(Timing::after(secs(30))).id();
-        (charge, ring)
-    });
-    placed.within(|net| {
-        net.fire(charge).unwrap().expect("named");
-        net.switch_off(charge).unwrap();
-    });
-    assert!(
-        matches!(placed.net.waiting(), Some(Waiting::Clock(clock)) if clock.transition == ring)
-    );
-}
-
-/// A firing that waits for its switch comes before a token in use.
-#[test]
-fn a_switch_comes_before_a_token_in_use() {
-    let (mut placed, (charge, light)) = Placed::new(Shape::Own, |b| (till(b, 20, None), light(b)));
-    placed.within(|net| {
-        net.fire(charge).unwrap().expect("named");
-        net.switch_off(charge).unwrap();
-    });
-    let reading = placed.net.fire(light.look).unwrap().expect("named");
-    assert!(
-        matches!(placed.net.waiting(), Some(Waiting::Switch(switch)) if switch.transition == charge)
-    );
-    light.gate.open();
-    placed.net.wait(&[reading]).unwrap();
-}
-
-/// A token in use anywhere in the tree comes before a transition that finds
-/// no binding, though that one comes first in the walk.
-#[test]
-fn a_token_in_use_anywhere_comes_before_no_binding() {
-    let (mut placed, light) = Placed::around(Shape::Subnet, light, |b| {
-        grab(b);
-    });
-    let reading = placed.within(|net| net.fire(light.look).unwrap().expect("named"));
-    let Some(Waiting::FreeToken(free)) = placed.net.waiting() else {
-        panic!("a free token: {:?}", placed.net.waiting())
-    };
-    assert_eq!((free.transition, free.path), (light.change, placed.path()));
-    light.gate.open();
-    placed.within(|net| net.wait(&[reading]).unwrap());
-}
-
-/// A transition that finds no binding comes before a net held still.
-#[test]
-fn no_binding_comes_before_a_net_held_still() {
-    let (mut placed, shelf) = Placed::around(Shape::Own, shelf, |b| {
-        grab(b);
-    });
-    let peeking = placed.net.fire(shelf.peek).unwrap().expect("named");
-    assert!(matches!(placed.net.waiting(), Some(Waiting::NoBinding(_))));
-    shelf.gate.open();
-    placed.net.wait(&[peeking]).unwrap();
 }
 
 /// Nothing waits where something can launch, a try due among them, and

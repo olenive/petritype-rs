@@ -225,7 +225,7 @@ impl Net {
         if transition.0 as usize >= self.transitions.len() {
             return None;
         }
-        self.begin_need();
+        let _work = self.begin_need();
         Some(self.wait_of(transition.0 as usize)?.start)
     }
 
@@ -238,7 +238,7 @@ impl Net {
         if transition.0 as usize >= self.transitions.len() {
             return None;
         }
-        self.begin_need();
+        let _work = self.begin_need();
         self.wait_of(transition.0 as usize)?.due?.ok()
     }
 
@@ -250,7 +250,7 @@ impl Net {
         if transition.0 as usize >= self.transitions.len() {
             return false;
         }
-        self.begin_need();
+        let _work = self.begin_need();
         self.wait_of(transition.0 as usize)
             .is_some_and(|wait| matches!(wait.due, Some(Err(()))))
     }

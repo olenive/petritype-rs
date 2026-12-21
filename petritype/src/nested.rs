@@ -1485,7 +1485,7 @@ impl Net {
     /// will ever step them. The other three rules decide only the order of
     /// the firings, so they count alike here.
     pub fn is_quiescent_deep(&self) -> bool {
-        self.begin_need();
+        let _work = self.begin_need();
         !self.readiness().busy
     }
 

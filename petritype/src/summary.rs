@@ -65,8 +65,11 @@ pub(crate) struct Summary {
     /// step enters, holds until, on the tree's clock.
     pub(crate) until: Option<SystemTime>,
     /// Whether a transition here or in a net at rest inside reads external
-    /// state: then what can launch is asked again at every need.
+    /// state: then what can launch is asked again in every piece of work.
     pub(crate) external: bool,
+    /// The piece of work of the tree it was worked out in
+    /// ([`Work`](crate::clock::Work)).
+    pub(crate) work: u64,
     /// The due instant of each timed transition here, or in a net a step
     /// enters and no firing here holds still, that is enabled, due or not
     /// yet, and each instant of [`between`](Summary::between): what a run
@@ -86,8 +89,8 @@ pub(crate) struct Summary {
 }
 
 /// What a run that last looked at the clock's reading `since`, and found
-/// nothing to do, works out as it is about to end or sleep, from one
-/// asking of what reads external state ([`Net::waking`]).
+/// nothing to do, works out as it is about to end or sleep, in the piece
+/// of work of its round ([`Net::waking`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Waking {
     /// When it wakes to look again: the earliest of the instants
@@ -102,8 +105,9 @@ pub(crate) struct Waking {
     /// next try or the deadline of a firing between tries in a net of the
     /// tree no firing holds still, came due after `since` or is due later.
     pub(crate) due_later: bool,
-    /// Whether something can launch now, by the answers just asked: what
-    /// read external state may answer otherwise than it did at the look.
+    /// Whether something can launch now, by the answers of the round's
+    /// piece of work: otherwise than at the look only where the net changed
+    /// since.
     pub(crate) can_launch: bool,
 }
 
@@ -326,7 +330,7 @@ impl Net {
     /// function taken on from a net this one replaced, or abandoned in a
     /// net around it, which no list here holds, is counted while it runs.
     pub fn in_flight_summary(&self) -> InFlightSummary {
-        self.begin_need();
+        let _work = self.begin_need();
         let summary = self.summary();
         let elsewhere = self.abandoned_elsewhere(&summary).len();
         InFlightSummary {
@@ -352,11 +356,12 @@ impl Net {
 
     /// This net's summary with its readiness: whether something can launch
     /// or is enabled, from its kept answers, and the earliest time one holds
-    /// until. A net that reads external state, here or inside, asks again.
+    /// until. A net that reads external state, here or inside, asks again
+    /// in each piece of work.
     pub(crate) fn readiness(&self) -> Arc<Summary> {
         self.forget_held();
         if let Some(kept) = self.kept.readiness()
-            && !kept.external
+            && (!kept.external || kept.work == self.clock.work())
             && kept.until.is_none_or(|until| self.now() < until)
         {
             return kept;
@@ -471,11 +476,12 @@ impl Net {
     /// readiness of the nets a deep step enters, theirs worked out afresh as
     /// well where `fresh`.
     fn readiness_now(&self, fresh: bool) -> Summary {
-        // What reads outside the net is asked again whenever this is worked
-        // out.
-        self.forget_external();
+        // What reads outside the net is asked again in each piece of work,
+        // and a timed transition so asked is noted again.
+        self.pend_external();
         let mut readiness = Summary {
             external: self.kept.reads_external(),
+            work: self.clock.work(),
             ..Summary::default()
         };
         for (index, slot) in self.transitions.iter().enumerate() {
@@ -568,10 +574,10 @@ impl Net {
     }
 
     /// What a run that last looked at the clock's reading `since`, and
-    /// found nothing to do, works out as it is about to end or sleep,
-    /// asking what reads external state once more ([`Waking`]).
+    /// found nothing to do, works out as it is about to end or sleep, in
+    /// the piece of work of its round ([`Waking`]).
     pub(crate) fn waking(&self, since: SystemTime) -> Waking {
-        self.begin_need();
+        let _work = self.begin_need();
         let readiness = self.readiness();
         let due = readiness.first_due_after(since);
         Waking {
@@ -626,7 +632,7 @@ impl Net {
     /// Whether something firable here, or in a net a deep step enters, can
     /// launch now, asked afresh.
     pub(crate) fn can_launch_now(&self) -> bool {
-        self.begin_need();
+        let _work = self.begin_need();
         self.can_launch_deep()
     }
 
@@ -646,9 +652,10 @@ impl Net {
     /// ([`drivers::run_indefinitely`](crate::drivers::run_indefinitely))
     /// wakes then, and a run that ends does not wait for it.
     ///
-    /// Asking works out afresh what reads external state, here and inside.
+    /// Asking is one piece of work: what reads external state, here and
+    /// inside, is asked again, once.
     pub fn recheck_in(&self) -> Option<std::time::Duration> {
-        self.begin_need();
+        let _work = self.begin_need();
         let at = self.recheck_at()?;
         self.clock.shared().real_time_until(at)
     }

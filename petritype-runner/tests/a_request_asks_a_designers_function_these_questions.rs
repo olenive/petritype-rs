@@ -173,76 +173,50 @@ fn act(situation: &'static str, external: bool, acts: &[&str], expected: &str) {
 #[rustfmt::skip]
 fn can_launch() {
     act(CAN_LAUNCH, false, &[GET_STATE], "
-        key(Jobs:1) key(Jobs:2) -- state, the tokens; other: each token is listed
+        key(Jobs:1) key(Jobs:2) -- the tokens; other: each token is listed
     ");
     act(CAN_LAUNCH, false, &[STEP], "
-        key(Jobs:1)                       -- launch
-        function(1) placement(10)         -- function
-        key(Done:10)                      -- landing; other: the token made
-        =key(Done:10)                     -- telling the token made; again: no key is kept beside its token
-        key(Jobs:2) filter(2) guard(2)    -- telling enabled, standing: launch search; other: the job that stayed
-        priority(2)                       -- telling enabled, standing: priority
-        =key(Jobs:2) =filter(2) =guard(2) -- telling enabled, enabling_degree: degree search; again: it starts from the first token
+        key(Jobs:1) function(1) placement(10) key(Done:10) -- launch, function, landing; other: the token made
+        =key(Done:10)                                      -- telling the token made; again: no key is kept beside its token
+        key(Jobs:2) filter(2) guard(2) priority(2)         -- telling enabled; other: the job that stayed
     ");
     act(CAN_LAUNCH, false, &[START], "
-        key(Jobs:1)                       -- launch
-        function(1) placement(10)         -- function
-        key(Done:10)                      -- landing; other: the token made
-        =key(Done:10)                     -- telling the token made; again: no key is kept beside its token
-        key(Jobs:2) filter(2) guard(2)    -- telling enabled, standing: launch search; other: the job that stayed
-        priority(2)                       -- telling enabled, standing: priority
-        =key(Jobs:2) =filter(2) =guard(2) -- telling enabled, enabling_degree: degree search; again: it starts from the first token
-        =key(Jobs:2)                      -- launch; again: no key is kept beside its token
-        function(2) placement(20)         -- function; other: the next firing
-        key(Done:20)                      -- landing; other: the token made
-        =key(Done:20)                     -- telling the token made; again: no key is kept beside its token
+        key(Jobs:1) function(1) placement(10) key(Done:10) -- launch, function, landing; other: the token made
+        =key(Done:10)                                      -- telling the token made; again: no key is kept beside its token
+        key(Jobs:2) filter(2) guard(2) priority(2)         -- telling enabled; other: the job that stayed
+        =key(Jobs:2)                                       -- launch; again: no key is kept beside its token
+        function(2) placement(20) key(Done:20)             -- function, landing; other: the next firing
+        =key(Done:20)                                      -- telling the token made; again: no key is kept beside its token
     ");
 }
 
-/// The same, `Work` declaring that it reads external state.
+/// The same, `Work` declaring that it reads external state: a state, a
+/// step and each turn of a run ask it afresh, once each.
 #[test]
 #[rustfmt::skip]
 fn can_launch_declaring_external_state() {
     act(CAN_LAUNCH, true, &[GET_STATE], "
-        key(Jobs:1) filter(1) key(Jobs:2) filter(2) guard(1)      -- state, standing: launch search; other: each job, then each choice until one passes
-        priority(1)                                               -- state, standing: priority
-        =key(Jobs:1) =filter(1) =key(Jobs:2) =filter(2) =guard(1) -- state, enabling_degree: launch search; again: each question forgets the last
-        =key(Jobs:1) =filter(1) =key(Jobs:2) =filter(2) =guard(1) -- state, enabling_degree: degree search; again: it starts from the first token
-        =key(Jobs:1) =filter(1) =key(Jobs:2) =filter(2) =guard(1) -- state, is_enabled: launch search; again: each question forgets the last
-        =key(Jobs:1) =key(Jobs:2)                                 -- state, the tokens; again: no key is kept beside its token
-        =key(Jobs:1) =filter(1) =key(Jobs:2) =filter(2) =guard(1) -- state, waiting: launch search; again: each question forgets the last
-        =priority(1)                                              -- state, waiting: priority; again: each question forgets the last
+        key(Jobs:1) filter(1) guard(1) priority(1) -- the state, one piece of work
+        =key(Jobs:1)                               -- the tokens; again: no key is kept beside its token
+        key(Jobs:2)                                -- other: each token is listed
     ");
     act(CAN_LAUNCH, true, &[STEP], "
-        key(Jobs:1) filter(1) key(Jobs:2) filter(2) guard(1)      -- choice: launch search; other: each job, then each choice until one passes
-        priority(1)                                               -- choice: priority
-        =key(Jobs:1) =filter(1) =key(Jobs:2) =filter(2) =guard(1) -- launch: launch search; again: the launch forgets what the choice worked out
-        =key(Jobs:1)                                              -- launch; again: no key is kept beside its token
-        function(1) placement(10)                                 -- function
-        key(Done:10)                                              -- landing; other: the token made
-        =key(Done:10)                                             -- telling the token made; again: no key is kept beside its token
-        =key(Jobs:2) =filter(2) guard(2)                          -- telling enabled, standing: launch search; again: after the firing the search starts over; other: the job that stayed
-        priority(2)                                               -- telling enabled, standing: priority; other: the next firing
-        =key(Jobs:2) =filter(2) =guard(2)                         -- telling enabled, enabling_degree: launch search; again: each question forgets the last
-        =key(Jobs:2) =filter(2) =guard(2)                         -- telling enabled, enabling_degree: degree search; again: it starts from the first token
+        key(Jobs:1) filter(1) guard(1) priority(1) -- choice
+        =key(Jobs:1)                               -- launch; again: no key is kept beside its token
+        function(1) placement(10) key(Done:10)     -- function, landing; other: the token made
+        =key(Done:10)                              -- telling the token made; again: no key is kept beside its token
+        key(Jobs:2) filter(2) guard(2) priority(2) -- telling enabled; other: the job that stayed
     ");
     act(CAN_LAUNCH, true, &[START], "
-        key(Jobs:1) filter(1) key(Jobs:2) filter(2) guard(1) -- choice: launch search; other: each job, then each choice until one passes
-        priority(1)                                          -- choice: priority
-        =key(Jobs:1)                                         -- launch; again: no key is kept beside its token
-        function(1) placement(10)                            -- function
-        key(Done:10)                                         -- landing; other: the token made
-        =key(Done:10)                                        -- telling the token made; again: no key is kept beside its token
-        =key(Jobs:2) =filter(2) guard(2)                     -- telling enabled, standing: launch search; again: after the firing the search starts over; other: the job that stayed
-        priority(2)                                          -- telling enabled, standing: priority; other: the next firing
-        =key(Jobs:2) =filter(2) =guard(2)                    -- telling enabled, enabling_degree: launch search; again: each question forgets the last
-        =key(Jobs:2) =filter(2) =guard(2)                    -- telling enabled, enabling_degree: degree search; again: it starts from the first token
-        =key(Jobs:2) =filter(2) =guard(2)                    -- choice: launch search; again: it forgets what the choice worked out
-        =priority(2)                                         -- choice: priority; again: each question forgets the last
-        =key(Jobs:2)                                         -- launch; again: no key is kept beside its token
-        function(2) placement(20)                            -- function; other: the next firing
-        key(Done:20)                                         -- landing; other: the token made
-        =key(Done:20)                                        -- telling the token made; again: no key is kept beside its token
+        key(Jobs:1) filter(1) guard(1) priority(1)     -- choice
+        =key(Jobs:1)                                   -- launch; again: no key is kept beside its token
+        function(1) placement(10) key(Done:10)         -- function, landing; other: the token made
+        =key(Done:10)                                  -- telling the token made; again: no key is kept beside its token
+        key(Jobs:2) filter(2) guard(2) priority(2)     -- telling enabled; other: the job that stayed
+        =key(Jobs:2) =filter(2) =guard(2) =priority(2) -- the next turn's choice; again: a new piece of work
+        =key(Jobs:2)                                   -- launch; again: no key is kept beside its token
+        function(2) placement(20) key(Done:20)         -- function, landing; other: the next firing
+        =key(Done:20)                                  -- telling the token made; again: no key is kept beside its token
     ");
 }
 
@@ -251,59 +225,30 @@ fn can_launch_declaring_external_state() {
 #[rustfmt::skip]
 fn second_token_accepted() {
     act(SECOND_TOKEN_ACCEPTED, false, &[GET_STATE], "
-        key(Jobs:1) key(Jobs:2) -- state, the tokens; other: each token is listed
+        key(Jobs:1) key(Jobs:2) -- the tokens; other: each token is listed
     ");
     act(SECOND_TOKEN_ACCEPTED, false, &[STEP, START], "
-        key(Jobs:2)                       -- launch
-        key(Done:20)                      -- landing; other: the token made
-        =key(Done:20)                     -- telling the token made; again: no key is kept beside its token
-        key(Jobs:1) filter(1) guard(1)    -- telling enabled, standing: launch search; other: the job that stayed
-        =key(Jobs:1) =filter(1) =guard(1) -- telling enabled, standing: enabling search; again: it asks what the launch search asked
-        =key(Jobs:1) =filter(1) =guard(1) -- telling enabled, enabling_degree: degree search; again: it starts from the first token
+        key(Jobs:2) key(Done:20)       -- launch, landing; other: the token made
+        =key(Done:20)                  -- telling the token made; again: no key is kept beside its token
+        key(Jobs:1) filter(1) guard(1) -- telling enabled; other: the job that stayed
     ");
 }
 
-/// Job 1, which the guard refuses: `Work` is not enabled.
+/// Job 1, which the guard refuses: `Work` is not enabled. What `load`
+/// worked out is kept; with external state declared, each request asks once.
 #[test]
 #[rustfmt::skip]
 fn guard_says_no() {
     act(GUARD_SAYS_NO, false, &[GET_STATE], "
-        key(Jobs:1) -- state, the tokens
+        key(Jobs:1) -- the tokens
     ");
     act(GUARD_SAYS_NO, false, &[STEP, START], "");
-}
-
-/// The same, `Work` declaring that it reads external state.
-#[test]
-#[rustfmt::skip]
-fn guard_says_no_declaring_external_state() {
     act(GUARD_SAYS_NO, true, &[GET_STATE], "
-        key(Jobs:1) filter(1) guard(1)    -- state, standing: launch search
-        =key(Jobs:1) =filter(1) =guard(1) -- state, standing: enabling search; again: it asks what the launch search asked
-        =key(Jobs:1) =filter(1) =guard(1) -- state, enabling_degree: launch search; again: each question forgets the last
-        =key(Jobs:1) =filter(1) =guard(1) -- state, enabling_degree: enabling search; again: it asks what the launch search asked
-        =key(Jobs:1) =filter(1) =guard(1) -- state, enabling_degree: degree search; again: it starts from the first token
-        =key(Jobs:1) =filter(1) =guard(1) -- state, is_enabled, at degree 0: launch search; again: each question forgets the last
-        =key(Jobs:1) =filter(1) =guard(1) -- state, is_enabled, at degree 0: enabling search; again: it asks what the launch search asked
-        =key(Jobs:1) =filter(1) =guard(1) -- state, is_enabled: launch search; again: each question forgets the last
-        =key(Jobs:1) =filter(1) =guard(1) -- state, is_enabled: enabling search; again: it asks what the launch search asked
-        =key(Jobs:1)                      -- state, the tokens; again: no key is kept beside its token
-        =key(Jobs:1) =filter(1) =guard(1) -- state, waiting: launch search; again: each question forgets the last
-        =key(Jobs:1) =filter(1) =guard(1) -- state, waiting: enabling search; again: it asks what the launch search asked
-        =key(Jobs:1) =filter(1) =guard(1) -- state, waiting, the clock: launch search; again: each question forgets the last
-        =key(Jobs:1) =filter(1) =guard(1) -- state, waiting, the clock: enabling search; again: it asks what the launch search asked
+        key(Jobs:1) filter(1) guard(1) -- the state, one piece of work
+        =key(Jobs:1)                   -- the tokens; again: no key is kept beside its token
     ");
-    act(GUARD_SAYS_NO, true, &[STEP], "
-        key(Jobs:1) filter(1) guard(1)    -- choice: launch search
-        =key(Jobs:1) =filter(1) =guard(1) -- choice: enabling search; again: it asks what the launch search asked
-    ");
-    act(GUARD_SAYS_NO, true, &[START], "
-        key(Jobs:1) filter(1) guard(1)    -- choice: launch search
-        =key(Jobs:1) =filter(1) =guard(1) -- choice: enabling search; again: it asks what the launch search asked
-        =key(Jobs:1) =filter(1) =guard(1) -- at rest, waiting: launch search; again: it forgets what the choice worked out
-        =key(Jobs:1) =filter(1) =guard(1) -- at rest, waiting: enabling search; again: it asks what the launch search asked
-        =key(Jobs:1) =filter(1) =guard(1) -- at rest, waiting, the clock: launch search; again: it forgets what the choice worked out
-        =key(Jobs:1) =filter(1) =guard(1) -- at rest, waiting, the clock: enabling search; again: it asks what the launch search asked
+    act(GUARD_SAYS_NO, true, &[STEP, START], "
+        key(Jobs:1) filter(1) guard(1) -- the choice, and what a run at rest waits for
     ");
 }
 
@@ -313,37 +258,16 @@ fn guard_says_no_declaring_external_state() {
 #[rustfmt::skip]
 fn token_in_use() {
     act(TOKEN_IN_USE, false, &[GET_STATE], "
-        key(Jobs:1)  -- state, the token of the firing in flight
-        =key(Jobs:1) -- state, the tokens; again: no key is kept beside its token
+        key(Jobs:1)  -- the token of the firing in flight
+        =key(Jobs:1) -- the tokens; again: no key is kept beside its token
     ");
     act(TOKEN_IN_USE, false, &[STEP], "");
-}
-
-/// The same, `Work` declaring that it reads external state.
-#[test]
-#[rustfmt::skip]
-fn token_in_use_declaring_external_state() {
     act(TOKEN_IN_USE, true, &[GET_STATE], "
-        key(Jobs:1) filter(1)             -- state, standing: launch search
-        =key(Jobs:1) =filter(1) guard(1)  -- state, standing: enabling search; again: it asks what the launch search asked
-        priority(1)                       -- state, standing: priority
-        =key(Jobs:1) =filter(1)           -- state, enabling_degree: launch search; again: each question forgets the last
-        =key(Jobs:1) =filter(1) =guard(1) -- state, enabling_degree: enabling search; again: it asks what the launch search asked
-        =key(Jobs:1) =filter(1)           -- state, enabling_degree: degree search; again: it starts from the first token
-        =key(Jobs:1) =filter(1)           -- state, is_enabled, at degree 0: launch search; again: each question forgets the last
-        =key(Jobs:1) =filter(1) =guard(1) -- state, is_enabled, at degree 0: enabling search; again: it asks what the launch search asked
-        =key(Jobs:1) =filter(1)           -- state, is_enabled: launch search; again: each question forgets the last
-        =key(Jobs:1) =filter(1) =guard(1) -- state, is_enabled: enabling search; again: it asks what the launch search asked
-        =key(Jobs:1)                      -- state, the token of the firing in flight; again: no key is kept beside its token
-        =key(Jobs:1)                      -- state, the tokens; again: no key is kept beside its token
-        =key(Jobs:1) =filter(1)           -- state, waiting: launch search; again: each question forgets the last
-        =key(Jobs:1) =filter(1) =guard(1) -- state, waiting: enabling search; again: it asks what the launch search asked
-        =priority(1)                      -- state, waiting: priority; again: each question forgets the last
+        key(Jobs:1) filter(1) guard(1) priority(1) -- the state, one piece of work
+        =key(Jobs:1) =key(Jobs:1)                  -- the token in flight, the tokens; again: no key is kept beside its token
     ");
     act(TOKEN_IN_USE, true, &[STEP], "
-        key(Jobs:1) filter(1)            -- choice: launch search
-        =key(Jobs:1) =filter(1) guard(1) -- choice: enabling search; again: it asks what the launch search asked
-        priority(1)                      -- choice: priority
+        key(Jobs:1) filter(1) guard(1) priority(1) -- choice
     ");
 }
 
@@ -352,8 +276,7 @@ fn token_in_use_declaring_external_state() {
 #[rustfmt::skip]
 fn output_place_full() {
     act(OUTPUT_PLACE_FULL, false, &[GET_STATE], "
-        key(Jobs:1) filter(1) guard(1) -- state, why_held_back: search without limits
-        =key(Jobs:1) key(Done:0)       -- state, the tokens; again: no key is kept beside its token; other: each token is listed
+        key(Jobs:1) key(Done:0) -- the tokens; other: each token is listed
     ");
     act(OUTPUT_PLACE_FULL, false, &[STEP, START], "");
 }
@@ -364,12 +287,11 @@ fn output_place_full() {
 #[rustfmt::skip]
 fn two_arcs() {
     act(TWO_ARCS, false, &[GET_STATE], "
-        key(Jobs:1) -- state, the tokens
+        key(Jobs:1) -- the tokens
     ");
     act(TWO_ARCS, false, &[STEP, START], "
-        key(Jobs:1)   -- launch
-        key(Done:10)  -- landing; other: the token made
-        =key(Done:10) -- telling the token made; again: no key is kept beside its token
+        key(Jobs:1) key(Done:10) -- launch, landing; other: the token made
+        =key(Done:10)            -- telling the token made; again: no key is kept beside its token
     ");
 }
 
@@ -379,33 +301,27 @@ fn two_arcs() {
 #[rustfmt::skip]
 fn auto_concurrency_two() {
     act(AUTO_CONCURRENCY_TWO, false, &[GET_STATE], "
-        key(Jobs:1) key(Jobs:2) -- state, the tokens; other: each token is listed
+        key(Jobs:1) key(Jobs:2) -- the tokens; other: each token is listed
     ");
     act(AUTO_CONCURRENCY_TWO, false, &[STEP], "
-        selector(Work)                 -- choice
-        key(Jobs:1)                    -- launch
-        key(Jobs:2) filter(2) guard(2) -- choice after the launch: launch search; other: the job that stayed
-        priority(2)                    -- choice after the launch: priority
-        =selector(Work)                -- choice; again: by design, a choice for each launch
-        =key(Jobs:2)                   -- launch; again: no key is kept beside its token
-        key(Done:10)                   -- landing; other: the token made
-        =key(Done:10)                  -- telling the token made; again: no key is kept beside its token
-        key(Done:20)                   -- landing; other: the token made
-        =key(Done:20)                  -- telling the token made; again: no key is kept beside its token
+        selector(Work) key(Jobs:1)                 -- choice, launch
+        key(Jobs:2) filter(2) guard(2) priority(2) -- choice after the launch; other: the job that stayed
+        =selector(Work)                            -- again: by design, a choice for each launch
+        =key(Jobs:2)                               -- launch; again: no key is kept beside its token
+        key(Done:10)                               -- landing; other: the token made
+        =key(Done:10)                              -- telling the token made; again: no key is kept beside its token
+        key(Done:20)                               -- landing; other: the token made
+        =key(Done:20)                              -- telling the token made; again: no key is kept beside its token
     ");
     act(AUTO_CONCURRENCY_TWO, false, &[START], "
-        selector(Work)                    -- choice
-        key(Jobs:1)                       -- launch
-        key(Done:10)                      -- landing; other: the token made
-        =key(Done:10)                     -- telling the token made; again: no key is kept beside its token
-        key(Jobs:2) filter(2) guard(2)    -- telling enabled, standing: launch search; other: the job that stayed
-        priority(2)                       -- telling enabled, standing: priority
-        =key(Jobs:2) =filter(2) =guard(2) -- telling enabled, enabling_degree: degree search; again: it starts from the first token
-        =key(Jobs:2) =filter(2)           -- telling enabled, enabling_degree: degree search; again: every job again, the first binding set aside
-        =selector(Work)                   -- choice; again: by design, a choice for each launch
-        =key(Jobs:2)                      -- launch; again: no key is kept beside its token
-        key(Done:20)                      -- landing; other: the token made
-        =key(Done:20)                     -- telling the token made; again: no key is kept beside its token
+        selector(Work) key(Jobs:1)                 -- choice, launch
+        key(Done:10)                               -- landing; other: the token made
+        =key(Done:10)                              -- telling the token made; again: no key is kept beside its token
+        key(Jobs:2) filter(2) guard(2) priority(2) -- telling enabled; other: the job that stayed
+        =selector(Work)                            -- again: by design, a choice for each launch
+        =key(Jobs:2)                               -- launch; again: no key is kept beside its token
+        key(Done:20)                               -- landing; other: the token made
+        =key(Done:20)                              -- telling the token made; again: no key is kept beside its token
     ");
 }
 
@@ -416,24 +332,22 @@ fn auto_concurrency_two() {
 #[rustfmt::skip]
 fn timed() {
     act(TIMED, false, &[LOAD], "
-        key(Jobs:1)                       -- a token enters
-        =key(Jobs:1) filter(1) guard(1)   -- noting the timed transition: launch search; again: no key is kept beside its token
-        timing(+0s)                       -- noting the timed transition
-        =timing(+0s)                      -- the clock is set, noting the timed transition; again: the clock load gives starts every wait over
-        priority(1)                       -- first enabled set, standing: priority
-        =key(Jobs:1) =filter(1) =guard(1) -- first enabled set, enabling_degree: degree search; again: it starts from the first token
+        key(Jobs:1)                     -- a token enters
+        =key(Jobs:1) filter(1) guard(1) -- noting the timed transition; again: no key is kept beside its token
+        timing(+0s)                     -- noting the timed transition
+        =timing(+0s)                    -- the clock is set; again: the clock load gives starts every wait over
+        priority(1)                     -- the first enabled set
     ");
     act(TIMED, false, &[GET_STATE], "
-        key(Jobs:1) -- state, the tokens
+        key(Jobs:1) -- the tokens
     ");
     act(TIMED, false, &[STEP], "");
     act(TIMED, false, &[START], "
-        deadline(+30s) key(Jobs:1) -- launch
-        function(1)                -- function
-        wait(+30s,try1)            -- the try failed
-        =function(1)               -- the next try; again: by design, the second try of the same firing
-        key(Done:10)               -- landing; other: the token made
-        =key(Done:10)              -- telling the token made; again: no key is kept beside its token
+        deadline(+30s) key(Jobs:1) function(1) -- launch, function
+        wait(+30s,try1)                        -- the try failed
+        =function(1)                           -- again: by design, the second try of the same firing
+        key(Done:10)                           -- landing; other: the token made
+        =key(Done:10)                          -- telling the token made; again: no key is kept beside its token
     ");
 }
 
@@ -443,27 +357,23 @@ fn timed() {
 #[rustfmt::skip]
 fn inhibitor_and_survey() {
     act(INHIBITOR_AND_SURVEY, false, &[GET_STATE], "
-        key(Jobs:1) -- state, the tokens
+        key(Jobs:1) -- the tokens
     ");
     act(INHIBITOR_AND_SURVEY, false, &[STEP, START], "
-        key(Jobs:1)          -- launch
-        key(Done:10)         -- landing; other: the token made
-        =key(Done:10)        -- telling the token made; again: no key is kept beside its token
-        inhibitor_filter(7)  -- telling enabled, standing: launch search
-        =inhibitor_filter(7) -- telling enabled, standing: enabling search; again: it asks what the launch search asked
-        =inhibitor_filter(7) -- telling enabled, enabling_degree: degree search; again: it starts from the first token
+        key(Jobs:1) key(Done:10) -- launch, landing; other: the token made
+        =key(Done:10)            -- telling the token made; again: no key is kept beside its token
+        inhibitor_filter(7)      -- telling enabled
     ");
 }
 
-/// A yard holding a net, the bench with job 1: the questions are asked of
-/// the net inside, the acts made on the yard.
+/// A yard holding a net, the bench with job 1: the acts are made on the
+/// yard.
 #[test]
 #[rustfmt::skip]
 fn net_inside() {
     act(NET_INSIDE, false, &[GET_STATE, STEP], "");
     act(NET_INSIDE, false, &[START], "
-        key(Jobs:1)   -- launch
-        key(Done:10)  -- landing; other: the token made
-        =key(Done:10) -- telling the token made; again: no key is kept beside its token
+        key(Jobs:1) key(Done:10) -- launch, landing; other: the token made
+        =key(Done:10)            -- telling the token made; again: no key is kept beside its token
     ");
 }

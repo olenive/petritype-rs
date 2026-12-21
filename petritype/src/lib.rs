@@ -471,8 +471,9 @@
 //!   switch, its own firings. So a guard, a filter and a priority depend
 //!   only on the tokens they are handed and the parameters they name, and a
 //!   key function only on its token, unless the transition declares
-//!   [`TransitionBuilder::reads_external_state`]: then it is asked again at
-//!   every choice and reading. A lock inside a token, changed without the
+//!   [`TransitionBuilder::reads_external_state`]: then it is asked again in
+//!   each piece of work, a choice, a step, a round of a run or a reading,
+//!   and once only within one. A lock inside a token, changed without the
 //!   net knowing, is external state; where outside state can be a parameter
 //!   or a token, that is better, being drawn and followed exactly.
 //!   [`Net::check_kept_answers`] has a net check what it keeps, for tests.

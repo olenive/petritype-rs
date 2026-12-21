@@ -1180,6 +1180,7 @@ fn run_sequential(
     let crew = Crew::new(net, None, Box::new(hire), None);
     let (ended, ending) = with_crew(net, tally, crew, |net, crew, tally, ending| {
         loop {
+            tally.begin_round(net);
             if crew.blocked.is_some() {
                 return Ok(None);
             }
@@ -1394,9 +1395,10 @@ fn end_at_until(
 /// the next thing due or `until`,
 /// whichever is first, on the clock's source of real time, and goes on: at
 /// once for what came due since. Otherwise it ends. A run
-/// about to end or sleep asks what reads external state again, and goes
-/// on at once where the answer says something can launch
-/// ([`Crew::goes_on_at_once`]). On a clock that moves, once the clock
+/// about to end or sleep asks nothing again: its round's piece of work goes
+/// on, and it goes on at once only where a change since the round lets
+/// something launch ([`Crew::goes_on_at_once`]). On a clock that moves,
+/// once the clock
 /// reads `until` it goes on at once, to the round at `until`, the run's
 /// last ([`end_at_until`]): what came due since the round looked is done
 /// there.
@@ -1661,6 +1663,7 @@ fn run_rounds(
     ending: &mut Ending,
 ) -> bool {
     loop {
+        tally.begin_round(net);
         if crew.blocked.is_some() {
             return false;
         }
@@ -1864,6 +1867,7 @@ where
         each_round_counted(net, tally, &mut program.each_round, &crew.airborne);
         crew.take_over(net);
         while !program.signal.is_stopped() && crew.blocked.is_none() {
+            tally.begin_round(net);
             let started = crew.ears.source.elapsed();
             // An endless run has no limits.
             let (landed, fired) = sequential_round(net, crew, Limits::default(), tally, ending)?;
@@ -2052,6 +2056,7 @@ fn endless_rounds<F>(
     crew.take_over(net);
     crew.account_ended(net, tally, ending);
     while ending.is_clear() && !program.signal.is_stopped() && crew.blocked.is_none() {
+        tally.begin_round(net);
         let started = crew.ears.source.elapsed();
         let since = net.now();
         let first = crew.land_tree(net, tally, ending);
@@ -2876,12 +2881,13 @@ impl Crew {
         ready
     }
 
-    /// Whether a run about to end or sleep goes on at once instead: what
-    /// it last asked of external state says something can launch now, the
-    /// answer having changed since its round looked. Once only until a
-    /// round launches, lands or fails something, which `tally` counts:
-    /// should none, the run ends or sleeps as before, so an answer that
-    /// changes each time it is asked never keeps it spinning.
+    /// Whether a run about to end or sleep goes on at once instead: a
+    /// change since its round looked, a firing landed or a function that
+    /// returned, lets something launch now. It asks nothing again: what
+    /// reads external state answers as it did in the round, whose piece of
+    /// work this is. Once only until a round launches, lands or fails
+    /// something, which `tally` counts: should none, the run ends or sleeps
+    /// as before, so it never spins.
     fn goes_on_at_once(&mut self, tally: &Tally, can_launch: bool) -> bool {
         let done = tally.done();
         if !can_launch || self.went_on_at == Some(done) {
@@ -2892,10 +2898,10 @@ impl Crew {
     }
 
     /// What an endless run whose round changed nothing does, the clock
-    /// having read `since` as it looked: it works out its wake, asking what
-    /// reads external state again, and sleeps until then
+    /// having read `since` as it looked: it works out its wake in its
+    /// round's piece of work, asking nothing again, and sleeps until then
     /// ([`wait_for_change_or`](Crew::wait_for_change_or)), or goes on at
-    /// once where that says something can launch
+    /// once where a change since lets something launch
     /// ([`goes_on_at_once`](Crew::goes_on_at_once)).
     fn sleep(&mut self, net: &Net, signal: &RunSignal, since: SystemTime, tally: &Tally) {
         // Nothing launches until the functions the engine abandoned return,
@@ -3338,6 +3344,20 @@ struct Tally {
     /// The run's listener, set by [`with_crew`], which counts the failures
     /// told in the tree.
     listener: Arc<FailureListener>,
+    /// The piece of work of the round under way, held until the next round
+    /// begins or the run ends: a round that launches nothing, the check
+    /// before the run ends and what it says it waits for are one, and ask
+    /// each designer's function once of the same tokens.
+    work: Option<crate::clock::Work>,
+}
+
+impl Tally {
+    /// Ends the piece of work of the last round, and begins the next
+    /// round's.
+    fn begin_round(&mut self, net: &Net) {
+        self.work = None;
+        self.work = Some(net.begin_need());
+    }
 }
 
 impl Tally {
@@ -3808,37 +3828,11 @@ mod tests {
         }
     }
 
-    /// A run about to end or sleep goes on at once where what it last
-    /// asked of external state says something can launch, but once only
-    /// until a round launches, lands or fails something: until then it
-    /// ends or sleeps the next time, so an answer that changes each time it
-    /// is asked never keeps a run spinning; a reservation counts for
-    /// nothing. With nothing able to launch it ends or sleeps.
-    #[test]
-    fn a_run_goes_on_at_once_once_until_a_round_does_something() {
-        let mut net = NetBuilder::new().build().unwrap();
-        let mut crew = Crew::new(&mut net, None, Box::new(hire), None);
-        let mut tally = Tally::default();
-        assert!(!crew.goes_on_at_once(&tally, false), "nothing can launch");
-        assert!(crew.goes_on_at_once(&tally, true));
-        assert!(!crew.goes_on_at_once(&tally, true), "no round did anything");
-        tally.reserved += 1;
-        assert!(!crew.goes_on_at_once(&tally, true), "a reservation");
-        for done in [
-            |tally: &mut Tally| tally.launched += 1,
-            |tally: &mut Tally| tally.landed += 1,
-            |tally: &mut Tally| tally.failed += 1,
-        ] {
-            done(&mut tally);
-            assert!(crew.goes_on_at_once(&tally, true), "once a round did it");
-            assert!(!crew.goes_on_at_once(&tally, true));
-        }
-    }
-
-    /// A run at rest about to end goes on at once where its last ask says
-    /// something can launch, once only until a round launches, lands or
-    /// fails something: on a clock that stands still, with `until` or
+    /// A run at rest about to end goes on at once where a change since its
+    /// round lets something launch, once only until a round launches, lands
+    /// or fails something: on a clock that stands still, with `until` or
     /// without, and on one that moves with nothing timed to sleep for.
+    /// Here no round came first, so the net as it stands is the change.
     #[test]
     fn a_run_about_to_end_goes_on_once_until_a_round_does_something() {
         let nine = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);

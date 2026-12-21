@@ -1045,10 +1045,10 @@ mod tests {
     }
 
     /// `In -Move-> Out`, holding 1, whose priority counts in `reads` how
-    /// often it is read: twice for each `get_state` answered, once for the
-    /// transitions' states and once for what the net waits for, each a
-    /// reading of the net. It is declared to read outside state, so that the
-    /// net asks it at every reading rather than keep its answer.
+    /// often it is read: once for each `get_state` answered, which is one
+    /// piece of work, the transitions' states and what the net waits for
+    /// alike. It is declared to read outside state, so that the net asks it
+    /// in every piece of work rather than keep its answer.
     fn counted(reads: &Arc<AtomicUsize>) -> Net {
         let mut b = NetBuilder::new();
         let input = b.place::<u32>("In");
@@ -1103,7 +1103,7 @@ mod tests {
         feed.send(get_state(1)).unwrap();
         server.serve();
         // One read for the enabled set the join starts the viewer from.
-        assert_eq!(reads.load(Ordering::Relaxed), 3, "the viewer's request");
+        assert_eq!(reads.load(Ordering::Relaxed), 2, "the viewer's request");
 
         // Gone before its next line is taken, or never there.
         feed.send(Arrival::Left(1)).unwrap();
@@ -1113,7 +1113,7 @@ mod tests {
         assert_eq!(server.viewers(), 0);
         assert_eq!(
             reads.load(Ordering::Relaxed),
-            3,
+            2,
             "nothing answered for nobody"
         );
     }
@@ -1138,7 +1138,7 @@ mod tests {
                 reads.load(Ordering::Relaxed)
             })
             .collect();
-        assert_eq!(answered, [5, 11, 15, 15]);
+        assert_eq!(answered, [3, 6, 8, 8]);
     }
 
     #[test]

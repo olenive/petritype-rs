@@ -23,6 +23,21 @@
 //! - a marking loaded, a net rebuilt, restored or duplicated starts with
 //!   everything marked.
 //!
+//! An answer is one working-out, in stages that share its notes of what
+//! each filter, filter over all and guard answered ([`Notes`]): the search
+//! for a launch among the free tokens; only where it finds none and a token
+//! the transition could use is in use, the search that counts tokens in
+//! use; and, each when first needed, the priority, the enabling degree,
+//! which carries on from the launch binding, and what a place's limit holds
+//! it back by. No stage asks what an earlier one asked, so a designer's
+//! function is asked once of the same tokens, and its one answer stands.
+//! The notes go with the answer.
+//!
+//! An answer of a transition that reads external state holds for the piece
+//! of work it was asked in ([`Work`](crate::clock::Work)): a call into the
+//! net's tree begins one, and every call it makes joins it; a fire, a
+//! step, a round of a run and a reading are each one.
+//!
 //! Whether a firing holds the net, beyond that room, the thread limit, the
 //! refusal while an abandoned function runs and the selector's turn are
 //! not part of an answer: each is read at every choice.
@@ -32,19 +47,26 @@
 //! called while the lock is held, so a function that panics leaves nothing
 //! half-stored and the lock unpoisoned.
 
+use std::cell::RefCell;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::clock::SystemTime;
 use crate::deep::Busy;
-use crate::error::{SelectionFailed, SelectionFault};
+use crate::error::{NotEnabledReason, SelectionFailed, SelectionFault};
 use crate::ids::{PlaceId, TransitionId};
 use crate::net::Net;
 use crate::priority::PriorityInfo;
-use crate::search::{Aside, Found, handed, search_setting_aside};
+use crate::search::{Aside, Found, Notes, handed, search_setting_aside};
 use crate::transition::TransitionSlot;
 
-/// One transition's answer, as far as it has been worked out.
-#[derive(Debug, Clone, PartialEq)]
+/// One transition's answer, as far as it has been worked out: one
+/// working-out, made in stages that each carry on from what the stages
+/// before asked ([`Notes`]). The search for a launch among the free tokens
+/// comes first; only where it finds none and a token the transition could
+/// use is in use, the search that counts those tokens; the priority, the
+/// enabling degree and what a place's limit holds it back by, each when
+/// first needed.
+#[derive(Debug, Clone)]
 pub(crate) struct Answer {
     /// The binding a launch would take now, when it can launch.
     pub(crate) launch: Option<Found>,
@@ -57,9 +79,20 @@ pub(crate) struct Answer {
     pub(crate) priority: Option<Option<f64>>,
     /// Its enabling degree, `None` until first asked.
     pub(crate) degree: Option<u32>,
-    /// Until when the answer holds, on the net's clock, if not until a
-    /// change marks it.
+    /// What a place's limit holds it back by, where it is not enabled for
+    /// that alone ([`Net::why_held_back`]): `None` until first asked.
+    pub(crate) held_back: Option<Option<NotEnabledReason>>,
+    /// What its filters, filters over all and guards answered as it was
+    /// worked out, which every later stage reads.
+    pub(crate) notes: Notes,
+    /// For a transition that reads external state with a
+    /// `recheck_every`, when it is next due to be asked, on the net's
+    /// clock: the next piece of work after it asks again.
     pub(crate) until: Option<SystemTime>,
+    /// For a transition that reads external state, the piece of work it
+    /// was worked out in, the only one it holds for
+    /// ([`Work`](crate::clock::Work)).
+    pub(crate) work: Option<u64>,
 }
 
 impl Answer {
@@ -88,6 +121,8 @@ pub(crate) enum Part {
     Priority,
     /// The enabling degree too.
     Degree,
+    /// What a place's limit holds it back by too.
+    HeldBack,
 }
 
 /// What a net keeps between calls, and what tells it which answers a change
@@ -108,8 +143,8 @@ pub(crate) struct Kept {
     /// Whether every choice and reading checks what is kept against answers
     /// worked out afresh ([`Net::check_kept_answers`]).
     pub(crate) check: bool,
-    /// The transitions that read external state, by index: asked again at
-    /// every choice and every reading.
+    /// The transitions that read external state, by index: asked again in
+    /// each piece of work.
     external: Vec<usize>,
     /// This net's summary of itself and the nets inside it, `None` while
     /// marked ([`summary`](crate::summary)).
@@ -615,11 +650,12 @@ impl Net {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = None;
         }
-        self.kept.lock()[index] = Some(answer.clone());
-        match fault {
+        let result = match fault {
             Some(fault) => Err(fault),
             None => Ok(f(&answer)),
-        }
+        };
+        self.kept.lock()[index] = Some(answer);
+        result
     }
 
     /// The earliest instant a recheck of this net's own is due, with the
@@ -640,41 +676,64 @@ impl Net {
             .min()
     }
 
-    /// Whether a kept answer still holds: its time has not run out on the
-    /// net's clock.
+    /// Whether a kept answer still holds: one a function that reads
+    /// external state gave holds for the piece of work it was asked in, and
+    /// there whatever its time: its time says only when the next piece of
+    /// work, which asks again, is due.
     fn holds(&self, answer: &Answer) -> bool {
-        answer.until.is_none_or(|until| self.now() < until)
+        answer.work.is_none_or(|work| work == self.clock.work())
     }
 
     /// Works out what `part` needs of `answer` beyond what it has.
+    /// A stage of its working-out that carries on from the notes of those
+    /// before it.
     fn complete(
         &self,
         index: usize,
         answer: &mut Answer,
         part: Part,
     ) -> Result<(), SelectionFailed> {
+        let notes = RefCell::new(std::mem::take(&mut answer.notes));
+        let mut fault = None;
         match part {
             Part::Bindings => {}
             Part::Enabling => {
                 if answer.enabling.is_none() {
-                    answer.enabling = Some(self.enabling_now(index));
+                    answer.enabling = Some(self.enabling_now(index, &notes));
                 }
             }
             Part::Priority => {
                 if answer.priority.is_none() {
-                    answer.priority = Some(match answer.binding() {
-                        Some(binding) => Some(self.priority_now(index, binding)?),
-                        None => None,
-                    });
+                    match answer
+                        .binding()
+                        .map(|binding| self.priority_now(index, binding))
+                    {
+                        None => answer.priority = Some(None),
+                        Some(Ok(priority)) => answer.priority = Some(Some(priority)),
+                        Some(Err(failed)) => fault = Some(failed),
+                    }
                 }
             }
             Part::Degree => {
                 if answer.degree.is_none() {
-                    answer.degree = Some(self.degree_now(index));
+                    answer.degree = Some(self.degree_now(index, answer.launch.as_ref(), &notes));
+                }
+            }
+            Part::HeldBack => {
+                if answer.held_back.is_none() {
+                    let slot = &self.transitions[index];
+                    answer.held_back = Some(
+                        if answer.enabled() || !slot.switched_on || slot.room() == 0 {
+                            None
+                        } else {
+                            self.held_back_by_limits(slot, &notes)
+                        },
+                    );
                 }
             }
         }
-        Ok(())
+        answer.notes = notes.into_inner();
+        fault.map_or(Ok(()), Err)
     }
 
     // ----- answers worked out afresh -----------------------------------------
@@ -689,10 +748,14 @@ impl Net {
             enabling: Some(None),
             priority: None,
             degree: None,
+            held_back: None,
+            notes: Notes::default(),
             until: None,
+            work: slot.external.as_ref().map(|_| self.clock.work()),
         };
         if !slot.switched_on || slot.room() == 0 {
             answer.priority = Some(None);
+            answer.degree = Some(0);
             return answer;
         }
         // The reading as the answer is asked for: what reads external state
@@ -706,6 +769,7 @@ impl Net {
         // The room a firing of a net around holds here is taken, as the
         // places count it (PROTOCOL.md §12.3).
         let held = self.held_room();
+        let notes = RefCell::new(Notes::default());
         answer.launch = search_setting_aside(
             &self.places,
             &self.params,
@@ -716,11 +780,16 @@ impl Net {
                 reserved: &held,
                 ..Aside::default()
             },
+            &notes,
         );
+        // Where it cannot launch and no token it could use is in use, the
+        // search counting the tokens in use would make the same search.
         answer.enabling = match answer.launch {
             Some(_) => None,
-            None => Some(self.enabling_now(index)),
+            None if self.may_be_in_use(slot) => Some(self.enabling_now(index, &notes)),
+            None => Some(None),
         };
+        answer.notes = notes.into_inner();
         // An answer read from outside the net holds as long as it says, on
         // the net's clock, until a whole millisecond; for good past the
         // last instant a clock keeps.
@@ -731,9 +800,22 @@ impl Net {
         answer
     }
 
+    /// Whether a token at a place the transition `slot` takes or reads from
+    /// is in use to that arc, so that a launch passes it over
+    /// ([`Busy::launching`]).
+    fn may_be_in_use(&self, slot: &TransitionSlot) -> bool {
+        slot.inputs.iter().enumerate().any(|(arc, &(place, _))| {
+            let holder = crate::net::slot_of(&self.places, place);
+            holder.is_some_and(|holder| {
+                Busy::any_in(Busy::launching().for_arc(slot, arc, Some(holder)), holder)
+            })
+        })
+    }
+
     /// The binding that makes the transition at `index` enabled, every token
-    /// counted, busy or not.
-    pub(crate) fn enabling_now(&self, index: usize) -> Option<Found> {
+    /// counted, busy or not: a stage of its working-out, which asks
+    /// nothing `notes` hold.
+    pub(crate) fn enabling_now(&self, index: usize, notes: &RefCell<Notes>) -> Option<Found> {
         let slot = &self.transitions[index];
         if !slot.switched_on || slot.room() == 0 {
             return None;
@@ -748,6 +830,7 @@ impl Net {
                 reserved: &self.held_room(),
                 ..Aside::default()
             },
+            notes,
         )
     }
 
@@ -796,11 +879,20 @@ impl Net {
     /// tokens it takes and the room it reserves, and puts the tokens it
     /// reads in use to an arc that takes. A batch firing counts once, its
     /// times' tokens all set aside and their room reserved.
-    pub(crate) fn degree_now(&self, index: usize) -> u32 {
+    ///
+    /// A stage of its working-out: the first binding is `launch`, the one a
+    /// launch would take, and the searches after it ask nothing `notes`
+    /// hold. At an auto-concurrency of 1 there is no search.
+    pub(crate) fn degree_now(
+        &self,
+        index: usize,
+        launch: Option<&Found>,
+        notes: &RefCell<Notes>,
+    ) -> u32 {
         let slot = &self.transitions[index];
-        if !slot.switched_on {
+        let Some(launch) = launch.filter(|_| slot.switched_on) else {
             return 0;
-        }
+        };
         let room = slot.room();
         let mut aside: Vec<(PlaceId, usize)> = Vec::new();
         let mut read: Vec<(PlaceId, usize)> = Vec::new();
@@ -808,19 +900,23 @@ impl Net {
         // beside what a firing of a net around holds here.
         let mut reserved: Vec<(PlaceId, u32)> = self.held_room();
         let mut degree = 0;
+        let mut next = Some(launch.clone());
         while degree < room {
-            let Some(found) = search_setting_aside(
-                &self.places,
-                &self.params,
-                &self.index,
-                slot,
-                Busy::launching(),
-                Aside {
-                    taken: &aside,
-                    reserved: &reserved,
-                    read: &read,
-                },
-            ) else {
+            let Some(found) = next.take().or_else(|| {
+                search_setting_aside(
+                    &self.places,
+                    &self.params,
+                    &self.index,
+                    slot,
+                    Busy::launching(),
+                    Aside {
+                        taken: &aside,
+                        reserved: &reserved,
+                        read: &read,
+                    },
+                    notes,
+                )
+            }) else {
                 break;
             };
             degree += 1;
@@ -854,15 +950,33 @@ impl Net {
         degree
     }
 
-    /// What every choice and every reading does first: where the net checks
-    /// what it keeps, the check, of this net and every net inside it.
-    pub(crate) fn begin_need(&self) {
-        self.forget_external();
+    /// What every choice and every reading does first: begins a piece of
+    /// work in the net's tree, or joins the one under way, held while the
+    /// returned value is ([`Work`](crate::clock::Work)); and, where the net
+    /// checks what it keeps, the check, of this net and every net inside
+    /// it.
+    pub(crate) fn begin_need(&self) -> crate::clock::Work {
+        let (work, began) = crate::clock::Work::begin(self.clock.shared());
+        if began {
+            self.pend_external();
+        }
         self.forget_held();
         if self.kept.check {
             self.check_deep();
             self.check_count();
         }
+        work
+    }
+
+    /// One piece of work of this net's tree, begun, or the one under way
+    /// joined, held while the value returned is: every call into a net of
+    /// the tree meanwhile joins it, so that a designer's function that
+    /// reads external state is asked once in it of the same tokens. What a
+    /// reader that tells one state from several calls, such as the runner,
+    /// holds them in. It borrows nothing.
+    #[doc(hidden)]
+    pub fn piece_of_work(&self) -> impl Sized + use<> {
+        self.begin_need()
     }
 
     /// On the outermost net of a tree, checks the tree's count of the calls
@@ -906,8 +1020,13 @@ impl Net {
     /// may hold one: what a net that goes by another clock waits for starts
     /// over, since an instant of the clock it went by means nothing on it.
     pub(crate) fn forget_timed(&self) {
+        // An answer read from outside holds for a piece of work of the
+        // tree it was asked in.
         for answer in self.kept.lock().iter_mut() {
-            if answer.as_ref().is_some_and(|answer| answer.until.is_some()) {
+            if answer
+                .as_ref()
+                .is_some_and(|answer| answer.until.is_some() || answer.work.is_some())
+            {
                 *answer = None;
             }
         }
@@ -922,22 +1041,15 @@ impl Net {
         self.note_waits();
     }
 
-    /// Marks the answers of the transitions that read external state, to
-    /// be asked again.
-    pub(crate) fn forget_external(&self) {
-        if !self.kept.external.is_empty() {
-            let mut answers = self.kept.lock();
+    /// Notes again whether each timed transition that reads external state
+    /// is enabled: in a new piece of work it is asked again, and may answer
+    /// otherwise. Its answer is not marked: it holds for the piece of work
+    /// it was asked in alone ([`Answer::work`]).
+    pub(crate) fn pend_external(&self) {
+        if !self.kept.external.is_empty() && self.kept.any_timed() {
+            let mut waits = self.kept.waits();
             for &index in &self.kept.external {
-                answers[index] = None;
-            }
-            drop(answers);
-            // Asked again, it may answer otherwise: whether it is enabled
-            // is noted again.
-            if self.kept.any_timed() {
-                let mut waits = self.kept.waits();
-                for &index in &self.kept.external {
-                    Kept::pend(&self.kept.timed, &mut waits, index);
-                }
+                Kept::pend(&self.kept.timed, &mut waits, index);
             }
         }
     }
@@ -1007,12 +1119,12 @@ impl Net {
     /// worked out afresh, part by part as far as the kept one goes, and
     /// panics where they differ.
     fn check_answer(&self, index: usize, answer: &Answer) {
-        // Asked again at every choice and reading, and free to answer
-        // otherwise each time.
+        // Asked again in each piece of work, and free to answer otherwise
+        // each time.
         if self.transitions[index].external.is_some() {
             return;
         }
-        let fresh = self.bindings_now(index);
+        let mut fresh = self.bindings_now(index);
         let differ = |what: &str, kept: &dyn std::fmt::Debug, fresh: &dyn std::fmt::Debug| {
             panic!(
                 "the net {:?} kept an answer for its transition {:?} that no longer holds: \
@@ -1023,18 +1135,16 @@ impl Net {
         if fresh.launch != answer.launch {
             differ("the launch binding", &answer.launch, &fresh.launch);
         }
-        let today = {
-            let slot = &self.transitions[index];
-            slot.switched_on && slot.room() > 0 && {
-                let enabled = self.enabling_now(index).is_some();
-                enabled || (lists_may_differ(slot) && fresh.launch.is_some())
-            }
-        };
-        if today != answer.enabled() {
-            differ("enabled", &answer.enabled(), &today);
+        let enabled = fresh.enabled();
+        if enabled != answer.enabled() {
+            differ("enabled", &answer.enabled(), &enabled);
         }
+        let notes = RefCell::new(std::mem::take(&mut fresh.notes));
         if let Some(enabling) = &answer.enabling {
-            let now = self.enabling_now(index);
+            let now = match &fresh.enabling {
+                Some(now) => now.clone(),
+                None => self.enabling_now(index, &notes),
+            };
             if *enabling != now {
                 differ("the enabling binding", enabling, &now);
             }
@@ -1052,24 +1162,23 @@ impl Net {
             }
         }
         if let Some(degree) = answer.degree {
-            let now = self.degree_now(index);
+            let now = self.degree_now(index, fresh.launch.as_ref(), &notes);
             if degree != now {
                 differ("the enabling degree", &degree, &now);
             }
         }
+        let slot = &self.transitions[index];
+        if let Some(held_back) = &answer.held_back
+            && !enabled
+            && slot.switched_on
+            && slot.room() > 0
+        {
+            let now = self.held_back_by_limits(slot, &notes);
+            if *held_back != now {
+                differ("what holds it back", held_back, &now);
+            }
+        }
     }
-}
-
-/// Whether the arcs a launch would choose may differ from those that make
-/// the transition enabled, beyond the tokens in use: a designer's guard or a
-/// filter over all may answer otherwise for other tokens.
-pub(crate) fn lists_may_differ(slot: &TransitionSlot) -> bool {
-    !slot.asked.is_empty()
-        || slot
-            .filters
-            .iter()
-            .flatten()
-            .any(|filter| filter.over_all().is_some())
 }
 
 /// Whether `answer` has what `part` needs.
@@ -1079,5 +1188,6 @@ fn has(answer: &Answer, part: Part) -> bool {
         Part::Enabling => answer.enabling.is_some(),
         Part::Priority => answer.priority.is_some(),
         Part::Degree => answer.degree.is_some(),
+        Part::HeldBack => answer.held_back.is_some(),
     }
 }

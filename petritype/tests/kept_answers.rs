@@ -282,9 +282,9 @@ fn a_parameter_set_and_a_switch_ask_only_what_they_reach() {
 
     net.set_param("x", 0_u32).unwrap();
     assert_eq!(net.enabled(), [ids[1]]);
-    // Refused, each is searched for twice: for a launch, then with every
-    // token counted.
-    assert_eq!(each_asked(&counts), [2, 0, 2], "X and Z name x");
+    // Refused, each is asked once: nothing is in use, so no search counts
+    // the tokens in use after the search for a launch.
+    assert_eq!(each_asked(&counts), [1, 0, 1], "X and Z name x");
 
     net.switch_off(ids[1]).unwrap();
     assert!(net.enabled().is_empty());
@@ -990,11 +990,10 @@ fn a_transition_that_reads_external_state_is_asked_at_every_choice() {
         assert!(net.enabled().is_empty());
         calls.push(each_asked(&counts));
     }
-    // Each time the guard says no, the transition is searched for twice:
-    // for a launch, then with every token counted.
+    // Each time the guard says no, once: its one answer stands.
     assert_eq!(
         calls,
-        [[2, 2], [2, 0], [2, 0], [2, 0]],
+        [[1, 1], [1, 0], [1, 0], [1, 0]],
         "Outside at each, Twin at the first"
     );
 }

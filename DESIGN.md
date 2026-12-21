@@ -503,14 +503,18 @@ token*.
 
 **What a net keeps.** Per transition, the answer it last worked out
 (whether it can launch and with which binding, that binding's priority,
-the enabling degree), worked out again only once a change that can reach
-it marks it: a token in a place it has an arc on, a change in a net such a
-token carries, a parameter its functions name, its own switch, launch or
-landing. So those functions may depend only on what they are handed. A
+the enabling degree, what a place's limit holds it back by), worked out
+again only once a change that can reach it marks it: a token in a place it
+has an arc on, a change in a net such a token carries, a parameter its
+functions name, its own switch, launch or landing. An answer is worked out
+in stages that share notes of what each filter and guard answered, so no
+designer's function is asked twice of the same tokens and its one answer
+stands. So those functions may depend only on what they are handed. A
 transition one of whose functions reads what the net does not hold is
-marked `reads_external_state`: it is asked again at each choice and
-reading, the mark is drawn and sent, and its `recheck_every` asks a
-waiting run to ask again after that long. `Net::check_kept_answers`
+marked `reads_external_state`: it is asked again in each piece of work (a
+choice, a step, a round of a run, a reading), once, the mark is drawn and
+sent, and its `recheck_every` asks a waiting run to ask again after that
+long. `Net::check_kept_answers`
 compares what is kept with answers worked out afresh, and one pass of
 `just test` turns it on for every net built.
 

@@ -737,7 +737,7 @@ fn the_readings_are_none_where_nothing_is_timed_or_enabled() {
     assert_eq!(untimed.due(post), None);
     assert!(!untimed.timing_failed(post));
     assert_eq!(untimed.next_due(), None);
-    let stood = untimed.standing()[0];
+    let stood = untimed.standing()[0].clone();
     assert!(stood.firable);
     assert_eq!((stood.enabled_since, stood.due), (None, None));
     assert!(!stood.timing_failed);
@@ -762,7 +762,7 @@ fn the_readings_are_none_where_nothing_is_timed_or_enabled() {
     );
     assert!(!timed.timing_failed(unknown));
     timed.put(mail, 1);
-    let stood = timed.standing()[0];
+    let stood = timed.standing()[0].clone();
     assert_eq!(stood.enabled_since, Some(nine()));
     assert_eq!(stood.due, Some(nine() + secs(30)));
     assert!(!stood.firable && !stood.timing_failed);

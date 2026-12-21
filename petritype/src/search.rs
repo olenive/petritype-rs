@@ -77,13 +77,15 @@
 //! has one only where its least fit.
 
 use std::any::Any;
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 use crate::arc::Count;
 use crate::deep::Busy;
-use crate::filter::resolve;
-use crate::guard::{Asked, AskedInput};
+use crate::filter::{Filter, FilterOverAll, Resolved, resolve};
+use crate::guard::AskedInput;
 use crate::ids::{PlaceId, TokenId};
-use crate::index::{KeyIndex, all_resolved, busy_match, first_free_resolved, free_matches};
+use crate::index::{KeyIndex, matching};
 use crate::keys::keys_or_none;
 use crate::net::slot_of;
 use crate::param::{ParamSlot, param_slot};
@@ -141,6 +143,26 @@ pub(crate) struct Pin {
     pub(crate) from_key: String,
 }
 
+/// What a transition's filters, filters over all and guards answered as
+/// one working-out of it went, by what each was handed: every search of
+/// the working-out reads them and asks only what no search before it
+/// asked, so that each is asked once of the same tokens and its one answer
+/// stands. They belong to the answer they were noted for
+/// ([`Answer`](crate::kept::Answer)) and go with it: an answer is dropped
+/// at any change that could change what they say.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Notes {
+    /// Per input arc, per position in its place (its port's, for a
+    /// window): what its filter said of the token there.
+    filtered: Vec<Vec<Option<bool>>>,
+    /// What each filter over all chose, by its arc and the positions of
+    /// the tokens it was handed: the positions chosen.
+    chose: HashMap<(usize, Vec<usize>), Vec<usize>>,
+    /// What each guard said, by its index among the transition's guards
+    /// and the positions each arc it names chose.
+    said: HashMap<(usize, Vec<Vec<usize>>), bool>,
+}
+
 /// [`search_setting_aside`] with nothing set aside and no place's limits
 /// looked at: whether a shortage of tokens alone holds the transition
 /// back.
@@ -153,6 +175,7 @@ pub(crate) fn search_without_limits(
     index: &KeyIndex,
     transition: &TransitionSlot,
     busy: Busy,
+    notes: &RefCell<Notes>,
 ) -> Option<Found> {
     match transition.batch {
         None => Search::new(
@@ -163,6 +186,7 @@ pub(crate) fn search_without_limits(
             busy,
             Aside::default(),
             false,
+            notes,
         )
         .run(),
         Some(batch) => batch_binding(
@@ -171,7 +195,7 @@ pub(crate) fn search_without_limits(
             Aside::default(),
             (false, batch.at_least),
             |aside, first| {
-                Search::new(places, params, index, transition, busy, aside, false)
+                Search::new(places, params, index, transition, busy, aside, false, notes)
                     .held_to(first)
                     .run()
             },
@@ -200,16 +224,17 @@ pub(crate) fn search_setting_aside(
     transition: &TransitionSlot,
     busy: Busy,
     aside: Aside<'_>,
+    notes: &RefCell<Notes>,
 ) -> Option<Found> {
     match transition.batch {
-        None => Search::new(places, params, index, transition, busy, aside, true).run(),
+        None => Search::new(places, params, index, transition, busy, aside, true, notes).run(),
         Some(batch) => batch_binding(
             places,
             transition,
             aside,
             (true, batch.most()),
             |aside, first| {
-                Search::new(places, params, index, transition, busy, aside, true)
+                Search::new(places, params, index, transition, busy, aside, true, notes)
                     .held_to(first)
                     .run()
             },
@@ -435,9 +460,16 @@ struct Search<'s> {
     /// read arc is held to the tokens it chose, and no inhibitor arc is
     /// judged again. `None` for every other search.
     first: Option<&'s Found>,
+    /// The working notes of the transition's working-out, which this
+    /// search reads and adds to.
+    notes: &'s RefCell<Notes>,
+    /// Per input arc, its filter with the parameters read, never pinned:
+    /// what a token is asked of.
+    plain: Vec<Resolved<'s>>,
 }
 
 impl<'s> Search<'s> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         places: &'s [PlaceSlot],
         params: &'s [ParamSlot],
@@ -450,6 +482,7 @@ impl<'s> Search<'s> {
             read,
         }: Aside<'s>,
         limits: bool,
+        notes: &'s RefCell<Notes>,
     ) -> Search<'s> {
         let mut search = Search {
             places,
@@ -464,6 +497,12 @@ impl<'s> Search<'s> {
             take_all: Vec::new(),
             follows: Vec::new(),
             first: None,
+            notes,
+            plain: transition
+                .filters
+                .iter()
+                .map(|filter| resolve(filter.as_ref(), params))
+                .collect(),
         };
         if search.limited {
             search.take_all = transition
@@ -556,6 +595,150 @@ impl<'s> Search<'s> {
         self.take_all.get(arc).copied().flatten()
     }
 
+    /// Whether the filter of the arc at `arc` keeps the token at `at` of
+    /// `slot`, its place (its port, for a window): asked once in the
+    /// working-out, and read from its notes after.
+    fn keeps(&self, arc: usize, slot: &PlaceSlot, at: usize) -> bool {
+        let noted = self
+            .notes
+            .borrow()
+            .filtered
+            .get(arc)
+            .and_then(|each| each.get(at).copied())
+            .flatten();
+        if let Some(kept) = noted {
+            return kept;
+        }
+        let value = &*slot.tokens[at].1;
+        let kept = self.plain[arc].accepts(&keys_or_none(slot, value), value);
+        let mut notes = self.notes.borrow_mut();
+        if notes.filtered.len() <= arc {
+            notes
+                .filtered
+                .resize(self.transition.inputs.len().max(arc + 1), Vec::new());
+        }
+        let each = &mut notes.filtered[arc];
+        if each.len() <= at {
+            each.resize(slot.tokens.len().max(at + 1), None);
+        }
+        each[at] = Some(kept);
+        kept
+    }
+
+    /// The tokens of the arc at `arc`'s place that `resolved`, its filter
+    /// perhaps pinned by a `same_key`, accepts, in queue order, lazily,
+    /// each token asked of the filter through the notes ([`keeps`](Search::keeps)).
+    fn tokens(
+        &self,
+        arc: usize,
+        place: PlaceId,
+        resolved: &Resolved<'_>,
+    ) -> Box<dyn Iterator<Item = (usize, TokenId)> + '_> {
+        let Some(slot) = slot_of(self.places, place) else {
+            return Box::new(std::iter::empty());
+        };
+        matching(self.places, self.index, place, resolved, move |at| {
+            self.keeps(arc, slot, at)
+        })
+    }
+
+    /// Up to `most` tokens of the arc at `arc`'s place, in queue order,
+    /// that its filter accepts (every token, for an arc without one), that
+    /// `busy` does not hold and that do not stand at a position in `aside`,
+    /// as `(position, token)`; for a filter over all, the tokens it chose
+    /// from the free ones, oldest first.
+    fn free_matches(
+        &self,
+        arc: usize,
+        place: PlaceId,
+        busy: Option<Busy>,
+        aside: &[usize],
+        most: usize,
+    ) -> Vec<(usize, TokenId)> {
+        if let Some(over_all) = self.transition.filters[arc]
+            .as_ref()
+            .and_then(Filter::over_all)
+        {
+            let mut chosen = self.chosen_over_all(arc, over_all, place, busy, aside);
+            chosen.truncate(most);
+            return chosen;
+        }
+        let Some(slot) = slot_of(self.places, place) else {
+            return Vec::new();
+        };
+        self.tokens(arc, place, &self.plain[arc])
+            .filter(|&(at, _)| !aside.contains(&at))
+            .filter(|&(at, _)| busy.is_none_or(|busy| !busy.holds(slot, at)))
+            .take(most)
+            .collect()
+    }
+
+    /// What the filter over all of the arc at `arc` chooses of the tokens
+    /// of its place that `busy` does not hold and that do not stand at a
+    /// position in `aside`, handed to it oldest first, as `(position,
+    /// token)` in queue order: asked once of the same tokens in the
+    /// working-out, and read from its notes after.
+    ///
+    /// # Panics
+    ///
+    /// When the filter returns a token it was not handed, or one twice, as
+    /// [`FilterOverAll::choose`] says; and when it panics itself.
+    fn chosen_over_all(
+        &self,
+        arc: usize,
+        over_all: &FilterOverAll,
+        place: PlaceId,
+        busy: Option<Busy>,
+        aside: &[usize],
+    ) -> Vec<(usize, TokenId)> {
+        let Some(slot) = slot_of(self.places, place) else {
+            return Vec::new();
+        };
+        let free: Vec<usize> = (0..slot.tokens.len())
+            .filter(|&at| !aside.contains(&at) && busy.is_none_or(|busy| !busy.holds(slot, at)))
+            .collect();
+        let key = (arc, free);
+        let noted = self.notes.borrow().chose.get(&key).cloned();
+        let chosen = match noted {
+            Some(chosen) => chosen,
+            None => {
+                let handed: Vec<&dyn Any> = key
+                    .1
+                    .iter()
+                    .map(|&at| &*slot.tokens[at].1 as &dyn Any)
+                    .collect();
+                let chosen: Vec<usize> = over_all
+                    .choose(&handed)
+                    .into_iter()
+                    .map(|chosen| key.1[chosen])
+                    .collect();
+                self.notes.borrow_mut().chose.insert(key, chosen.clone());
+                chosen
+            }
+        };
+        chosen
+            .into_iter()
+            .map(|at| (at, slot.tokens[at].0))
+            .collect()
+    }
+
+    /// Whether `busy` holds a token of the arc at `arc`'s place that its
+    /// filter accepts (any token, for an arc without one, and for one with
+    /// a filter over all, which cannot be asked about a token it is not
+    /// handed): what holds a reset arc back, which waits for the busy
+    /// tokens it would take and for no other.
+    fn busy_match(&self, arc: usize, place: PlaceId, busy: Option<Busy>) -> bool {
+        let (Some(busy), Some(slot)) = (busy, slot_of(self.places, place)) else {
+            return false;
+        };
+        match self.transition.filters[arc].as_ref() {
+            Some(filter) if filter.over_all().is_none() => self
+                .tokens(arc, place, &self.plain[arc])
+                .any(|(at, _)| busy.holds(slot, at)),
+            _ => Busy::any_in(Some(busy), slot),
+        }
+    }
+
     fn run(&self) -> Option<Found> {
         let transition = self.transition;
         let arcs = transition.inputs.len();
@@ -583,17 +766,7 @@ impl<'s> Search<'s> {
                 Count::Number(count) => count as usize,
                 Count::All { at_least } => at_least as usize,
             };
-            let filter = transition.filters[arc].as_ref();
-            let found = free_matches(
-                self.places,
-                self.params,
-                self.index,
-                place,
-                filter,
-                None,
-                &self.aside_in(place),
-                needed,
-            );
+            let found = self.free_matches(arc, place, None, &self.aside_in(place), needed);
             if found.len() >= needed {
                 return None;
             }
@@ -608,12 +781,9 @@ impl<'s> Search<'s> {
                 && self.take_all_limit(arc).is_none()
                 && !self.follows(arc)
                 && !self.shared(arc)
-                && busy_match(
-                    self.places,
-                    self.params,
-                    self.index,
+                && self.busy_match(
+                    arc,
                     place,
-                    transition.filters[arc].as_ref(),
                     self.busy
                         .for_arc(transition, arc, slot_of(self.places, place)),
                 )
@@ -630,8 +800,8 @@ impl<'s> Search<'s> {
         }
         // A guard that names parameters alone is asked once, before any
         // arc chooses.
-        for asked in &transition.asked {
-            if asked.arcs().next().is_none() && !self.passes(asked, &chosen) {
+        for (at, asked) in transition.asked.iter().enumerate() {
+            if asked.arcs().next().is_none() && !self.passes(at, &chosen) {
                 return None;
             }
         }
@@ -639,14 +809,14 @@ impl<'s> Search<'s> {
             // Each guard that names an arc of the group, by the place in
             // the group of the last arc it names: it is asked as soon as
             // that arc has chosen.
-            let mut asked_at: Vec<Vec<&Asked>> = vec![Vec::new(); group.len()];
-            for asked in &transition.asked {
+            let mut asked_at: Vec<Vec<usize>> = vec![Vec::new(); group.len()];
+            for (guard, asked) in transition.asked.iter().enumerate() {
                 let at = asked
                     .arcs()
                     .filter_map(|arc| group.iter().position(|&member| member == arc))
                     .max();
                 if let Some(at) = at {
-                    asked_at[at].push(asked);
+                    asked_at[at].push(guard);
                 }
             }
             // An arc that nothing ties to another and no guard asks of has
@@ -753,7 +923,7 @@ impl<'s> Search<'s> {
         group: &[usize],
         depth: usize,
         chosen: &mut [Option<Chosen>],
-        asked_at: &[Vec<&Asked>],
+        asked_at: &[Vec<usize>],
     ) -> bool {
         let Some(&arc) = group.get(depth) else {
             return true;
@@ -762,7 +932,7 @@ impl<'s> Search<'s> {
             chosen[arc] = Some(candidate);
             if asked_at[depth]
                 .iter()
-                .all(|asked| self.passes(asked, chosen))
+                .all(|&asked| self.passes(asked, chosen))
                 && self.dfs(group, depth + 1, chosen, asked_at)
             {
                 return true;
@@ -774,7 +944,7 @@ impl<'s> Search<'s> {
 
     /// The candidates of one arc, given what the arcs before it chose:
     /// the first alone with `first`, else every one in the search's order.
-    fn candidates(&self, arc: usize, chosen: &[Option<Chosen>], first: bool) -> Candidates {
+    fn candidates(&self, arc: usize, chosen: &[Option<Chosen>], first: bool) -> Candidates<'_> {
         let transition = self.transition;
         let (place, kind) = transition.inputs[arc];
         let filter = transition.filters[arc].as_ref();
@@ -789,15 +959,17 @@ impl<'s> Search<'s> {
         } else {
             Vec::new()
         };
+        let no_read = read.is_empty();
         let in_use =
-            |at: usize| read.contains(&at) || busy.is_some_and(|busy| busy.holds(slot, at));
+            move |at: usize| read.contains(&at) || busy.is_some_and(|busy| busy.holds(slot, at));
         let nets_matter = self.nets_matter(arc);
         // What the other arcs on its place chose: no token serves two arcs.
-        let taken: Vec<&Chosen> = chosen
+        let taken: Vec<usize> = chosen
             .iter()
             .enumerate()
             .filter(|&(other, _)| other != arc && transition.inputs[other].0 == place)
             .filter_map(|(_, chosen)| chosen.as_ref())
+            .flat_map(Chosen::positions)
             .collect();
         // A later time of a batch firing reads what its first time read,
         // but for a survey arc beside an arc that takes, which reads what
@@ -814,7 +986,7 @@ impl<'s> Search<'s> {
             Count::All { at_least } => {
                 // An arc of all has what the other arcs on its place leave.
                 let mut aside = aside;
-                aside.extend(taken.iter().flat_map(|chosen| chosen.positions()));
+                aside.extend(taken.iter().copied());
                 // The room in the nets of the token an arc that reaches
                 // chose, where its reach puts as many as this arc takes.
                 let reach = self
@@ -843,12 +1015,9 @@ impl<'s> Search<'s> {
                     }
                     // The oldest it may take, in use or not: it waits while
                     // one of them is in use.
-                    let mut some = free_matches(
-                        self.places,
-                        self.params,
-                        self.index,
+                    let mut some = self.free_matches(
+                        arc,
                         place,
-                        filter,
                         None,
                         &aside,
                         if nets_matter {
@@ -873,29 +1042,16 @@ impl<'s> Search<'s> {
                 // them over.
                 if kind.consumes() && (self.shared(arc) || self.follows(arc)) {
                     let waits = match filter {
-                        Some(filter) if filter.over_all().is_none() => all_resolved(
-                            self.places,
-                            self.index,
-                            place,
-                            &resolve(Some(filter), self.params),
-                        )
-                        .any(|(at, _)| !aside.contains(&at) && in_use(at)),
+                        Some(filter) if filter.over_all().is_none() => self
+                            .tokens(arc, place, &self.plain[arc])
+                            .any(|(at, _)| !aside.contains(&at) && in_use(at)),
                         _ => (0..slot.tokens.len()).any(|at| !aside.contains(&at) && in_use(at)),
                     };
                     if waits {
                         return Candidates::none();
                     }
                 }
-                let mut all = free_matches(
-                    self.places,
-                    self.params,
-                    self.index,
-                    place,
-                    filter,
-                    busy,
-                    &aside,
-                    usize::MAX,
-                );
+                let mut all = self.free_matches(arc, place, busy, &aside, usize::MAX);
                 if nets_matter {
                     all.retain(|&(at, _)| self.fits(arc, slot, at));
                 }
@@ -925,38 +1081,45 @@ impl<'s> Search<'s> {
             && n == 1
             && taken.is_empty()
             && aside.is_empty()
-            && read.is_empty()
+            && no_read
             && !nets_matter
             && held.is_none()
         {
+            // A filter the index alone decides asks no designer's function.
+            let found = if resolved.is_everything() || resolved.by_index() {
+                crate::index::first_free_resolved(self.places, self.index, place, &resolved, busy)
+            } else {
+                self.tokens(arc, place, &resolved)
+                    .find(|&(at, _)| busy.is_none_or(|busy| !busy.holds(slot, at)))
+            };
             return Candidates::list(
-                first_free_resolved(self.places, self.index, place, &resolved, busy)
+                found
                     .map(|(at, token)| Chosen::One(at, token))
                     .into_iter()
                     .collect(),
             );
         }
-        let free = all_resolved(self.places, self.index, place, &resolved).filter(|&(at, _)| {
-            !taken.iter().any(|chosen| chosen.holds(at))
+        let free = self.tokens(arc, place, &resolved).filter(move |&(at, _)| {
+            !taken.contains(&at)
                 && !aside.contains(&at)
                 && !in_use(at)
                 && (!nets_matter || self.fits(arc, slot, at))
                 && held.is_none_or(|held| held.holds(at))
         });
+        // Lazily, so that a search that finds its binding among the first
+        // tokens asks nothing about the others.
         if n == 1 {
             let free = free.map(|(at, token)| Chosen::One(at, token));
-            return Candidates::list(if first {
-                free.take(1).collect()
+            return if first {
+                Candidates::list(free.take(1).collect())
             } else {
-                free.collect()
-            });
+                Candidates::lazy(Box::new(free))
+            };
         }
-        let free: Vec<(usize, TokenId)> = if first {
-            free.take(n).collect()
-        } else {
-            free.collect()
-        };
-        Candidates::sets(free, n)
+        if first {
+            return Candidates::sets(Box::new(free.take(n)), n);
+        }
+        Candidates::sets(Box::new(free), n)
     }
 
     /// The positions in `place` in use to an arc that takes, as if read.
@@ -977,9 +1140,27 @@ impl<'s> Search<'s> {
             .collect()
     }
 
-    /// Whether a designer's guard passes what the arcs it names chose and
-    /// the parameters it names as they stand.
-    fn passes(&self, asked: &Asked, chosen: &[Option<Chosen>]) -> bool {
+    /// Whether the designer's guard at `guard` among the transition's
+    /// passes what the arcs it names chose and the parameters it names as
+    /// they stand: asked once of the same tokens in the working-out, and
+    /// read from its notes after.
+    fn passes(&self, guard: usize, chosen: &[Option<Chosen>]) -> bool {
+        let asked = &self.transition.asked[guard];
+        let key = (
+            guard,
+            asked
+                .arcs()
+                .map(|arc| {
+                    chosen[arc]
+                        .as_ref()
+                        .map(Chosen::positions)
+                        .unwrap_or_default()
+                })
+                .collect::<Vec<_>>(),
+        );
+        if let Some(&said) = self.notes.borrow().said.get(&key) {
+            return said;
+        }
         let inputs = handed(
             self.places,
             self.params,
@@ -987,7 +1168,9 @@ impl<'s> Search<'s> {
             &asked.inputs,
             |arc| chosen[arc].as_ref(),
         );
-        asked.function.passes(&inputs)
+        let said = asked.function.passes(&inputs);
+        self.notes.borrow_mut().said.insert(key, said);
+        said
     }
 }
 
@@ -1032,63 +1215,115 @@ pub(crate) fn handed<'a, 'c>(
         .collect()
 }
 
-/// The candidates of one arc, in the search's order: a list, or the sets
-/// of `n` of a list of tokens in lexicographic order of arrival, made one
-/// at a time, since there may be very many.
-struct Candidates {
+/// The candidates of one arc, in the search's order: a list, a stream of
+/// single tokens, or the sets of `n` of a stream of tokens in
+/// lexicographic order of arrival, each made only as the search asks for
+/// it, since there may be very many, and so that the filter is asked of a
+/// token only once the search comes to it.
+struct Candidates<'a> {
     list: std::vec::IntoIter<Chosen>,
-    sets: Option<Sets>,
+    lazy: Option<Box<dyn Iterator<Item = Chosen> + 'a>>,
+    sets: Option<Sets<'a>>,
 }
 
-/// The sets of `n` positions of `tokens`, in lexicographic order.
-struct Sets {
+/// The sets of `n` positions of a stream of tokens, in lexicographic
+/// order, the stream read only as far as the next set needs.
+struct Sets<'a> {
+    source: Box<dyn Iterator<Item = (usize, TokenId)> + 'a>,
+    /// The tokens read from the stream so far.
     tokens: Vec<(usize, TokenId)>,
-    /// The next set, by index into `tokens`; `None` once every set was
-    /// made.
-    next: Option<Vec<usize>>,
+    n: usize,
+    /// The last set made, by index into `tokens`; `None` before the first.
+    last: Option<Vec<usize>>,
+    /// Whether every set was made.
+    done: bool,
 }
 
-impl Candidates {
-    fn none() -> Candidates {
+impl Sets<'_> {
+    /// Whether `tokens` holds at least `len` tokens, reading on as needed.
+    fn has(&mut self, len: usize) -> bool {
+        while self.tokens.len() < len {
+            match self.source.next() {
+                Some(token) => self.tokens.push(token),
+                None => return false,
+            }
+        }
+        true
+    }
+}
+
+impl<'a> Candidates<'a> {
+    fn none() -> Candidates<'a> {
         Candidates::list(Vec::new())
     }
 
-    fn list(list: Vec<Chosen>) -> Candidates {
+    fn list(list: Vec<Chosen>) -> Candidates<'a> {
         Candidates {
             list: list.into_iter(),
+            lazy: None,
             sets: None,
         }
     }
 
-    fn sets(tokens: Vec<(usize, TokenId)>, n: usize) -> Candidates {
-        let next = (tokens.len() >= n).then(|| (0..n).collect());
+    fn lazy(lazy: Box<dyn Iterator<Item = Chosen> + 'a>) -> Candidates<'a> {
         Candidates {
             list: Vec::new().into_iter(),
-            sets: Some(Sets { tokens, next }),
+            lazy: Some(lazy),
+            sets: None,
+        }
+    }
+
+    fn sets(source: Box<dyn Iterator<Item = (usize, TokenId)> + 'a>, n: usize) -> Candidates<'a> {
+        Candidates {
+            list: Vec::new().into_iter(),
+            lazy: None,
+            sets: Some(Sets {
+                source,
+                tokens: Vec::new(),
+                n,
+                last: None,
+                done: false,
+            }),
         }
     }
 }
 
-impl Iterator for Candidates {
+impl Iterator for Candidates<'_> {
     type Item = Chosen;
 
     fn next(&mut self) -> Option<Chosen> {
+        if let Some(lazy) = &mut self.lazy {
+            return lazy.next();
+        }
         let Some(sets) = &mut self.sets else {
             return self.list.next();
         };
-        let set = sets.next.take()?;
-        let chosen = Chosen::Many(set.iter().map(|&at| sets.tokens[at]).collect());
-        // The next set: the last index that can move on does, and those
-        // after it follow it.
-        let (len, n) = (sets.tokens.len(), set.len());
-        let mut next = set;
-        if let Some(i) = (0..n).rev().find(|&i| next[i] < len - n + i) {
-            next[i] += 1;
-            for j in i + 1..n {
-                next[j] = next[j - 1] + 1;
-            }
-            sets.next = Some(next);
+        if sets.done {
+            return None;
         }
+        let n = sets.n;
+        let next = match sets.last.take() {
+            None => sets.has(n).then(|| (0..n).collect::<Vec<usize>>()),
+            // The last index that can move on does, and those after it
+            // follow it: index `i` moves where the stream holds a token for
+            // its move and for each that follows.
+            Some(last) => (0..n).rev().find_map(|i| {
+                sets.has(last[i] + n - i + 1).then(|| {
+                    let mut next = last.clone();
+                    next[i] += 1;
+                    for j in i + 1..n {
+                        next[j] = next[j - 1] + 1;
+                    }
+                    next
+                })
+            }),
+        };
+        let Some(set) = next else {
+            sets.done = true;
+            return None;
+        };
+        let chosen = Chosen::Many(set.iter().map(|&at| sets.tokens[at]).collect());
+        sets.last = Some(set);
         Some(chosen)
     }
 }
@@ -1103,7 +1338,7 @@ mod tests {
 
     #[test]
     fn the_sets_of_a_weight_come_in_lexicographic_order_of_arrival() {
-        let sets: Vec<Vec<usize>> = Candidates::sets((0..4).map(token).collect(), 2)
+        let sets: Vec<Vec<usize>> = Candidates::sets(Box::new((0..4).map(token)), 2)
             .map(|chosen| chosen.positions())
             .collect();
         assert_eq!(
@@ -1111,7 +1346,7 @@ mod tests {
             [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]],
             "the two oldest first"
         );
-        assert_eq!(Candidates::sets((0..1).map(token).collect(), 2).count(), 0);
-        assert_eq!(Candidates::sets((0..3).map(token).collect(), 3).count(), 1);
+        assert_eq!(Candidates::sets(Box::new((0..1).map(token)), 2).count(), 0);
+        assert_eq!(Candidates::sets(Box::new((0..3).map(token)), 3).count(), 1);
     }
 }

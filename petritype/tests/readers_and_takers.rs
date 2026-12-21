@@ -1684,11 +1684,10 @@ fn a_survey_whose_filter_over_all_answers_otherwise_without_a_busy_carrier_is_re
     lands_in_post(&mut room, first, &filing);
 }
 
-/// `Grab`'s guard reads external state: it refuses the post as the search
-/// for a launch asks it, then accepts it as the search that counts tokens
-/// in use asks it again. Nothing at its place is in use, so a fire by name
-/// is refused as not enabled, no binding, what the search for a launch
-/// found.
+/// `Grab`'s guard reads external state: it refuses the post, and would
+/// accept it if asked again. Its one answer stands, and nothing at its
+/// place is in use, so a fire by name is refused as not enabled, no
+/// binding, without asking it again.
 #[test]
 fn a_fire_whose_guard_answers_otherwise_when_asked_again_with_nothing_in_use_is_not_enabled() {
     let answers = Arc::new(Mutex::new(std::collections::VecDeque::from([false, true])));
@@ -1725,7 +1724,11 @@ fn a_fire_whose_guard_answers_otherwise_when_asked_again_with_nothing_in_use_is_
         refused.to_string(),
         "transition \"Grab\" is not enabled: no binding"
     );
-    assert!(answers.lock().unwrap().is_empty(), "both answers asked");
+    assert_eq!(
+        answers.lock().unwrap().len(),
+        1,
+        "the first answer stands: the guard is asked once"
+    );
     assert_eq!(net.count(out.id()), 0);
 }
 

@@ -771,7 +771,7 @@ fn a_timing_that_fails_is_treated_as_a_failing_priority() {
         assert_eq!(net.due(failing), None, "{name}");
         assert!(!net.timing_failed(post));
         let standing = net.standing();
-        let stood = standing[failing.index() as usize];
+        let stood = &standing[failing.index() as usize];
         assert!(stood.timing_failed, "{name}");
         assert!(!stood.firable && !stood.priority_failed, "{name}");
         assert_eq!((stood.priority, stood.due), (None, None), "{name}");

@@ -358,8 +358,8 @@ fn place_name(net: &Net, place: PlaceId) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
     use std::sync::mpsc::{self, Sender};
-    use std::sync::{Arc, Mutex};
 
     use petritype::{ExternalState, Guard, Lent, Net, NetBuilder, PlaceId, ReadArc, TakeArc};
     use serde_json::{Value, json};
@@ -869,9 +869,9 @@ mod tests {
     }
 
     /// A function abandoned that keeps a token is told as its holder's
-    /// state; a search that finds no binding as its kind.
+    /// state.
     #[test]
-    fn keeps_and_no_binding_are_told_by_their_names() {
+    fn keeps_is_told_by_its_name() {
         let (go, wait) = held();
         let (started, arrived) = mpsc::channel::<()>();
         let started = Mutex::new(started);
@@ -902,28 +902,5 @@ mod tests {
         net.switch_off(look).unwrap();
         assert_eq!(said(&net)["holder"]["state"], "keeps");
         go.send(()).unwrap();
-
-        let asked = Arc::new(Mutex::new(false));
-        let mut b = NetBuilder::new();
-        let posts = b.place::<u32>("Posts");
-        b.seed(posts, [1]);
-        b.transition(
-            "Grab",
-            (TakeArc::new(posts).named("post"),),
-            (),
-            |_: Lent<u32>| {},
-        )
-        .guard(Guard::function("door", ("post",), move |_: &u32| {
-            let mut asked = asked.lock().unwrap();
-            *asked = !*asked;
-            !*asked
-        }))
-        .reads_external_state(ExternalState::new());
-        let net = b.build().unwrap();
-        let waiting = said(&net);
-        assert_eq!(
-            (waiting["kind"].clone(), waiting["transition"].clone()),
-            (json!("no_binding"), json!("Grab"))
-        );
     }
 }

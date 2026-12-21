@@ -14,7 +14,7 @@
 //! can read, the page's through `web-time`.
 
 use std::num::{NonZeroU32, NonZeroUsize};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -422,6 +422,56 @@ pub(crate) struct SharedClock {
     /// call on a thread counted there, and no call's share has been given
     /// back in the tree since.
     thread_refused: AtomicBool,
+    /// The piece of work under way in the tree, or the last one: what an
+    /// answer read from outside a net holds for ([`Work`]).
+    work: AtomicU64,
+    /// How many calls into the tree are within the piece of work under
+    /// way; none between pieces.
+    open: AtomicUsize,
+}
+
+/// One piece of work in a tree of nets, held while it lasts: a call that
+/// reads or changes a net begins one where none is under way, and joins the
+/// one under way where one is, so that one call, and every call it makes,
+/// is one piece of work. What a function that reads external state
+/// answered holds for the piece of work it was asked in alone. A move of
+/// the tree's clock is a change that reaches what reads external state: it
+/// is asked again after it, within the call that moved the clock too.
+#[must_use = "a piece of work lasts while it is held"]
+pub(crate) struct Work(Arc<SharedClock>);
+
+impl Work {
+    /// Begins a piece of work in the tree of `shared`, or joins the one
+    /// under way; with whether it began one.
+    pub(crate) fn begin(shared: Arc<SharedClock>) -> (Work, bool) {
+        let began = shared.open.fetch_add(1, Ordering::SeqCst) == 0;
+        if began {
+            shared.work.fetch_add(1, Ordering::SeqCst);
+        }
+        (Work(shared), began)
+    }
+}
+
+impl SharedClock {
+    /// What a move of the clock does beside: what reads external state
+    /// answered before it no longer holds ([`Work`]).
+    fn moved(&self) {
+        self.work.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl std::fmt::Debug for Work {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Work")
+            .field(&self.0.work.load(Ordering::SeqCst))
+            .finish()
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// A clock's state: its source, its kind, and the last reading it told,
@@ -467,6 +517,17 @@ impl NetClock {
     /// The clock of the tree this net is in.
     pub(crate) fn shared(&self) -> Arc<SharedClock> {
         self.link().shared
+    }
+
+    /// The piece of work under way in the tree this net is in, or the
+    /// last one ([`Work`]).
+    pub(crate) fn work(&self) -> u64 {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .shared
+            .work
+            .load(Ordering::SeqCst)
     }
 
     /// Whether this net is the outermost of its tree, whose clock it moves.
@@ -548,6 +609,8 @@ impl SharedClock {
             spawner: Mutex::new(None),
             threads: AtomicUsize::new(crate::thread_limit::ThreadLimit::DEFAULT.get()),
             in_use: Mutex::new(InUse::new()),
+            work: AtomicU64::new(0),
+            open: AtomicUsize::new(0),
             thread_refused: AtomicBool::new(false),
         }
     }
@@ -949,8 +1012,7 @@ impl Net {
     /// transition that reads external state
     /// ([`ExternalState::recheck_every`](crate::ExternalState::recheck_every)),
     /// once asked: due when its answer runs out, it has happened once the
-    /// transition is asked again, at its net's next choice or a reading of
-    /// its net, which asks what reads external state again too; and the
+    /// transition is asked again, in its net's next piece of work; and the
     /// [net-time deadline](crate::TransitionBuilder::net_time_deadline) of
     /// a firing in flight, which has happened once the firing has ended,
     /// landed or failed. Among instants alike, the net's own comes first,
@@ -981,6 +1043,7 @@ impl Net {
         let exact = reading.exact();
         let rate = reading.rate();
         reading.set(rate, exact.max(due.at));
+        shared.moved();
         let exact = reading.exact();
         Ok(reading.tell(exact))
     }
@@ -1049,6 +1112,8 @@ impl Net {
         let exact = reading.exact();
         reading.tell(exact);
         reading.set(rate + 0.0, exact);
+        drop(reading);
+        shared.moved();
         Ok(())
     }
 
@@ -1139,6 +1204,7 @@ impl Net {
         }
         let rate = reading.rate();
         reading.set(rate, target);
+        shared.moved();
         let exact = reading.exact();
         Ok(reading.tell(exact))
     }

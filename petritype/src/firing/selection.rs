@@ -82,10 +82,23 @@ pub enum TieBreak {
 }
 
 /// Where one transition stands for its net's choice, as
-/// [`Net::standing`] tells it to a reader.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// [`Net::standing`] tells it to a reader: everything about it, worked out
+/// once.
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Standing {
+    /// Whether it is enabled ([`Net::is_enabled`]); false in this reading
+    /// for one whose guard, filters or key functions panicked.
+    pub enabled: bool,
+    /// Its enabling degree ([`Net::enabling_degree`]).
+    pub enabling_degree: u32,
+    /// Whether it is enabled with an enabling degree of 0, waiting for a
+    /// free token ([`Net::is_waiting_for_free_token`]).
+    pub waiting_for_free_token: bool,
+    /// What a place's limit alone holds it back by, for a transition that
+    /// is not enabled ([`Net::why_held_back`]): a limit's reason, never one
+    /// for its switch, its auto-concurrency or a shortage of tokens.
+    pub held_back: Option<NotEnabledReason>,
     /// The priority of the binding a launch would take, the oldest, or of
     /// a transition that waits for a free token the oldest counting the
     /// tokens in use; `None` for a transition with no binding, and in this
@@ -232,9 +245,11 @@ impl Net {
     /// paired with no other choose through the key index alone when the
     /// transition has no designer's guard, as cheaply as one lookup.
     ///
-    /// The list is recomputed by a linear scan over the transitions each time
-    /// it is asked for, so it is always current and never has to be
-    /// invalidated. Filters and guards run during the scan.
+    /// Read from what the net keeps of each transition, worked out again
+    /// only where a change could reach it, and for a transition that reads
+    /// external state in each piece of work: the list is always current.
+    /// Filters and guards run as an answer is worked out, each asked once
+    /// of the same tokens.
     ///
     /// ```
     /// # use petritype::{Lent, NetBuilder, TakeArc};
@@ -253,7 +268,7 @@ impl Net {
     /// # Ok::<(), petritype::BuildError>(())
     /// ```
     pub fn enabled(&self) -> Vec<TransitionId> {
-        self.begin_need();
+        let _work = self.begin_need();
         (0..self.transitions.len())
             .filter(|&index| self.kept_enabled(index))
             .map(|index| TransitionId::of(self.id, index))
@@ -269,7 +284,7 @@ impl Net {
         if transition.0 as usize >= self.transitions.len() {
             return false;
         }
-        self.begin_need();
+        let _work = self.begin_need();
         self.kept_enabled(transition.0 as usize)
     }
 
@@ -383,7 +398,7 @@ impl Net {
         if transition.0 as usize >= self.transitions.len() {
             return 0;
         }
-        self.begin_need();
+        let _work = self.begin_need();
         self.kept_degree(transition.0 as usize)
     }
 
@@ -423,7 +438,7 @@ impl Net {
         if index >= self.transitions.len() {
             return false;
         }
-        self.begin_need();
+        let _work = self.begin_need();
         self.kept_degree(index) == 0 && self.kept_enabled(index)
     }
 
@@ -535,7 +550,7 @@ impl Net {
         if transition.0 as usize >= self.transitions.len() {
             return Ok(None);
         }
-        self.begin_need();
+        let _work = self.begin_need();
         Ok(self.kept_ranked(transition.0 as usize)?.priority)
     }
 
@@ -555,7 +570,7 @@ impl Net {
         if transition.0 as usize >= self.transitions.len() {
             return Ok(false);
         }
-        self.begin_need();
+        let _work = self.begin_need();
         Ok(self.ranking()?.is_firable(transition.0 as usize))
     }
 
@@ -566,7 +581,7 @@ impl Net {
     ///
     /// As [`is_firable`](Net::is_firable).
     pub fn firable(&self) -> Result<Vec<TransitionId>, SelectionFailed> {
-        self.begin_need();
+        let _work = self.begin_need();
         Ok(self
             .ranking()?
             .firable()
@@ -586,11 +601,14 @@ impl Net {
     /// reading, as a guard that says no would. The panic is caught here
     /// and goes no further.
     ///
-    /// Each also says what outranks it ([`Net::outranked_by`]) and whether
-    /// its priority function failed ([`Net::priority_failed`]), from the
-    /// same answers.
+    /// Each also says whether it is enabled, its enabling degree, whether
+    /// it waits for a free token, what a place's limit holds it back by,
+    /// what outranks it ([`Net::outranked_by`]) and whether its priority
+    /// function failed ([`Net::priority_failed`]), from the same answers:
+    /// one piece of work, in which each designer's function is asked once
+    /// of the same tokens.
     pub fn standing(&self) -> Vec<Standing> {
-        self.begin_need();
+        let _work = self.begin_need();
         let now = self.timed_now();
         let stood: Vec<(Ranked, Option<f64>, bool, bool)> = (0..self.transitions.len())
             .map(|index| self.stands(index, now))
@@ -600,6 +618,7 @@ impl Net {
         (0..ranking.each.len())
             .map(|index| {
                 let (_, priority, priority_failed, timing_failed) = stood[index];
+                let (enabled, enabling_degree, held_back) = self.described(index);
                 // By the priority it is told, so that a timed transition not
                 // yet due is held back as it will be once due.
                 let outranked = !ranking.is_firable(index)
@@ -608,6 +627,10 @@ impl Net {
                         .is_some_and(|(own, top)| own < top);
                 let wait = self.wait_of(index);
                 Standing {
+                    enabled,
+                    enabling_degree,
+                    waiting_for_free_token: enabled && enabling_degree == 0,
+                    held_back,
                     priority,
                     firable: ranking.is_firable(index),
                     outranked_by: outranker.filter(|_| outranked),
@@ -618,6 +641,28 @@ impl Net {
                 }
             })
             .collect()
+    }
+
+    /// Whether the transition at `index` is enabled, its enabling degree,
+    /// and what a place's limit holds it back by, from what the net keeps,
+    /// each worked out here if not yet: a guard, filter or key function
+    /// that panics leaves it not enabled, at degree 0 and held back by
+    /// nothing, the panic caught here.
+    fn described(&self, index: usize) -> (bool, u32, Option<NotEnabledReason>) {
+        catch_unwind(AssertUnwindSafe(|| {
+            let enabled = self.kept_enabled(index);
+            let degree = self.kept_degree(index);
+            let held_back = if enabled {
+                None
+            } else {
+                self.answer(index, Part::HeldBack, |answer| {
+                    answer.held_back.clone().flatten()
+                })
+                .expect("what holds it back asks no priority")
+            };
+            (enabled, degree, held_back)
+        }))
+        .unwrap_or((false, 0, None))
     }
 
     /// The transition at `index` as the choice sees it, from what the net
@@ -761,7 +806,7 @@ impl Net {
         if !self.knows(transition) {
             return Err(NetError::UnknownTransition { transition });
         }
-        self.begin_need();
+        let _work = self.begin_need();
         let not_enabled = || self.not_enabled(transition);
         if let Some(priority) = self.uniform_priority() {
             if !self.kept_enabled(index) {
@@ -1107,8 +1152,11 @@ impl Net {
                 auto_concurrency: slot.auto_concurrency,
             }
         } else {
-            self.held_back_by_limits(slot)
-                .unwrap_or(NotEnabledReason::NoBinding)
+            self.answer(transition.0 as usize, Part::HeldBack, |answer| {
+                answer.held_back.clone().flatten()
+            })
+            .expect("what holds it back asks no priority")
+            .unwrap_or(NotEnabledReason::NoBinding)
         };
         NetError::NotEnabled {
             transition,
@@ -1119,8 +1167,13 @@ impl Net {
 
     /// The place's limit that holds `slot` back, where a binding would fire
     /// were no limit looked at; `None` where a shortage of tokens holds it
-    /// back, or nothing does.
-    fn held_back_by_limits(&self, slot: &TransitionSlot) -> Option<NotEnabledReason> {
+    /// back, or nothing does. A stage of its working-out, which asks
+    /// nothing `notes` hold.
+    pub(crate) fn held_back_by_limits(
+        &self,
+        slot: &TransitionSlot,
+        notes: &std::cell::RefCell<crate::search::Notes>,
+    ) -> Option<NotEnabledReason> {
         if !slot.limited {
             return None;
         }
@@ -1130,6 +1183,7 @@ impl Net {
             &self.index,
             slot,
             Busy::enabling(),
+            notes,
         )?;
         let input = |arc: usize| slot.input_names[arc].clone();
         Some(
@@ -1263,7 +1317,7 @@ impl Net {
     /// it starts: the firable transitions, which share one priority, in
     /// declaration order, and that priority. `None` when none is firable.
     pub(crate) fn step_members(&self) -> Result<Option<(Vec<TransitionId>, f64)>, SelectionFailed> {
-        self.begin_need();
+        let _work = self.begin_need();
         if let Some(priority) = self.uniform_priority() {
             let members = self.launchable();
             return Ok((!members.is_empty()).then_some((members, priority)));
@@ -1358,7 +1412,7 @@ impl Net {
         &self,
         can_start: &dyn Fn(&Net, TransitionId) -> bool,
     ) -> Result<(Vec<TransitionId>, f64), SelectionFailed> {
-        self.begin_need();
+        let _work = self.begin_need();
         let (offered, priority) = match self.uniform_priority() {
             Some(priority) => (self.launchable(), priority),
             None => {

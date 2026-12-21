@@ -730,6 +730,10 @@ impl Owner {
             return;
         }
         let continuous = self.nets[loaded.entry].hosting == Hosting::Continuous;
+        // One piece of work for the turn: its choice and, where it fires
+        // nothing, what the run says it waits for ask each designer's
+        // function once.
+        let _work = loaded.net.piece_of_work();
         // A function the engine abandoned keeps the tree from launching: the
         // run stops on one whose transition is not switched off when its
         // firing fails, naming it, and waits for the return of each that
@@ -938,8 +942,8 @@ impl Owner {
         let next_due = catch_unwind(AssertUnwindSafe(|| net.next_due()))
             .ok()
             .flatten();
-        // What the net waits for, worked out once, where it is needed: a
-        // reading asks again what reads external state.
+        // What the net waits for, worked out once, where it is needed, in
+        // the turn's piece of work.
         let waiting = || {
             catch_unwind(AssertUnwindSafe(|| net.waiting()))
                 .ok()

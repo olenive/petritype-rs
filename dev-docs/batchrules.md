@@ -2,7 +2,7 @@
 
 Batch firing is built (2026-12-14) and stated in `rules/firing.md` 29 to
 35 and `rules/places.md` 20. This file keeps what the rules do not say:
-why, and what was left out. All of it was decided with Oleg on
+why, and what was left out. All of it was decided with the owner on
 2026-12-14.
 
 Why: a chemical reaction takes its inputs in a ratio and should react as

@@ -1,7 +1,7 @@
 # The Petritype API model
 
 The model both libraries share, each decision with its reason, in the
-order they build on each other. Decisions are Oleg's, of 2026-12-01 unless
+order they build on each other. Decisions are the owner's, of 2026-12-01 unless
 dated. What both libraries have built is stated as numbered rules in
 `rules/` and is not repeated here: this file keeps why, and what was not
 taken. What is not built is marked **Planned**, and `API_BUILD_PLAN.md`
@@ -67,12 +67,12 @@ is in `API_DEFINITION.md`, the operations and events in
   happen together, so one firing is not a step.
 - **A place is a bag**: arrival order only makes the choice
   deterministic. The engine searches for the oldest binding whether or not
-  there is a guard (Oleg, 2026-12-03), in place of the greedy choice of
+  there is a guard (the owner, 2026-12-03), in place of the greedy choice of
   2026-11-28, which could leave a transition waiting though a binding
   existed, where two filtered arcs share a place. The fixed choice makes
   runs repeat and leaves nothing waiting for ever behind newer tokens.
 - **Auto-concurrency is always a number**, 1 unless declared. There is no
-  "no limit" (Oleg, 2026-12-06): a transition that takes no token could
+  "no limit" (the owner, 2026-12-06): a transition that takes no token could
   then start firings without end, and one that does would start a firing
   for every token; it can be added later without breaking a net.
 - **Enabled is the transition's own conditions; firable adds its delay
@@ -81,14 +81,14 @@ is in `API_DEFINITION.md`, the operations and events in
   has a third word, "has concession", for a transition whose own
   conditions hold; folding priority into firable spares it.
 - **Readers share, takers are alone.** A taker passes over a token being
-  read and takes the oldest free one (Oleg, 2026-12-02), as a bag
+  read and takes the oldest free one (the owner, 2026-12-02), as a bag
   requires; a token being read is still in its place, so such a taker
   stays firable and launches when one is free, and one that must not be
   overtaken by readers is given a higher priority, which holds them back
-  (Oleg, 2026-12-05). A firable transition that waits for a token whose
+  (the owner, 2026-12-05). A firable transition that waits for a token whose
   own net is firing holds that net still until it has been offered to the
   selector, so a net that never rests cannot keep its token for good
-  (Oleg, 2026-12-07). A reset arc waits while any token its filter accepts
+  (the owner, 2026-12-07). A reset arc waits while any token its filter accepts
   is being read, so that once it fires its place holds none of them, as
   the literature's reset arc means. Not taken: waiting for the oldest,
   which lets one long read of the front token stop every taker; and
@@ -111,15 +111,15 @@ is in `API_DEFINITION.md`, the operations and events in
   token short while the transition function runs, which an inhibitor arc or
   a survey from another transition sees.
 - **A transition function is lent what it takes; the engine keeps it**
-  (Oleg, 2026-12-01). So taking and reading are one thing until landing,
+  (the owner, 2026-12-01). So taking and reading are one thing until landing,
   a failed firing always has its tokens to put back, a save in mid-flight
   has them to write, and a taken token keeps its room because it is still
   there. Passing on is said outright, and the engine moves the token it
-  kept, so the token keeps its id (Oleg, 2026-12-02) and, passed back to
-  its place, its position (Oleg, 2026-12-04). Python cannot prevent a
+  kept, so the token keeps its id (the owner, 2026-12-02) and, passed back to
+  its place, its position (the owner, 2026-12-04). Python cannot prevent a
   change, so it copies a token unless its type is frozen; Rust cannot
   refuse a type that holds a lock or an atomic, so for those the rule is
-  stated, as in Python. A token that carries a net is no exception (Oleg,
+  stated, as in Python. A token that carries a net is no exception (the owner,
   2026-12-04, where a transition function could fire the net and what a
   failed firing did to it stayed): its function's writes land with its
   firing, and the net fires on its own turn. Not taken: handing the token
@@ -136,7 +136,7 @@ is in `API_DEFINITION.md`, the operations and events in
   is for a firing in a net inside, which a deep step runs within the call,
   until stage 6.
 - **A priority holds lower transitions back**, the literature's meaning
-  (Oleg, 2026-12-01). So "apply changes before anything else" is one
+  (the owner, 2026-12-01). So "apply changes before anything else" is one
   number, and "end the phase when nothing else can fire" is the lowest
   priority in the net, where the model's first meaning (a priority only
   ranks the enabled transitions for the selector) let a `step` launch
@@ -150,7 +150,7 @@ is in `API_DEFINITION.md`, the operations and events in
   setting.
 - **The selector is handed only what can launch now**, by name, and the
   parameters it names: no places, no tokens. A net has one selector, its
-  own (Oleg, 2026-12-07): a selector for one call let a run disagree with
+  own (the owner, 2026-12-07): a selector for one call let a run disagree with
   its net's definition.
 
 ## Threads and the real-time limit
@@ -174,16 +174,16 @@ is in `API_DEFINITION.md`, the operations and events in
   failed on time. An inline one's limit is checked when it returns. Not
   taken: no inline at all, and inline as the default.
 - **Where no thread can be had, the launch is refused**, nothing taken
-  (Oleg, 2026-12-06), so a browser, which has no threads, fires only
+  (the owner, 2026-12-06), so a browser, which has no threads, fires only
   inline and async transition functions. Not taken: running the function
   inline instead, which keeps the time guarantee in one place and loses it
   in another.
-- **A run launches a firing only when its function can start now** (Oleg,
+- **A run launches a firing only when its function can start now** (the owner,
   2026-12-07). So no firing waits in a queue with its tokens taken and its
   limit counting, and what becomes firable at a landing is weighed against
   all that has not started. Not taken: a queue ordered by priority, which
   leaves tokens taken by firings that do nothing.
-- **The thread limit** (Oleg, 2026-12-20; never "capacity", which is a
+- **The thread limit** (the owner, 2026-12-20; never "capacity", which is a
   place's) is 16 on every machine unless the program states another
   (2026-12-15): with the system's number the same program launched two
   firings on a laptop and had the second refused in a container of one
@@ -197,13 +197,13 @@ is in `API_DEFINITION.md`, the operations and events in
 ## Runs and observers
 
 - **A run goes by rounds and waits on events, never on a fixed time**
-  (Oleg, 2026-12-07): the order of events is to follow the net's logic
+  (the owner, 2026-12-07): the order of events is to follow the net's logic
   and not time, and a net must be able to run as fast as the machine
   allows, as a game needs. `pace` only slows the rounds. Not taken for
   now: a round that waits for every firing it launched, which fixes the
   order whatever the functions' timing and lets one slow function hold the
   net.
-- **A request that arrives while a net runs is judged at once** (Oleg,
+- **A request that arrives while a net runs is judged at once** (the owner,
   2026-12-07): a press is how a player acts on a running game, and must
   not wait behind an unrelated firing. A `reset` or `load` is done at
   once, whatever is in flight, since a reset is most wanted when something
@@ -218,7 +218,7 @@ is in `API_DEFINITION.md`, the operations and events in
 
 ## A transition's three functions
 
-Agreed with Oleg on 2026-12-19. A transition has three functions of the
+Agreed with the owner on 2026-12-19. A transition has three functions of the
 designer's: the **binding function** (planned) decides what a firing
 takes, seeing its input and output places; the **transition function**
 does the work, after launch, handed what was taken; the **placement
@@ -261,29 +261,29 @@ Why a subnet is held by a place, and why groups, is in
   one. The other way, for a turn with no outside input: a transition
   function fires the net it took until a dead marking, the whole turn one
   outer firing (later the invocation transition).
-- **Planned: a read arc may point at a subnet place itself** (Oleg,
+- **Planned: a read arc may point at a subnet place itself** (the owner,
   2026-12-01, asked by a game whose turn waits for its map). For reading, a
   subnet place is a place that always holds exactly one net, with the same
   `quiescent` key, so "End phase" reads "Map" with a filter on it and the
   wait is drawn. Only reading: the net is never taken, since structure is
   fixed. Not taken: a separate declared condition on the transition.
-- **A key may be worked out from the net a token carries** (Oleg,
+- **A key may be worked out from the net a token carries** (the owner,
   2026-12-01): a soldier's stance, read from his net, lets "Set off" wait
   until none stands still. Not taken: any filter or guard reading a carried
   net directly, a dependency shown nowhere; and reading nothing inside, so
   that a net must report its state out through a port by hand. Planned: a
   net hosted elsewhere that works out its own keys and sends them.
 - **A transition function reaches a carried net only at the places its
-  arc's reach names** (Oleg, 2026-12-12), exposed or encapsulated, a
+  arc's reach names** (the owner, 2026-12-12), exposed or encapsulated, a
   removal as a write, so the drawing shows every way a transition can reach
   a net. Why a reach states what it removes is in `reachrules.md`.
 - **A net arriving in a place is refused when an arc there reaches a
-  place of it with a capacity and declares no most** (Oleg, 2026-12-12),
+  place of it with a capacity and declares no most** (the owner, 2026-12-12),
   so the fault shows when the first net of that kind arrives, and never as
   late as a rare firing's write. Always at build needs the place to say
   which templates its nets are built from (planned, stage 7).
 - **A transition function changes no net of its tree but the nets its
-  tokens carry, and reads none either** (Oleg, 2026-12-08 and 2026-12-10):
+  tokens carry, and reads none either** (the owner, 2026-12-08 and 2026-12-10):
   a net changes only inside the program's own calls, the order of events
   must not depend on timing, a read from a thread could see a change half
   made, and Rust cannot express such a read or write. A net the function
@@ -300,7 +300,7 @@ Why a subnet is held by a place, and why groups, is in
   or "a setting", which inhibitor arcs, arc weights, place limits and net
   parameters now say in the drawing.
 - **Functions that decide are pure; a transition function acts, and only
-  outside the net** (Oleg, 2026-12-01). A transition function is where a
+  outside the net** (the owner, 2026-12-01). A transition function is where a
   net touches the world, so it is not pure, but towards the net it is: all
   it knows of the net arrives by its arcs, all it changes leaves by its
   arcs, and it runs once per firing. What follows:
@@ -318,7 +318,7 @@ Why a subnet is held by a place, and why groups, is in
 - **A transition function may hand back a note**, what the firing meant,
   such as "a casualty at hub 2", so a host, a viewer and a remote caller
   all see it. It is data, not control, and no part of the marking. It is
-  set on the firing the function asks for (Oleg, 2026-12-11), so what a
+  set on the firing the function asks for (the owner, 2026-12-11), so what a
   function returns does not change. Not taken: a journal place in every
   net; a wrapper round what a transition function returns.
 - **No function of a net keeps state between firings**: a save, a restore
@@ -328,7 +328,7 @@ Why a subnet is held by a place, and why groups, is in
   function's type, Python states it. A transition function may still hold
   what is not the net's state, such as a connection or a cache. Not taken:
   allowing it where auto-concurrency is 1.
-- **A filter is a function** (Oleg, 2026-12-01, changing his answer of the
+- **A filter is a function** (the owner, 2026-12-01, changing his answer of the
   same day that it be declared data): no bespoke rules where the designer
   can supply a function, and arcs that narrow their places first leave
   less for guards and compose better. The form handed all the tokens is
@@ -342,7 +342,7 @@ Why a subnet is held by a place, and why groups, is in
   added on 2026-12-02 so that a caller with no registered code can still
   say all the declared clauses did; "any of" and "not" were not, since
   nothing in use needs them. A missing key equals nothing and has no order
-  (Oleg, 2026-12-02). Not taken: a stand-in value, which shows as if it
+  (the owner, 2026-12-02). Not taken: a stand-in value, which shows as if it
   were real.
 
 ## Identity and order (planned, stages 6 and 8)
@@ -396,18 +396,18 @@ Why a subnet is held by a place, and why groups, is in
   keeps its tokens until a caller retries, puts back or discards, which
   changes every failure in every net.
 - **A minimum is a limit on withdrawing, not a promise of what the place
-  holds** (Oleg, 2026-12-12): a place may start below it and fill.
+  holds** (the owner, 2026-12-12): a place may start below it and fill.
 - **"All" takes every token that may leave and that its firing has room
-  for** (Oleg, 2026-12-12), so a take-all that feeds a place with a
+  for** (the owner, 2026-12-12), so a take-all that feeds a place with a
   capacity fills it and does not jam as its input grows.
 - **Every output arc has a count**, the literature's arc weight, exact as
-  on an input arc and drawn (Oleg, 2026-12-12), or a range where the
+  on an input arc and drawn (the owner, 2026-12-12), or a range where the
   transition function decides, so that a launch can reserve room. An output
   arc may take its number from a named input arc, which is what every list
   output in the nets did. This replaced the model's first "a most, not a
   weight".
 - **A token is passed on only along an output arc that declares it**,
-  naming the input arc (Oleg, 2026-12-12), so the drawing tells a token
+  naming the input arc (the owner, 2026-12-12), so the drawing tells a token
   that keeps its identity from a new one, as the code does.
 - **A limit is a whole number fixed in the definition, never a net
   parameter.** A limit that changes is another quantitative place the
@@ -443,14 +443,14 @@ Why a subnet is held by a place, and why groups, is in
     move, which leaves the transition not enabled. Standard ones cover the
     common cases, such as "as much as fits, up to a most". What it is
     handed of a level is the level as the transition's own fixed amounts
-    leave it, as a survey sees it (Oleg, 2026-12-19): handed the raw level,
+    leave it, as a survey sees it (the owner, 2026-12-19): handed the raw level,
     its natural answer of everything available gave a transition that
     quietly never became enabled.
   - The engine checks the answer against every limit and never adjusts it;
     an answer that breaks one leaves the transition not enabled. Capping
     one arc would break what the function relates: a reaction whose gas is
     split between a dissolved and an emitted place, more dissolving as the
-    container fills, needs the two to add up. The one exception (Oleg,
+    container fills, needs the two to add up. The one exception (the owner,
     2026-12-18): a landing that rounding alone carries past a limit lands
     at the limit, so a place of real numbers always keeps its limits.
   - How the functions of a transition relate: filters say which tokens an
@@ -473,7 +473,7 @@ Why a subnet is held by a place, and why groups, is in
 
 ## Timed transitions
 
-Decided with Oleg on 2026-12-11 and 2026-12-12. His two requirements: the
+Decided with the owner on 2026-12-11 and 2026-12-12. His two requirements: the
 rules account for things in the real world not happening on time, and
 what is due must still happen, with the way the clock is counted never
 deciding whether it does.

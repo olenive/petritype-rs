@@ -1,6 +1,6 @@
 # Operations and events (the rest planned, stage 8)
 
-The list agreed with Oleg on 2026-12-01, with the reason for each choice at
+The list agreed with the owner on 2026-12-01, with the reason for each choice at
 the end. It goes with `API_MODEL.md` and `API_DEFINITION.md`. The "Today"
 column says what the wire has now, specified field by field in
 `PROTOCOL.md`; stage 8 builds the rest.

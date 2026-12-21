@@ -31,7 +31,7 @@ the decisions with their reasons, and what was deferred.
 - **Events of a net inside are ignored at the outer level.** An inner net
   shown in a pane has a thumbnail of its own, fed by its own events.
 - **The base glow from the token count follows a curve that is a
-  setting.** Halving, the default, gives one token half brightness, Oleg's
+  setting.** Halving, the default, gives one token half brightness, the owner's
   intuition for an occupied place, though a queue of five and one of fifty
   look alike; the log curve keeps growth visible to a cap, for watching a
   backlog build.

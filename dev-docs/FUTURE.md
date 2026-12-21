@@ -1,6 +1,6 @@
 # Future additions
 
-Things Oleg wants Petritype to have later. None is being built. The API
+Things the owner wants Petritype to have later. None is being built. The API
 model (`API_MODEL.md`) must not rule any of them out. Add to this list
 freely; an entry moves out when it is designed.
 
@@ -11,7 +11,7 @@ freely; an entry moves out when it is designed.
   existing tools do this.
 - **Quantitative Petri nets**, in the sense of systems biology (Heiner,
   Gilbert): one structure read three ways, with no time, with random
-  delays, or with continuous flows. Oleg wants this; the model must not
+  delays, or with continuous flows. The owner wants this; the model must not
   block it. What it adds to quantitative places:
   - A **rate** on a transition: a registered function of its inputs'
     amounts and the net's parameters, the guard's rule again, with
@@ -29,7 +29,7 @@ freely; an entry moves out when it is designed.
     Snoopy tool's modifier arc), so quantitative places need arcs that
     read an amount; these are built with the places.
   - Not asked for: the same digits from the two libraries, or from two
-    runs (Oleg); agreement is within a tolerance.
+    runs (the owner); agreement is within a tolerance.
 - **Fusion places.** One place shared by several modules, such as sibling
   subnets.
 - **Hosting across machines.** A transition function, or a whole subnet,
@@ -58,7 +58,7 @@ freely; an entry moves out when it is designed.
   Once a transition function, a transition or a whole net can run on
   another machine (above), it uses none of the thread limit of its net or
   its runner, and the designer must be able to say so for a transition or
-  a net (Oleg, 2026-12-07). Today an inline or async transition function
+  a net (the owner, 2026-12-07). Today an inline or async transition function
   uses none, and `per_thread` counts many calls for each thread; work sent
   elsewhere will want a limit of its own.
 - **Killing an abandoned function.** A function on a thread that runs
@@ -67,7 +67,7 @@ freely; an entry moves out when it is designed.
   until the program ends. Neither language can safely stop a function
   on a thread, so killing one means running transition functions in a
   process of their own: tokens and results copied across, no memory shared
-  with the program, a dearer firing (Oleg, 2026-12-07). A transition
+  with the program, a dearer firing (the owner, 2026-12-07). A transition
   function can end itself by asking its firing whether it was abandoned,
   and the viewer says plainly that the net is blocked.
 - **More of async functions in Rust** (decided 2026-12-18, not built):

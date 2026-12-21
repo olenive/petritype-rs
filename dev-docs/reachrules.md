@@ -1,7 +1,7 @@
 # A reach that states what it removes: the reasons
 
 Built on 2026-12-14 and stated in `rules/nets-inside-nets.md` 11 to 19
-and `rules/places.md` 11. This file keeps why, as decided with Oleg.
+and `rules/places.md` 11. This file keeps why, as decided with the owner.
 
 - **Why a removal is stated.** A transition of the outer net could not
   swap the one token at a full place of an inner net it took (a taxi's

@@ -8,7 +8,7 @@ what each part must settle when it is specified.
 ## How the work is done
 
 - **Specify first, then build both libraries from the same rules.** A
-  part's rules are written before any code, with Oleg's word on whatever
+  part's rules are written before any code, with the owner's word on whatever
   is a decision. Python lands first and records the shared transcripts,
   Rust replays them, and the viewer follows Rust. Where the two libraries
   differ, the rules say which is right.
@@ -17,14 +17,14 @@ what each part must settle when it is specified.
 - **Refusals are named as they appear**, in the one list `PROTOCOL.md`
   keeps, so no part invents an error that a later one renames.
 - **No aliases**: an old name goes when its new one lands.
-- **Nothing is merged, pushed, tagged or published without Oleg's word.**
+- **Nothing is merged, pushed, tagged or published without the owner's word.**
 
 ## The order
 
 | Part | What | Why here |
 |---|---|---|
 | The binding function | A transition's function that decides what a firing takes, seeing its input and output places (`API_MODEL.md`, "A transition's three functions"). One function for token places and quantitative places alike, in place of the amounts function first planned for quantitative places | Quantitative places rest on it. The firing benchmark (`BENCHMARK.md`) is taken before it, since it changes the path every firing takes |
-| 5. Quantitative places | Places that hold a whole or real number in place of a bag of tokens; arcs that move an amount or read it without taking (read, inhibitor and survey arcs, which rates will need, `FUTURE.md`). With them (Oleg): an example net in both libraries, a reaction whose gas dissolves or escapes according to the room left, written to teach how such a transition works; the viewer drawing a quantitative place as a level that fills; and user documentation saying plainly that the binding function holds the logic and only calculates, that the engine does the moving, and that a transition function is only for something extra | Definitions and Operations are then written once with these places in them |
+| 5. Quantitative places | Places that hold a whole or real number in place of a bag of tokens; arcs that move an amount or read it without taking (read, inhibitor and survey arcs, which rates will need, `FUTURE.md`). With them (the owner): an example net in both libraries, a reaction whose gas dissolves or escapes according to the room left, written to teach how such a transition works; the viewer drawing a quantitative place as a level that fills; and user documentation saying plainly that the binding function holds the logic and only calculates, that the engine does the moving, and that a transition function is only for something extra | Definitions and Operations are then written once with these places in them |
 | 6. Nets inside nets | A net's id as its address; events and order per net; autonomous and driven nets, the one rotation and the `quiescent` key in place of the four stepping rules; port directions | Rests on the firing, places and reach already built |
 | 7. Definitions | A definition derived from code, reported, and accepted as data; registered names; templates and net instances; the initial marking; whether a type travels, and its schema; the drawing document | Needs the final shape of arcs and places |
 | 8. Operations | The rest of the wire: `create`, `replace`, `discard`, `list`; `subscribe`; `inject` and `remove`; `save`, `restore`, `duplicate`; the one list of refusals | Needs everything before it |
@@ -47,17 +47,17 @@ what each part must settle when it is specified.
     and in every autonomous net inside), and a started net on a runner
     run by maximal steps. Until then a `step` launches the net's own
     transitions only and a runner's started net fires one transition at a
-    time (Oleg, 2026-12-07), since the libraries' runs treated nets inside
+    time (the owner, 2026-12-07), since the libraries' runs treated nets inside
     differently and a rule built then would be built twice.
   - A firing in a net inside made an ordinary firing in flight. Today
     Rust's deep step runs it within the call, so its runner answers only
-    its heartbeat meanwhile (Oleg, 2026-12-05), and Python's runner serves
+    its heartbeat meanwhile (the owner, 2026-12-05), and Python's runner serves
     requests meanwhile through private pieces of the library.
   - What a run's summary counts at every depth, and what it counts while
     a firing holds a token that carries a net.
   - How far a net's refusal to launch reaches while an abandoned function
     runs: the whole tree for now (`rules/firing.md` 19), looked at again
-    here (Oleg, 2026-12-06). After a `reset` or `load`, a function still
+    here (the owner, 2026-12-06). After a `reset` or `load`, a function still
     running in a net inside the old tree refuses launches and is counted
     by the heartbeat but listed nowhere.
   - The event that tells a viewer a token's keys changed because the net
@@ -72,10 +72,10 @@ what each part must settle when it is specified.
   - Whether Rust refuses a token whose two listings of its nets disagree,
     such as one that keeps a net behind a lock, which a transition function
     can then change unseen; until then the documentation of `Nested` states
-    the contract (Oleg, 2026-12-05).
+    the contract (the owner, 2026-12-05).
   - A transition function writes only in the net its own token carries,
-    never in one inside it: decided for now (Oleg, 2026-12-05) and looked
-    at again here (Oleg, 2026-12-06). Meanwhile what goes deeper is put at
+    never in one inside it: decided for now (the owner, 2026-12-05) and looked
+    at again here (the owner, 2026-12-06). Meanwhile what goes deeper is put at
     a port and moved on by the carried net's own transitions. Rust allows a
     write through a window where both nets are exposed
     (`LIBRARY_DIFFERENCES.md`). A window of a carried net is not found by
@@ -88,26 +88,26 @@ what each part must settle when it is specified.
     (`NestedNets.resolve`, which goes stale once the carrying token
     moves) and by id (`NestedNets.find`); a Rust program walks one level
     at a time. Rust gets both here, once the shape of a path step is
-    settled (Oleg, 2026-12-06).
+    settled (the owner, 2026-12-06).
   - With transition functions on threads the turn order between a net and
     its take-turns nets is fixed only at the start, then follows which
-    function returns first (Oleg asked that the order of events follow
+    function returns first (the owner asked that the order of events follow
     the net's logic, not time, 2026-12-07).
 - **Definitions (7).**
-  - P11 (Oleg, 2026-12-01, asked by a game): a read arc may point at a
+  - P11 (the owner, 2026-12-01, asked by a game): a read arc may point at a
     subnet place itself and filter on `quiescent`; a place that holds nets
     may declare keys worked out from the carried net.
-  - P12 (Oleg, 2026-12-04): a Rust transition function's name is stated
+  - P12 (the owner, 2026-12-04): a Rust transition function's name is stated
     by the designer, never read from the function's type, whose text Rust
     does not promise to keep; both drawings then show it by name. How it is
     written (a macro that takes the name from the function as written; one
     function, one name, checked at build; whether filters and guards take
     their names the same way) is specified here with the registry it feeds.
-  - P13 (Oleg, 2026-12-04): only the controls a net declares are its own.
+  - P13 (the owner, 2026-12-04): only the controls a net declares are its own.
     A control map an application or a notebook writes beside a net is an
     outside writer, held to the net's ports like any other; Python trusts
     both alike today.
-  - P14 (Oleg, 2026-12-04): what a transition hands its transition function
+  - P14 (the owner, 2026-12-04): what a transition hands its transition function
     beside tokens and parameters is a constant. Python's constants stay,
     plain data JSON can hold, fixed when the net is built, so one function
     can serve two transitions with two values. Rust has none: what a
@@ -119,7 +119,7 @@ what each part must settle when it is specified.
   - How Rust produces the JSON Schema of a type that travels: a library
     behind a feature, or the derive crate itself.
   - One name for `Param` and `Parameter`.
-  - No singletons (Oleg, 2026-12-06): what a definition names is
+  - No singletons (the owner, 2026-12-06): what a definition names is
     registered in a value the program makes and hands to whatever needs
     it, as Rust's `Templates` is. Python's templates are a table shared by
     the whole program, so two nets cannot give one name to two templates, a
@@ -128,7 +128,7 @@ what each part must settle when it is specified.
     when this part builds one registry for transition functions, guards,
     key functions, token types and templates.
   - A place that holds nets declares which templates its nets are built
-    from (Oleg, 2026-12-12, in principle; this part's survey says what it
+    from (the owner, 2026-12-12, in principle; this part's survey says what it
     costs). Then an arc that reaches a port of those nets is checked when
     the net around them is built, the port's capacity included, and a net
     of another kind is refused on arrival as a token of the wrong type is.
@@ -161,10 +161,10 @@ what each part must settle when it is specified.
   - Changing a net's structure is a step of its own: replacing the
     definition, the structure version, the `replaced` event and the
     carry-over of tokens are specified and built together, never a function
-    at a time (Oleg, 2026-12-06).
+    at a time (the owner, 2026-12-06).
   - A thread limit across a runner's nets, so that no net takes too much
     and the whole stays within the machine, and the same for a program that
-    holds many nets, as a value handed to each run (Oleg, 2026-12-07).
+    holds many nets, as a value handed to each run (the owner, 2026-12-07).
   - The words of `held_by_firing`, and its place among an `inject`'s
     refusals, which differ between the runtimes; Rust's library has no
     refusal of its own for it.
@@ -180,7 +180,7 @@ what each part must settle when it is specified.
     form for both; and whether a save file still refuses a field it does
     not know, as it does today.
   - The one list of refusals for both libraries; it may still rename the
-    refusals of a named `fire` (Oleg, 2026-12-06).
+    refusals of a named `fire` (the owner, 2026-12-06).
 - **Release (9).**
   - The viewer and time: running until an instant; the clock over a
     relay, which has no route for it, and the page contract with it;

@@ -5,7 +5,7 @@ it: the shared conformance nets, the examples of both libraries and the
 viewer's. Nets that showed nothing another net did not, or taught what the
 model rules out, were removed; this file's history names them.
 
-**What it is for** (Oleg, 2026-12-04): to tidy the examples towards fewer
+**What it is for** (the owner, 2026-12-04): to tidy the examples towards fewer
 nets that each show several mechanics, without losing any mechanic. So:
 
 - Before adding a net, look here for one the case fits into, or cases to

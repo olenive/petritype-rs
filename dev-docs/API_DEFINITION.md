@@ -1,6 +1,6 @@
 # A net's definition as data (planned, stage 7)
 
-The format agreed with Oleg on 2026-12-01, with the reason for each choice
+The format agreed with the owner on 2026-12-01, with the reason for each choice
 at the end. It goes with `API_MODEL.md`. Until it is built a runner
 describes a net as its topology (`PROTOCOL.md` §5.1), and the format takes
 the topology's names for what has been built since: a transition's `runs`,

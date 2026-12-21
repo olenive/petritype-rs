@@ -3,7 +3,7 @@
 What a net does when a firing fails is built (2026-12-14) and stated in
 `rules/firing.md` 4, 19 and 24 to 28 and `rules/time.md` 23 and 24.
 This file keeps what the rules do not say: why, and what was left out.
-All of it was decided with Oleg on 2026-12-14.
+All of it was decided with the owner on 2026-12-14.
 
 Why: some nets must keep running whatever fails (many calls to outside
 services), others must stop at the first thing that goes wrong. The

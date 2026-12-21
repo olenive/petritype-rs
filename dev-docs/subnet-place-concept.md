@@ -1,6 +1,6 @@
 # Subnet places and groups: the reasons
 
-Agreed with Oleg on 2026-11-21, one question at a time, and built in both
+Agreed with the owner on 2026-11-21, one question at a time, and built in both
 libraries, the wire and the viewer. The rules are in
 `rules/nets-inside-nets.md` and `rules/nets-and-tokens.md` 4; this file
 keeps why each choice was made and what was set aside. What stage 6 is to

@@ -833,6 +833,75 @@ fn a_carrier_whose_net_has_a_firing_in_flight_is_told_with_that_firing() {
     }
 }
 
+/// The holder of a carrier is the firing of its net in flight, not one of
+/// the same transition between tries before it: `Inspect`'s first firing
+/// fails its first try and waits for its next, and its second is in flight.
+#[test]
+fn a_carrier_s_holder_is_the_firing_in_flight() {
+    let gate = Gate::new();
+    let held = gate.clone();
+    let calls = Arc::new(Mutex::new(0));
+    let mut ship = NetBuilder::new();
+    let hold = ship.place::<u32>("Hold");
+    ship.seed(hold, [1]);
+    let inspect = ship
+        .transition(
+            "Inspect",
+            (ReadArc::new(hold).named("hold"),),
+            (),
+            move |_: &u32| {
+                let first = {
+                    let mut calls = calls.lock().unwrap();
+                    *calls += 1;
+                    *calls == 1
+                };
+                if first {
+                    return Err(Declined);
+                }
+                held.pass();
+                Ok(())
+            },
+        )
+        .auto_concurrency(2)
+        .tries(2)
+        .wait_between_tries(Timing::after(secs(20)))
+        .id();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let yard = b.place_nested::<Net>("Yard");
+    b.stepping(yard, Stepping::Passive);
+    b.seed(yard, [ship.build().unwrap()]);
+    let unload = b
+        .transition(
+            "Unload",
+            (TakeArc::new(yard).named("ship"),),
+            (),
+            |_: Lent<Net>| {},
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    let carrier = net.tokens(yard.id()).next().unwrap().0;
+    let second = net
+        .nested_scope(yard.id(), carrier, |nets| {
+            let first = nets[0].1.fire(inspect).unwrap().expect("named");
+            let waited = nets[0].1.wait(std::slice::from_ref(&first)).unwrap();
+            assert!(matches!(&waited[..], [petritype::Waited::BetweenTries(_)]));
+            nets[0].1.fire(inspect).unwrap().expect("named")
+        })
+        .unwrap();
+    let Some(Waiting::FreeToken(free)) = net.waiting() else {
+        panic!("a free token: {:?}", net.waiting())
+    };
+    assert_eq!(free.transition, unload);
+    let holder = free.holder.expect("Inspect holds it");
+    assert_eq!(
+        (holder.firing, holder.state),
+        (second.id(), HolderState::InFlight)
+    );
+    gate.open();
+    net.catch_up_deep();
+}
+
 /// A carrier at a port of a subnet place, whose net has a firing in flight,
 /// is told with the port's pair, and with the way down to that firing
 /// through the subnet and then the port, as a path goes.
@@ -1221,6 +1290,102 @@ fn a_net_held_still_with_nothing_enabled_waits_for_nothing() {
     let mut net = b.build().unwrap();
     let peeking = net.fire(peek).unwrap().expect("named");
     assert_eq!(net.waiting(), None);
+    gate.open();
+    net.wait(&[peeking]).unwrap();
+}
+
+/// A net held still whose only work is a firing between tries, nothing in
+/// it enabled, waits for nothing: what a net held still waits for is
+/// something enabled in it.
+#[test]
+fn a_net_held_still_with_a_firing_between_tries_alone_waits_for_nothing() {
+    let gate = Gate::new();
+    let held = gate.clone();
+    let mut toy = NetBuilder::new();
+    let charge = till(&mut toy, 20, None);
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let shelf = b.place_nested::<Net>("Shelf");
+    b.seed(shelf, [toy.build().unwrap()]);
+    let peek = b
+        .transition(
+            "Peek",
+            (ReadArc::new(shelf).named("toy"),),
+            (),
+            move |_: &Net| held.pass(),
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    let token = net.tokens(shelf.id()).next().unwrap().0;
+    net.nested_scope(shelf.id(), token, |nets| {
+        assert!(nets[0].1.fire(charge).unwrap().unwrap().is_between_tries());
+    })
+    .unwrap();
+    let peeking = net.fire(peek).unwrap().expect("named");
+    assert_eq!(net.waiting(), None);
+    gate.open();
+    net.wait(&[peeking]).unwrap();
+}
+
+/// A token in use in a net held still is not told: the net held still is,
+/// with something enabled in it. In the toy, `Look`, between tries, holds
+/// the light it reads, which `Change` would take.
+#[test]
+fn a_token_in_use_in_a_net_held_still_is_not_told() {
+    let gate = Gate::new();
+    let held = gate.clone();
+    let mut toy = NetBuilder::new();
+    let light = toy.place::<u32>("Light");
+    toy.seed(light, [1]);
+    let calls = Arc::new(Mutex::new(0));
+    let look = toy
+        .transition(
+            "Look",
+            (ReadArc::new(light).named("light"),),
+            (),
+            move |_: &u32| {
+                let mut calls = calls.lock().unwrap();
+                *calls += 1;
+                if *calls == 1 { Err(Declined) } else { Ok(()) }
+            },
+        )
+        .inline()
+        .tries(2)
+        .wait_between_tries(Timing::after(secs(20)))
+        .id();
+    let change = toy
+        .transition(
+            "Change",
+            (TakeArc::new(light).named("light"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .id();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let shelf = b.place_nested::<Net>("Shelf");
+    b.seed(shelf, [toy.build().unwrap()]);
+    let peek = b
+        .transition(
+            "Peek",
+            (ReadArc::new(shelf).named("toy"),),
+            (),
+            move |_: &Net| held.pass(),
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    let token = net.tokens(shelf.id()).next().unwrap().0;
+    net.nested_scope(shelf.id(), token, |nets| {
+        assert!(nets[0].1.fire(look).unwrap().unwrap().is_between_tries());
+        assert!(nets[0].1.is_waiting_for_free_token(change));
+    })
+    .unwrap();
+    let peeking = net.fire(peek).unwrap().expect("named");
+    assert!(
+        matches!(net.waiting(), Some(Waiting::Held(held)) if held.holder.transition == peek),
+        "{:?}",
+        net.waiting()
+    );
     gate.open();
     net.wait(&[peeking]).unwrap();
 }

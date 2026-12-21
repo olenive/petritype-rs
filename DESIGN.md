@@ -4245,10 +4245,11 @@ runner change.
   `nested_id`, the firing's id in the inner net and its end; no entry
   means nothing could launch anywhere outside passive places. A running
   net does the same, one inner firing per `handle` with `wants_tick`
-  asking for the next, so `execution_stopped {reason:
-  "no_enabled_transitions"}` and `idle` mean deep quiescence with nothing
-  in flight in the tree, a passive place's net included, and an inner
-  failure stops a run as an outer one does. Progress is per net
+  asking for the next, so a stop or an `idle` comes only with nothing in
+  flight in the tree, a passive place's net included, and says what the
+  net waits for (`waiting`), `execution_stopped {reason:
+  "no_enabled_transitions"}` meaning nothing does; an inner failure stops
+  a run as an outer one does. Progress is per net
   (PROTOCOL.md §5.4): an inner net's counts its own firings.
 - **Inner `enabled`** (§7.2, §12.4). After a batch, after the outer
   `enabled`, each inner net that had events since the last compare is

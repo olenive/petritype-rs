@@ -752,6 +752,11 @@ impl Owner {
                 None => Vec::new(),
             },
             nested_id,
+            // A reading, worked out as the state is read (§4).
+            waiting: std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.waiting()))
+                .ok()
+                .flatten()
+                .map(|waiting| super::waiting::wire(net, &view.path, &waiting)),
         })
     }
 

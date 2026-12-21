@@ -941,34 +941,43 @@ fn start_checks_its_until_before_a_function_still_running() {
         "{lines:#?}"
     );
     let lines = h.send("start", json!({}));
+    let stopped = &lines.last().unwrap()["params"];
     assert_eq!(
-        lines.last().unwrap()["params"]["reason"],
-        "waiting_for_clock",
+        (&stopped["reason"], &stopped["waiting"]["kind"]),
+        (&json!("waiting"), &json!("clock")),
         "no `until` is left from the run before: {lines:#?}"
     );
     assert_eq!(h.state()["clock"]["now"], at(15));
 }
 
 /// A run on a clock that stands still, with nothing to launch, nothing in
-/// flight and the net waiting for the clock, stops `waiting_for_clock`,
+/// flight and the net waiting for the clock, stops `waiting` for it,
 /// carrying what is next due; a `"24/7"` net idles instead, its `idle`
-/// carrying it, and an `advance` wakes it. A launch waited for is told
-/// before the clock.
+/// carrying both, and an `advance` wakes it. A launch waited for is told
+/// before the clock, the clock beside it.
 #[test]
 fn a_run_on_a_still_clock_stops_or_idles_waiting_for_the_clock() {
     let mut h = H::bakery();
     h.load("oven", still());
     let lines = h.send("start", json!({}));
+    let bake = json!({
+        "kind": "clock",
+        "words": format!("waits for the clock: transition \"Bake\" is due to fire at {}", at(300)),
+        "transition": "Bake",
+        "at": at(300),
+        "due": "fire",
+        "switched_off": false,
+    });
     assert_eq!(
         first(&lines, "execution_stopped"),
-        &json!({"reason": "waiting_for_clock", "next_due": at(300),
+        &json!({"reason": "waiting", "next_due": at(300), "waiting": bake,
                 "marking_version": 0, "running": false})
     );
     h.load("oven-24/7", still());
     let lines = h.send("start", json!({}));
     assert_eq!(
         first(&lines, "idle"),
-        &json!({"idle_since": START, "next_due": at(300),
+        &json!({"idle_since": START, "next_due": at(300), "waiting": bake,
                 "marking_version": 0, "running": true})
     );
     let lines = h.send("advance", json!({}));
@@ -1008,10 +1017,22 @@ fn a_run_on_a_still_clock_stops_or_idles_waiting_for_the_clock() {
     let mut h = H::over(vec![entry]);
     h.load("both", still());
     let lines = h.send("start", json!({}));
+    let stopped = first(&lines, "execution_stopped");
     assert_eq!(
-        first(&lines, "execution_stopped")["reason"],
-        "waiting_for_launch"
+        (
+            &stopped["reason"],
+            &stopped["waiting"]["kind"],
+            &stopped["waiting"]["transition"],
+            &stopped["waiting"]["clock"]["transition"]
+        ),
+        (
+            &json!("waiting"),
+            &json!("launch"),
+            &json!("Proof"),
+            &json!("Bake")
+        )
     );
+    assert!(stopped.get("next_due").is_none(), "{stopped}");
 }
 
 /// A firing's net-time deadline wakes the runner whether or not its net

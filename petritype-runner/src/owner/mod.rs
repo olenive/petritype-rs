@@ -28,6 +28,7 @@ mod naming;
 mod placed;
 mod reads;
 mod room;
+mod waiting;
 
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};

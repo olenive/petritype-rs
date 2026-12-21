@@ -1214,8 +1214,8 @@ fn the_heartbeat_counts_reservations_apart() {
 // ----- H9: a run with only reservations left ----------------------------------
 
 /// A started net whose turn reserves goes on to its next turn at once, and,
-/// with only reservations left and nothing in flight, stops, saying it
-/// waits for a launch.
+/// with only reservations left and nothing in flight, stops `waiting` for
+/// its launch, naming the firing and its transition.
 #[test]
 fn a_run_with_only_reservations_left_stops_waiting_for_a_launch() {
     let mut h = H::with("lone", lone, 4);
@@ -1223,7 +1223,7 @@ fn a_run_with_only_reservations_left_stops_waiting_for_a_launch() {
     let stopped = raw_of(&lines, "execution_stopped");
     assert_eq!(
         stopped,
-        r#"{"method":"execution_stopped","params":{"reason":"waiting_for_launch","marking_version":1,"running":false}}"#
+        r#"{"method":"execution_stopped","params":{"reason":"waiting","waiting":{"kind":"launch","words":"firing 1 of transition \"Go\" waits for a launch","firing":1,"transition":"Go"},"marking_version":1,"running":false}}"#
     );
     let values: Vec<Value> = lines
         .iter()
@@ -1382,7 +1382,15 @@ fn beside_a_reservation(beside: Beside) -> Vec<String> {
         match line["method"].as_str()? {
             method @ ("reserved" | "launched" | "landed") => Some(format!("{method} {transition}")),
             "idle" => Some("idle".to_owned()),
-            "execution_stopped" => Some(format!("stopped {}", params["reason"].as_str().unwrap())),
+            "execution_stopped" => Some(
+                format!(
+                    "stopped {} {}",
+                    params["reason"].as_str().unwrap(),
+                    params["waiting"]["kind"].as_str().unwrap_or("")
+                )
+                .trim_end()
+                .to_owned(),
+            ),
             _ => None,
         }
     });
@@ -1400,8 +1408,8 @@ fn beside_a_reservation(beside: Beside) -> Vec<String> {
 /// A started net with a firing reserved, which no run launches, and `Ring`
 /// due later runs on as the library's run does. On a clock that moves it
 /// neither stops nor idles: its timer is set for `Ring`'s instant, where it
-/// fires `Ring`, and only then, nothing more due, does it stop,
-/// `waiting_for_launch`. On a clock that stands still the library's run
+/// fires `Ring`, and only then, nothing more due, does it stop `waiting`
+/// for the launch. On a clock that stands still the library's run
 /// ends at once saying it waits for a launch, and the started net stops
 /// so; given `until`, it moves the clock to `Ring`'s instant, fires it, and
 /// stops at `until`. A `"24/7"` net does not idle until `Ring` has fired.
@@ -1431,13 +1439,13 @@ fn a_started_net_beside_a_reservation_runs_on_for_what_is_due_later() {
                 "timer Some(10s)",
                 "launched Ring",
                 "landed Ring",
-                "stopped waiting_for_launch"
+                "stopped waiting launch"
             ]),
             "held {held}, on a clock that moves"
         );
         assert_eq!(
             told(held, None, false, false),
-            expect(&["stopped waiting_for_launch"]),
+            expect(&["stopped waiting launch"]),
             "held {held}, on a clock that stands still"
         );
         assert_eq!(

@@ -463,10 +463,13 @@ pub enum Notification {
     Idle {
         /// When the spell began.
         idle_since: String,
-        /// The earliest instant anything is due in the loaded net's tree, a
-        /// net that waits for the clock's; absent when nothing is.
+        /// The earliest instant anything is due in the loaded net's tree;
+        /// absent when nothing is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next_due: Option<String>,
+        /// What the net waits for, where it waits (PROTOCOL.md §5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting: Option<super::Waiting>,
         /// See the type's documentation.
         marking_version: u64,
         /// See the type's documentation.
@@ -474,9 +477,8 @@ pub enum Notification {
     },
     /// The net stopped running on its own.
     ExecutionStopped {
-        /// `"transition_failed"`, `"no_enabled_transitions"`,
-        /// `"waiting_for_launch"`, `"waiting_for_clock"` or
-        /// `"until_reached"`.
+        /// `"transition_failed"`, `"waiting"`, `"no_enabled_transitions"`,
+        /// nothing waiting, or `"until_reached"`.
         reason: String,
         /// For a failure, the runtime's word for it (PROTOCOL.md §6.3). This
         /// runner's: `"error"` for a firing that failed, whatever it failed
@@ -489,10 +491,13 @@ pub enum Notification {
         /// The failure's text.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
-        /// For `"waiting_for_clock"`, the earliest instant anything is due
-        /// in the loaded net's tree.
+        /// For `"waiting"` for the clock, the earliest instant anything is
+        /// due in the loaded net's tree.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next_due: Option<String>,
+        /// For `"waiting"`, what the net waits for (PROTOCOL.md §5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting: Option<super::Waiting>,
         /// See the type's documentation.
         marking_version: u64,
         /// See the type's documentation.

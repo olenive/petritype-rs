@@ -868,10 +868,10 @@ fn waiting_till(clock: Clock, left: Left) -> Result<Net, LoadError> {
 /// between tries whose next try is due later, or whose transition is
 /// switched off and whose deadline is later, or with a timed transition
 /// due later beside a firing whose transition is switched off. On a clock
-/// that stands still it stops `waiting_for_clock`, with `next_due` that
+/// that stands still it stops `waiting` for the clock, with `next_due` that
 /// instant; on one that moves it runs on, its timer set for that instant,
 /// and at the wake launches the try, fails the firing or fires `Ring`,
-/// and only then stops.
+/// and only then stops, after `Ring` `waiting` for the switch.
 #[test]
 fn a_started_net_waits_for_the_clock_where_the_librarys_run_sleeps() {
     for left in [Left::Try, Left::SwitchedOff, Left::Ring] {
@@ -941,8 +941,16 @@ fn waits_for_the_clock_when_started(left: Left, moves: bool) {
         .find(|line| line["method"] == "execution_stopped");
     if !moves {
         assert_eq!(
-            stopped.map(|line| (&line["params"]["reason"], &line["params"]["next_due"])),
-            Some((&json!("waiting_for_clock"), &json!(due))),
+            stopped.map(|line| {
+                let params = &line["params"];
+                (
+                    &params["reason"],
+                    &params["next_due"],
+                    &params["waiting"]["kind"],
+                    &params["waiting"]["at"],
+                )
+            }),
+            Some((&json!("waiting"), &json!(due), &json!("clock"), &json!(due))),
             "{case}: {started:#?}"
         );
         return;
@@ -957,7 +965,9 @@ fn waits_for_the_clock_when_started(left: Left, moves: bool) {
     let (what, reason) = match left {
         Left::Try => ("try_launched", "no_enabled_transitions"),
         Left::SwitchedOff => ("failed", "transition_failed"),
-        Left::Ring => ("launched", "no_enabled_transitions"),
+        // The firing between tries, its transition switched off, waits for
+        // its switch once `Ring` has fired.
+        Left::Ring => ("launched", "waiting"),
     };
     assert!(
         told(what).is_some_and(|at| Some(at) < told("execution_stopped")),
@@ -968,6 +978,13 @@ fn waits_for_the_clock_when_started(left: Left, moves: bool) {
         Some(&json!(reason)),
         "{case}: {woken:#?}"
     );
+    if left == Left::Ring {
+        assert_eq!(
+            stopped.map(|stopped| (&stopped["waiting"]["kind"], &stopped["waiting"]["firing"])),
+            Some((&json!("switch"), &json!(1))),
+            "{case}: {woken:#?}"
+        );
+    }
 }
 
 /// What is due by a run's `until`, a second on, in [`due_by`].

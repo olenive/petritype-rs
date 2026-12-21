@@ -56,6 +56,148 @@ pub struct State {
     /// as it was when they took their tokens.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_by: Vec<Holder>,
+    /// What the net waits for, a reading (PROTOCOL.md §4, §5); absent where
+    /// nothing waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Waiting>,
+}
+
+/// What a net waits for, as its library answers it (PROTOCOL.md §5
+/// `waiting`): its `kind`, `words` for people, and the fields that kind
+/// carries, each absent where it has none. Paths run from the loaded net
+/// down, whichever net's state or line carries them, each with the nested
+/// id of the net it leads to; both are absent for the loaded net.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    /// Which of the six it is.
+    pub kind: WaitingKind,
+    /// The runtime's sentence for people, which ends where it is.
+    pub words: String,
+    /// The firing reserved, between tries, or whose try or deadline is due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firing: Option<u64>,
+    /// The transition, by its name in its net.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<String>,
+    /// The way down to the net it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<PathStep>>,
+    /// That net's nested id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_id: Option<String>,
+    /// For the clock, the instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// For the clock, what is due then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<WaitingDue>,
+    /// For the clock, whether it is the deadline of a firing between tries
+    /// whose transition is switched off; always sent on a clock wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switched_off: Option<bool>,
+    /// For a launch, what the net waits for on the clock beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<Box<Waiting>>,
+    /// For a free token or a net held still, the token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<WaitingToken>,
+    /// For a free token, what the transition would do with it.
+    #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
+    pub token_use: Option<WaitingUse>,
+    /// For a free token or a net held still, the firing that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<WaitingHolder>,
+}
+
+/// The kinds of [`Waiting`], in the order the first that holds is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingKind {
+    /// A firing reserved waits for its launch.
+    Launch,
+    /// Something due later on the clock.
+    Clock,
+    /// A firing between tries waits for its switch.
+    Switch,
+    /// A transition waits for a token in use.
+    FreeToken,
+    /// A transition enabled as last asked whose search finds no binding.
+    NoBinding,
+    /// A net a firing holds still has something enabled.
+    Held,
+}
+
+/// What is due on the clock a [`Waiting`] waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingDue {
+    /// A timed transition, enabled, is due to fire.
+    Fire,
+    /// A transition that reads external state is asked again.
+    Recheck,
+    /// A firing's next try.
+    Try,
+    /// A firing's net-time deadline.
+    Deadline,
+}
+
+/// What a transition that waits for a free token would do with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingUse {
+    /// Take it.
+    Take,
+    /// Read it.
+    Read,
+    /// Have its reset arc's filter over all handed it.
+    Handed,
+    /// None of those: another token at one of its places.
+    AtPlace,
+}
+
+/// A token a [`Waiting`] names: `{place, port?, id}`, a port's by its
+/// pair, its id a string.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingToken {
+    /// The place, or the subnet place whose port it is.
+    pub place: String,
+    /// The port, for a token at one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    /// Its id there.
+    pub id: String,
+}
+
+/// The firing that holds a token a [`Waiting`] names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingHolder {
+    /// The firing, in its net.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firing: Option<u64>,
+    /// Its transition, by its name in its net.
+    pub transition: String,
+    /// The way down to its net from the loaded net.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<PathStep>>,
+    /// That net's nested id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_id: Option<String>,
+    /// What holds the token.
+    pub state: WaitingHolderState,
+}
+
+/// What holds a token a [`Waiting`] names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingHolderState {
+    /// The firing reads it.
+    Reads,
+    /// The firing's function, abandoned, keeps it.
+    Keeps,
+    /// A firing in flight in a net the token carries.
+    InFlight,
+    /// A firing reserved, or between tries, in a net the token carries.
+    Reserved,
 }
 
 /// The clock a net goes by, as a state tells it: `{"kind": "real", "now"}`

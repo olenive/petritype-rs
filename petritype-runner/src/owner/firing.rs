@@ -11,7 +11,7 @@ use std::time::Duration;
 use petritype::{Firing, FiringId, Launch, Net, NetError, NetId, Outcome, Reservation};
 
 use crate::errors::{CoreError, code_of};
-use crate::protocol::{ErrorCode, Fired, FiringStatus, Firings, Notification};
+use crate::protocol::{self, ErrorCode, Fired, FiringStatus, Firings, Notification};
 use crate::registry::Hosting;
 use crate::time::iso8601;
 use crate::translate;
@@ -723,7 +723,7 @@ impl Owner {
             .until
             .is_some_and(|until| net.clock_rate() != Some(0.0) && net.now() >= until);
         if at_until && loaded.until_turn {
-            self.stop_for("until_reached", None, out);
+            self.stop_for("until_reached", None, None, out);
             return;
         }
         let continuous = self.nets[loaded.entry].hosting == Hosting::Continuous;
@@ -741,7 +741,7 @@ impl Owner {
         }
         if net.function_still_running().is_some() {
             if at_until {
-                self.stop_for("until_reached", None, out);
+                self.stop_for("until_reached", None, None, out);
             }
             return;
         }
@@ -772,7 +772,7 @@ impl Owner {
                     self.stop_on_told(Some(&firing), out);
                 }
             }
-            Ok(None) if at_until => self.stop_for("until_reached", None, out),
+            Ok(None) if at_until => self.stop_for("until_reached", None, None, out),
             Ok(None) => {
                 // A firing in flight anywhere in the tree, a passive place's
                 // net included, lands before the net is at rest, as the
@@ -846,6 +846,7 @@ impl Owner {
                 error_type: Some(error_type.into()),
                 message: Some(message),
                 next_due: None,
+                waiting: None,
                 marking_version: self.marking_version,
                 running: false,
             },
@@ -853,8 +854,15 @@ impl Owner {
     }
 
     /// Stops a run that came to rest, or to its `until`, with
-    /// `execution_stopped` and `reason`, carrying `next_due` when given.
-    fn stop_for(&mut self, reason: &str, next_due: Option<String>, out: &mut Vec<Outgoing>) {
+    /// `execution_stopped` and `reason`, carrying `next_due` and what the
+    /// net waits for when given.
+    fn stop_for(
+        &mut self,
+        reason: &str,
+        next_due: Option<String>,
+        waiting: Option<protocol::Waiting>,
+        out: &mut Vec<Outgoing>,
+    ) {
         self.halt();
         push(
             out,
@@ -863,10 +871,29 @@ impl Owner {
                 error_type: None,
                 message: None,
                 next_due,
+                waiting,
                 marking_version: self.marking_version,
                 running: false,
             },
         );
+    }
+
+    /// Stops a run at rest as what the loaded net waits for, `waiting`,
+    /// says (PROTOCOL.md §6.3): `waiting`, with the object, and `next_due`
+    /// where that is the clock; `no_enabled_transitions` where nothing
+    /// waits.
+    fn stop_waiting(&mut self, waiting: Option<petritype::Waiting>, out: &mut Vec<Outgoing>) {
+        let Some(waiting) = waiting else {
+            self.stop_for("no_enabled_transitions", None, None, out);
+            return;
+        };
+        let net = &self.loaded_ref().net;
+        let next_due = match waiting {
+            petritype::Waiting::Clock(_) => next_due_of(net),
+            _ => None,
+        };
+        let said = super::waiting::wire(net, &[], &waiting);
+        self.stop_for("waiting", next_due, Some(said), out);
     }
 
     /// The loaded net no longer runs, and its run's `until` and a failure
@@ -879,30 +906,26 @@ impl Owner {
         loaded.failed_while_running = None;
     }
 
-    /// A running net found nothing to launch and nothing in flight.
+    /// A running net found nothing to launch and nothing in flight: at
+    /// rest, it says what it waits for as the library's run that ends there
+    /// does ([`Net::waiting_at_rest`](petritype::Net::waiting_at_rest)).
     ///
     /// Given `until`, on a clock that stands still, the run advances the
     /// clock, as the library's run does: to the next thing due, where that
     /// is at or before `until`, and goes on with a tick, or else to `until`,
     /// and stops, `until_reached`; an advance refused, for something due
-    /// that has not happened, stops it, `waiting_for_clock`. Each advance is
-    /// told by its `clock` and `enabled` first. On a clock that moves, short
-    /// of `until`, the run goes on, its timer set for the next thing due or
+    /// that it cannot bring about, stops it `waiting` for the clock for
+    /// that, beside a reservation where there is one. Each advance is told
+    /// by its `clock` and `enabled` first. On a clock that moves, short of
+    /// `until`, the run goes on, its timer set for the next thing due or
     /// `until` ([`wake_in`](Owner::wake_in)), a `"24/7"` net idling meanwhile
     /// unless it waits for the clock.
     ///
-    /// Without `until`, a net that waits for the clock as
-    /// [`Net::waiting`](petritype::Net::waiting) says, beside a reservation
-    /// or not,
-    /// for a timed transition or for a try or the deadline of a firing
-    /// between tries, wherever the library's run wakes for one, whatever is
-    /// reserved, on a clock that moves, goes on and does not idle, as the
-    /// library's run sleeps and does what is due there. Otherwise a
-    /// `"24/7"` net idles and any other stops: `waiting_for_launch` while a
-    /// firing in its tree is reserved, as the library's run ends saying it
-    /// waits for a launch, `waiting_for_clock` for a net that waits for the
-    /// clock on one that stands still, and `no_enabled_transitions` else.
-    /// An `idle` and a stop for the clock carry `next_due`.
+    /// Without `until`, a net that waits for the clock, beside a
+    /// reservation or not, on a clock that moves, goes on and does not
+    /// idle, as the library's run sleeps and does what is due there.
+    /// Otherwise a `"24/7"` net idles, `idle` carrying `next_due` and what it
+    /// waits for, and any other stops ([`stop_waiting`](Owner::stop_waiting)).
     fn at_rest(&mut self, continuous: bool, out: &mut Vec<Outgoing>) {
         let loaded = self.loaded_ref();
         let net = &loaded.net;
@@ -910,21 +933,20 @@ impl Owner {
         let next_due = catch_unwind(AssertUnwindSafe(|| net.next_due()))
             .ok()
             .flatten();
-        let reserved = net.in_flight_summary().reserved > 0;
-        let waits_for_clock = matches!(
+        // What the net waits for, worked out once, where it is needed: a
+        // reading asks again what reads external state.
+        let waiting = || {
             catch_unwind(AssertUnwindSafe(|| net.waiting()))
                 .ok()
-                .flatten(),
-            Some(petritype::Waiting::Clock(_))
-                | Some(petritype::Waiting::Launch(petritype::LaunchWaiting {
-                    clock: Some(_),
-                    ..
-                }))
-        );
+                .flatten()
+        };
         if let Some(until) = loaded.until {
             if !still {
-                if continuous && !waits_for_clock {
-                    self.idle(next_due, out);
+                if continuous {
+                    let waiting = waiting();
+                    if !waits_for_clock(waiting.as_ref()) {
+                        self.idle(next_due, waiting, out);
+                    }
                 }
                 return;
             }
@@ -943,49 +965,51 @@ impl Owner {
                     if goes_on {
                         self.poke = true;
                     } else {
-                        self.stop_for("until_reached", None, out);
+                        self.stop_for("until_reached", None, None, out);
                     }
                 }
                 Err(_) => {
-                    let next_due = next_due_of(&self.loaded_ref().net);
-                    self.stop_for("waiting_for_clock", next_due, out);
+                    let net = &self.loaded_ref().net;
+                    let stuck = catch_unwind(AssertUnwindSafe(|| net.waiting_at_rest(Some(until))))
+                        .ok()
+                        .flatten();
+                    self.stop_waiting(stuck, out);
                 }
             }
             return;
         }
-        if waits_for_clock && !still {
+        let waiting = waiting();
+        if waits_for_clock(waiting.as_ref()) && !still {
             return;
         }
         if continuous {
-            self.idle(next_due, out);
+            self.idle(next_due, waiting, out);
             return;
         }
-        let reason = if reserved {
-            "waiting_for_launch"
-        } else if waits_for_clock {
-            "waiting_for_clock"
-        } else {
-            "no_enabled_transitions"
-        };
-        let next_due = (reason == "waiting_for_clock")
-            .then(|| next_due.map(iso8601))
-            .flatten();
-        self.stop_for(reason, next_due, out);
+        self.stop_waiting(waiting, out);
     }
 
-    /// `idle`, once per idle spell, with the next time anything is due.
-    fn idle(&mut self, next_due: Option<petritype::SystemTime>, out: &mut Vec<Outgoing>) {
+    /// `idle`, once per idle spell, with the next time anything is due and
+    /// what the net waits for, `waiting`.
+    fn idle(
+        &mut self,
+        next_due: Option<petritype::SystemTime>,
+        waiting: Option<petritype::Waiting>,
+        out: &mut Vec<Outgoing>,
+    ) {
         if self.loaded_ref().idle {
             return;
         }
         let loaded = self.loaded_mut();
         loaded.idle = true;
         let now = loaded.net.now();
+        let waiting = waiting.map(|waiting| super::waiting::wire(&loaded.net, &[], &waiting));
         push(
             out,
             Notification::Idle {
                 idle_since: iso8601(now),
                 next_due: next_due.map(iso8601),
+                waiting,
                 marking_version: self.marking_version,
                 running: true,
             },
@@ -1013,6 +1037,19 @@ impl Owner {
                 in_flight_now(&loaded.net, &loaded.names, &loaded.inner)
             })
     }
+}
+
+/// Whether a net that waits for `waiting` waits for the clock: for it, or
+/// beside a reservation, where a run on a clock that moves sleeps.
+fn waits_for_clock(waiting: Option<&petritype::Waiting>) -> bool {
+    matches!(
+        waiting,
+        Some(petritype::Waiting::Clock(_))
+            | Some(petritype::Waiting::Launch(petritype::LaunchWaiting {
+                clock: Some(_),
+                ..
+            }))
+    )
 }
 
 /// What is in flight in the tree of the loaded net `outer`, as the library

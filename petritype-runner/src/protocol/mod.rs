@@ -47,7 +47,8 @@ pub use results::{
 pub use state::{
     AbandonedFiring, Clock, ClockKind, Counts, HeldBack, Holder, InFlightFiring, InFlightToken,
     InnerNet, LeftBehind, Limit, Marking, PlaceEntry, PlaceMarking, Progress, Rate, ReservedFiring,
-    RoomReserved, State, SubnetEntry, SubnetMarking, Token, TransitionState,
+    RoomReserved, State, SubnetEntry, SubnetMarking, Token, TransitionState, Waiting, WaitingDue,
+    WaitingHolder, WaitingHolderState, WaitingKind, WaitingToken, WaitingUse,
 };
 pub use timing::{Timing, TimingArgument};
 pub use topology::{

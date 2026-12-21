@@ -1111,7 +1111,7 @@ impl Loaded {
     ) {
         let room = match after {
             Some(after) => after.room.clone(),
-            None => Room::of(self.threads, &self.net),
+            None => Room::of(&self.net),
         };
         let now = match after {
             Some(after) => after.outer.clone(),
@@ -1183,7 +1183,7 @@ impl Loaded {
             self.touched = later.into_iter().map(|(id, _)| id).collect();
         }
         found.sort_by_key(|(_, at)| at.path.len());
-        let room = Room::of(self.threads, &self.net);
+        let room = Room::of(&self.net);
         for (id, at) in found {
             let Some(net) = descend(&self.net, &at.levels) else {
                 continue;

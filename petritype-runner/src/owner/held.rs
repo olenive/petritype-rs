@@ -608,7 +608,7 @@ impl Loaded {
         if !self.inner.contains_key(&id) {
             let record = {
                 let net = self.find_inner(id).map(|(_, net)| net);
-                let room = Room::of(self.threads, &self.net);
+                let room = Room::of(&self.net);
                 Inner::new(net, path.to_vec(), Some(&room), None)
             };
             self.inner.insert(id, record);

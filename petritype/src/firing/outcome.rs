@@ -50,7 +50,8 @@ pub struct Launch {
     /// ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)).
     /// `None`, the default, states none: the launch is judged against the
     /// limit in force, 16 threads on every machine where no call in the
-    /// tree has stated one.
+    /// tree has stated one. [`Net::set_thread_limit`](crate::Net::set_thread_limit)
+    /// states one and launches nothing.
     pub threads: Option<NonZeroUsize>,
     /// Whether the call returns only once every firing it launched has
     /// landed or failed, each with its [`Outcome`], as

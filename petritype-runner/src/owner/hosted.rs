@@ -40,8 +40,8 @@ impl Owner {
         .description("Owned by the program that serves it.");
         let mut owner = Owner::new(vec![entry], status, heartbeat);
         owner.hosted = true;
-        let threads = net.threads();
-        owner.install(0, Params::new(), threads, net);
+        // The thread limit is the host program's to state.
+        owner.install(0, Params::new(), None, net);
         owner.loaded.as_mut().expect(HOSTED).running = true;
         owner.mirror_gauges();
         owner
@@ -114,9 +114,6 @@ impl Owner {
         // A token the host put in or a firing produced may carry nets
         // nobody has seen: their enabled sets are taken silently (§7.2).
         let live = loaded.know_new();
-        // The thread limit is the program's last call that launched,
-        // whether anyone listens or not.
-        loaded.threads = loaded.net.threads().get() as u64;
         // Each firing is counted in the progress of the net it was in alone
         // (PROTOCOL.md §5.4), as the events are told or noted.
         if self.listening {
@@ -392,7 +389,7 @@ impl Loaded {
     /// net whose token a transition function holds is read as it was at the
     /// launch, as a reader reads it (PROTOCOL.md §12.3).
     fn refresh_enabled(&mut self) {
-        let room = Room::of(self.threads, &self.net);
+        let room = Room::of(&self.net);
         self.last_enabled = enablings(&self.net, &self.names, &room);
         self.last_in_use = room.in_use();
         let records = &mut self.inner;
@@ -469,7 +466,7 @@ mod tests {
         let left: Vec<FiringId> = flights.iter().map(|flight| flight.firing).collect();
         assert_eq!(left, [kept]);
         assert_eq!(
-            Room::of(2, &net).in_use(),
+            Room::of(&net).in_use(),
             [(1, 1)],
             "its function is counted out with it"
         );
@@ -477,6 +474,6 @@ mod tests {
         assert!(net.wait(&[second]).unwrap()[0].landed());
         reconcile(&mut flights, &net);
         assert!(flights.is_empty());
-        assert!(Room::of(2, &net).in_use().is_empty());
+        assert!(Room::of(&net).in_use().is_empty());
     }
 }

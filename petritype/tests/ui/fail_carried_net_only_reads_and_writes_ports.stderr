@@ -71,55 +71,63 @@ error[E0596]: cannot borrow data in dereference of `CarriedNet<'_>` as mutable
    = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `CarriedNet<'_>`
 
 error[E0596]: cannot borrow data in dereference of `CarriedNet<'_>` as mutable
-  --> tests/ui/fail_carried_net_only_reads_and_writes_ports.rs:44:13
+  --> tests/ui/fail_carried_net_only_reads_and_writes_ports.rs:41:5
    |
-44 |     let _ = unit.net().apply(command);
+41 |     net.set_thread_limit(std::num::NonZeroUsize::MIN);
+   |     ^^^ cannot borrow as mutable
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `CarriedNet<'_>`
+
+error[E0596]: cannot borrow data in dereference of `CarriedNet<'_>` as mutable
+  --> tests/ui/fail_carried_net_only_reads_and_writes_ports.rs:45:13
+   |
+45 |     let _ = unit.net().apply(command);
    |             ^^^^^^^^^^ cannot borrow as mutable
    |
    = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `CarriedNet<'_>`
 
 error[E0596]: cannot borrow data in dereference of `CarriedNet<'_>` as mutable
-  --> tests/ui/fail_carried_net_only_reads_and_writes_ports.rs:49:14
+  --> tests/ui/fail_carried_net_only_reads_and_writes_ports.rs:50:14
    |
-49 |     Net::put(&mut *net, place, 1);
+50 |     Net::put(&mut *net, place, 1);
    |              ^^^^^^^^^ cannot borrow as mutable
    |
    = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `CarriedNet<'_>`
 
 error[E0596]: cannot borrow data in dereference of `CarriedNet<'_>` as mutable
-  --> tests/ui/fail_carried_net_only_reads_and_writes_ports.rs:50:25
+  --> tests/ui/fail_carried_net_only_reads_and_writes_ports.rs:51:25
    |
-50 |     let _ = Net::remove(&mut *net, place.id(), token);
+51 |     let _ = Net::remove(&mut *net, place.id(), token);
    |                         ^^^^^^^^^ cannot borrow as mutable
    |
    = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `CarriedNet<'_>`
 
 error[E0596]: cannot borrow data in dereference of `CarriedNet<'_>` as mutable
-  --> tests/ui/fail_carried_net_only_reads_and_writes_ports.rs:51:5
+  --> tests/ui/fail_carried_net_only_reads_and_writes_ports.rs:52:5
    |
-51 |     net.set_tokens(place, [1]);
+52 |     net.set_tokens(place, [1]);
    |     ^^^ cannot borrow as mutable
    |
    = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `CarriedNet<'_>`
 
 error[E0594]: cannot assign to data in dereference of `CarriedNet<'_>`
-  --> tests/ui/fail_carried_net_only_reads_and_writes_ports.rs:56:5
+  --> tests/ui/fail_carried_net_only_reads_and_writes_ports.rs:57:5
    |
-56 |     *net = Net::stand_in();
+57 |     *net = Net::stand_in();
    |     ^^^^ cannot assign
    |
    = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `CarriedNet<'_>`
 
 error[E0596]: cannot borrow data in dereference of `CarriedNet<'_>` as mutable
-  --> tests/ui/fail_carried_net_only_reads_and_writes_ports.rs:57:31
+  --> tests/ui/fail_carried_net_only_reads_and_writes_ports.rs:58:31
    |
-57 |     let _ = std::mem::replace(&mut *net, Net::stand_in());
+58 |     let _ = std::mem::replace(&mut *net, Net::stand_in());
    |                               ^^^^^^^^^ cannot borrow as mutable
    |
    = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `CarriedNet<'_>`
 
 error[E0596]: cannot borrow `*unit` as mutable, as it is behind a `&` reference
-  --> tests/ui/fail_carried_net_only_reads_and_writes_ports.rs:68:21
+  --> tests/ui/fail_carried_net_only_reads_and_writes_ports.rs:69:21
    |
-68 |             let _ = unit.step();
+69 |             let _ = unit.step();
    |                     ^^^^ `unit` is a `&` reference, so it cannot be borrowed as mutable

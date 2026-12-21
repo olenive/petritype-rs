@@ -1,10 +1,12 @@
 //! The loaded net's thread limit as the wire tells it (PROTOCOL.md §5,
-//! §6.3): the limit `load` stated, the threads the library has in use in
-//! the loaded net and every net inside it (`Net::threads_in_use`), and whether
-//! the system refused a thread there that no share given back has lifted
-//! (`Net::thread_refused`). The library counts a call from its launch to
-//! the moment it tells how the call ended, so what it has in use follows
-//! from the lines told before it, and the runner keeps no count of its own.
+//! §6.3): the limit in force in its tree (`Net::threads`), which `load`
+//! states as it installs the net (`Net::set_thread_limit`), the threads the
+//! library has in use in the loaded net and every net inside it
+//! (`Net::threads_in_use`), and whether the system refused a thread there
+//! that no share given back has lifted (`Net::thread_refused`). The library
+//! counts a call from its launch to the moment it tells how the call ended,
+//! so what it has in use follows from the lines told before it, and the
+//! runner keeps no count and no limit of its own.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -24,11 +26,12 @@ pub(super) struct Room {
 }
 
 impl Room {
-    /// A thread limit of `limit` beside the threads `net`, the loaded net,
-    /// has in use now and whether a thread is refused in its tree.
-    pub(super) fn of(limit: u64, net: &Net) -> Room {
+    /// The thread limit in force in the tree of `net`, the loaded net,
+    /// beside the threads it has in use now and whether a thread is refused
+    /// there.
+    pub(super) fn of(net: &Net) -> Room {
         Room {
-            limit,
+            limit: net.threads().get() as u64,
             in_use: net.threads_in_use(),
             refused: net.thread_refused(),
         }
@@ -201,5 +204,63 @@ mod tests {
         let many = counts(&[(big, big), (big - 2, big - 2), (big - 4, 1)]);
         assert!(!within(2, &many), "1 + 1 + a sliver is more than 2");
         assert!(within(3, &many));
+    }
+
+    /// The wire tells the limit in force in the loaded net's tree, and a
+    /// request that launches states none: one thread stated by `load`
+    /// stands until another is stated on the net, which a state then
+    /// tells, and a `fire` leaves it in force.
+    #[test]
+    fn the_wire_tells_the_limit_in_force_and_a_request_states_none() {
+        use petritype::{Lent, NetBuilder, TakeArc};
+        use serde_json::{Value, json};
+
+        use crate::protocol::Request;
+        use crate::registry::{NetEntry, Params};
+
+        use super::super::{Input, Outgoing, Owner};
+
+        let entry = NetEntry::new("till", |_: &Params| {
+            let mut b = NetBuilder::new();
+            let coins = b.place::<u32>("Coins");
+            b.seed(coins, [1, 2]);
+            b.transition(
+                "Count",
+                (TakeArc::new(coins).named("coin"),),
+                (),
+                |_: Lent<u32>| {},
+            )
+            .inline();
+            Ok(b.build()?)
+        });
+        let mut owner = Owner::new(
+            vec![entry],
+            Default::default(),
+            std::time::Duration::from_secs(30),
+        );
+        let ask = |owner: &mut Owner, method: &str, params: Value| -> Value {
+            let request = Request {
+                id: "1".to_owned(),
+                method: method.to_owned(),
+                params,
+            };
+            let lines = owner.handle(Input::Request(request));
+            let Some(Outgoing::Line(answer)) = lines.last() else {
+                panic!("an answer");
+            };
+            serde_json::from_str::<Value>(answer).unwrap()["result"].clone()
+        };
+        let limit =
+            |owner: &mut Owner| ask(owner, "get_state", json!({}))["threads"]["limit"].clone();
+
+        ask(&mut owner, "load", json!({"net": "till", "threads": 1}));
+        assert_eq!(limit(&mut owner), 1, "as load stated it");
+        let two = std::num::NonZeroUsize::new(2).expect("not 0");
+        owner.loaded.as_mut().unwrap().net.set_thread_limit(two);
+        assert_eq!(limit(&mut owner), 2, "read from the tree");
+        let fired = ask(&mut owner, "fire", json!({"transition": "Count"}));
+        assert_eq!(fired["firings"][0]["status"], "landed", "{fired}");
+        assert_eq!(owner.loaded.as_ref().unwrap().net.threads(), two);
+        assert_eq!(limit(&mut owner), 2, "the fire stated none");
     }
 }

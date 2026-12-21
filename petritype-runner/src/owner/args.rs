@@ -108,8 +108,10 @@ pub(super) fn optional_string<'a>(args: &'a Args, key: &str) -> Result<Option<&'
     }
 }
 
-/// `load`'s `threads` (PROTOCOL.md §6.2): a whole number of 1 or more, or
-/// `None` when absent or `null`, which is the default; anything else is
+/// `load`'s `threads` (PROTOCOL.md §6.2), the thread limit to state: a
+/// whole number of 1 or more, or `None` when absent or `null`, which
+/// states none, so that the one in force in the net's tree stands, 16
+/// unless its own program stated another; anything else is
 /// `invalid_params`.
 pub(super) fn threads_arg(args: &Args) -> Result<Option<std::num::NonZeroUsize>, RpcError> {
     match optional(args, "threads") {

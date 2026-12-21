@@ -18,6 +18,7 @@ use super::address::{Level, Target, descend_mut};
 use super::args::{Args, optional, port_arg, string_arg, threads_arg};
 use super::clock::clock_arg;
 use super::events::enablings;
+use super::firing::LAUNCH;
 use super::lifted::Lifted;
 use super::placed::{self, Placed};
 use super::reads::resolve_place;
@@ -189,12 +190,11 @@ impl Owner {
         let control = string_arg(args, "control")?.to_owned();
         let value = translate::press_value(optional(args, "value"))
             .map_err(|message| RpcError::new(ErrorCode::InvalidParams, message))?;
-        let launch = self.launch();
         let net = &mut self.loaded_mut().net;
         // The refusal boxed: it carries a net's, more than a closure's result
         // should hold.
         let pressed = catch_unwind(AssertUnwindSafe(|| {
-            net.press_with(&control, value, launch).map_err(Box::new)
+            net.press_with(&control, value, LAUNCH).map_err(Box::new)
         }));
         // A command's every change of a token is in the log, so the nets a
         // token it wrote carries are found as an inject's are.
@@ -343,7 +343,7 @@ impl Owner {
             }
         };
         let threads = match threads_arg(args) {
-            Ok(threads) => threads.unwrap_or(DEFAULT_THREADS),
+            Ok(threads) => threads,
             Err(error) => {
                 respond_error(out, id, error);
                 return;
@@ -385,7 +385,8 @@ impl Owner {
     pub(super) fn reset(&mut self, id: &str, out: &mut Vec<Outgoing>) {
         let loaded = self.loaded_ref();
         let (entry, params) = (loaded.entry, loaded.params.clone());
-        let threads = NonZeroUsize::new(loaded.threads as usize).unwrap_or(NonZeroUsize::MIN);
+        // The thread limit `load` stated is stated again, where it stated one.
+        let threads = loaded.threads;
         // The clock made again as it was loaded: a simulated one back at
         // its start, at the rate it was loaded with.
         let clock = loaded.clock.clone();
@@ -426,7 +427,7 @@ impl Owner {
         id: &str,
         entry: usize,
         params: Params,
-        (threads, clock): (NonZeroUsize, Clock),
+        (threads, clock): (Option<NonZeroUsize>, Clock),
         reason: &str,
         out: &mut Vec<Outgoing>,
     ) -> bool {
@@ -548,15 +549,21 @@ impl Owner {
     }
 
     /// Installs `net` as the next generation of the entry at `entry`, with
-    /// nothing running, every inner net recorded afresh, and a thread limit
-    /// of `threads`.
+    /// nothing running and every inner net recorded afresh. `threads`,
+    /// where given, is stated as the thread limit of its tree
+    /// ([`Net::set_thread_limit`]), so that it is in force before anything
+    /// launches; where none is given, the limit in force there stands, 16
+    /// unless the net's own program stated another.
     pub(super) fn install(
         &mut self,
         entry: usize,
         params: Params,
-        threads: NonZeroUsize,
+        threads: Option<NonZeroUsize>,
         mut net: Net,
     ) {
+        if let Some(threads) = threads {
+            net.set_thread_limit(threads);
+        }
         // A new generation starts from its built marking; whatever the
         // factory did to it on the way is part of that. Every connection
         // hears every event of it from here on, so the net keeps its record
@@ -583,7 +590,7 @@ impl Owner {
         let names = Names::new(&topology);
         // What the net has in use from the start: a function abandoned in
         // the net it replaces, taken on, until its return is told.
-        let room = Room::of(threads.get() as u64, &net);
+        let room = Room::of(&net);
         let last_enabled = enablings(&net, &names, &room);
         let seats = seats_of(&net);
         self.generation += 1;
@@ -598,7 +605,7 @@ impl Owner {
             topology,
             names,
             running: false,
-            threads: threads.get() as u64,
+            threads,
             last_in_use: room.in_use(),
             flights: Vec::new(),
             reserved: Vec::new(),
@@ -627,10 +634,6 @@ impl Owner {
         self.read_in_flight();
     }
 }
-
-/// The thread limit a `load` that states none gives (PROTOCOL.md §6.2):
-/// 16 on every machine, the library's own default.
-const DEFAULT_THREADS: NonZeroUsize = NonZeroUsize::new(16).expect("16 is not 0");
 
 /// Why [`put_json`] put nothing: an answer of the runner's own, or the
 /// core's error, which [`Owner::not_put`] answers, knowing where the net is.

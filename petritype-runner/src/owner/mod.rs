@@ -31,6 +31,7 @@ mod room;
 mod waiting;
 
 use std::collections::{HashMap, VecDeque};
+use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -233,9 +234,10 @@ struct Loaded {
     topology: Topology,
     names: Names,
     running: bool,
-    /// The thread limit `load` stated (PROTOCOL.md §5, §6.3); the threads
-    /// in use are the library's to tell ([`Room::of`]).
-    threads: u64,
+    /// The thread limit `load` stated (PROTOCOL.md §6.2), which a `reset`
+    /// states again; `None` where it stated none. The limit in force and
+    /// the threads in use are the library's to tell ([`Room::of`]).
+    threads: Option<NonZeroUsize>,
     /// The threads in use as the last `enabled` told them, or as the net
     /// was installed.
     last_in_use: Vec<(u32, u64)>,

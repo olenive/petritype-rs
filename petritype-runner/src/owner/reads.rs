@@ -542,7 +542,7 @@ impl Owner {
         // counts them now.
         let room = {
             let loaded = self.loaded_ref();
-            Room::of(loaded.threads, &loaded.net)
+            Room::of(&loaded.net)
         };
         let transitions = view
             .topology

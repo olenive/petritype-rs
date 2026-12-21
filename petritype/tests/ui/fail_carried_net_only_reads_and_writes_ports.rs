@@ -38,6 +38,7 @@ fn knobs(unit: Lent<Net>, transition: TransitionId, place: PlaceRef<Net>) {
     let _ = net.switch_off(transition);
     let _ = net.set_stepping(place.id(), Stepping::Passive);
     let _ = net.drain_events();
+    net.set_thread_limit(std::num::NonZeroUsize::MIN);
 }
 
 fn command(unit: Lent<Net>, command: Command) {

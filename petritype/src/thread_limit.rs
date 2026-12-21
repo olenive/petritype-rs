@@ -7,10 +7,12 @@
 //! of its token too, and a net inside reached only to read. A launching
 //! call, a `fire`, a `step`, a press or a run, on any net of the tree, may
 //! state the limit, a whole number of threads, which is then in force in
-//! the whole tree until another call states one; a call that states none is
-//! judged by the one in force, 16 where none was ever stated. Each call of
-//! a transition function on a thread anywhere in the tree uses
-//! `1 / per_thread` of it, `per_thread` being its transition's
+//! the whole tree until another call states one, and
+//! [`Net::set_thread_limit`](crate::Net::set_thread_limit) states one and
+//! launches nothing; a call that states none is judged by the one in force,
+//! 16 where none was ever stated. Each call of a transition function on a
+//! thread anywhere in the tree uses `1 / per_thread` of it, `per_thread`
+//! being its transition's
 //! ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)),
 //! from the launch of its try until the net records how the try ended, and
 //! for a function the engine abandoned until the net tells its return; an

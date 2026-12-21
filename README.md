@@ -222,7 +222,8 @@ net's own transitions; each returns at launch, and `net.wait(&[firing])`, `net.c
 one firing at a time and deterministic, or concurrently. `rules/firing.md` has the rules.
 
 - **Threads.** A transition function runs on a thread of its own unless its transition is `inline` or it is async.
-  A tree of nets has one thread limit, 16 until a call states another (`Launch`, `Mode::ConcurrentWith`), and a
+  A tree of nets has one thread limit, 16 until a call states another (`Launch`, `Mode::ConcurrentWith`, or
+  `Net::set_thread_limit`, which launches nothing), and a
   call on a thread counts against it, `1 / per_thread` of a thread, until the net records how its firing ended.
   Up to a transition's auto-concurrency of its firings, 1 unless declared, may be reserved, in flight or between tries at once.
 - **The real-time limit**, five minutes unless the transition or the net declares one. A firing out of time fails;

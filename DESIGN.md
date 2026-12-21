@@ -600,8 +600,9 @@ the wall clock, so this mode promises no replay.
 its threads in use, both kept with the clock the tree shares, so that
 every net of it, lent by a scope or read alone, judges by them. The number
 a run, `fire`, `step` or `launch` on any of its nets states is in force in
-the whole tree until another is stated; a call that states none is judged
-by it, 16 before any. 16 is the same on every machine (since 0.5.0; it
+the whole tree until another is stated, and `Net::set_thread_limit` states
+one and launches nothing; a call that states none is judged by it, 16
+before any. 16 is the same on every machine (since 0.5.0; it
 was `available_parallelism` before): with the machine's number the same
 program launched two firings on a laptop and had the second refused in a
 container of one processor, and threads are not processors, since a
@@ -1588,8 +1589,10 @@ event the runner does not know becomes `reloaded {reason: "resync"}`.
 
 PROTOCOL.md §6.3 is the contract. The owner never waits for a transition
 function: it launches with `wait: false`, and a function's return wakes the
-loop, which lands it with `catch_up`. Nothing polls. The threads in use on
-the wire are the library's count, so they change only at a line. A
+loop, which lands it with `catch_up`. Nothing polls. It states `load`'s
+`threads` once, as it installs the net (`Net::set_thread_limit`), and its
+launches state none; the wire's `threads` is the limit in force in the tree
+and the library's count, so they change only at a line. A
 running net takes one turn at a time, an unnamed `fire`, and a turn that
 ended within its call asks the loop for a tick, which the loop holds back
 until no request waits, so a `stop` is heard first. An inner firing runs

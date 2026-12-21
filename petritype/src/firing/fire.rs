@@ -1238,16 +1238,55 @@ impl Net {
 
     /// The thread limit in force in this net's tree, the outermost net and
     /// every net inside it: the number the last call on any net of the tree
-    /// that stated one stated ([`Launch`], a run's
-    /// [`Mode`](crate::drivers::Mode)), 16 until one does. What a launch
-    /// anywhere in the tree that states none is judged against, and a
-    /// transition [waiting for a thread](Net::is_waiting_for_thread)
-    /// between calls.
+    /// that stated one stated ([`set_thread_limit`](Net::set_thread_limit),
+    /// [`Launch`], a run's [`Mode`](crate::drivers::Mode)), 16 until one
+    /// does. What a launch anywhere in the tree that states none is judged
+    /// against, and a transition
+    /// [waiting for a thread](Net::is_waiting_for_thread) between calls.
     pub fn threads(&self) -> NonZeroUsize {
         self.clock.shared().threads()
     }
 
-    /// Makes `threads` the thread limit in force in this net's tree.
+    /// States the thread limit of this net's tree, the outermost net and
+    /// every net inside it, as a launching call that states one does
+    /// ([`Launch::threads`], a run's [`Mode`](crate::drivers::Mode)), and
+    /// launches nothing: `limit` is in force in the whole tree until
+    /// another is stated, and [`threads`](Net::threads) reads it on every
+    /// net of the tree.
+    ///
+    /// A limit below the [threads in use](Net::threads_in_use) is in force
+    /// too and stops nothing: every call on a thread goes on, and no
+    /// function that needs a thread starts until what is in use fits the
+    /// limit with it. It lands nothing, where a launching call first lands
+    /// what has returned. It is never refused: like a launching call it
+    /// asks for the net itself, which a transition function is not lent,
+    /// and which no scope lends while a firing holds it.
+    ///
+    /// ```
+    /// use std::num::NonZeroUsize;
+    ///
+    /// use petritype::{Lent, NetBuilder, TakeArc};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let inbox = b.place::<u32>("Inbox");
+    /// b.seed(inbox, [1]);
+    /// b.transition("Post", (TakeArc::new(inbox).named("letter"),), (), |_: Lent<u32>| {});
+    /// let mut net = b.build()?;
+    /// assert_eq!(net.threads().get(), 16, "none stated yet");
+    ///
+    /// net.set_thread_limit(NonZeroUsize::MIN);
+    /// assert_eq!(net.threads().get(), 1);
+    /// assert_eq!(net.count(inbox.id()), 1, "nothing launched");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn set_thread_limit(&mut self, limit: NonZeroUsize) {
+        self.state_threads(limit);
+    }
+
+    /// Makes `threads` the thread limit in force in this net's tree: what
+    /// [`set_thread_limit`](Net::set_thread_limit), a launching call that
+    /// states one ([`begin_launching`](Net::begin_launching)) and a run
+    /// that does each call.
     pub(crate) fn state_threads(&self, threads: NonZeroUsize) {
         self.clock.shared().set_threads(threads);
     }

@@ -4,7 +4,6 @@
 //! function's return lands its firing; a running net fires one transition
 //! at a time.
 
-use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
@@ -38,16 +37,15 @@ pub(super) struct Refusal {
 /// how long it took is counted from here.
 pub(super) type InnerStart = Option<((NetId, FiringId), Duration)>;
 
-impl Owner {
-    /// How every launch on the loaded net is made: judged against the
-    /// thread limit `load` stated, and never waited for here.
-    pub(super) fn launch(&self) -> Launch {
-        Launch {
-            threads: NonZeroUsize::new(self.loaded_ref().threads as usize),
-            wait: false,
-        }
-    }
+/// How every launch on the loaded net is made: no thread limit stated, so
+/// that it is judged against the one in force in the net's tree, which
+/// `load` stated as it installed the net, and never waited for here.
+pub(super) const LAUNCH: Launch = Launch {
+    threads: None,
+    wait: false,
+};
 
+impl Owner {
     /// `fire {transition?, wait?}` (PROTOCOL.md §6.3): the transition named,
     /// or the net's choice, one deep step, answered at launch, or with
     /// `wait` once it has ended.
@@ -71,8 +69,7 @@ impl Owner {
                             format!("{act} is refused: the net has no transition {name:?}"),
                         )
                     })?;
-                let launch = self.launch();
-                let called = self.call(out, |net| net.fire_with(transition, launch));
+                let called = self.call(out, |net| net.fire_with(transition, LAUNCH));
                 self.launched(&act, called)?
             }
             None => self
@@ -93,8 +90,7 @@ impl Owner {
         out: &mut Vec<Outgoing>,
     ) -> Result<(), RpcError> {
         let wait = flag(args, "wait")?;
-        let launch = self.launch();
-        let called = self.call(out, |net| net.step_with(launch));
+        let called = self.call(out, |net| net.step_with(LAUNCH));
         let firings = self.launched("a step", called)?;
         self.answer(id, firings, wait, out);
         Ok(())
@@ -122,14 +118,13 @@ impl Owner {
         let value = translate::launch_value(optional(args, "value"))
             .map_err(|message| RpcError::new(ErrorCode::InvalidParams, message))?;
         let (reservation, found, act) = self.reservation_named(args, Method::Launch)?;
-        let launch = self.launch();
         let Some(found) = found else {
-            let called = self.call(out, |net| net.launch_with(reservation, value, launch));
+            let called = self.call(out, |net| net.launch_with(reservation, value, LAUNCH));
             let fired = self.launched(&act, called)?;
             self.answer(id, vec![fired], wait, out);
             return Ok(());
         };
-        self.launch_inside(id, &found, (reservation, value, launch), &act, out)
+        self.launch_inside(id, &found, (reservation, value), &act, out)
     }
 
     /// `cancel {transition | firing, path?, nested_id?}` (PROTOCOL.md
@@ -241,7 +236,7 @@ impl Owner {
         &mut self,
         id: &str,
         found: &Found,
-        (reservation, value, launch): (Reservation, petritype::control::Value, Launch),
+        (reservation, value): (Reservation, petritype::control::Value),
         act: &str,
         out: &mut Vec<Outgoing>,
     ) -> Result<(), RpcError> {
@@ -251,7 +246,7 @@ impl Owner {
         let called = catch_unwind(AssertUnwindSafe(|| {
             net.catch_up_deep();
             descend_mut(net, &found.levels, |inner| {
-                inner.launch_with(reservation, value, launch)
+                inner.launch_with(reservation, value, LAUNCH)
             })
         }));
         let no_net = || {
@@ -285,10 +280,9 @@ impl Owner {
                 names,
                 inner,
                 seats,
-                threads,
                 ..
             } = self.loaded.as_ref().expect("a launch needs a net");
-            let room = Room::of(*threads, net);
+            let room = Room::of(net);
             *lock(&self.status) = in_flight_now(net, names, inner);
             AfterLaunch::take(
                 net,
@@ -453,24 +447,22 @@ impl Owner {
         out: &mut Vec<Outgoing>,
     ) -> Result<Option<Firing>, Refusal> {
         self.mirror_running();
-        let launch = self.launch();
         let status = &self.status;
         let Loaded {
             net,
             names,
             inner,
             seats,
-            threads,
             ..
         } = self.loaded.as_mut().expect("a firing needs a net");
         let mut after = None;
         let mut started: InnerStart = None;
         let called = catch_unwind(AssertUnwindSafe(|| {
-            net.fire_choice_with(launch, |firing, outer| {
+            net.fire_choice_with(LAUNCH, |firing, outer| {
                 let key = (firing.net(), firing.id());
                 // The library's count as the launch left it, before the
                 // function runs within the call.
-                let room = Room::of(*threads, outer);
+                let room = Room::of(outer);
                 after = Some(AfterLaunch::take(
                     outer,
                     names,
@@ -577,7 +569,7 @@ impl Owner {
             loaded.ends.contains_key(key)
                 || (still
                     && between(key).is_some_and(|(inner, firing)| {
-                        !try_waits_for_a_thread(net, loaded.threads, inner, &firing)
+                        !try_waits_for_a_thread(net, inner, &firing)
                     }))
         };
         let mut ready = Vec::new();
@@ -1055,14 +1047,13 @@ impl Owner {
 }
 
 /// Whether the try of `firing`, between tries in `inner`, a net of the tree
-/// of the loaded net `outer` whose thread limit is `threads`, is due and
-/// waits for a thread alone, which a firing in flight in the tree may give
-/// back: its transition is switched on and runs on a thread, `inner` is
-/// held still by nothing around it, and the call does not fit what is left
-/// of the limit, or a thread was refused.
+/// of the loaded net `outer`, is due and waits for a thread alone, which a
+/// firing in flight in the tree may give back: its transition is switched
+/// on and runs on a thread, `inner` is held still by nothing around it, and
+/// the call does not fit what is left of the limit in force in the tree, or
+/// a thread was refused.
 fn try_waits_for_a_thread(
     outer: &Net,
-    threads: u64,
     inner: &Net,
     firing: &petritype::FiringBetweenTries,
 ) -> bool {
@@ -1075,7 +1066,7 @@ fn try_waits_for_a_thread(
     let held = inner.id() != outer.id() && !outer.net_held_by(inner.id()).is_empty();
     info.runs == petritype::Runs::Thread
         && !held
-        && Room::of(threads, outer).waits(false, info.per_thread, true, 1)
+        && Room::of(outer).waits(false, info.per_thread, true, 1)
         && outer.in_flight_summary().in_flight > 0
 }
 

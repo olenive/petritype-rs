@@ -136,9 +136,10 @@ pub struct FreeTokenWaiting {
     pub token: WaitingToken,
     /// What the transition would do with it.
     pub token_use: TokenUse,
-    /// The firing that holds it; `None` for a firing of the net around the
-    /// net asked, which reads a token at one of its ports and which a net
-    /// does not see ([`Net::token_held_by`]).
+    /// The firing that holds it, the one launched first where several do,
+    /// in [`Net::token_held_by`]'s order, its token's net's own before a
+    /// subnet's; `None` for a firing of the net around the net asked, which
+    /// reads a token at one of its ports and which a net does not see.
     pub holder: Option<WaitingHolder>,
 }
 
@@ -174,7 +175,7 @@ pub struct HeldWaiting {
     /// The token there.
     pub token: WaitingToken,
     /// The firing that holds it, which reads it or whose abandoned
-    /// function keeps it.
+    /// function keeps it, the one launched first where several do.
     pub holder: WaitingHolder,
 }
 
@@ -807,12 +808,13 @@ impl Net {
             })
     }
 
-    /// The first firing that holds the token `token` of `place`: one of
-    /// this net's that reads it, the first by declaration order of its
-    /// transition; else a function this net abandoned that keeps it; else,
-    /// for the place this net has for a port of one of its subnet places,
-    /// the subnet's, with the way down to it. `None` for a firing of a net
-    /// around this one, which no net sees.
+    /// The first firing that holds the token `token` of `place`: of this
+    /// net's that read it and the functions it abandoned that keep it, the
+    /// one launched first, by the net's clock, and at the same instant the
+    /// lower firing id, as [`token_held_by`](Net::token_held_by) orders
+    /// them; else, for the place this net has for a port of one of its
+    /// subnet places, the subnet's, with the way down to it. `None` for a
+    /// firing of a net around this one, which no net sees.
     fn token_holder(&self, place: PlaceId, token: TokenId) -> Option<TokenHolder> {
         let wanted = (place, token);
         let own = |firing, index: usize, abandoned: Option<FailureKind>| TokenHolder {
@@ -834,26 +836,27 @@ impl Net {
             .transitions
             .iter()
             .enumerate()
-            .find_map(|(index, slot)| {
-                let flight = slot
-                    .flights
+            .flat_map(|(index, slot)| {
+                slot.flights
                     .iter()
-                    .find(|flight| flight.reading.contains(&wanted))?;
-                Some((flight.id, index))
+                    .filter(|flight| flight.reading.contains(&wanted))
+                    .map(move |flight| (flight.reserved_at, flight.id, index, None))
             });
-        if let Some((firing, index)) = reading {
-            return Some(own(firing, index, None));
-        }
-        if let Some(each) = self
+        // A firing still kept, whose try's function was abandoned, is met
+        // first as the firing that reads, launched no later.
+        let keeping = self
             .abandoned
             .iter()
-            .find(|each| each.net == self.id && each.held.contains(&wanted))
+            .filter(|each| each.net == self.id && each.held.contains(&wanted))
+            .map(|each| {
+                let index = each.transition.0 as usize;
+                (each.launched_at, each.firing, index, Some(each.kind))
+            });
+        if let Some((_, firing, index, abandoned)) = reading
+            .chain(keeping)
+            .min_by_key(|&(launched_at, firing, ..)| (launched_at, firing.0))
         {
-            return Some(own(
-                each.firing,
-                each.transition.0 as usize,
-                Some(each.kind),
-            ));
+            return Some(own(firing, index, abandoned));
         }
         let window = self.places.get(place.0 as usize)?.meta.window?;
         let subnet = &self.places[window.subnet.0 as usize].subnet.as_deref()?.net;

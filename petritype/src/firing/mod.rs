@@ -234,22 +234,29 @@ impl Net {
         transition.is_of(self.id) && (transition.0 as usize) < self.transitions.len()
     }
 
-    /// The first transition, in declaration order, whose firing in flight
-    /// reads `token` of `place`, by id and name, and the path to the net it
-    /// is in when that is not this one: a transition of this net, or, for a
-    /// window, one of its subnet's that reads the port. `None` with no path
-    /// when no such firing is found here, which leaves a firing of a net
-    /// around this one.
+    /// The transition of the firing that reads `token` of `place` launched
+    /// first, by the net's clock, and at the same instant the lower firing
+    /// id, by id and name, and the path to the net it is in when that is
+    /// not this one: a transition of this net, or, for a window, one of its
+    /// subnet's that reads the port. `None` with no path when no such firing
+    /// is found here, which leaves a firing of a net around this one.
     pub(crate) fn reader_of(
         &self,
         place: PlaceId,
         token: TokenId,
     ) -> (Option<(TransitionId, String)>, Vec<PathStep>) {
-        let own = self.transitions.iter().enumerate().find(|(_, slot)| {
-            slot.flights
-                .iter()
-                .any(|flight| flight.reading.contains(&(place, token)))
-        });
+        let own = self
+            .transitions
+            .iter()
+            .enumerate()
+            .flat_map(|(index, slot)| {
+                slot.flights
+                    .iter()
+                    .filter(|flight| flight.reading.contains(&(place, token)))
+                    .map(move |flight| (flight.reserved_at, flight.id.0, index, slot))
+            })
+            .min_by_key(|&(at, firing, ..)| (at, firing))
+            .map(|(_, _, index, slot)| (index, slot));
         if let Some((index, slot)) = own {
             return (
                 Some((TransitionId::of(self.id, index), slot.name.clone())),

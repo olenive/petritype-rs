@@ -628,6 +628,149 @@ fn a_token_an_abandoned_function_keeps_is_told_so() {
     }
 }
 
+/// What a test of two holders holds: `Look` and then `Peek`, declared in
+/// that order, each of which takes a ticket of its own, reads `Light`'s
+/// token and waits at `gate`, `Look` within a real-time limit of a second
+/// on `hand`; and `Change`, which would take the light. The net is exposed,
+/// so that a removal of the light is refused only for its readers.
+struct Readers {
+    net: Net,
+    light: PlaceId,
+    look: TransitionId,
+    peek: TransitionId,
+    change: TransitionId,
+    gate: Gate,
+    hand: petritype::ManualTime,
+}
+
+/// Declares the [`Readers`], on a clock that stands still, its source of
+/// real time moved by hand.
+fn readers() -> Readers {
+    let gate = Gate::new();
+    let hand = petritype::ManualTime::new(nine());
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()).source(hand.clone()));
+    b.exposed();
+    let light = b.place::<u32>("Light");
+    b.seed(light, [1]);
+    let look = reader(&mut b, "Look", light, &gate)
+        .real_time_limit(secs(1))
+        .id();
+    let peek = reader(&mut b, "Peek", light, &gate).id();
+    let change = b
+        .transition(
+            "Change",
+            (TakeArc::new(light).named("light"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .id();
+    Readers {
+        net: b.build().unwrap(),
+        light: light.id(),
+        look,
+        peek,
+        change,
+        gate,
+        hand,
+    }
+}
+
+/// Declares `name` on `b`, a [`Readers`] reader of `light`.
+fn reader<'b>(
+    b: &'b mut NetBuilder,
+    name: &str,
+    light: petritype::PlaceRef<u32>,
+    gate: &Gate,
+) -> TransitionBuilder<'b> {
+    let tickets = b.place::<()>(format!("{name} tickets"));
+    b.seed(tickets, [()]);
+    let held = gate.clone();
+    b.transition(
+        name,
+        (
+            TakeArc::new(tickets).named("ticket"),
+            ReadArc::new(light).named("light"),
+        ),
+        (),
+        move |_: Lent<()>, _: &u32| held.pass(),
+    )
+}
+
+/// Of two firings that read a token a transition would take, the holder
+/// named is the one launched first, whatever the order their transitions
+/// are declared in: `Peek`'s, launched before `Look`'s. A refusal to fire
+/// the transition, and to remove the token, names the same.
+#[test]
+fn the_holder_named_is_the_firing_launched_first() {
+    let mut readers = readers();
+    let net = &mut readers.net;
+    let peeking = net.fire(readers.peek).unwrap().expect("named");
+    let looking = net.fire(readers.look).unwrap().expect("named");
+    readers.gate.arrivals(2);
+    let Some(Waiting::FreeToken(free)) = net.waiting() else {
+        panic!("a free token")
+    };
+    assert_eq!(free.transition, readers.change);
+    let holder = free.holder.expect("a firing reads the light");
+    assert_eq!(
+        (holder.firing, holder.transition, holder.state),
+        (peeking.id(), readers.peek, HolderState::Reads),
+        "the first launched, not the first declared"
+    );
+    assert!(
+        free.words.starts_with(
+            "transition \"Change\" waits for a free token: firing 1 of transition \"Peek\" reads"
+        ),
+        "{}",
+        free.words
+    );
+    let refused = net.fire(readers.change).unwrap_err();
+    assert!(
+        matches!(&refused, petritype::NetError::TokensBeingRead { reader: Some((reader, _)), .. }
+            if *reader == readers.peek),
+        "{refused}"
+    );
+    let token = net.tokens(readers.light).next().unwrap().0;
+    let refused = net.remove(readers.light, token).unwrap_err();
+    assert!(
+        matches!(&refused, petritype::NetError::BeingRead { reader: Some((reader, _)), .. }
+            if *reader == readers.peek),
+        "{refused}"
+    );
+    readers.gate.open();
+    net.wait(&[peeking, looking]).unwrap();
+}
+
+/// Of a function abandoned that keeps a token and a firing that reads it,
+/// the holder named is the one launched first: `Look`'s, launched before
+/// `Peek`'s and abandoned at its real-time limit, before the firing that
+/// reads.
+#[test]
+fn an_abandoned_function_launched_first_is_named_before_a_firing_that_reads() {
+    let mut readers = readers();
+    let net = &mut readers.net;
+    let looking = net.fire(readers.look).unwrap().expect("named");
+    let peeking = net.fire(readers.peek).unwrap().expect("named");
+    readers.gate.arrivals(2);
+    readers.hand.move_on(secs(2));
+    net.catch_up();
+    assert!(looking.outcome().is_some(), "Look ran out of time");
+    // Its ticket back, Look is switched off, so that nothing can launch.
+    net.switch_off(readers.look).unwrap();
+    let Some(Waiting::FreeToken(free)) = net.waiting() else {
+        panic!("a free token")
+    };
+    let holder = free.holder.expect("Look's function keeps the light");
+    assert_eq!(
+        (holder.firing, holder.transition, holder.state),
+        (looking.id(), readers.look, HolderState::Keeps),
+        "the first launched, not a firing that reads first"
+    );
+    readers.gate.open();
+    net.wait(&[peeking]).unwrap();
+}
+
 /// A token a reset arc's filter over all would be handed, read by a
 /// firing, is told as one its filter would be handed.
 #[test]

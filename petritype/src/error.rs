@@ -2279,10 +2279,10 @@ pub enum NetError {
         /// What was asked: `"remove a token from"`, `"replace a token in"`,
         /// `"set the tokens of"` or `"reach into a token of"`.
         act: &'static str,
-        /// The first transition, in declaration order, whose firing in
-        /// flight reads the token, with its name, boxed to keep the error
-        /// small; `None` for a firing of a net around the one asked, which
-        /// it cannot name.
+        /// The transition of the firing that reads the token launched first
+        /// ([`token_held_by`](crate::Net::token_held_by)'s order), with its
+        /// name, boxed to keep the error small; `None` for a firing of a net
+        /// around the one asked, which it cannot name.
         reader: Option<(TransitionId, Box<str>)>,
         /// Where that transition is when it is not in the net asked: the
         /// subnet whose port holds the token, as [`FiringFailed::path`]
@@ -2311,8 +2311,8 @@ pub enum NetError {
         transition: TransitionId,
         /// Its name, for the message.
         name: String,
-        /// As for [`BeingRead`](NetError::BeingRead): the first transition
-        /// whose firing reads the token.
+        /// As for [`BeingRead`](NetError::BeingRead): the transition of the
+        /// firing that reads the token launched first.
         reader: Option<(TransitionId, String)>,
         /// As for [`BeingRead`](NetError::BeingRead).
         path: Vec<PathStep>,

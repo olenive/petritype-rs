@@ -235,6 +235,9 @@ literature.
 
 ## Nets inside nets
 
+Why a subnet is held by a place, and why groups, is in
+`subnet-place-concept.md`.
+
 - **Planned (stage 6): a place that holds nets declares one thing, that
   its nets are autonomous (the default) or driven**, in place of today's
   four stepping rules. An autonomous net fires on its own, the

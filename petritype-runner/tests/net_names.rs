@@ -681,7 +681,252 @@ fn entries() -> Vec<NetEntry> {
         NetEntry::new("cart", |_| cart(false)),
         NetEntry::new("cart-wheel", |_| cart(true)),
         NetEntry::new("office", |_| office()),
+        NetEntry::new("busy", |_| refusing(|| busy_yard(None, None))),
+        NetEntry::new("busy-ship", |_| refusing(|| busy_yard(Some("Ship"), None))),
+        NetEntry::new("busy-crate", |_| refusing(|| busy_yard(None, Some(None)))),
+        NetEntry::new("busy-ship-crate", |_| {
+            refusing(|| busy_yard(Some("Ship"), Some(Some("Crate"))))
+        }),
+        NetEntry::new("not-reserved", |_| refusing(|| launch_nothing(None))),
+        NetEntry::new("not-reserved-ship", |_| {
+            refusing(|| launch_nothing(Some("Ship")))
+        }),
+        NetEntry::new("due-first", |_| refusing(|| advance_past(None))),
+        NetEntry::new("due-first-till", |_| {
+            refusing(|| advance_past(Some("Till")))
+        }),
+        NetEntry::new("not-outermost", |_| refusing(advance_inside)),
+        NetEntry::new("thread-unavailable", |_| refusing(no_thread)),
+        NetEntry::new("in-flight", |_| removes_a_busy_crate(None, false)),
+        NetEntry::new("in-flight-crate", |_| {
+            removes_a_busy_crate(Some("Crate"), false)
+        }),
+        NetEntry::new("in-flight-deeper", |_| removes_a_busy_crate(None, true)),
+        NetEntry::new("below-minimum", |_| removes_below_minimum(None)),
+        NetEntry::new("below-minimum-bay", |_| removes_below_minimum(Some("Bay"))),
     ]
+}
+
+/// What `build` builds, by the template `template` where one is given,
+/// and else bare.
+fn templated(
+    template: Option<&'static str>,
+    build: impl Fn() -> Result<Net, petritype::BuildError> + Send + Sync + 'static,
+) -> Net {
+    let Some(template) = template else {
+        return build().expect("a net");
+    };
+    let mut templates = Templates::new();
+    templates.register(template, move |_: &Params| build());
+    templates
+        .build(template, &Params::new())
+        .expect("the template builds")
+}
+
+/// A net whose `Use` fails each time with the library's refusal `refused`
+/// gives the transition function, which meets it on a net it built.
+fn refusing(
+    refused: impl Fn() -> Result<(), NetError> + Send + Sync + 'static,
+) -> Result<Net, LoadError> {
+    holding(ledger()?, move |_, _| refused())
+}
+
+/// A net whose `Work`, inline, takes the token of `Bin` and waits for its
+/// launch.
+fn worker() -> Result<Net, petritype::BuildError> {
+    let mut b = NetBuilder::new();
+    let bin = b.place::<u32>("Bin");
+    b.seed(bin, [1]);
+    b.transition(
+        "Work",
+        (TakeArc::new(bin).named("bin"),),
+        (),
+        |_: Lent<u32>| (),
+    )
+    .inline()
+    .waits_for_launch();
+    b.build()
+}
+
+/// A net whose place `place` has a token that carries `inner`.
+fn carrying(place: &str, inner: Net) -> Result<Net, petritype::BuildError> {
+    let mut b = NetBuilder::new();
+    let place = b.place_nested::<Net>(place);
+    b.seed(place, [inner]);
+    b.exposed();
+    b.build()
+}
+
+/// `f` with the innermost net of `net` down the places `places`, each the
+/// first net of the first token of each.
+fn deepest<R>(net: &mut Net, places: &[&str], f: impl FnOnce(&mut Net) -> R) -> R {
+    match places {
+        [] => f(net),
+        [place, rest @ ..] => first(net, place, |inner| deepest(inner, rest, f)),
+    }
+}
+
+/// A transition function's own yard, whose token at `Yard` carries a
+/// ship, by the template given or bare, its worker reserved; or, for
+/// `deeper`, a ship carrying at `Crates` a crate, by its template or bare,
+/// whose worker is reserved. `Unload` would take the ship: refused, the
+/// ship's net busy.
+fn busy_yard(
+    ship: Option<&'static str>,
+    deeper: Option<Option<&'static str>>,
+) -> Result<(), NetError> {
+    let busy = |template| templated(template, worker);
+    let (ship, way): (Net, &[&str]) = match deeper {
+        None => (busy(ship), &["Yard"]),
+        Some(crate_template) => {
+            let inner = std::sync::Mutex::new(Some(busy(crate_template)));
+            let ship = templated(ship, move || {
+                carrying("Crates", inner.lock().unwrap().take().expect("once"))
+            });
+            (ship, &["Yard", "Crates"])
+        }
+    };
+    let mut b = NetBuilder::new();
+    let yard = b.place_nested::<Net>("Yard");
+    b.seed(yard, [ship]);
+    let unload = b
+        .transition(
+            "Unload",
+            (TakeArc::new(yard).named("ship"),),
+            (),
+            |_: Lent<Net>| (),
+        )
+        .inline()
+        .id();
+    let mut net = b.build().expect("a yard");
+    deepest(&mut net, way, |busy| {
+        let work = busy.transition_named("Work").expect("Work");
+        busy.fire(work).expect("reserved").expect("named");
+    });
+    net.fire(unload).map(drop)
+}
+
+/// A launch of a transition of a transition function's own net, built by
+/// the template given or bare, with nothing reserved.
+fn launch_nothing(template: Option<&'static str>) -> Result<(), NetError> {
+    let mut net = templated(template, worker);
+    let work = net.transition_named("Work").expect("Work");
+    net.launch(work, petritype::control::Value::None).map(drop)
+}
+
+/// A till whose `Ring`, inline, is due ten seconds after it is enabled.
+fn till() -> Result<Net, petritype::BuildError> {
+    let mut b = NetBuilder::new();
+    let bell = b.place::<u32>("Bell");
+    b.seed(bell, [1]);
+    b.transition(
+        "Ring",
+        (TakeArc::new(bell).named("bell"),),
+        (),
+        |_: Lent<u32>| (),
+    )
+    .inline()
+    .timing(petritype::Timing::after(Duration::from_secs(10)));
+    b.build()
+}
+
+/// An advance of a transition function's own net, on a clock that stands
+/// still, past a till at `Tills`, by the template given or bare, due first.
+fn advance_past(template: Option<&'static str>) -> Result<(), NetError> {
+    let mut b = NetBuilder::new();
+    let tills = b.place_nested::<Net>("Tills");
+    b.seed(tills, [templated(template, till)]);
+    b.clock(petritype::Clock::simulated(
+        std::time::SystemTime::UNIX_EPOCH,
+    ));
+    let mut net = b.build().expect("a net");
+    net.advance_by(Duration::from_secs(20)).map(drop)
+}
+
+/// An advance of the till a transition function's own net carries, which
+/// goes by its net's clock.
+fn advance_inside() -> Result<(), NetError> {
+    let mut net = carrying("Tills", till().expect("a till")).expect("a net");
+    first(&mut net, "Tills", |till| till.advance().map(drop))
+}
+
+/// An unnamed `fire` of a transition function's own net, whose cart at
+/// `Wheels` has a wheel to turn on a thread, where no thread can be had.
+fn no_thread() -> Result<(), NetError> {
+    let mut wheel = NetBuilder::new();
+    let spokes = wheel.place::<u32>("Spokes");
+    wheel.seed(spokes, [1]);
+    wheel.transition(
+        "Turn",
+        (TakeArc::new(spokes).named("spokes"),),
+        (),
+        |_: Lent<u32>| (),
+    );
+    let mut wheel = wheel.build().expect("a wheel");
+    wheel.set_thread_starter(|_| Err(std::io::Error::other("no threads here")));
+    let mut net = carrying("Wheels", wheel).expect("a cart");
+    net.fire(None).map(drop)
+}
+
+/// An exposed net whose `Field` holds an encapsulated hangar, whose port
+/// `Dock` holds a crate, by the template given or bare, a worker, or, for
+/// `deeper`, a net carrying a worker at `Boxes`; and `Use`, which takes on
+/// the hangar, its transition function removing the crate: refused once a
+/// deep step has reserved the worker's `Work`.
+fn removes_a_busy_crate(template: Option<&'static str>, deeper: bool) -> Result<Net, LoadError> {
+    let crate_net = if deeper {
+        templated(template, || carrying("Boxes", worker()?))
+    } else {
+        templated(template, worker)
+    };
+    let mut hangar = NetBuilder::new();
+    let dock = hangar.place_nested::<Net>("Dock");
+    hangar.port(dock);
+    hangar.seed(dock, [crate_net]);
+    let mut b = NetBuilder::new();
+    let field = b.place_nested::<Net>("Field");
+    b.seed(field, [hangar.build()?]);
+    b.exposed();
+    b.transition(
+        "Use",
+        (TakeArc::new(field)
+            .reaching([Reach::new("Dock").removes_at_most_any()])
+            .named("field"),),
+        (field.named("field").passing_on("field"),),
+        |lent: Lent<Net>| -> Result<(PassOn<Net>,), NetError> {
+            let held = lent.net();
+            let dock = held.place_ref::<Net>("Dock").expect("Dock");
+            let (crate_token, _) = held.tokens(dock.id()).next().expect("a crate");
+            held.remove(dock, crate_token)?;
+            Ok((lent.pass_on(),))
+        },
+    )
+    .inline();
+    Ok(b.build()?)
+}
+
+/// A `Use` that takes on a bay, by the template given or bare, whose
+/// port `Bay` keeps one token, and removes that token: refused as the
+/// firing lands.
+fn removes_below_minimum(template: Option<&'static str>) -> Result<Net, LoadError> {
+    let bay = templated(template, || {
+        let mut b = NetBuilder::new();
+        let bay = b.place::<u32>("Bay");
+        b.port(bay);
+        b.minimum(bay, 1);
+        b.seed(bay, [1]);
+        b.build()
+    });
+    holding_reaching(
+        bay,
+        vec![Reach::new("Bay").removes_at_most_any()],
+        |_, lent| -> Result<(), NetError> {
+            let held = lent.net();
+            let bay = held.place_ref::<u32>("Bay").expect("Bay");
+            let (token, _) = held.tokens(bay.id()).next().expect("a token");
+            held.remove(bay, token).map(drop)
+        },
+    )
 }
 
 /// The held net of a `field` net, as `get_state` lists it.
@@ -889,11 +1134,12 @@ fn a_library_error_a_transition_function_returns_names_each_place_and_transition
             "function-not-enabled",
             "transition \"Turn\" is not enabled: no binding",
         ),
-        // The subnet, named by a place id in the error's own words, is in a
-        // net the transition function built.
+        // The subnet, in a net the transition function built, named with
+        // the way to it, as the error's own words name it.
         (
             "function-in-flight",
-            "transition \"Turn\" inside a net that is not loaded is in flight",
+            "transition \"Turn\" is in flight in a net that is not loaded, the subnet of place \
+             \"Yard\"",
         ),
         (
             "weigh",
@@ -903,6 +1149,143 @@ fn a_library_error_a_transition_function_returns_names_each_place_and_transition
     ] {
         let mut h = H::loaded(name);
         assert_eq!(h.failure_texts(), six(text), "{name}");
+    }
+}
+
+// ----- a library refusal a transition function met ---------------------------------
+
+/// A net that is not loaded, as the wire names it: by its template, or as
+/// one that is not loaded.
+fn not_loaded(template: Option<&str>) -> String {
+    match template {
+        Some(template) => format!("net {template:?} (not loaded)"),
+        None => "a net that is not loaded".to_owned(),
+    }
+}
+
+/// A refusal of the library that names a net, which a transition function
+/// met on a net it built and returned, names each net it names as the wire
+/// names a net that is not loaded, by its template where one built it:
+/// a busy carrier's nets, the net asked of a launch of nothing reserved, the
+/// net of a transition due first, a net inside asked to move its clock, the
+/// net of a transition no thread can be had for.
+#[test]
+fn a_library_refusal_a_function_met_names_its_nets_as_nets_that_are_not_loaded() {
+    let busy = |net: &str| {
+        format!(
+            "transition \"Unload\" cannot launch now: a firing of transition \"Work\" is reserved \
+             in {net}, which a token it would take at place \"Yard\" carries, until it lands or \
+             is cancelled, and an arc that takes passes over a token whose net, at any depth, has \
+             a firing reserved, unless every token the arc takes is passed on, so that the firing \
+             lands in the tree it began in, or the arc declares that it cancels what is reserved. \
+             Fire it again once that firing has landed or has been cancelled"
+        )
+    };
+    let inside = |inner: Option<&str>, around: Option<&str>| {
+        format!("{}, a net inside {}", not_loaded(inner), not_loaded(around))
+    };
+    let not_reserved = |net: &str| {
+        format!(
+            "transition \"Work\" of {net} has no firing reserved; a launch launches a firing \
+             that waits for it"
+        )
+    };
+    let due = |net: &str| {
+        format!(
+            "the clock stands still, and transition \"Ring\" in {net}, which token 0 at place \
+             \"Tills\" carries, is due to fire at 1970-01-01T00:00:10.000Z, before the instant \
+             asked: advance to that first, and it happens when its net next chooses"
+        )
+    };
+    for (name, text) in [
+        ("busy", busy(&not_loaded(None))),
+        ("busy-ship", busy(&not_loaded(Some("Ship")))),
+        ("busy-crate", busy(&inside(None, None))),
+        (
+            "busy-ship-crate",
+            busy(&inside(Some("Crate"), Some("Ship"))),
+        ),
+        ("not-reserved", not_reserved(&not_loaded(None))),
+        ("not-reserved-ship", not_reserved(&not_loaded(Some("Ship")))),
+        ("due-first", due(&not_loaded(None))),
+        ("due-first-till", due(&not_loaded(Some("Till")))),
+        (
+            "not-outermost",
+            "a net that is not loaded is inside another and goes by the outermost net's clock, \
+             which is moved through the outermost net"
+                .to_owned(),
+        ),
+        (
+            "thread-unavailable",
+            "transition \"Turn\" in a net that is not loaded, which token 0 at place \"Wheels\" \
+             carries, cannot launch: no thread can be had for its transition function, which is \
+             not inline: no threads here"
+                .to_owned(),
+        ),
+    ] {
+        let mut h = H::loaded(name);
+        assert_eq!(h.failure_texts(), six(&text), "{name}");
+    }
+}
+
+/// A transition function's removal from the net it holds of a token whose
+/// net has a firing reserved, at any depth, is refused naming the nets of
+/// the way to that firing, which are loaded, as a request addresses them.
+#[test]
+fn a_function_s_removal_of_a_busy_carrier_names_its_net_by_nested_id() {
+    for (name, template, deeper) in [
+        ("in-flight", None, false),
+        ("in-flight-crate", Some("Crate"), false),
+        ("in-flight-deeper", None, true),
+    ] {
+        let mut h = H::loaded(name);
+        let hangar = held(&mut h);
+        let docked = h.result("get_state", json!({"nested_id": hangar["nested_id"]}));
+        let crate_net = inner(&docked, "Dock");
+        assert_eq!(crate_net["template"].as_str(), template, "{name}");
+        let busy = if deeper {
+            let boxed = h.result("get_state", json!({"nested_id": crate_net["nested_id"]}));
+            format!(
+                "{}, a net inside {}",
+                wire_name(&inner(&boxed, "Boxes")),
+                wire_name(&crate_net)
+            )
+        } else {
+            wire_name(&crate_net)
+        };
+        // A deep step goes to the nets inside first, and reserves the
+        // crate's worker.
+        let reserved = h.send("fire", json!({}));
+        assert!(
+            reserved.iter().any(|line| line["method"] == "nested"
+                && line["params"]["event"]["method"] == "reserved"),
+            "{name}: {reserved:#?}"
+        );
+        let text = format!(
+            "transition \"Work\" is reserved in {busy}, which token 0 at place \"Dock\" carries"
+        );
+        // The failure of `Use`, fired by name, and its log entry.
+        let mut lines = h.send("fire", json!({"transition": "Use", "wait": true}));
+        lines.extend(h.send("get_log", json!({})));
+        assert_eq!(texts(&lines), vec![text; 3], "{name}");
+    }
+}
+
+/// A transition function's writes that would leave a place of the net it
+/// holds below its minimum fail its firing as it lands, naming that net as
+/// a request addresses it.
+#[test]
+fn a_minimum_met_as_a_function_s_firing_lands_names_the_net_by_nested_id() {
+    for name in ["below-minimum", "below-minimum-bay"] {
+        let mut h = H::loaded(name);
+        let bay = wire_name(&held(&mut h));
+        let text = format!(
+            "landing the transition function's writes into {bay} is refused: place \"Bay\" keeps \
+             1, and it would be left with 0 of the 1 present. A transition function's removal is \
+             checked against the minimum as its firing lands, so a function that removes puts \
+             others there before it returns"
+        );
+        assert_eq!(h.failure_texts(), six(&text), "{name}");
     }
 }
 
@@ -1020,7 +1403,7 @@ fn no_text_names_a_net_by_the_core_s_id_nor_a_named_place_or_transition_by_its_i
         "holds no subnet",
         "is not enabled",
         "which is not one of its output arcs",
-        "inside a net that is not loaded is in flight",
+        "is in flight in a net that is not loaded, the subnet of place",
     ] {
         assert!(
             said.iter().any(|text| text.contains(met)),

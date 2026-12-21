@@ -796,10 +796,17 @@ fn a_firing_in_flight_in_a_subnet_names_the_subnet_by_where_it_is_not_by_its_pla
         ),
         "the error's own words"
     );
+    // A failed firing's text says the same, the subnet by its id, which
+    // is the id of a net the transition function built.
     let mut net = field_with(post(false), |_| import_into_a_net_in_flight());
     net.record_events(true);
-    assert_eq!(
-        fail_use(&mut net),
-        ["transition \"Turn\" inside <?> is in flight"]
+    let said = fail_use(&mut net);
+    let subnet = said[0]
+        .strip_prefix("transition \"Turn\" is in flight in <")
+        .and_then(|rest| rest.strip_suffix(">, the subnet of place \"Yard\""))
+        .and_then(|net| net.split_once(' '));
+    assert!(
+        subnet.is_some_and(|(id, name)| name == format!("NetId({id})")),
+        "{said:?}"
     );
 }

@@ -13,7 +13,7 @@ use crate::error::{
     Panicked, PassOnFault, PassOnRefused, PathStep, ReachRefused,
 };
 use crate::event::{Event, FailureKind, PlacedToken};
-use crate::ids::{FiringId, PlaceId, TokenId, TransitionId};
+use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::index::KeyValues;
 use crate::lent::Ticket;
 use crate::nested::{NestedVtable, wrap_token};
@@ -68,6 +68,21 @@ impl Failure {
             later: None,
             later_nets: None,
         }
+    }
+}
+
+/// Why [`prepare`](Net::prepare) did not prepare a landing: the error the
+/// landing fails with, and the net it names by id, for a caller that names
+/// nets its own way: the net the transition function's writes went into,
+/// for writes that would leave a place below its minimum.
+struct Unprepared {
+    error: BoxedError,
+    nets: Option<RefusedNets>,
+}
+
+impl From<BoxedError> for Unprepared {
+    fn from(error: BoxedError) -> Unprepared {
+        Unprepared { error, nets: None }
     }
 }
 
@@ -502,22 +517,27 @@ impl Net {
                             end: Arc::clone(&flight.end),
                         };
                         self.would_fail(&landing, produced, &writes, limited)
-                            .map(|(error, kind)| (SharedError::from(error), kind))
+                            .map(|(error, kind, nets)| (SharedError::from(error), kind, nets))
                     }
-                    ErasedOutcome::Err(error) => Some((error, FailureKind::TransitionFunction)),
+                    ErasedOutcome::Err(error) => {
+                        Some((error, FailureKind::TransitionFunction, None))
+                    }
                     ErasedOutcome::PlacementPanicked(panicked) => Some((
                         Arc::new(panicked) as SharedError,
                         FailureKind::PlacementFunction,
+                        None,
                     )),
                     ErasedOutcome::Refused(_) => {
                         unreachable!("a function's outcome is told with one refusal")
                     }
                 };
+                let later_nets = later.as_ref().and_then(|(.., nets)| *nets);
                 let failure = Failure {
                     error: refusal,
                     kind: FailureKind::TransitionFunction,
-                    later: later.map(|(error, kind)| Box::new(LaterFailure::shared(kind, error))),
-                    later_nets: None,
+                    later: later
+                        .map(|(error, kind, _)| Box::new(LaterFailure::shared(kind, error))),
+                    later_nets,
                 };
                 (None, Some(failure))
             }
@@ -634,9 +654,9 @@ impl Net {
     ) -> Result<(), FiringFailed> {
         let prepared = match self.prepare(&firing, produced, &writes, limited) {
             Ok(prepared) => prepared,
-            Err(error) => {
+            Err(Unprepared { error, nets }) => {
                 let failure = Failure::alone(error.into(), FailureKind::Unplaced);
-                return Err(self.fail(firing, failure, refused_nets));
+                return Err(self.fail(firing, failure, nets.or(refused_nets)));
             }
         };
         let Prepared {
@@ -781,7 +801,7 @@ impl Net {
         produced: crate::erased::Produced,
         writes: &[Write],
         limited: bool,
-    ) -> Result<Prepared, BoxedError> {
+    ) -> Result<Prepared, Unprepared> {
         // A positional element's or a field's index came from the
         // transition function's return type, which was matched against the
         // output arcs at compile time, and a routed payload's from the
@@ -827,13 +847,17 @@ impl Net {
         // A transition function's removals meet the minimum here alone, on
         // the whole of its writes into each place, before anything lands.
         if limited {
-            self.check_written_minimum(&firing.consumed, writes)?;
+            self.check_written_minimum(&firing.consumed, writes)
+                .map_err(|(error, net)| Unprepared {
+                    error,
+                    nets: Some(RefusedNets { net, around: None }),
+                })?;
         }
 
         let mut swapped = Vec::new();
         if let Err(error) = self.swap_nets(firing, &mut resolved, &mut swapped) {
             self.swap_back(firing, &mut resolved, &swapped);
-            return Err(error);
+            return Err(error.into());
         }
         // Every token's keys are read for its place, once: a number with a
         // fraction that is not finite, or a key function that panics, fails
@@ -850,7 +874,7 @@ impl Net {
             }),
             Err(error) => {
                 self.swap_back(firing, &mut resolved, &swapped);
-                Err(error)
+                Err(error.into())
             }
         }
     }
@@ -867,16 +891,16 @@ impl Net {
         produced: crate::erased::Produced,
         writes: &[Write],
         limited: bool,
-    ) -> Option<(BoxedError, FailureKind)> {
+    ) -> Option<(BoxedError, FailureKind, Option<RefusedNets>)> {
         if limited && let Err(error) = self.check_written_room(&firing.consumed, writes) {
-            return Some((error, FailureKind::TransitionFunction));
+            return Some((error, FailureKind::TransitionFunction, None));
         }
         match self.prepare(firing, produced, writes, limited) {
             Ok(mut prepared) => {
                 self.swap_back(firing, &mut prepared.resolved, &prepared.swapped);
                 None
             }
-            Err(error) => Some((error, FailureKind::Unplaced)),
+            Err(Unprepared { error, nets }) => Some((error, FailureKind::Unplaced, nets)),
         }
     }
 
@@ -1418,7 +1442,7 @@ impl Net {
         &self,
         consumed: &[(PlaceId, TokenId)],
         writes: &[Write],
-    ) -> Result<(), BoxedError> {
+    ) -> Result<(), (BoxedError, NetId)> {
         for (at, place, added, removed) in self.written_tally(consumed, writes) {
             if removed <= added {
                 continue;
@@ -1433,14 +1457,15 @@ impl Net {
                 ..
             }) = net.check_minimum(place, removed, added)
             {
-                return Err(Box::new(NetError::BelowMinimum {
+                let refused = NetError::BelowMinimum {
                     place,
                     name,
                     minimum,
                     present,
                     left,
                     landing: Some(net.display_name()),
-                }));
+                };
+                return Err((Box::new(refused), net.id()));
             }
         }
         Ok(())

@@ -969,16 +969,17 @@ impl Net {
                 reserved,
                 place,
                 carrier,
+                carrier_id,
                 token_use,
             }) => NetError::CarrierBusy {
                 transition,
                 name,
-                names: Box::new(crate::error::CarrierNames {
-                    place: self.place_name(place),
-                    net: inside.net_name,
+                names: Box::new(crate::error::CarrierNames::new(
+                    self.place_name(place),
+                    (inside.net, inside.net_name),
                     // Named where the firing is in a net inside it.
-                    carrier: (inside.path.len() > 1).then_some(carrier),
-                }),
+                    (inside.path.len() > 1).then_some((carrier_id, carrier)),
+                )),
                 net: inside.net,
                 busy: inside.transition,
                 busy_name: inside.name,
@@ -1083,6 +1084,7 @@ impl Net {
                     reserved,
                     place,
                     carrier: carrier.display_name(),
+                    carrier_id: carrier.id(),
                     token_use: match role {
                         Role::Chosen if kind.consumes() => TokenUse::Take,
                         Role::Chosen => TokenUse::Read,
@@ -1490,6 +1492,8 @@ pub(crate) enum Held {
         place: PlaceId,
         /// The name of the net the token carries.
         carrier: String,
+        /// Its id.
+        carrier_id: NetId,
         /// What the transition would do with the token.
         token_use: TokenUse,
     },

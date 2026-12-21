@@ -701,6 +701,7 @@ impl Net {
                 place,
                 carrier,
                 token_use,
+                ..
             } => {
                 let id = match inside.path.first() {
                     Some(PathStep::Token { token, .. }) => *token,

@@ -501,14 +501,14 @@ impl Net {
         for step in path {
             at = at.step_into(step)?;
             if carrier.is_none() {
-                carrier = Some(at.display_name());
+                carrier = Some((at.id(), at.display_name()));
             }
         }
-        Some(Box::new(crate::error::CarrierNames {
+        Some(Box::new(crate::error::CarrierNames::new(
             place,
-            net: at.display_name(),
-            carrier: carrier.filter(|_| path.len() > 1),
-        }))
+            (at.id(), at.display_name()),
+            carrier.filter(|_| path.len() > 1),
+        )))
     }
 
     /// The net one step of a way leads to from this net: a subnet place's

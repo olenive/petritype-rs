@@ -2001,11 +2001,7 @@ pub enum NetError {
     /// reservation needs; a driver never returns with one airborne. The
     /// words say "is reserved" where the transition's firings are all
     /// reserved, and "is in flight" otherwise.
-    #[error(
-        "transition {name:?} ({transition:?}) is {}{}",
-        if *.reserved { "reserved" } else { "in flight" },
-        way_words(.path, .names.as_deref())
-    )]
+    #[error("{}", own_words(&in_flight_pieces(self, true)))]
     InFlight {
         /// The first transition with a firing in flight or reserved, in
         /// declaration order.
@@ -2264,11 +2260,7 @@ pub enum NetError {
     /// number of firings may read a token, and it stays in its place, but
     /// nothing changes it, takes it away or runs its nets until every
     /// reader has landed. The net is unchanged.
-    #[error(
-        "cannot {act} place {name:?} ({place:?}): token {token:?} is being read by {}, until its \
-         firing lands",
-        reader_words(.reader.as_ref().map(|(_, name)| &**name), .path, .names.as_deref())
-    )]
+    #[error("{}", own_words(&being_read_pieces(self, true)))]
     BeingRead {
         /// The place, as the caller named it.
         place: PlaceId,
@@ -2300,12 +2292,7 @@ pub enum NetError {
     /// oldest free token, so it waits only when no free token fits. It
     /// stays [enabled](crate::Net::enabled), and launches once a reader
     /// lands; nothing holds the readers back for it. The net is untouched.
-    #[error(
-        "transition {name:?} cannot launch now: {} is being read by {}, until its firing lands{}",
-        if *.takes { "a token it would take" } else { "a token its filter would be handed" },
-        reader_words(.reader.as_ref().map(|(_, name)| name.as_str()), .path, .names.as_deref()),
-        if *.takes { String::new() } else { format!(", and {HANDED_WHY}. Fire it again once that firing has landed") }
-    )]
+    #[error("{}", own_words(&tokens_being_read_pieces(self)))]
     TokensBeingRead {
         /// The transition asked to launch or fire.
         transition: TransitionId,
@@ -2340,7 +2327,7 @@ pub enum NetError {
     /// it was made in, so an arc that would take it out of the tree passes it
     /// over until it lands or is cancelled. It stays
     /// [enabled](crate::Net::enabled). The net is untouched.
-    #[error("{}", carrier_busy_words(self))]
+    #[error("{}", own_words(&carrier_busy_pieces(self)))]
     CarrierBusy {
         /// The transition asked to launch or fire.
         transition: TransitionId,
@@ -2511,9 +2498,7 @@ pub enum NetError {
     /// carried by a token, to be moved or made again: it goes by the clock
     /// of the outermost net, which is moved through that net. Nothing
     /// changed.
-    #[error(
-        "the net {net:?} is inside another and goes by the outermost net's clock, which is moved through the outermost net"
-    )]
+    #[error("{}", own_words(&not_outermost_pieces(*.net)))]
     NotOutermost {
         /// The net asked.
         net: NetId,
@@ -2569,6 +2554,21 @@ pub enum NetError {
         /// `advance_by` past every instant there is.
         to: crate::SystemTime,
     },
+}
+
+/// [`NetError::NotOutermost`]'s message, the net asked by its id.
+pub(crate) fn not_outermost_pieces(net: NetId) -> Vec<Piece> {
+    vec![
+        Piece::Named {
+            id: Some(net),
+            name: format!("{net:?}"),
+            own: format!("the net {net:?}"),
+        },
+        Piece::text(
+            " is inside another and goes by the outermost net's clock, which is moved through \
+             the outermost net",
+        ),
+    ]
 }
 
 /// The pieces of the message of a [`NetError::FiringAbandoned`], the net
@@ -2634,7 +2634,7 @@ fn kept_instants(instant: crate::SystemTime) -> &'static str {
 /// already, and names the firing whose deadline it is.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error("{}", due_first(.name, (.path, .names.as_deref()), *.due, *.reached, *.kind))]
+#[error("{}", own_words(&self.pieces()))]
 pub struct DueFirst {
     /// The net the transition is in.
     pub net: NetId,
@@ -2655,39 +2655,41 @@ pub struct DueFirst {
     pub(crate) names: Option<Box<CarrierNames>>,
 }
 
-/// The words of a [`DueFirst`].
-fn due_first(
-    name: &str,
-    (path, names): (&[PathStep], Option<&CarrierNames>),
-    due: crate::SystemTime,
-    reached: bool,
-    kind: crate::clock::DueKind,
-) -> String {
-    use crate::clock::DueKind;
-    let way = way_words(path, names) + if path.is_empty() { "" } else { "," };
-    let what = due_what(name, &way, due, kind);
-    let when = match kind {
-        DueKind::Fire => "it happens when its net next chooses",
-        DueKind::Recheck => "it happens when its net next chooses or is read",
-        DueKind::Deadline(_) => "it ends when its net next lands or fails it",
-        DueKind::Try(_) => "it happens when its net next lands and fails firings",
-    };
-    let tail = match (reached, kind) {
-        (true, DueKind::Fire) => "the clock's reading, and has not been chosen: that happens \
-                                   when its net next chooses, once nothing holds it up"
-            .to_owned(),
-        (true, DueKind::Recheck) => "the clock's reading, and has not been: that happens when \
-                                     its net next chooses or is read"
-            .to_owned(),
-        (true, DueKind::Deadline(_)) => {
-            format!("the clock's reading, and has not ended: {when}")
+impl DueFirst {
+    /// The words of a [`DueFirst`], each net it names by its id.
+    pub(crate) fn pieces(&self) -> Vec<Piece> {
+        use crate::clock::DueKind;
+        let mut way = way_pieces(&self.path, self.names.as_deref());
+        if !self.path.is_empty() {
+            way.push(Piece::text(","));
         }
-        (true, DueKind::Try(_)) => format!(
-            "the clock's reading, and has not been launched: {when}, once nothing holds it up"
-        ),
-        (false, _) => format!("before the instant asked: advance to that first, and {when}"),
-    };
-    format!("the clock stands still, and {what}, {tail}")
+        let kind = self.kind;
+        let when = match kind {
+            DueKind::Fire => "it happens when its net next chooses",
+            DueKind::Recheck => "it happens when its net next chooses or is read",
+            DueKind::Deadline(_) => "it ends when its net next lands or fails it",
+            DueKind::Try(_) => "it happens when its net next lands and fails firings",
+        };
+        let tail = match (self.reached, kind) {
+            (true, DueKind::Fire) => "the clock's reading, and has not been chosen: that happens \
+                                       when its net next chooses, once nothing holds it up"
+                .to_owned(),
+            (true, DueKind::Recheck) => "the clock's reading, and has not been: that happens when \
+                                         its net next chooses or is read"
+                .to_owned(),
+            (true, DueKind::Deadline(_)) => {
+                format!("the clock's reading, and has not ended: {when}")
+            }
+            (true, DueKind::Try(_)) => format!(
+                "the clock's reading, and has not been launched: {when}, once nothing holds it up"
+            ),
+            (false, _) => format!("before the instant asked: advance to that first, and {when}"),
+        };
+        let mut pieces = vec![Piece::text("the clock stands still, and ")];
+        pieces.extend(due_what_pieces(&self.name, way, self.due, kind));
+        pieces.push(Piece::text(format!(", {tail}")));
+        pieces
+    }
 }
 
 /// What is due, and when, in the words of a [`DueFirst`] and of
@@ -2699,22 +2701,40 @@ pub(crate) fn due_what(
     due: crate::SystemTime,
     kind: crate::clock::DueKind,
 ) -> String {
+    own_words(&due_what_pieces(name, vec![Piece::text(way)], due, kind))
+}
+
+/// [`due_what`], `way` in pieces.
+fn due_what_pieces(
+    name: &str,
+    way: Vec<Piece>,
+    due: crate::SystemTime,
+    kind: crate::clock::DueKind,
+) -> Vec<Piece> {
     use crate::clock::DueKind;
     let due = crate::clock::written(due);
-    match kind {
-        DueKind::Fire => format!("transition {name:?}{way} is due to fire at {due}"),
-        DueKind::Recheck => format!("transition {name:?}{way} is due to be asked again at {due}"),
-        DueKind::Deadline(firing) => format!(
-            "{}{way} reaches its net_time_deadline at {due}",
-            firing_of(firing, name)
+    let (what, after) = match kind {
+        DueKind::Fire => (
+            format!("transition {name:?}"),
+            format!(" is due to fire at {due}"),
         ),
-        DueKind::Try(firing) => {
-            format!(
-                "the next try of {}{way} is due at {due}",
-                firing_of(firing, name)
-            )
-        }
-    }
+        DueKind::Recheck => (
+            format!("transition {name:?}"),
+            format!(" is due to be asked again at {due}"),
+        ),
+        DueKind::Deadline(firing) => (
+            firing_of(firing, name),
+            format!(" reaches its net_time_deadline at {due}"),
+        ),
+        DueKind::Try(firing) => (
+            format!("the next try of {}", firing_of(firing, name)),
+            format!(" is due at {due}"),
+        ),
+    };
+    let mut pieces = vec![Piece::text(what)];
+    pieces.extend(way);
+    pieces.push(Piece::text(after));
+    pieces
 }
 
 /// A named [`fire`](crate::Net::fire) of a [timed](crate::timing)
@@ -2763,7 +2783,7 @@ pub struct NotDue {
 /// The first one found is named here, with why it was abandoned.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error("{}", still_running_words(self))]
+#[error("{}", own_words(&self.pieces()))]
 pub struct FunctionStillRunning {
     /// The firing whose function has not returned.
     pub firing: FiringId,
@@ -2791,55 +2811,58 @@ pub struct FunctionStillRunning {
     pub(crate) kind: crate::event::FailureKind,
 }
 
-/// The words of a [`FunctionStillRunning`]: the function it names, and the
-/// others beside it, each with why the engine abandoned it.
-fn still_running_words(refused: &FunctionStillRunning) -> String {
-    let named = |each: &FunctionStillRunning| {
-        format!(
-            "{}{}",
-            firing_of(each.firing, &each.name),
+impl FunctionStillRunning {
+    /// The words of a [`FunctionStillRunning`]: the function it names, and
+    /// the others beside it, each with why the engine abandoned it, each
+    /// net it names by its id.
+    pub(crate) fn pieces(&self) -> Vec<Piece> {
+        let named = |each: &FunctionStillRunning| {
+            let mut pieces = vec![Piece::text(firing_of(each.firing, &each.name))];
             if each.around {
-                String::from(" in a net around this one or one it replaced")
+                pieces.push(Piece::text(" in a net around this one or one it replaced"));
             } else {
-                way_words(&each.path, each.names.as_deref())
+                pieces.extend(way_pieces(&each.path, each.names.as_deref()));
             }
-        )
-    };
-    let why = |each: &FunctionStillRunning| {
-        use crate::event::FailureKind;
-        match each.kind {
-            FailureKind::TimedOut => "ran out of time",
-            FailureKind::DeadlinePassed => "passed its deadline",
-            _ => "was cancelled",
+            pieces
+        };
+        let why = |each: &FunctionStillRunning| {
+            use crate::event::FailureKind;
+            match each.kind {
+                FailureKind::TimedOut => "ran out of time",
+                FailureKind::DeadlinePassed => "passed its deadline",
+                _ => "was cancelled",
+            }
+        };
+        if self.also.is_empty() {
+            let mut pieces = vec![Piece::text(
+                "the net launches nothing while the function of ",
+            )];
+            pieces.extend(named(self));
+            pieces.push(Piece::text(format!(
+                "{} has not returned: it was abandoned when its firing {}",
+                if self.path.is_empty() || self.around {
+                    ""
+                } else {
+                    ","
+                },
+                why(self)
+            )));
+            return pieces;
         }
-    };
-    if refused.also.is_empty() {
-        return format!(
-            "the net launches nothing while the function of {}{} has not returned: it was \
-             abandoned when its firing {}",
-            named(refused),
-            if refused.path.is_empty() || refused.around {
-                ""
-            } else {
-                ","
-            },
-            why(refused)
-        );
-    }
-    let each: Vec<String> = std::iter::once(refused)
-        .chain(&refused.also)
-        .map(|each| {
-            format!(
-                "the function of {}, abandoned when its firing {}",
-                named(each),
+        let mut pieces = vec![Piece::text(
+            "the net launches nothing while these functions have not returned: ",
+        )];
+        for (at, each) in std::iter::once(self).chain(&self.also).enumerate() {
+            let lead = if at == 0 { "" } else { "; " };
+            pieces.push(Piece::text(format!("{lead}the function of ")));
+            pieces.extend(named(each));
+            pieces.push(Piece::text(format!(
+                ", abandoned when its firing {}",
                 why(each)
-            )
-        })
-        .collect();
-    format!(
-        "the net launches nothing while these functions have not returned: {}",
-        each.join("; ")
-    )
+            )));
+        }
+        pieces
+    }
 }
 
 /// A transition asked to launch that is enabled and not firable: a
@@ -2895,12 +2918,7 @@ impl std::fmt::Display for Outranked {
 /// [inline](crate::TransitionBuilder::inline) transition launches.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error(
-    "transition {name:?}{}{} cannot launch: no thread can be had for its transition function, \
-     which is not inline: {reason}",
-    way_words(.path, .names.as_deref()),
-    if .path.is_empty() { "" } else { "," }
-)]
+#[error("{}", own_words(&self.pieces()))]
 pub struct ThreadUnavailable {
     /// The transition that did not launch.
     pub transition: TransitionId,
@@ -2916,6 +2934,37 @@ pub struct ThreadUnavailable {
     pub names: Option<Box<CarrierNames>>,
 }
 
+impl ThreadUnavailable {
+    /// The words of a [`ThreadUnavailable`], the net it names by its id.
+    pub(crate) fn pieces(&self) -> Vec<Piece> {
+        launch_refused_pieces(
+            &format!("transition {:?}", self.name),
+            (&self.path, self.names.as_deref()),
+            &format!(
+                " cannot launch: no thread can be had for its transition function, which is not \
+                 inline: {}",
+                self.reason
+            ),
+        )
+    }
+}
+
+/// `before`, the way down to the net it is in, a comma after a way, and
+/// `after`: the words of a refusal of a launch in a net a way names.
+fn launch_refused_pieces(
+    before: &str,
+    (path, names): (&[PathStep], Option<&CarrierNames>),
+    after: &str,
+) -> Vec<Piece> {
+    let mut pieces = vec![Piece::text(before)];
+    pieces.extend(way_pieces(path, names));
+    if !path.is_empty() {
+        pieces.push(Piece::text(","));
+    }
+    pieces.push(Piece::text(after));
+    pieces
+}
+
 /// A launch of an async function
 /// ([`NetBuilder::transition_async`](crate::NetBuilder::transition_async))
 /// that no executor would take, so it did not launch: no token was taken,
@@ -2925,12 +2974,7 @@ pub struct ThreadUnavailable {
 /// launch.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error(
-    "transition {name:?}{}{} cannot launch: {}",
-    way_words(.path, .names.as_deref()),
-    if .path.is_empty() { "" } else { "," },
-    no_spawner_words(.refused.as_ref())
-)]
+#[error("{}", own_words(&self.pieces()))]
 pub struct NoSpawner {
     /// The transition that did not launch.
     pub transition: TransitionId,
@@ -2945,6 +2989,20 @@ pub struct NoSpawner {
     /// The way's places and nets by name, for the message; `None` for the
     /// net's own.
     pub names: Option<Box<CarrierNames>>,
+}
+
+impl NoSpawner {
+    /// The words of a [`NoSpawner`], the net it names by its id.
+    pub(crate) fn pieces(&self) -> Vec<Piece> {
+        launch_refused_pieces(
+            &format!("transition {:?}", self.name),
+            (&self.path, self.names.as_deref()),
+            &format!(
+                " cannot launch: {}",
+                no_spawner_words(self.refused.as_ref())
+            ),
+        )
+    }
 }
 
 /// Why an async function's task found no executor, in words.
@@ -2976,14 +3034,7 @@ fn no_spawner_words(refused: Option<&crate::firing::SpawnRefused>) -> String {
 /// it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error(
-    "a wait for {} of transition {name:?}{}{} would block: its function is async, and its \
-     executor runs tasks only on the calling thread; land it with catch_up once the executor \
-     has run it",
-    match .firing { Some(firing) => format!("firing {firing}"), None => "a firing".to_owned() },
-    way_words(.path, .names.as_deref()),
-    if .path.is_empty() { "" } else { "," }
-)]
+#[error("{}", own_words(&self.pieces()))]
 pub struct WaitWouldBlock {
     /// The firing the call would have waited for: in flight, between
     /// tries, or abandoned; `None` for one refused before its launch.
@@ -2998,6 +3049,22 @@ pub struct WaitWouldBlock {
     /// The way's places and nets by name, for the message; `None` for the
     /// net's own.
     pub names: Option<Box<CarrierNames>>,
+}
+
+impl WaitWouldBlock {
+    /// The words of a [`WaitWouldBlock`], the net it names by its id.
+    pub(crate) fn pieces(&self) -> Vec<Piece> {
+        let firing = match self.firing {
+            Some(firing) => format!("firing {firing}"),
+            None => "a firing".to_owned(),
+        };
+        launch_refused_pieces(
+            &format!("a wait for {firing} of transition {:?}", self.name),
+            (&self.path, self.names.as_deref()),
+            " would block: its function is async, and its executor runs tasks only on the \
+             calling thread; land it with catch_up once the executor has run it",
+        )
+    }
 }
 
 /// Why a transition asked to fire is not enabled: the
@@ -3253,11 +3320,7 @@ fn reach_without_most(transition: &str, arc: &str, reached: &str) -> String {
 /// launched firing reads or an abandoned function keeps. Nothing changed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error(
-    "the net is held still, since transition {name:?} of net {around:?} is firable and waits; it \
-     launches nothing until that transition has its turn in its net, is no longer firable or \
-     waits only for firings reserved"
-)]
+#[error("{}", own_words(&self.pieces()))]
 pub struct NetHeld {
     /// The transition that is firable and waits.
     pub transition: TransitionId,
@@ -3273,6 +3336,23 @@ pub struct NetHeld {
     pub around: String,
 }
 
+impl NetHeld {
+    /// The words of a [`NetHeld`], the net around by its id.
+    pub(crate) fn pieces(&self) -> Vec<Piece> {
+        vec![
+            Piece::text(format!(
+                "the net is held still, since transition {:?} of ",
+                self.name
+            )),
+            Piece::named(Some(self.net), &self.around),
+            Piece::text(
+                " is firable and waits; it launches nothing until that transition has its turn \
+                 in its net, is no longer firable or waits only for firings reserved",
+            ),
+        ]
+    }
+}
+
 /// A [`launch`](crate::Net::launch) or a [`cancel`](crate::Net::cancel)
 /// that named nothing reserved: a transition with no reserved firing, or
 /// one that does not
@@ -3281,7 +3361,7 @@ pub struct NetHeld {
 /// Nothing changed: the reservations stand as they were.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error("{}", not_reserved_words(self))]
+#[error("{}", own_words(&not_reserved_pieces(self)))]
 pub struct NotReserved {
     /// The net asked.
     pub net: NetId,
@@ -3298,6 +3378,9 @@ pub struct NotReserved {
     /// tries ([`TransitionBuilder::tries`](crate::TransitionBuilder::tries)):
     /// it launches then, not on request.
     pub next_try_at: Option<crate::SystemTime>,
+    /// The net asked, by the template that built it or its id's `Debug`
+    /// form, for a caller that names nets its own way.
+    pub(crate) net_name: String,
 }
 
 impl NotReserved {
@@ -3314,27 +3397,42 @@ impl NotReserved {
 
 /// [`NotReserved`]'s message: what is not reserved, and what a launch
 /// launches or a cancel cancels, or how a transition that does not wait
-/// launches.
-fn not_reserved_words(refused: &NotReserved) -> String {
+/// launches; the net asked by its id.
+pub(crate) fn not_reserved_pieces(refused: &NotReserved) -> Vec<Piece> {
     let (net, acts_on) = (refused.net, refused.acts_on());
-    match (&refused.transition, refused.firing) {
-        (Some((_, name)), _) if !refused.waits_for_launch => format!(
-            "transition {name:?} of the net {net:?} does not wait for its launch; its firings \
-             launch as they are chosen"
+    let (before, after) = match (&refused.transition, refused.firing) {
+        (Some((_, name)), _) if !refused.waits_for_launch => (
+            format!("transition {name:?} of "),
+            " does not wait for its launch; its firings launch as they are chosen".to_owned(),
         ),
-        (Some((_, name)), _) => {
-            format!("transition {name:?} of the net {net:?} has no firing reserved; {acts_on}")
-        }
+        (Some((_, name)), _) => (
+            format!("transition {name:?} of "),
+            format!(" has no firing reserved; {acts_on}"),
+        ),
         (None, Some(firing)) => match refused.next_try_at {
-            Some(at) => format!(
-                "firing {firing} of the net {net:?} is between tries, its next try due at {}; it \
-                 launches then, not on request",
-                crate::clock::written(at)
+            Some(at) => (
+                format!("firing {firing} of "),
+                format!(
+                    " is between tries, its next try due at {}; it launches then, not on request",
+                    crate::clock::written(at)
+                ),
             ),
-            None => format!("firing {firing} of the net {net:?} is not reserved; {acts_on}"),
+            None => (
+                format!("firing {firing} of "),
+                format!(" is not reserved; {acts_on}"),
+            ),
         },
-        (None, None) => format!("nothing is reserved in the net {net:?}; {acts_on}"),
-    }
+        (None, None) => ("nothing is reserved in ".to_owned(), format!("; {acts_on}")),
+    };
+    vec![
+        Piece::text(before),
+        Piece::Named {
+            id: Some(net),
+            name: refused.net_name.clone(),
+            own: format!("the net {net:?}"),
+        },
+        Piece::text(after),
+    ]
 }
 
 /// A transition firable and able to launch as far as its tokens go, whose
@@ -5368,11 +5466,30 @@ pub(crate) enum Piece {
         which: usize,
         again: bool,
     },
+    /// A net the message names by itself: its id, where the message knows
+    /// it, its name in the message, the template that built it or its id's
+    /// `Debug` form, and how the message's own wording writes it, `net
+    /// "Cabin"`.
+    Named {
+        id: Option<NetId>,
+        name: String,
+        own: String,
+    },
 }
 
 impl Piece {
     fn text(text: impl Into<String>) -> Piece {
         Piece::Text(text.into())
+    }
+
+    /// The net `id`, named `name` in a message, which writes it `net
+    /// "Cabin"`.
+    fn named(id: Option<NetId>, name: &str) -> Piece {
+        Piece::Named {
+            id,
+            name: name.to_owned(),
+            own: format!("net {name:?}"),
+        }
     }
 }
 
@@ -5416,8 +5533,15 @@ fn worded(pieces: &[Piece], words: &[Wording<'_>]) -> String {
                 again: false,
             } => words[*which].net(),
             Piece::Net { which, again: true } => words[*which].again(),
+            Piece::Named { own, .. } => own.clone(),
         })
         .collect()
+}
+
+/// `pieces` written out in the message's own words, for a message whose
+/// every net is [`Piece::Named`].
+fn own_words(pieces: &[Piece]) -> String {
+    worded(pieces, &[])
 }
 
 /// [`encapsulated_message`] with each net written as `net` and `around` say, the
@@ -5636,6 +5760,41 @@ pub struct CarrierNames {
     /// The net the way's first step leads to, when the way goes on inside
     /// it; `None` when the way is that one step.
     pub carrier: Option<String>,
+    /// The ids of [`net`](CarrierNames::net) and of
+    /// [`carrier`](CarrierNames::carrier), for a caller that names nets its
+    /// own way ([`NetMention`](crate::NetMention)).
+    pub(crate) ids: (NetId, Option<NetId>),
+}
+
+impl CarrierNames {
+    /// The names of a way that leaves the net asked by `place` and leads to
+    /// `net`, by its id and its name, the net its first step leads to being
+    /// `carrier` where the way goes on inside it.
+    pub(crate) fn new(
+        place: String,
+        (net_id, net): (NetId, String),
+        carrier: Option<(NetId, String)>,
+    ) -> CarrierNames {
+        let (carrier_id, carrier) = carrier.unzip();
+        CarrierNames {
+            place,
+            net,
+            carrier,
+            ids: (net_id, carrier_id),
+        }
+    }
+
+    /// The net the way leads to, as a message names it.
+    fn net_piece(&self) -> Piece {
+        Piece::named(Some(self.ids.0), &self.net)
+    }
+
+    /// The net the way's first step leads to, where it is named.
+    fn carrier_piece(&self) -> Option<Piece> {
+        self.carrier
+            .as_deref()
+            .map(|carrier| Piece::named(self.ids.1, carrier))
+    }
 }
 
 /// What a transition that waits would do with the token a
@@ -5660,9 +5819,10 @@ pub enum TokenUse {
 /// with the net it is in and the place of the token that carries that net,
 /// and why the arc passes the token over, or, for a token a filter over all
 /// would be handed, why the transition waits for it.
-fn carrier_busy_words(error: &NetError) -> String {
+pub(crate) fn carrier_busy_pieces(error: &NetError) -> Vec<Piece> {
     let NetError::CarrierBusy {
         name,
+        net,
         busy_name,
         token_use,
         reserved,
@@ -5672,14 +5832,19 @@ fn carrier_busy_words(error: &NetError) -> String {
     else {
         unreachable!("the words of a CarrierBusy");
     };
-    let (who, why) = carrier_said(
+    let (mut pieces, why) = carrier_pieces(
         busy_name,
         *reserved,
-        (&names.net, names.carrier.as_deref()),
+        (Piece::named(Some(*net), &names.net), names.carrier_piece()),
         *token_use,
         &format!("place {:?}", names.place),
     );
-    format!("transition {name:?} cannot launch now: {who}, and {why}")
+    pieces.insert(
+        0,
+        Piece::text(format!("transition {name:?} cannot launch now: ")),
+    );
+    pieces.push(Piece::text(format!(", and {why}")));
+    pieces
 }
 
 /// A firing of transition `busy_name`, in flight or `reserved`, in the net
@@ -5695,9 +5860,28 @@ pub(crate) fn carrier_said(
     token_use: TokenUse,
     place: &str,
 ) -> (String, String) {
-    let within = carrier
-        .map(|carrier| format!(", a net inside net {carrier:?}"))
-        .unwrap_or_default();
+    let (who, why) = carrier_pieces(
+        busy_name,
+        reserved,
+        (
+            Piece::named(None, net),
+            carrier.map(|carrier| Piece::named(None, carrier)),
+        ),
+        token_use,
+        place,
+    );
+    (own_words(&who), why)
+}
+
+/// [`carrier_said`], who holds the token in pieces, `net` and `carrier`
+/// the nets it names.
+fn carrier_pieces(
+    busy_name: &str,
+    reserved: bool,
+    (net, carrier): (Piece, Option<Piece>),
+    token_use: TokenUse,
+    place: &str,
+) -> (Vec<Piece>, String) {
     let (stage, until, passed_over, once) = if reserved {
         (
             "reserved",
@@ -5720,14 +5904,20 @@ pub(crate) fn carrier_said(
         TokenUse::Handed => HANDED_WHY,
         TokenUse::Take | TokenUse::Read | TokenUse::AtPlace => passed_over,
     };
-    (
-        format!(
-            "a firing of transition {busy_name:?} is {stage} in net {net:?}{within}, which {} at \
-             {place} carries, {until}",
-            token_use_words(token_use)
-        ),
-        format!("{why}. Fire it again once {once}"),
-    )
+    let mut who = vec![
+        Piece::text(format!(
+            "a firing of transition {busy_name:?} is {stage} in "
+        )),
+        net,
+    ];
+    if let Some(carrier) = carrier {
+        who.extend([Piece::text(", a net inside "), carrier]);
+    }
+    who.push(Piece::text(format!(
+        ", which {} at {place} carries, {until}",
+        token_use_words(token_use)
+    )));
+    (who, format!("{why}. Fire it again once {once}"))
 }
 
 /// The token a transition that would `token_use` it waits for, in words:
@@ -5747,17 +5937,113 @@ pub(crate) fn token_use_words(token_use: TokenUse) -> &'static str {
 pub(crate) const HANDED_WHY: &str =
     "its filter is handed every token the other arcs leave, none in use, so it waits while one is";
 
+/// [`NetError::InFlight`]'s message: the transition, by its name and, where
+/// `ids`, its id, whether it is reserved or in flight, and where it is.
+pub(crate) fn in_flight_pieces(error: &NetError, ids: bool) -> Vec<Piece> {
+    let NetError::InFlight {
+        transition,
+        name,
+        path,
+        reserved,
+        names,
+    } = error
+    else {
+        unreachable!("the words of an InFlight");
+    };
+    let id = if ids {
+        format!(" ({transition:?})")
+    } else {
+        String::new()
+    };
+    let stage = if *reserved { "reserved" } else { "in flight" };
+    let mut pieces = vec![Piece::text(format!("transition {name:?}{id} is {stage}"))];
+    pieces.extend(way_pieces(path, names.as_deref()));
+    pieces
+}
+
+/// [`NetError::BeingRead`]'s message: the act, the place, by its name and,
+/// where `ids`, its id, the token, and the firing that reads it.
+pub(crate) fn being_read_pieces(error: &NetError, ids: bool) -> Vec<Piece> {
+    let NetError::BeingRead {
+        place,
+        name,
+        token,
+        act,
+        reader,
+        path,
+        names,
+    } = error
+    else {
+        unreachable!("the words of a BeingRead");
+    };
+    let id = if ids {
+        format!(" ({place:?})")
+    } else {
+        String::new()
+    };
+    let mut pieces = vec![Piece::text(format!(
+        "cannot {act} place {name:?}{id}: token {token:?} is being read by "
+    ))];
+    pieces.extend(reader_pieces(
+        reader.as_ref().map(|(_, name)| &**name),
+        path,
+        names.as_deref(),
+    ));
+    pieces.push(Piece::text(", until its firing lands"));
+    pieces
+}
+
+/// [`NetError::TokensBeingRead`]'s message: the transition, the token it
+/// would take or its filter be handed, and the firing that reads it.
+pub(crate) fn tokens_being_read_pieces(error: &NetError) -> Vec<Piece> {
+    let NetError::TokensBeingRead {
+        name,
+        reader,
+        path,
+        names,
+        takes,
+        ..
+    } = error
+    else {
+        unreachable!("the words of a TokensBeingRead");
+    };
+    let what = if *takes {
+        "a token it would take"
+    } else {
+        "a token its filter would be handed"
+    };
+    let mut pieces = vec![Piece::text(format!(
+        "transition {name:?} cannot launch now: {what} is being read by "
+    ))];
+    pieces.extend(reader_pieces(
+        reader.as_ref().map(|(_, name)| name.as_str()),
+        path,
+        names.as_deref(),
+    ));
+    pieces.push(Piece::text(if *takes {
+        ", until its firing lands".to_owned()
+    } else {
+        format!(
+            ", until its firing lands, and {HANDED_WHY}. Fire it again once that firing has landed"
+        )
+    }));
+    pieces
+}
+
 /// The firing a [`NetError::BeingRead`] or a [`NetError::TokensBeingRead`]
 /// names: its transition, and where it is.
-fn reader_words(reader: Option<&str>, path: &[PathStep], names: Option<&CarrierNames>) -> String {
+fn reader_pieces(
+    reader: Option<&str>,
+    path: &[PathStep],
+    names: Option<&CarrierNames>,
+) -> Vec<Piece> {
     match reader {
         Some(name) => {
-            format!(
-                "the firing of transition {name:?}{}",
-                way_words(path, names)
-            )
+            let mut pieces = vec![Piece::text(format!("the firing of transition {name:?}"))];
+            pieces.extend(way_pieces(path, names));
+            pieces
         }
-        None => "a firing of a net around this one".to_owned(),
+        None => vec![Piece::text("a firing of a net around this one")],
     }
 }
 
@@ -5767,29 +6053,29 @@ fn reader_words(reader: Option<&str>, path: &[PathStep], names: Option<&CarrierN
 /// for the net asked. By the ids ([`inside`]) where the names could not be
 /// read, the way having gone from the tree before the refusal was made.
 fn way_words(path: &[PathStep], names: Option<&CarrierNames>) -> String {
+    own_words(&way_pieces(path, names))
+}
+
+/// [`way_words`] in pieces, each net it names by its id.
+pub(crate) fn way_pieces(path: &[PathStep], names: Option<&CarrierNames>) -> Vec<Piece> {
     let Some(first) = path.first() else {
-        return String::new();
+        return Vec::new();
     };
-    let Some(CarrierNames {
-        place,
-        net,
-        carrier,
-    }) = names
-    else {
-        return inside(path);
+    let Some(names) = names else {
+        return vec![Piece::text(inside(path))];
     };
-    let within = carrier
-        .as_ref()
-        .map(|carrier| format!(", a net inside net {carrier:?}"))
-        .unwrap_or_default();
-    match first {
-        PathStep::Token { token, .. } => {
-            format!(" in net {net:?}{within}, which token {token} at place {place:?} carries")
-        }
-        PathStep::Subnet { .. } => {
-            format!(" in net {net:?}{within}, the subnet of place {place:?}")
-        }
+    let mut pieces = vec![Piece::text(" in "), names.net_piece()];
+    if let Some(carrier) = names.carrier_piece() {
+        pieces.extend([Piece::text(", a net inside "), carrier]);
     }
+    let place = &names.place;
+    pieces.push(Piece::text(match first {
+        PathStep::Token { token, .. } => {
+            format!(", which token {token} at place {place:?} carries")
+        }
+        PathStep::Subnet { .. } => format!(", the subnet of place {place:?}"),
+    }));
+    pieces
 }
 
 /// The part of a [`FiringFailed`] message that says which inner net the

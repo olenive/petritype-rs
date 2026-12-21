@@ -678,6 +678,7 @@ impl Net {
                     .map(|id| (transition, id))
                     .ok_or_else(|| NotReserved {
                         net: self.id,
+                        net_name: self.display_name(),
                         transition: Some((transition, slot.name.clone())),
                         firing: None,
                         waits_for_launch: slot.waits_for_launch,
@@ -696,6 +697,7 @@ impl Net {
                 })
                 .ok_or_else(|| NotReserved {
                     net: self.id,
+                    net_name: self.display_name(),
                     transition: None,
                     firing: Some(firing),
                     waits_for_launch: false,

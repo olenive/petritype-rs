@@ -545,9 +545,8 @@ pub struct RunSummary {
     /// waits for its launch, which a run does not make; the net
     /// waits for the clock; a firing between tries waits for its transition
     /// to be switched on; a transition is enabled, and every token it fits
-    /// is in use by a firing the call did not launch; one enabled as last
-    /// asked finds no binding; or a net a firing holds still has something
-    /// enabled. A run given [`Limits::until`] on a clock that stands still
+    /// is in use by a firing the call did not launch; or a net a firing
+    /// holds still has something enabled. A run given [`Limits::until`] on a clock that stands still
     /// that cannot advance past something due in a net no step enters
     /// waits for the clock, for that, beside a reservation where there is
     /// one. `None` otherwise: the call quiesced, a limit, the fuse or the

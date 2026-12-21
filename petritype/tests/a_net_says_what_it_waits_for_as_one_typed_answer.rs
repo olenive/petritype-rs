@@ -1,8 +1,9 @@
 //! What a net waits for is one typed answer, `Waiting`, or none: a firing
 //! reserved waits for its launch, with the clock beside it; the clock; a
 //! firing between tries waits for its switch; a transition waits for a
-//! free token, and what holds it; one enabled as last asked finds no
-//! binding; a net a firing holds still has something enabled. Each kind
+//! free token, and what holds it; a net a firing holds still has
+//! something enabled. A guard that says no and would say yes holds nothing
+//! waiting. Each kind
 //! carries its words and, as fields, every value they name, each net named
 //! by its path from the net asked, the net of a token by its name among the
 //! token's nets. Every kind is read here by its fields, in the net asked

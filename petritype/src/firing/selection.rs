@@ -993,8 +993,7 @@ impl Net {
     /// it would take first. Where none of those is in use, as where a filter
     /// over all answers otherwise once a busy carrier is left out, the
     /// first token at one of its places whose nets have such a firing;
-    /// where none is, a guard answered otherwise when it was asked again,
-    /// and it is not enabled.
+    /// where none is, which no state reaches, it is told as not enabled.
     pub(crate) fn cannot_launch(&self, transition: TransitionId) -> NetError {
         let name = self.transitions[transition.0 as usize].name.clone();
         match self.token_in_use(transition) {
@@ -1032,8 +1031,9 @@ impl Net {
                 token_use,
                 reserved,
             },
-            // Nothing at its places is in use, so a guard answered otherwise
-            // when it was asked again.
+            // Nothing at its places is in use. No state reaches this: one
+            // working-out finds a transition enabled and unable to launch
+            // only where a token it could use is in use.
             None => self.not_enabled(transition),
         }
     }

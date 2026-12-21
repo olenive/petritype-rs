@@ -121,8 +121,6 @@ pub enum WaitingKind {
     Switch,
     /// A transition waits for a token in use.
     FreeToken,
-    /// A transition enabled as last asked whose search finds no binding.
-    NoBinding,
     /// A net a firing holds still has something enabled.
     Held,
 }

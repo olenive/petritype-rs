@@ -36,10 +36,6 @@ pub enum Waiting {
     /// A transition kept enabled, here or in a net a deep step enters, every
     /// binding of which fits a token in use.
     FreeToken(FreeTokenWaiting),
-    /// A transition enabled as last asked for which a search for a launch
-    /// finds no binding, no token at its places in use: a guard or a filter
-    /// that reads external state answered otherwise when asked again.
-    NoBinding(NoBindingWaiting),
     /// A net a token carries has something enabled, at any depth, and is
     /// held still by a firing that reads the token, or whose abandoned
     /// function keeps it.
@@ -143,22 +139,6 @@ pub struct FreeTokenWaiting {
     pub holder: Option<WaitingHolder>,
 }
 
-/// A transition enabled as last asked for which a search for a launch
-/// finds no binding ([`Waiting::NoBinding`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct NoBindingWaiting {
-    /// `transition "Grab" is enabled as last asked, but a search for a
-    /// launch finds no binding`, said where.
-    pub words: String,
-    /// The transition, in its net.
-    pub transition: TransitionId,
-    /// That transition's name.
-    pub name: String,
-    /// The way down to its net from the net asked, empty for that net.
-    pub path: Vec<PathStep>,
-}
-
 /// A net a token carries has something enabled and is held still by the
 /// firing that holds the token ([`Waiting::Held`]): it takes no turn of a
 /// deep step until that firing lands, or that function returns.
@@ -238,7 +218,6 @@ impl Waiting {
             Waiting::Clock(waiting) => &waiting.words,
             Waiting::Switch(waiting) => &waiting.words,
             Waiting::FreeToken(waiting) => &waiting.words,
-            Waiting::NoBinding(waiting) => &waiting.words,
             Waiting::Held(waiting) => &waiting.words,
         }
     }
@@ -252,7 +231,6 @@ impl Waiting {
             Waiting::Clock(waiting) => &waiting.path,
             Waiting::Switch(waiting) => &waiting.path,
             Waiting::FreeToken(waiting) => &waiting.path,
-            Waiting::NoBinding(waiting) => &waiting.path,
             Waiting::Held(waiting) => &waiting.path,
         }
     }
@@ -325,9 +303,6 @@ impl Net {
     /// - a transition enabled whose every binding fits a token in use, here
     ///   or else in a net a deep step enters, as a named `fire` of it is
     ///   refused ([`FreeTokenWaiting`]);
-    /// - one enabled as last asked for which a search for a launch finds no
-    ///   binding ([`NoBindingWaiting`]), a token in use anywhere coming
-    ///   first;
     /// - a net in a token a firing of its net holds, which takes no turn
     ///   while it is held, has something enabled ([`HeldWaiting`]).
     ///
@@ -432,12 +407,8 @@ impl Net {
         if let Some(switch) = self.switch_waiting() {
             return Some(Waiting::Switch(switch));
         }
-        let mut unbound = None;
-        if let Some(free) = self.tokens_within(self, &mut Vec::new(), &mut unbound) {
+        if let Some(free) = self.tokens_within(self, &mut Vec::new()) {
             return Some(Waiting::FreeToken(free));
-        }
-        if let Some(unbound) = unbound {
-            return Some(Waiting::NoBinding(unbound));
         }
         self.held_within(self, &mut Vec::new()).map(Waiting::Held)
     }
@@ -597,37 +568,16 @@ impl Net {
 
     /// The first transition of this net, at `path` from `top`, the net
     /// asked, or of a net its deep step enters, kept enabled and unable to
-    /// launch for a token in use ([`token_in_use`](Net::token_in_use)); and
-    /// in `unbound`, the first so kept for which no token at its places is
-    /// in use, unless one is there already. The nets in walk order, each
-    /// net's transitions in declaration order.
-    fn tokens_within(
-        &self,
-        top: &Net,
-        path: &mut Vec<PathStep>,
-        unbound: &mut Option<NoBindingWaiting>,
-    ) -> Option<FreeTokenWaiting> {
+    /// launch for a token in use ([`token_in_use`](Net::token_in_use)). The
+    /// nets in walk order, each net's transitions in declaration order.
+    fn tokens_within(&self, top: &Net, path: &mut Vec<PathStep>) -> Option<FreeTokenWaiting> {
         for index in 0..self.transitions.len() {
             if !self.kept_enabled(index) || self.kept_can_launch(index) {
                 continue;
             }
             let transition = TransitionId::of(self.id, index);
-            match self.token_in_use(transition) {
-                Some(held) => return Some(self.free_token(top, path, index, held)),
-                None if unbound.is_none() => {
-                    let name = self.transitions[index].name.clone();
-                    *unbound = Some(NoBindingWaiting {
-                        words: format!(
-                            "transition {name:?} is enabled as last asked, but a search for a \
-                             launch finds no binding{}",
-                            top.where_said(path)
-                        ),
-                        transition,
-                        name,
-                        path: path.clone(),
-                    });
-                }
-                None => {}
+            if let Some(held) = self.token_in_use(transition) {
+                return Some(self.free_token(top, path, index, held));
             }
         }
         for member in self.members() {
@@ -639,7 +589,7 @@ impl Net {
                 continue;
             }
             path.push(self.member_step(&member));
-            let found = inner.tokens_within(top, path, unbound);
+            let found = inner.tokens_within(top, path);
             path.pop();
             if found.is_some() {
                 return found;

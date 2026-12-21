@@ -109,10 +109,6 @@ pub(super) fn wire(
                 }),
             };
         }
-        petritype::Waiting::NoBinding(unbound) => {
-            said.kind = WaitingKind::NoBinding;
-            said.transition = Some(unbound.name.clone());
-        }
         petritype::Waiting::Held(held) => {
             said.kind = WaitingKind::Held;
             said.token = Some(token(&held.token));

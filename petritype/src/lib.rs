@@ -648,8 +648,8 @@ pub use transition_fn::{
     TransitionFn, marker,
 };
 pub use waiting::{
-    ClockWaiting, FreeTokenWaiting, HeldWaiting, HolderState, LaunchWaiting, NoBindingWaiting,
-    SwitchWaiting, Waiting, WaitingHolder, WaitingToken,
+    ClockWaiting, FreeTokenWaiting, HeldWaiting, HolderState, LaunchWaiting, SwitchWaiting,
+    Waiting, WaitingHolder, WaitingToken,
 };
 
 /// The real-time limit of a transition that gives none of its own in a net

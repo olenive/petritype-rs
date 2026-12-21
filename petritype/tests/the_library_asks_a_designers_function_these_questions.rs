@@ -15,9 +15,9 @@ use petritype::drivers::{self, Limits, Mode};
 use petritype::{Firing, Net, TransitionId};
 
 use call_counts::{
-    AUTO_CONCURRENCY_TWO, CAN_LAUNCH, Calls, GUARD_SAYS_NO, Hold, INHIBITOR_AND_SURVEY, NET_INSIDE,
-    OUTPUT_PLACE_FULL, SECOND_TOKEN_ACCEPTED, SITUATIONS, TIMED, TOKEN_IN_USE, TWO_ARCS, check,
-    net_of, nine,
+    AUTO_CONCURRENCY_TWO, CAN_LAUNCH, Call, Calls, DECLARED, GUARD_SAYS_NO, Hold,
+    INHIBITOR_AND_SURVEY, NET_INSIDE, OUTPUT_PLACE_FULL, SECOND_TOKEN_ACCEPTED, SITUATIONS, TIMED,
+    TOKEN_IN_USE, TWO_ARCS, check, net_of, nine, repeats,
 };
 use support::gate::Gate;
 
@@ -96,47 +96,83 @@ const RUN: &str = "run";
 /// Building the net and bringing it to its state.
 const BUILD: &str = "build";
 
+/// The calls `act` makes of the net of `situation`, set up afresh;
+/// `external` says whether `Work` declares that it reads external state.
+fn asked(situation: &'static str, external: bool, act: &str) -> Vec<Call> {
+    let mut setup = Setup::new(situation, external);
+    if act != BUILD {
+        setup.calls.take();
+    }
+    match act {
+        BUILD => {}
+        STANDING => {
+            let _ = setup.bench().0.standing();
+        }
+        FIRE => {
+            setup
+                .net
+                .fire(None)
+                .expect("an unnamed fire is not refused");
+        }
+        STEP => {
+            setup.net.step().expect("a step is not refused");
+        }
+        RUN => {
+            let until = (situation == TIMED).then(|| nine() + Duration::from_secs(60));
+            let limits = Limits {
+                until,
+                ..Limits::default()
+            };
+            drivers::run(&mut setup.net, Mode::Sequential, limits).expect("the run ends");
+        }
+        other => panic!("no act is named {other:?}"),
+    }
+    let made = setup.calls.take();
+    setup.finish();
+    made
+}
+
 /// Does each of `acts` to the net of `situation`, set up afresh for each,
 /// and compares the calls each makes with those `expected`, the same for
 /// them all.
 fn act(situation: &'static str, external: bool, acts: &[&str], expected: &str) {
     for &act in acts {
-        let mut setup = Setup::new(situation, external);
-        if act != BUILD {
-            setup.calls.take();
-        }
-        match act {
-            BUILD => {}
-            STANDING => {
-                let _ = setup.bench().0.standing();
-            }
-            FIRE => {
-                setup
-                    .net
-                    .fire(None)
-                    .expect("an unnamed fire is not refused");
-            }
-            STEP => {
-                setup.net.step().expect("a step is not refused");
-            }
-            RUN => {
-                let until = (situation == TIMED).then(|| nine() + Duration::from_secs(60));
-                let limits = Limits {
-                    until,
-                    ..Limits::default()
-                };
-                drivers::run(&mut setup.net, Mode::Sequential, limits).expect("the run ends");
-            }
-            other => panic!("no act is named {other:?}"),
-        }
-        let made = setup.calls.take();
-        setup.finish();
         let declared = if external {
             ", external state declared"
         } else {
             ""
         };
+        let made = asked(situation, external, act);
         check(&format!("{situation}{declared}, {act}"), &made, expected);
+    }
+}
+
+/// The general check: no act in any situation asks a function twice with
+/// the same arguments in one piece of work ([`repeats`]), declaring
+/// external state or not. A run is not made while a token is in use, since
+/// it would wait for `Look`.
+#[test]
+fn no_act_repeats_a_call_with_the_same_arguments() {
+    for situation in SITUATIONS {
+        for external in [false, true] {
+            if external && !DECLARED.contains(&situation) {
+                continue;
+            }
+            let mut acts = vec![STANDING, FIRE, STEP];
+            if situation != TOKEN_IN_USE {
+                acts.push(RUN);
+            }
+            if situation == TIMED {
+                acts.push(BUILD);
+            }
+            for act in acts {
+                let repeated = repeats(&asked(situation, external, act));
+                assert!(
+                    repeated.is_empty(),
+                    "{situation}, external {external}, {act}: {repeated:?}"
+                );
+            }
+        }
     }
 }
 

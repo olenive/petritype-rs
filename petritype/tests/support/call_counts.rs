@@ -550,6 +550,44 @@ pub fn check(act: &str, made: &[Call], expected: &str) {
     assert!(wrong.is_empty(), "{act}:\n  {}", wrong.join("\n  "));
 }
 
+/// The calls of one act that repeat an earlier call of their piece of
+/// work with the same arguments: what no act may make. A piece of work
+/// ends where a firing's transition function starts or a token made lands,
+/// each a change of the net (`function(..)`, `key(Done:..)`), so a function
+/// asked again after it is asked a new question. The two repeats by design
+/// are told apart: the selector is asked once for each launch of a step,
+/// so each of its calls counts as the launch it chooses for, its number in
+/// the piece; and a transition function's next try begins a piece of its
+/// own. A key function is left out: no key is kept beside its token, a
+/// known shortfall.
+pub fn repeats(calls: &[Call]) -> Vec<Call> {
+    let mut seen: Vec<Call> = Vec::new();
+    let mut repeated = Vec::new();
+    let mut launches = 0;
+    for call in calls {
+        if call.function == "function"
+            || (call.function == "key" && call.arguments.starts_with("Done:"))
+        {
+            seen.clear();
+            launches = 0;
+        }
+        let mut call = call.clone();
+        if call.function == "selector" {
+            launches += 1;
+            call.arguments = format!("{}, launch {launches}", call.arguments);
+        }
+        if call.function != "key" && seen.contains(&call) {
+            repeated.push(call.clone());
+        }
+        seen.push(call);
+    }
+    repeated
+}
+
+/// The situations whose `Work` is measured both declaring that it reads
+/// external state and not; every other is measured not declaring it.
+pub const DECLARED: [&str; 3] = [CAN_LAUNCH, GUARD_SAYS_NO, TOKEN_IN_USE];
+
 /// The functions that record their calls, by the name a call is written
 /// with.
 pub const FUNCTIONS: [&str; 12] = [

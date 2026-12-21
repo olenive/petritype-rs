@@ -18,8 +18,9 @@ mod gate;
 mod call_counts;
 
 use call_counts::{
-    AUTO_CONCURRENCY_TWO, CAN_LAUNCH, Calls, GUARD_SAYS_NO, Hold, INHIBITOR_AND_SURVEY, NET_INSIDE,
-    OUTPUT_PLACE_FULL, SECOND_TOKEN_ACCEPTED, TIMED, TOKEN_IN_USE, TWO_ARCS, check, net_of,
+    AUTO_CONCURRENCY_TWO, CAN_LAUNCH, Call, Calls, DECLARED, GUARD_SAYS_NO, Hold,
+    INHIBITOR_AND_SURVEY, NET_INSIDE, OUTPUT_PLACE_FULL, SECOND_TOKEN_ACCEPTED, SITUATIONS, TIMED,
+    TOKEN_IN_USE, TWO_ARCS, check, net_of, repeats,
 };
 use gate::{Gate, Wakes, settle};
 
@@ -114,48 +115,94 @@ const START: &str = "start";
 /// The load.
 const LOAD: &str = "load";
 
+/// The calls `act` has the library make, sent to an owner with the net of
+/// `situation` loaded afresh; `external` says whether `Work` declares that
+/// it reads external state.
+fn asked(situation: &'static str, external: bool, act: &str) -> Vec<Call> {
+    let mut setup = Setup::new(situation, external);
+    setup.load();
+    if situation == TOKEN_IN_USE {
+        setup.send("fire", json!({"transition": "Look"}));
+        setup.gate.arrivals(1);
+        setup.looking = true;
+    }
+    if act != LOAD {
+        setup.calls.take();
+    }
+    match act {
+        LOAD => {}
+        GET_STATE | STEP => {
+            let lines = setup.send(act, json!({}));
+            let answer = lines.last().expect("an answer");
+            assert!(answer.get("result").is_some(), "{answer}");
+        }
+        START => {
+            let until = (situation == TIMED).then_some("2027-01-15T08:01:00.000Z");
+            let lines = setup.send("start", json!({"until": until}));
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line["method"] == "execution_stopped"),
+                "the run stops: {lines:?}"
+            );
+        }
+        other => panic!("no act is named {other:?}"),
+    }
+    let made = setup.calls.take();
+    setup.finish();
+    made
+}
+
 /// Sends each of `acts` to an owner with the net of `situation` loaded
 /// afresh for each, and compares the calls each makes with those
 /// `expected`, the same for them all.
 fn act(situation: &'static str, external: bool, acts: &[&str], expected: &str) {
     for &act in acts {
-        let mut setup = Setup::new(situation, external);
-        setup.load();
-        if situation == TOKEN_IN_USE {
-            setup.send("fire", json!({"transition": "Look"}));
-            setup.gate.arrivals(1);
-            setup.looking = true;
-        }
-        if act != LOAD {
-            setup.calls.take();
-        }
-        match act {
-            LOAD => {}
-            GET_STATE | STEP => {
-                let lines = setup.send(act, json!({}));
-                let answer = lines.last().expect("an answer");
-                assert!(answer.get("result").is_some(), "{answer}");
-            }
-            START => {
-                let until = (situation == TIMED).then_some("2027-01-15T08:01:00.000Z");
-                let lines = setup.send("start", json!({"until": until}));
-                assert!(
-                    lines
-                        .iter()
-                        .any(|line| line["method"] == "execution_stopped"),
-                    "the run stops: {lines:?}"
-                );
-            }
-            other => panic!("no act is named {other:?}"),
-        }
-        let made = setup.calls.take();
-        setup.finish();
         let declared = if external {
             ", external state declared"
         } else {
             ""
         };
+        let made = asked(situation, external, act);
         check(&format!("{situation}{declared}, {act}"), &made, expected);
+    }
+}
+
+/// The acts whose repeats are justified though the calls recorded cannot
+/// tell them apart, each with why: what reads external state is asked
+/// again in the next turn of a run, a new piece of work, after the state
+/// the firing left was told; and the clock `load` sets starts every wait
+/// over, a change of the net.
+const JUSTIFIED: [(&str, bool, &str); 2] = [(CAN_LAUNCH, true, START), (TIMED, false, LOAD)];
+
+/// The general check: no request in any situation has the library ask a
+/// function twice with the same arguments in one piece of work
+/// ([`repeats`]), declaring external state or not, but the acts
+/// [`JUSTIFIED`] names. A run is not made while a token is in use, since
+/// it would wait for `Look`.
+#[test]
+fn no_act_repeats_a_call_with_the_same_arguments() {
+    for situation in SITUATIONS {
+        for external in [false, true] {
+            if external && !DECLARED.contains(&situation) {
+                continue;
+            }
+            let mut acts = vec![GET_STATE, STEP];
+            if situation != TOKEN_IN_USE {
+                acts.push(START);
+            }
+            if situation == TIMED {
+                acts.push(LOAD);
+            }
+            for act in acts {
+                let repeated = repeats(&asked(situation, external, act));
+                let justified = JUSTIFIED.contains(&(situation, external, act));
+                assert!(
+                    repeated.is_empty() != justified,
+                    "{situation}, external {external}, {act}: {repeated:?}"
+                );
+            }
+        }
     }
 }
 

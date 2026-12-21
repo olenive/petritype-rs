@@ -12,10 +12,12 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
 2. Fire and step answer at launch unless asked to wait for the end; an
    inline firing, and a firing a fire launches in a net inside, have
    landed by then, or wait between tries. A net changes only inside a
-   call on it or a run. A fire, a step, a launch, a wait and a cancel
-   first land what has returned and fail what is out of time, then
-   launch the tries that are due (rule 27), and a run does so in each
-   round. A write, a load and a setting land, fail and launch nothing.
+   call on a net of its tree, or a run. A fire, a step, a launch, a
+   wait, a catch-up and a cancel first land what has returned and fail
+   what is out of time in every net of their tree, from the outermost
+   down, then launch the tries due in their own net (rule 27); a run's
+   round lands and fails so before anything else. A write, a load and a
+   setting land, fail and launch nothing.
 3. A firing by name that cannot launch is refused with the reason, and
    nothing is launched or reserved.
 4. A net is at rest when nothing more will happen in it without an input
@@ -89,14 +91,16 @@ Drawn: `waits for launch` in the transition's box.
     executor refuses the task, is refused before anything is taken,
     saying why: a named fire is refused, and an unnamed fire, a step and
     a run end with that error. A reservation needs none until its launch.
-15. Every call of a transition function on a thread counts against a
-    capacity in threads, the caller's number, else 16 on every machine,
-    over the net and the nets inside it: from the launch of its try until
-    the net records how the try ended, its firing landed or failed or the
-    try failed, and an abandoned function's until its return is told
-    (rule 19). So the count changes only at a moment the net tells, and
-    every reading of it, a runner's included, says the same. A firing
-    launches only when its function fits within the capacity; otherwise a
+15. Every call of a transition function on a thread counts against the
+    thread limit of its tree, one count over the outermost net and every
+    net inside it: from the launch of its try until the net records how
+    the try ended, its firing landed or failed or the try failed, and an
+    abandoned function's until its return is told (rule 19). So the count
+    changes only at a moment the net tells, and every reading of it, a
+    runner's included, says the same. The limit a call states is in force
+    in the whole tree until another is stated; a call that states none
+    judges by it, and by 16 on every machine where none ever was. A firing
+    launches only when its function fits within the limit; otherwise a
     fire that names its transition is refused, and in a step or a run the
     transition waits, firable, its tokens in their places. An async
     firing takes no thread of the library's and counts against nothing
@@ -109,10 +113,12 @@ Drawn: `waits for launch` in the transition's box.
     net's, else five minutes, counted from its launch and afresh from
     each later try's. One whose transition function has not returned
     when that real time reaches the limit fails as timed out: a function
-    on a thread is abandoned, its result and its writes refused, and an
-    async one is stopped (rule 18). A change a function asks once the
-    limit, or its deadline (`time.md` 17), has passed is refused at once,
-    as an abandoned function's is, though no call has noticed; the firing
+    on a thread is abandoned, its result and every change it asks of its
+    tree refused, and an async one is stopped (rule 18). A net it built
+    is of a tree of its own, to change, fire and read, since nothing it
+    returns lands. A change to its tree a function asks once the limit,
+    or its deadline (`time.md` 17), has passed is refused at once, as an
+    abandoned function's is, though no call has noticed; the firing
     fails by that limit, and the refusal, which the function went on
     from, is not told. A function on a thread has begun once its firing
     launches: one whose thread has not yet called it when its firing ends
@@ -178,7 +184,11 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     what has returned and fails what is out of time, then fails every
     other firing reserved, between tries or in flight as cancelled; a
     function still running on a thread is abandoned, and an async one
-    stopped (rule 18).
+    stopped (rule 18). Cancelling a run lands nothing first: a firing
+    whose function had failed fails with that failure. Once a firing's
+    cancel is asked, whichever call lands it ends it as the cancel would
+    and launches no try of it: its result refused, its tokens back, and
+    its function's own failure told after the cancel.
 
 ## Tries
 
@@ -217,8 +227,8 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     15), and while nothing may launch in its net (rule 19,
     `nets-inside-nets.md` 5 and 21). A wait for the firing's end, and a
     fire that waits for it, wait through its tries on a clock that moves;
-    on one that stands still they answer with it between tries, but for a
-    try held by an abandoned function (rule 19).
+    on one that stands still they answer with it between tries, unless its
+    try is due and waits for a thread or an abandoned function (rule 19).
 28. A transition may declare that a failure switches it off. A firing of
     it that fails, a cancel excepted, then switches it off in the same
     change, once the failure is told; that failure counts as failed but

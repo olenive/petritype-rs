@@ -118,7 +118,10 @@ Drawn: `waits for launch` in the transition's box.
     on a thread is abandoned, its result and every change it asks of its
     tree refused, and an async one is stopped (rule 18). A net it built
     is of a tree of its own, to change, fire and read, since nothing it
-    returns lands. A change to its tree a function asks once the limit,
+    returns lands, and no net of its tree moves into it
+    (`nets-and-tokens.md` 7). Nothing stops a function on a thread that
+    touches no net: it asks its firing whether it was abandoned
+    (rule 10). A change to its tree a function asks once the limit,
     or its deadline (`time.md` 17), has passed is refused at once, as an
     abandoned function's is, though no call has noticed; the firing
     fails by that limit, and the refusal, which the function went on

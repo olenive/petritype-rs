@@ -93,6 +93,14 @@ library reads each, and when it checks; `in-rust.md` is its twin.
 14. One object given along two arcs lands as itself along the first and
     as a copy along each other, unless it is frozen. A token passed on,
     or one that carries a net, is never copied: along two arcs it fails.
+    Python tells a net apart: every way in refuses with `ValueError` a
+    token whose net rests in a place or a firing holds, and a net given
+    twice (`nets-and-tokens.md` 7), and a firing whose new token carries
+    one fails as it lands. A `SetTokens` and a replacement are the calls
+    that may give a net back. Python cannot tell that two tokens that
+    are not nets are one object: put as one, they are two tokens, with
+    two ids, that share it, and since a transition function is handed
+    copies (rule 5), only the program that kept the object changes both.
 15. `PassOn(token)`, of what the transition function was handed for a
     token it took, passes on the token the engine kept; a copy that no
     longer equals it fails the firing as it lands, as does any copy of a
@@ -182,3 +190,10 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     step, the inline firings the step launched before it land; out of a
     run, unless it is a cancellation, every firing in the run's tree
     whose function has returned lands.
+
+## An abandoned transition function
+
+23. Once its firing has ended, an abandoned transition function
+    (`firing.md` 17) is refused every reading of a net of its tree with
+    `NotCarriedError`, as it is every change with `ReadOnlyError`; a
+    net it built it reads.

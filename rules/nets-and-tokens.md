@@ -30,7 +30,17 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
    arrival, and where several tokens would do, the engine takes the
    oldest, so a run that fires one firing at a time repeats. A filter
    over all is handed the tokens oldest first.
-7. Every token has an id, unique within its net and never reused.
+7. Every token has an id, unique within its net and never reused, and
+   is in one place at a time, or held by one firing. A net a token
+   carries, at any depth, is carried by that token alone: no put,
+   build, load or restore gives a place a token whose net rests in a
+   place already, that place included, or that a firing holds, one that
+   took or reads it or whose abandoned function keeps it, and one call
+   that gives a net twice is refused. A call that takes tokens out of a
+   place may give their nets back to it. A program moves a net by taking
+   it out of its place first; whoever wants the same data in two places
+   makes a copy. A firing's landing moves a net it took: passed on
+   (`arcs.md` 19), or carried by a new token its function returns.
 8. No arc changes a token's value in place: a firing changes it by taking
    it and producing a new one, with a new id, along an output arc. The
    nets a token carries change in place, its id kept.

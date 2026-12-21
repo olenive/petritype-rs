@@ -138,3 +138,9 @@ what; `in-python.md` is its twin.
     scope's until it ends. There a result that has come back around
     keeps its thread until the scope ends, and a try due around is not
     launched (`firing.md` 2).
+
+## An abandoned transition function
+
+20. An abandoned transition function (`firing.md` 17) reads the nets of
+    its tree as it was handed them: what it borrows cannot change until
+    it returns, as the compiler holds.

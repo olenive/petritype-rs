@@ -164,6 +164,14 @@ pub(crate) struct Notes {
     said: HashMap<(usize, Vec<usize>), bool>,
 }
 
+impl Notes {
+    /// Whether they say nothing: no filter, filter over all or guard was
+    /// asked.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.filtered.is_empty() && self.chose.is_empty() && self.said.is_empty()
+    }
+}
+
 /// [`search_setting_aside`] with nothing set aside and no place's limits
 /// looked at: whether a shortage of tokens alone holds the transition
 /// back.

@@ -656,7 +656,7 @@ impl Net {
                 None
             } else {
                 self.answer(index, Part::HeldBack, |answer| {
-                    answer.held_back.clone().flatten()
+                    answer.held_back.clone().flatten().map(|reason| *reason)
                 })
                 .expect("what holds it back asks no priority")
             };
@@ -1153,7 +1153,7 @@ impl Net {
             }
         } else {
             self.answer(transition.0 as usize, Part::HeldBack, |answer| {
-                answer.held_back.clone().flatten()
+                answer.held_back.clone().flatten().map(|reason| *reason)
             })
             .expect("what holds it back asks no priority")
             .unwrap_or(NotEnabledReason::NoBinding)

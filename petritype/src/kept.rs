@@ -66,6 +66,10 @@ use crate::transition::TransitionSlot;
 /// tokens in use, which asks only about them; the priority, the
 /// enabling degree and what a place's limit holds it back by, each when
 /// first needed.
+///
+/// Kept small, since it is moved whole as it is worked out, kept and
+/// dropped: what is large and often absent, the notes and a reason it is
+/// held back, is boxed.
 #[derive(Debug, Clone)]
 pub(crate) struct Answer {
     /// The binding a launch would take now, when it can launch.
@@ -81,10 +85,11 @@ pub(crate) struct Answer {
     pub(crate) degree: Option<u32>,
     /// What a place's limit holds it back by, where it is not enabled for
     /// that alone ([`Net::why_held_back`]): `None` until first asked.
-    pub(crate) held_back: Option<Option<NotEnabledReason>>,
+    pub(crate) held_back: Option<Option<Box<NotEnabledReason>>>,
     /// What its filters, filters over all and guards answered as it was
-    /// worked out, which every later stage reads.
-    pub(crate) notes: Notes,
+    /// worked out, which every later stage reads: `None` where they said
+    /// nothing, as where it has none ([`boxed`]).
+    pub(crate) notes: Option<Box<Notes>>,
     /// For a transition that reads external state with a
     /// `recheck_every`, when it is next due to be asked, on the net's
     /// clock: the next piece of work after it asks again.
@@ -696,7 +701,10 @@ impl Net {
         answer: &mut Answer,
         part: Part,
     ) -> Result<(), SelectionFailed> {
-        let notes = RefCell::new(std::mem::take(&mut answer.notes));
+        if has(answer, part) {
+            return Ok(());
+        }
+        let notes = RefCell::new(unboxed(answer.notes.take()));
         let mut fault = None;
         match part {
             Part::Bindings => {}
@@ -729,13 +737,13 @@ impl Net {
                         if answer.enabled() || !slot.switched_on || slot.room() == 0 {
                             None
                         } else {
-                            self.held_back_by_limits(slot, &notes)
+                            self.held_back_by_limits(slot, &notes).map(Box::new)
                         },
                     );
                 }
             }
         }
-        answer.notes = notes.into_inner();
+        answer.notes = boxed(notes.into_inner());
         fault.map_or(Ok(()), Err)
     }
 
@@ -752,7 +760,7 @@ impl Net {
             priority: None,
             degree: None,
             held_back: None,
-            notes: Notes::default(),
+            notes: None,
             until: None,
             work: slot.external.as_ref().map(|_| self.clock.work()),
         };
@@ -792,7 +800,7 @@ impl Net {
             Some(_) => None,
             None => Some(self.enabling_now(index, &notes)),
         };
-        answer.notes = notes.into_inner();
+        answer.notes = boxed(notes.into_inner());
         // An answer read from outside the net holds as long as it says, on
         // the net's clock, until a whole millisecond; for good past the
         // last instant a clock keeps.
@@ -1130,7 +1138,7 @@ impl Net {
         if enabled != answer.enabled() {
             differ("enabled", &answer.enabled(), &enabled);
         }
-        let notes = RefCell::new(std::mem::take(&mut fresh.notes));
+        let notes = RefCell::new(unboxed(fresh.notes.take()));
         if let Some(enabling) = &answer.enabling {
             let now = match &fresh.enabling {
                 Some(now) => now.clone(),
@@ -1165,11 +1173,22 @@ impl Net {
             && slot.room() > 0
         {
             let now = self.held_back_by_limits(slot, &notes);
-            if *held_back != now {
+            if held_back.as_deref() != now.as_ref() {
                 differ("what holds it back", held_back, &now);
             }
         }
     }
+}
+
+/// `notes` as an answer keeps them: boxed, or `None` where they say
+/// nothing, as for a transition with no filter and no guard.
+fn boxed(notes: Notes) -> Option<Box<Notes>> {
+    (!notes.is_empty()).then(|| Box::new(notes))
+}
+
+/// The notes an answer keeps, for a stage to read and add to.
+fn unboxed(notes: Option<Box<Notes>>) -> Notes {
+    notes.map_or_else(Notes::default, |notes| *notes)
 }
 
 /// Whether `answer` has what `part` needs.

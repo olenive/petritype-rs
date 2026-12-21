@@ -111,6 +111,9 @@ pub(crate) trait Seats {
 enum TryWait {
     No,
     Yes,
+    /// For a thread its try, due, waits for: the wait watches every call
+    /// on a thread in its tree.
+    ForThread,
     /// For the returns of these functions, which the engine abandoned.
     ForReturns(Vec<Arc<super::FunctionWatch>>),
     /// A function the engine abandoned keeps its try from launching, and
@@ -718,11 +721,24 @@ impl Net {
     /// the return of each function abandoned that has returned, in this net
     /// and in every net inside it, as [`fire`](Net::fire) does, so that a try
     /// due here is not kept waiting for a share no call would free. A firing
-    /// that has ended
-    /// already, here or anywhere, answers at once. It waits on the
-    /// functions' return and the firings' limits, never polling: a firing's
-    /// limit bounds the wait, unless its transition is inline, whose
-    /// function never waits.
+    /// that has ended already, here or anywhere, answers at once. It waits
+    /// on the functions' return and the firings' limits, never polling: a
+    /// firing's limit bounds the wait, unless its transition is inline,
+    /// whose function never waits.
+    ///
+    /// A firing between tries is waited for through its tries on a clock
+    /// that moves; on one that stands still it is handed back between tries
+    /// ([`Waited::BetweenTries`]) while its next try is not due. A try due
+    /// that waits for a thread is waited for on either clock, until a call
+    /// on a thread in this net or a net inside it gives its share back: the
+    /// wait is woken by each such call's return, and by its real-time limit.
+    /// Where nothing the wait does could launch the try, its transition
+    /// switched off, a net around holding this one still, or no call on a
+    /// thread here or inside to give a thread back, as where only the nets
+    /// around a net a scope lends hold it, the firing is handed back
+    /// between tries at once, but for a net-time deadline ahead on a clock
+    /// that moves. One of a net inside is handed back between tries as it
+    /// stands.
     ///
     /// # Errors
     ///
@@ -771,6 +787,7 @@ impl Net {
             // when its firing fails, and is the wait's error otherwise.
             let mut functions = Vec::new();
             let mut waits = false;
+            let mut threads = false;
             let mut awaited = Vec::new();
             for firing in firings {
                 if firing.outcome().is_some() || firing.is_reserved() {
@@ -780,6 +797,11 @@ impl Net {
                     TryWait::No => {}
                     TryWait::Yes => {
                         waits = true;
+                        awaited.push(firing);
+                    }
+                    TryWait::ForThread => {
+                        waits = true;
+                        threads = true;
                         awaited.push(firing);
                     }
                     TryWait::ForReturns(watches) => {
@@ -835,6 +857,18 @@ impl Net {
             }
             for watch in &functions {
                 returned |= watch.arm_return(&tell);
+            }
+            // A try due that waits for a thread waits for every call on a
+            // thread in the tree, here or inside: each tells the wait once
+            // its thread is done with it, its result or its return then
+            // with its net, and wakes it at its real-time limit.
+            if threads {
+                for (_, watch) in &self.summary().on_threads {
+                    returned |= watch.arm_return(&tell);
+                    if !watch.returned() && watch.is_launched() {
+                        sooner(watch.ends_in());
+                    }
+                }
             }
             if returned {
                 continue;
@@ -942,10 +976,14 @@ impl Net {
 
     /// Whether a wait waits for `firing`, not reserved and not ended: one
     /// in flight, yes; one between tries, while its transition is switched
-    /// on, on a clock that moves or once its try is due, for the returns
+    /// on, on a clock that moves, or once its try is due: for the returns
     /// of the functions the engine abandoned that keep a try due from
     /// launching where each belongs to a transition switched off when its
-    /// firing fails, and their refusal where one does not.
+    /// firing fails, and their refusal where one does not; else for a
+    /// thread, while a call on a thread in its tree could give one back.
+    /// Where none could, or the net is held still, nothing the wait does
+    /// launches the try: it waits only for a net-time deadline ahead on a
+    /// clock that moves, which ends the firing.
     fn waits_for_try(&self, firing: &Firing) -> TryWait {
         if !firing.is_between_tries() {
             return TryWait::Yes;
@@ -965,19 +1003,24 @@ impl Net {
         if !slot.switched_on {
             return TryWait::No;
         }
-        let due = flight.next_try_at().is_some_and(|at| at <= self.now());
-        if due {
+        let now = self.now();
+        let still = self.clock_rate() == Some(0.0);
+        if flight.next_try_at().is_some_and(|at| at <= now) {
             return match self.run_blocked() {
-                None => TryWait::Yes,
                 Some(Ok(watches)) => TryWait::ForReturns(watches),
                 Some(Err(refused)) => TryWait::Refused(refused),
+                None if self.refuse_while_held().is_ok()
+                    && !self.summary().on_threads.is_empty() =>
+                {
+                    TryWait::ForThread
+                }
+                None if !still && flight.watch.deadline_at().is_some_and(|at| at > now) => {
+                    TryWait::Yes
+                }
+                None => TryWait::No,
             };
         }
-        if self.clock_rate() == Some(0.0) {
-            TryWait::No
-        } else {
-            TryWait::Yes
-        }
+        if still { TryWait::No } else { TryWait::Yes }
     }
 
     /// Launches every try due in this net, within the tree's thread limit,

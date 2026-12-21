@@ -1,0 +1,34 @@
+error[E0382]: use of moved value: `held`
+  --> tests/ui/fail_a_token_put_into_a_place_is_moved.rs:28:22
+   |
+26 |     let held = crate_of_items();
+   |         ---- move occurs because `held` has type `petritype::Net`, which does not implement the `Copy` trait
+27 |     store.put(racks, held);
+   |                      ---- value moved here
+28 |     store.put(racks, held);
+   |                      ^^^^ value used here after move
+
+error[E0382]: use of moved value: `twice`
+  --> tests/ui/fail_a_token_put_into_a_place_is_moved.rs:31:33
+   |
+30 |     let twice = crate_of_items();
+   |         ----- move occurs because `twice` has type `petritype::Net`, which does not implement the `Copy` trait
+31 |     store.extend(racks, [twice, twice]);
+   |                          -----  ^^^^^ value used here after move
+   |                          |
+   |                          value moved here
+
+error[E0382]: borrow of moved value: `label`
+  --> tests/ui/fail_a_token_put_into_a_place_is_moved.rs:35:16
+   |
+33 |     let label = Label("fragile");
+   |         ----- move occurs because `label` has type `Label`, which does not implement the `Copy` trait
+34 |     store.put(labels, label);
+   |                       ----- value moved here
+35 |     println!("{label:?}");
+   |                ^^^^^ value borrowed here after move
+   |
+help: consider cloning the value if the performance cost is acceptable
+   |
+34 |     store.put(labels, label.clone());
+   |                            ++++++++

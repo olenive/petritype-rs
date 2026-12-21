@@ -1,0 +1,32 @@
+error: lifetime may not live long enough
+  --> tests/ui/fail_a_lent_net_is_not_kept_or_moved.rs:17:23
+   |
+16 |         |held: Lent<Net>| {
+   |          ---- has type `Lent<'1, petritype::Net>`
+17 |             let kept: &'static Net = &held;
+   |                       ^^^^^^^^^^^^ type annotation requires that `'1` must outlive `'static`
+
+error[E0597]: `held` does not live long enough
+  --> tests/ui/fail_a_lent_net_is_not_kept_or_moved.rs:17:38
+   |
+16 |         |held: Lent<Net>| {
+   |          ---- binding `held` declared here
+17 |             let kept: &'static Net = &held;
+   |                       ------------   ^^^^^ borrowed value does not live long enough
+   |                       |
+   |                       type annotation requires that `held` is borrowed for `'static`
+...
+20 |         },
+   |          - `held` dropped here while still borrowed
+
+error[E0507]: cannot move out of dereference of `Lent<'_, petritype::Net>`
+  --> tests/ui/fail_a_lent_net_is_not_kept_or_moved.rs:18:30
+   |
+18 |             let moved: Net = *held;
+   |                              ^^^^^ move occurs because value has type `petritype::Net`, which does not implement the `Copy` trait
+   |
+help: consider removing the dereference here
+   |
+18 -             let moved: Net = *held;
+18 +             let moved: Net = held;
+   |

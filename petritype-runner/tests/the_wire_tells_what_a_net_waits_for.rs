@@ -185,6 +185,68 @@ fn toys(gate: &Gate) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
+/// How `office`'s `Glance` holds the letter it reads.
+#[derive(Debug, Clone, Copy)]
+enum Glance {
+    /// In flight, its transition function held at the gate.
+    InFlight,
+    /// Reserved, as it waits for its launch.
+    Reserved,
+    /// Between tries: inline, its first call declined, its next try twenty
+    /// seconds on.
+    BetweenTries,
+}
+
+/// `Desk`, a subnet place whose net's port `Inbox` holds a letter that its
+/// `File` would take, and `Glance`, a transition of the net around, which
+/// reads the letter through the port and holds it as `glance` says.
+fn office(gate: &Gate, glance: Glance) -> Result<Net, LoadError> {
+    let held = gate.clone();
+    let mut desk = NetBuilder::new();
+    let inbox = desk.place::<u32>("Inbox");
+    desk.port(inbox);
+    desk.seed(inbox, [1]);
+    desk.transition(
+        "File",
+        (TakeArc::new(inbox).named("letter"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .inline();
+    let mut b = NetBuilder::new();
+    let desk = b.subnet_place("Desk", desk.build()?);
+    let window = b.port_of::<u32>(desk, "Inbox");
+    let calls = Mutex::new(0);
+    let mut transition = b.transition(
+        "Glance",
+        (ReadArc::new(window).named("letter"),),
+        (),
+        move |_: &u32| {
+            let mut calls = calls.lock().unwrap();
+            *calls += 1;
+            match glance {
+                Glance::InFlight => held.pass(),
+                Glance::BetweenTries if *calls == 1 => return Err(Declined),
+                _ => {}
+            }
+            Ok(())
+        },
+    );
+    match glance {
+        Glance::InFlight => {}
+        Glance::Reserved => {
+            transition.waits_for_launch();
+        }
+        Glance::BetweenTries => {
+            transition
+                .inline()
+                .tries(2)
+                .wait_between_tries(Timing::after(secs(20)));
+        }
+    }
+    Ok(b.build()?)
+}
+
 struct H {
     owner: Owner,
     wakes: Wakes,
@@ -193,7 +255,7 @@ struct H {
 
 impl H {
     fn new(gate: &Gate) -> H {
-        let (a, b) = (gate.clone(), gate.clone());
+        let (a, b, c) = (gate.clone(), gate.clone(), gate.clone());
         let nets = vec![
             NetEntry::new("desk", |_: &Params| desk(false)),
             NetEntry::new("desk-ring", |_: &Params| desk(true)),
@@ -206,6 +268,13 @@ impl H {
             NetEntry::new("tills", |_: &Params| tills()),
             NetEntry::new("light", move |_: &Params| light(&a)),
             NetEntry::new("toys", move |_: &Params| toys(&b)),
+            NetEntry::new("office", move |_: &Params| office(&c, Glance::InFlight)),
+            NetEntry::new("office-reserved", |_: &Params| {
+                office(&Gate::new(), Glance::Reserved)
+            }),
+            NetEntry::new("office-tries", |_: &Params| {
+                office(&Gate::new(), Glance::BetweenTries)
+            }),
         ];
         let mut owner = Owner::new(nets, StatusCell::default(), Duration::from_secs(30));
         let wakes = Wakes::of(&mut owner);
@@ -544,6 +613,57 @@ fn a_token_in_use_is_told_with_its_holder() {
     gate.open();
     h.wakes.take(1);
     h.raw(Input::Returned);
+}
+
+/// A token at a subnet's port that a firing of the net around reads is
+/// told, asked of the subnet, with that firing as its holder, as the
+/// Python runner tells it: the library, asked of a subnet, cannot see the
+/// net around it, so the runner names the holder through the place the
+/// net around has for the port. It reads the token in flight, reserved and
+/// between tries alike. The net around is the loaded net here, so the
+/// holder has no path; one deeper, and a function abandoned that keeps the
+/// token, are in the runner's unit tests.
+#[test]
+fn a_token_at_a_port_read_by_the_net_around_is_told_with_its_holder() {
+    for net in ["office", "office-reserved", "office-tries"] {
+        let gate = Gate::new();
+        let mut h = H::new(&gate);
+        h.load(net);
+        h.send("fire", json!({"transition": "Glance"}));
+        let desk = json!([{"place": "Desk"}]);
+        let state = h.result("get_state", json!({"path": desk}));
+        let letter = state["marking"]["places"]["Inbox"]["tokens"][0]["id"].clone();
+        let waiting = &state["waiting"];
+        assert_eq!(
+            (
+                &waiting["kind"],
+                &waiting["transition"],
+                &waiting["path"],
+                &waiting["nested_id"],
+                &waiting["token"],
+                &waiting["use"],
+            ),
+            (
+                &json!("free_token"),
+                &json!("File"),
+                &desk,
+                &state["nested_id"],
+                &json!({"place": "Inbox", "id": letter}),
+                &json!("take"),
+            ),
+            "{net}: {waiting:#}"
+        );
+        assert_eq!(
+            waiting["holder"],
+            json!({"firing": 1, "transition": "Glance", "state": "reads"}),
+            "{net}: {waiting:#}"
+        );
+        if net == "office" {
+            gate.open();
+            h.wakes.take(1);
+            h.raw(Input::Returned);
+        }
+    }
 }
 
 /// A net held still with something enabled is told with the token that

@@ -901,7 +901,7 @@ impl Owner {
             petritype::Waiting::Clock(_) => next_due_of(net),
             _ => None,
         };
-        let said = super::waiting::wire(net, &[], &waiting);
+        let said = super::waiting::wire(net, &[], None, &waiting);
         self.stop_for("waiting", next_due, Some(said), out);
     }
 
@@ -1012,7 +1012,7 @@ impl Owner {
         let loaded = self.loaded_mut();
         loaded.idle = true;
         let now = loaded.net.now();
-        let waiting = waiting.map(|waiting| super::waiting::wire(&loaded.net, &[], &waiting));
+        let waiting = waiting.map(|waiting| super::waiting::wire(&loaded.net, &[], None, &waiting));
         push(
             out,
             Notification::Idle {

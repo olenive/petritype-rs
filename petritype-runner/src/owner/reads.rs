@@ -757,7 +757,13 @@ impl Owner {
             waiting: std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.waiting()))
                 .ok()
                 .flatten()
-                .map(|waiting| super::waiting::wire(net, &view.path, &waiting)),
+                .map(|waiting| {
+                    let around = view
+                        .around
+                        .as_ref()
+                        .map(|(around, windows)| (*around, windows.as_slice()));
+                    super::waiting::wire(net, &view.path, around, &waiting)
+                }),
         })
     }
 

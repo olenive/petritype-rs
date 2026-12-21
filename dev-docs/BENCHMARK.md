@@ -84,6 +84,7 @@ firing.
 | `observed` | `run`, with one observer attached that does nothing |
 | `recorded` | `run`, with the net keeping its record of events, read after the timing and checked to hold one launch and one landing for each firing |
 | `threads` | `run`, with no function declared inline, so each runs on a thread |
+| `runner`, Python's alone | the net served by the protocol runner in the same process (`Process.serve`, stdin a pipe, stdout in memory), every function inline, timed from writing `start` until the runner writes `execution_stopped`, and checked through `get_state` and `get_place_tokens`, to show what the runner adds over the library |
 | `plain` | the same functions called directly, a list for each place, in the order of the sequential run, for scale; each call counts as a firing |
 
 ## Output

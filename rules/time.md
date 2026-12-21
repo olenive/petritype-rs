@@ -100,19 +100,24 @@ Drawn: a row in the transition's box, `lands by after 5min`.
 
 20. A net with a timed transition enabled and not yet due, or a firing
     whose next try is not yet due, and with nothing firable, nothing
-    reserved and nothing in flight, is waiting. What it waits for is
-    told as the first thing due, with its instant and where it is, or as
-    a recheck that comes sooner; of things due at one instant, as the one
-    a run does first. On a clock that stands still it is at rest, and a
-    run not meant to go on until stopped ends there. A run given an
-    instant to run until moves the clock to each due instant on the way
-    and ends at that instant, or at the first instant due of something
-    it cannot launch there: a timed transition in a net the run does not
-    fire in (`nets-inside-nets.md` 22), or a try that waits (`firing.md`
-    27). A net that would be waiting but for a firing reserved says it
-    waits for a launch (`firing.md` 9) and tells apart what it waits for
-    on the clock; a run does with what is due there as with a waiting
-    net's, on either clock, and leaves the firing reserved.
+    reserved and nothing in flight, waits for the clock: for the first
+    thing due, or a recheck that comes sooner, and of things due at one
+    instant the one a run does first. On a clock that stands still it is
+    at rest, and a run not meant to go on until stopped ends there. A
+    run given an instant to run until moves the clock to each due
+    instant on the way and ends at that instant, or at the first instant
+    due of something it cannot launch there: a timed transition in a net
+    the run does not fire in (`nets-inside-nets.md` 22), or a try that
+    waits (`firing.md` 27). Beside a firing reserved, a run does with
+    what is due as with a waiting net's, on either clock, and leaves the
+    firing reserved. Where nothing in a net or a net its step enters can
+    launch, what it waits for is one answer, saying where from the net
+    asked down, the first that holds of: a firing reserved (`firing.md`
+    9), with the clock beside it; the clock; a firing between tries
+    whose transition is switched off; a transition for a token in use,
+    and what holds it; one enabled as last asked whose search for a
+    launch finds no binding; a net a firing holds still with something
+    enabled.
 21. On a clock that moves, a waiting net is not at rest: a run sleeps
     until the next instant due in a net it fires in, the deadline of a
     firing between tries there, or a recheck there, whichever is first.

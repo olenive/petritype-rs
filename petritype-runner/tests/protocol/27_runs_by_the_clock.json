@@ -868,6 +868,20 @@
       "capacity": {
        "threads": 4,
        "in_use": []
+      },
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 2,
+       "transition": "Open",
+       "clock": {
+        "kind": "clock",
+        "words": "<label>",
+        "transition": "Rise",
+        "at": "2026-12-12T07:00:00.000Z",
+        "due": "fire",
+        "switched_off": false
+       }
       }
      }
     }
@@ -889,7 +903,21 @@
     {
      "method": "execution_stopped",
      "params": {
-      "reason": "waiting_for_launch",
+      "reason": "waiting",
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 2,
+       "transition": "Open",
+       "clock": {
+        "kind": "clock",
+        "words": "<label>",
+        "transition": "Rise",
+        "at": "2026-12-12T07:00:00.000Z",
+        "due": "fire",
+        "switched_off": false
+       }
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -990,8 +1018,16 @@
     {
      "method": "execution_stopped",
      "params": {
-      "reason": "waiting_for_clock",
+      "reason": "waiting",
       "next_due": "2026-12-12T07:00:00.000Z",
+      "waiting": {
+       "kind": "clock",
+       "words": "<label>",
+       "transition": "Rise",
+       "at": "2026-12-12T07:00:00.000Z",
+       "due": "fire",
+       "switched_off": false
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -1463,6 +1499,14 @@
       "capacity": {
        "threads": 4,
        "in_use": []
+      },
+      "waiting": {
+       "kind": "clock",
+       "words": "<label>",
+       "transition": "Rise",
+       "at": "2026-12-12T07:00:00.000Z",
+       "due": "fire",
+       "switched_off": false
       }
      }
     }

@@ -2506,6 +2506,12 @@
       "capacity": {
        "threads": 4,
        "in_use": []
+      },
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 9,
+       "transition": "Hold"
       }
      }
     }
@@ -2527,7 +2533,13 @@
     {
      "method": "execution_stopped",
      "params": {
-      "reason": "waiting_for_launch",
+      "reason": "waiting",
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 9,
+       "transition": "Hold"
+      },
       "marking_version": "<version>",
       "running": false
      }
@@ -3059,6 +3071,12 @@
       "capacity": {
        "threads": 4,
        "in_use": []
+      },
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 10,
+       "transition": "Hold"
       }
      }
     }

@@ -1525,6 +1525,12 @@
       "capacity": {
        "threads": 4,
        "in_use": []
+      },
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 1,
+       "transition": "Load"
       }
      }
     }
@@ -6456,6 +6462,12 @@
       "capacity": {
        "threads": 4,
        "in_use": []
+      },
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 12,
+       "transition": "Load"
       }
      }
     }

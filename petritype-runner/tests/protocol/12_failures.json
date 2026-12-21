@@ -2798,6 +2798,12 @@
      "method": "idle",
      "params": {
       "idle_since": "<time>",
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 7,
+       "transition": "Pack"
+      },
       "marking_version": "<version>",
       "running": true
      }
@@ -2898,6 +2904,12 @@
      "method": "idle",
      "params": {
       "idle_since": "<time>",
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 8,
+       "transition": "Pack"
+      },
       "marking_version": "<version>",
       "running": true
      }
@@ -3622,6 +3634,15 @@
       "capacity": {
        "threads": 4,
        "in_use": []
+      },
+      "waiting": {
+       "kind": "clock",
+       "words": "<label>",
+       "firing": 1,
+       "transition": "Polish",
+       "at": "2026-12-14T08:00:01.000Z",
+       "due": "try",
+       "switched_off": false
       }
      }
     }
@@ -3752,6 +3773,12 @@
      "method": "idle",
      "params": {
       "idle_since": "2026-12-14T08:00:01.000Z",
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 2,
+       "transition": "Pack"
+      },
       "marking_version": "<version>",
       "running": true
      }
@@ -3851,6 +3878,21 @@
      "params": {
       "idle_since": "2026-12-14T08:00:01.000Z",
       "next_due": "2026-12-14T08:00:02.000Z",
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 2,
+       "transition": "Pack",
+       "clock": {
+        "kind": "clock",
+        "words": "<label>",
+        "firing": 3,
+        "transition": "Polish",
+        "at": "2026-12-14T08:00:02.000Z",
+        "due": "try",
+        "switched_off": false
+       }
+      },
       "marking_version": "<version>",
       "running": true
      }
@@ -3920,6 +3962,12 @@
      "method": "idle",
      "params": {
       "idle_since": "2026-12-14T08:00:02.000Z",
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 2,
+       "transition": "Pack"
+      },
       "marking_version": "<version>",
       "running": true
      }
@@ -4413,6 +4461,12 @@
       "capacity": {
        "threads": 4,
        "in_use": []
+      },
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 2,
+       "transition": "Pack"
       }
      }
     }

@@ -1,6 +1,6 @@
-//! The loaded net's capacity in threads as the wire tells it (PROTOCOL.md
-//! §5, §6.3): the cap `load` stated, what the library has in use in the
-//! loaded net and every net inside it (`Net::threads_in_use`), and whether
+//! The loaded net's thread limit as the wire tells it (PROTOCOL.md §5,
+//! §6.3): the limit `load` stated, the threads the library has in use in
+//! the loaded net and every net inside it (`Net::threads_in_use`), and whether
 //! the system refused a thread there that no share given back has lifted
 //! (`Net::thread_refused`). The library counts a call from its launch to
 //! the moment it tells how the call ended, so what it has in use follows
@@ -13,28 +13,28 @@ use petritype::Net;
 
 use crate::protocol;
 
-/// The capacity in threads, and what the library had in use when it was
-/// read, and whether a thread was refused: of the loaded net and every net
-/// inside it.
+/// The thread limit, the threads the library had in use when it was read,
+/// and whether a thread was refused: of the loaded net and every net inside
+/// it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Room {
-    threads: u64,
+    limit: u64,
     in_use: BTreeMap<NonZeroU32, u64>,
     refused: bool,
 }
 
 impl Room {
-    /// A cap of `threads` threads beside what `net`, the loaded net, has in
-    /// use now and whether a thread is refused in its tree.
-    pub(super) fn of(threads: u64, net: &Net) -> Room {
+    /// A thread limit of `limit` beside the threads `net`, the loaded net,
+    /// has in use now and whether a thread is refused in its tree.
+    pub(super) fn of(limit: u64, net: &Net) -> Room {
         Room {
-            threads,
+            limit,
             in_use: net.threads_in_use(),
             refused: net.thread_refused(),
         }
     }
 
-    /// What is in use, as `[per_thread, count]` pairs in ascending
+    /// The threads in use, as `[per_thread, count]` pairs in ascending
     /// `per_thread`, none at 0.
     pub(super) fn in_use(&self) -> Vec<(u32, u64)> {
         self.in_use
@@ -44,9 +44,9 @@ impl Room {
     }
 
     /// As the wire writes it.
-    pub(super) fn wire(&self) -> protocol::Capacity {
-        protocol::Capacity {
-            threads: self.threads,
+    pub(super) fn wire(&self) -> protocol::ThreadLimit {
+        protocol::ThreadLimit {
+            limit: self.limit,
             in_use: self.in_use(),
         }
     }
@@ -54,7 +54,7 @@ impl Room {
     /// Whether a transition waits for a thread: `firable`, its tokens free
     /// (`degree` above 0), and its transition function, which needs one
     /// unless `no_thread` says it runs inline, async or waits for its
-    /// launch, does not fit what is left of the cap with `per_thread`
+    /// launch, does not fit what is left of the limit with `per_thread`
     /// calls to a thread, or a thread is refused.
     pub(super) fn waits(
         &self,
@@ -67,26 +67,26 @@ impl Room {
             return false;
         }
         let per_thread = NonZeroU32::new(per_thread).unwrap_or(NonZeroU32::MIN);
-        self.refused || !fits_beside(self.threads, &self.in_use, per_thread)
+        self.refused || !fits_beside(self.limit, &self.in_use, per_thread)
     }
 }
 
 /// Whether one more call of a transition function counted `per_thread`
-/// to a thread fits a cap of `threads` beside `in_use`,
-/// how many functions are on threads at each `per_thread`: `Σ n / p + 1 /
-/// per_thread ≤ threads`, exactly.
-fn fits_beside(threads: u64, in_use: &BTreeMap<NonZeroU32, u64>, per_thread: NonZeroU32) -> bool {
+/// to a thread fits a thread limit of `limit` beside `in_use`, how many
+/// functions are on threads at each `per_thread`:
+/// `Σ n / p + 1 / per_thread ≤ limit`, exactly.
+fn fits_beside(limit: u64, in_use: &BTreeMap<NonZeroU32, u64>, per_thread: NonZeroU32) -> bool {
     let mut counts: BTreeMap<u64, u64> = in_use
         .iter()
         .map(|(each, count)| (u64::from(each.get()), *count))
         .collect();
     *counts.entry(u64::from(per_thread.get())).or_default() += 1;
-    within(threads, &counts)
+    within(limit, &counts)
 }
 
-/// Whether `Σ n / p ≤ cap` over `counts`, `n` functions at each `p`: in
-/// whole numbers, as `Σ n · Π(other p) ≤ cap · Π p`, of any size.
-fn within(cap: u64, counts: &BTreeMap<u64, u64>) -> bool {
+/// Whether `Σ n / p ≤ limit` over `counts`, `n` functions at each `p`: in
+/// whole numbers, as `Σ n · Π(other p) ≤ limit · Π p`, of any size.
+fn within(limit: u64, counts: &BTreeMap<u64, u64>) -> bool {
     let mut used = Whole::from(0);
     for (&each, &count) in counts {
         let mut term = Whole::from(count);
@@ -95,7 +95,7 @@ fn within(cap: u64, counts: &BTreeMap<u64, u64>) -> bool {
         }
         used.add(&term);
     }
-    let mut room = Whole::from(cap);
+    let mut room = Whole::from(limit);
     for &each in counts.keys() {
         room.times(each);
     }
@@ -186,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn a_call_fits_while_the_shares_add_up_to_no_more_than_the_cap() {
+    fn a_call_fits_while_the_shares_add_up_to_no_more_than_the_limit() {
         assert!(within(1, &counts(&[(1, 1)])));
         assert!(!within(1, &counts(&[(1, 2)])));
         assert!(within(2, &counts(&[(1, 1), (2, 2)])), "1 + 2/2 = 2");

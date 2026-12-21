@@ -96,7 +96,7 @@ if it does, the JSON Schema of its tokens. A caller does not send these.
 | `function` | A registered transition function | Required, unless the transition only moves amounts |
 | `guard`, `priority` | Registered names; a priority may also be a number | No guard; priority 0 |
 | `auto_concurrency` | A number, at least 1 | 1 |
-| `per_thread` | How many calls of its transition function are counted for each thread of a run's capacity, each running on a thread of its own, at least 1; 1 when inline | 1 |
+| `per_thread` | How many calls of its transition function count as one thread against the thread limit, each running on a thread of its own, at least 1; 1 when inline | 1 |
 | `real_time_limit` | Seconds of real time one of its firings may take, more than 0; a firing that runs out fails with `timed_out` | The net's |
 | `inline` | `true`: the transition function runs on the engine's own thread, and its limit is checked only when it returns | `false`: on another thread |
 | `waits_for_launch` | `true`: a firing chosen for it is reserved, its tokens held, until a launch is asked for | `false` |

@@ -423,17 +423,18 @@ pub enum Notification {
     },
     /// Each transition whose entry changed since the last `enabled` told
     /// it, after a batch of changes, a launch included (PROTOCOL.md §7.2),
-    /// and, in the loaded net's, the capacity in threads when what is in
-    /// use changed; sent only when one did, so `transitions` may be empty.
+    /// and, in the loaded net's, `threads` when the threads in use
+    /// changed; sent only when one did, so `transitions` may be empty.
     /// One that stops being enabled is told with degree 0 and `false`
     /// throughout.
     Enabled {
         /// Those transitions, by name, in declaration order.
         transitions: EnabledTransitions,
-        /// The loaded net's capacity in threads, when what is in use
-        /// differs from the last one sent; never in a `nested` one.
+        /// The loaded net's thread limit and threads in use, when the
+        /// threads in use differ from the last sent; never in a `nested`
+        /// one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        capacity: Option<Capacity>,
+        threads: Option<ThreadLimit>,
         /// See the type's documentation.
         marking_version: u64,
         /// See the type's documentation.
@@ -796,7 +797,7 @@ pub struct Enabling {
     /// priority function fails is told not firable.
     pub firable: bool,
     /// Whether it waits for a thread: firable, its tokens free, and its
-    /// transition function does not fit the capacity in threads.
+    /// transition function does not fit the thread limit.
     pub waiting_for_thread: bool,
     /// What holds it back by priority, when it is enabled and not firable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -822,15 +823,16 @@ pub struct Enabling {
     pub held_back: Option<HeldBack>,
 }
 
-/// The loaded net's capacity in threads, as the state and an `enabled`
-/// tell it (PROTOCOL.md §5, §7.2): the cap `load` set, and what the calls
-/// of transition functions on threads use, in the loaded net and every net
-/// inside it, each counted from its `launched` to its `landed`, `failed` or
-/// `try_failed`, and an abandoned function's to its `function_returned`.
+/// The loaded net's thread limit and threads in use, as the state and an
+/// `enabled` tell them as `threads` (PROTOCOL.md §5, §7.2): the limit
+/// `load` set, and the threads in use by the calls of transition functions
+/// on threads, in the loaded net and every net inside it, each counted from
+/// its `launched` to its `landed`, `failed` or `try_failed`, and an
+/// abandoned function's to its `function_returned`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Capacity {
-    /// The cap, a whole number of threads.
-    pub threads: u64,
+pub struct ThreadLimit {
+    /// The thread limit, a whole number of threads.
+    pub limit: u64,
     /// `[per_thread, count]` pairs in ascending `per_thread`, each with
     /// `count` above 0: so many calls on threads of transitions that count
     /// that many calls to a thread. Empty when no call counts.
@@ -1582,7 +1584,7 @@ mod tests {
         assert_eq!(back, n);
         let mut enabled = Notification::Enabled {
             transitions: EnabledTransitions::default(),
-            capacity: None,
+            threads: None,
             marking_version: 1,
             running: false,
         };
@@ -1659,7 +1661,7 @@ mod tests {
                 ("Change".to_owned(), enabling(0, true, true, false)),
                 ("Ack".to_owned(), enabling(1, false, true, true)),
             ]),
-            capacity: None,
+            threads: None,
             marking_version: 4,
             running: false,
         };
@@ -1672,18 +1674,18 @@ mod tests {
                 r#""Ack":{"enabling_degree":1,"waiting_for_free_token":false,"firable":true,"waiting_for_thread":true}},"#,
                 r#""marking_version":4,"running":false}}"#
             ),
-            "in the order given, not by name, and no capacity where in use is unchanged"
+            "in the order given, not by name, and no threads where the threads in use are unchanged"
         );
         let back: Notification = serde_json::from_str(&n.to_line().unwrap()).unwrap();
         assert_eq!(back, n, "and read back in that order");
     }
 
     #[test]
-    fn enabled_carries_the_capacity_as_pairs_in_ascending_per_thread() {
+    fn enabled_carries_the_threads_in_use_as_pairs_in_ascending_per_thread() {
         let n = Notification::Enabled {
             transitions: EnabledTransitions::default(),
-            capacity: Some(Capacity {
-                threads: 4,
+            threads: Some(ThreadLimit {
+                limit: 4,
                 in_use: vec![(1, 2), (10, 3)],
             }),
             marking_version: 5,
@@ -1692,7 +1694,7 @@ mod tests {
         assert_eq!(
             to_value(&n),
             json!({"method": "enabled", "params": {"transitions": {},
-                   "capacity": {"threads": 4, "in_use": [[1, 2], [10, 3]]},
+                   "threads": {"limit": 4, "in_use": [[1, 2], [10, 3]]},
                    "marking_version": 5, "running": true}})
         );
         let back: Notification = serde_json::from_value(to_value(&n)).unwrap();

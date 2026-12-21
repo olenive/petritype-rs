@@ -171,8 +171,8 @@ impl Owner {
     /// `press {control, value?}` (PROTOCOL.md §6.6): the value read as the
     /// core's ([`translate::press_value`]), the control's command applied by
     /// `Net::press_with`, which checks the value against its kind, and its
-    /// events told as `inject`'s are. A fire is judged against the capacity
-    /// in threads: answered at launch, `pressed` with its firing, or refused
+    /// events told as `inject`'s are. A fire is judged against the thread
+    /// limit: answered at launch, `pressed` with its firing, or refused
     /// as a named `fire` is, the press named as what was refused; a launch
     /// or a cancel likewise, as a `launch` or a `cancel`. Any other command
     /// answers `pressed`, or is refused by the refusal's own code, and no
@@ -533,8 +533,8 @@ impl Owner {
     }
 
     /// Installs `net` as the next generation of the entry at `entry`, with
-    /// nothing running, every inner net recorded afresh, and a capacity of
-    /// `threads` threads.
+    /// nothing running, every inner net recorded afresh, and a thread limit
+    /// of `threads`.
     pub(super) fn install(
         &mut self,
         entry: usize,
@@ -613,8 +613,8 @@ impl Owner {
     }
 }
 
-/// The capacity in threads a `load` that states none gives (PROTOCOL.md
-/// §6.2): 16 on every machine, the library's own default.
+/// The thread limit a `load` that states none gives (PROTOCOL.md §6.2):
+/// 16 on every machine, the library's own default.
 const DEFAULT_THREADS: NonZeroUsize = NonZeroUsize::new(16).expect("16 is not 0");
 
 /// Why [`put_json`] put nothing: an answer of the runner's own, or the

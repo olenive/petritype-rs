@@ -40,7 +40,7 @@ pub(super) type InnerStart = Option<((NetId, FiringId), Duration)>;
 
 impl Owner {
     /// How every launch on the loaded net is made: judged against the
-    /// capacity in threads `load` stated, and never waited for here.
+    /// thread limit `load` stated, and never waited for here.
     pub(super) fn launch(&self) -> Launch {
         Launch {
             threads: NonZeroUsize::new(self.loaded_ref().threads as usize),

@@ -143,40 +143,40 @@ marked. It goes when the stage has landed and the code says it.
   layout and priorities.
 - **A transition declares how many calls of its transition function are
   counted for each of the run's threads**, each running on a thread of
-  its own, 1 unless it says otherwise (Oleg, 2026-12-07). The run's cap
-  counts threads and each call says how much of one it uses: with 10 to
+  its own, 1 unless it says otherwise (Oleg, 2026-12-07). The run's thread
+  limit counts threads and each call says how much of one it uses: with 10 to
   a thread and 2 threads free, 20 such calls may run, within the
   transition's auto-concurrency. For functions that mostly wait on the
   world outside. Not taken: a mark that takes a transition function out
-  of the cap altogether, which leaves a case with no limit. A call that
+  of the thread limit altogether, which leaves a case with no limit. A call that
   needs a whole thread can be kept waiting by small ones of its own
   priority; a higher priority is the remedy. The number is part of the
   definition, `per_thread`, a whole number of 1 or more, sent and drawn
   when it is not 1 as the row `10 per thread`, with the tooltip `10 per
-  thread: 10 calls of its transition function are counted for each
-  thread of the capacity, each running on a thread of its own`. Not
+  thread: 10 calls of its transition function count as one thread
+  against the thread limit, each running on a thread of its own`. Not
   "weight", the name of the pattern elsewhere, which here is an arc's
   (Oleg, 2026-12-07).
-- **A run's cap is 16 threads on every machine** unless the program
+- **A run's thread limit is 16 on every machine** unless the program
   states another, counted across the net and the nets inside it (Oleg,
   2026-12-15; until then the system's number, under which a program that
   launched two firings on a laptop had the second refused in a
   container of one processor: threads are not processors). An inline
   transition function and an async one use no thread and do not count.
-  Reaching the cap is the wait above. Where the system refuses a thread
+  Reaching the limit is the wait above. Where the system refuses a thread
   while the run has functions running on threads, that is a wait too,
   tried again when one returns, which amends the stop decided on
   2026-12-06; with nothing in flight no landing can free a thread, and
   it stays the error. A single named `fire` that cannot get a thread is
-  refused. Until now Rust capped a run this way and Python had no cap.
-  The program states the cap as a number named `threads` in both
+  refused. Until now Rust limited a run this way and Python had no limit.
+  The program states the limit as a number named `threads` in both
   libraries, where Rust said `workers`; Python's `thread_pool`, a pool
   of the program's own, goes, since a pool does not say how many of its
   threads are free (Oleg, 2026-12-07).
-- **The state and the wire tell the capacity** (Oleg, 2026-12-07): one
-  pair for the run, how much is in use and the cap, and on each
+- **The state and the wire tell the thread limit** (Oleg, 2026-12-07):
+  one pair for the run, the threads in use and the limit, and on each
   transition `waiting_for_thread`, true while it is enabled and would
-  launch but for the cap, beside `waiting_for_free_token` and sent in
+  launch but for the limit, beside `waiting_for_free_token` and sent in
   the same `enabled` message when it changes. The enabling degree
   stays what the net allows. On the wire with step 7, when a runner
   can have several firings in flight; what is in use is sent in a
@@ -415,16 +415,16 @@ Decided by Oleg on 2026-12-08, for both libraries. The purpose: no
 work at a round that decides nothing, and in a large net or a deep
 tree of nets only what a change can reach is looked at again.
 
-- **A net keeps, per transition, what it last worked out**: its
-  binding, its priority, whether it can launch, its enabling degree
-  and whether it waits for a free token. The hold, the capacity in
-  threads and the refusal while an abandoned function runs are not
-  kept: they are read at each choice. A function that fails leaves its
-  transition marked, so it is asked, and fails, again. A change marks only
-  the transitions it can reach, and only those are worked out again,
-  when next needed. Before this the engines kept nothing: every call
-  searched every transition, an observed net several times per change,
-  and every net inside was walked whether it had changed or not.
+- **A net keeps, per transition, what it last worked out**: its binding,
+  its priority, whether it can launch, its enabling degree and whether
+  it waits for a free token. The hold, the thread limit and the refusal
+  while an abandoned function runs are not kept: they are read at each
+  choice. A function that fails leaves its transition marked, so it is
+  asked, and fails, again. A change marks only the transitions it can
+  reach, and only those are worked out again, when next needed. Before
+  this the engines kept nothing: every call searched every transition,
+  an observed net several times per change, and every net inside was
+  walked whether it had changed or not.
 - **What a change reaches**:
   - a token arriving in, leaving or changing in a place, by whatever
     means (a launch, a landing, an inject, a removal, the other side of
@@ -533,14 +533,14 @@ tree of nets only what a change can reach is looked at again.
   is refused with the reason. Rust no longer runs the transition
   function within the press, and Python no longer answers `pressed` for
   a failure.
-- **The capacity in threads applies to every way of launching**: a
-  run, a `step`, a `fire` and a press (Oleg, 2026-12-07). A net never
-  has more than the cap's worth of functions running on threads, whoever
+- **The thread limit applies to every way of launching**: a run, a
+  `step`, a `fire` and a press (Oleg, 2026-12-07). A net never has
+  more than the limit's worth of functions running on threads, whoever
   launched them: what is in use is a fact about the net, its firings in
   flight, and the caller states `threads` or leaves it at the default. A
   `step` launches what fits; a `fire` of a transition that does not fit
   is refused with the reason, waiting for a thread. Step 6 had built the
-  cap for a run alone, so one `step` of a transition with
+  limit for a run alone, so one `step` of a transition with
   auto-concurrency 50 started 50 threads. Not taken: a `fire` that
   always gets a thread.
 - **A `fire` or `step` in a net held still is refused with the
@@ -589,7 +589,7 @@ tree of nets only what a change can reach is looked at again.
 - **A `fire`, `step` or press that arrives while the net runs is
   judged at once like any other** (Oleg, 2026-12-07): it launches
   beside the run's firings if it can launch now, and is otherwise
-  refused with the reason. Priority, the hold and the capacity apply
+  refused with the reason. Priority, the hold and the thread limit apply
   as ever. A refusal changes nothing, so it never stops the run, which
   stops only for what it meets itself. In a program's own run a fire
   handed in as input is launched at the start of the next round and
@@ -611,11 +611,11 @@ tree of nets only what a change can reach is looked at again.
   killed (`FUTURE.md`), the way out of a function that never returns is
   to shut the runner down. Not taken: the wait, and a refusal while
   anything is in flight.
-- **On a runner the capacity in threads is stated when the net is
-  loaded** (Oleg, 2026-12-07): `load` takes `threads` beside `params`,
-  one number for that net until the next load, and the one the state
-  shows beside what is in use. Left out, it is the default. Not taken:
-  a number on each request, which lets the cap shift while functions are
+- **On a runner the thread limit is stated when the net is loaded**
+  (Oleg, 2026-12-07): `load` takes `threads` beside `params`, one number
+  for that net until the next load, and the one the state shows beside
+  what is in use. Left out, it is the default. Not taken:
+  a number on each request, which lets the limit shift while functions are
   running on threads, and one for the whole process alone, which a
   client cannot set. Wanted as well, and designed in stage 8 where a
   runner comes to hold many nets: a total across a runner's nets, so
@@ -1263,8 +1263,8 @@ is built.
   - A run whose firing timed out ends with that failure. Launching
     before landing would otherwise have met "function still running"
     first, so a round with such a firing launches nothing.
-  - A call's share of the capacity is free once the net records its end:
-    its firing landed or failed, its try's failure, an abandoned
+  - A call's share of the thread limit is free once the net records its
+    end: its firing landed or failed, its try's failure, an abandoned
     function's return (2026-12-20; it was free at the return, which let a
     launch exceed what the wire had told).
   - The stop is looked at when a round starts, and wakes a waiting
@@ -1319,7 +1319,7 @@ is built.
     value, `FiringInfo` for the function's view.
   - A firing asked directly of a net inside is judged against that net's
     own functions running on threads, so the tree around it can pass a
-    cap stated for the outer net. For stage 8's total.
+    thread limit stated for the outer net. For stage 8's total.
   - A `step` whose selector fails after some launches is an error; the
     firings it launched stay in flight and come back from `catch_up`.
   - Python checks the whole marking at every `fire` and `step`, a cost
@@ -1337,7 +1337,7 @@ is built.
   - The viewer on the new calls: a firing lands as soon as its
     transition function returns, and its output waits for its input to
     arrive before it is drawn leaving. Activate launches a maximal step
-    each frame and is held to the capacity in threads. A press answers
+    each frame and is held to the thread limit. A press answers
     at launch.
 - Step 7, part two, the runners and the wire, as Python built it
   (2026-12-07):
@@ -1348,7 +1348,7 @@ is built.
   - On the wire a call's share is in use from its `launched` line to the
     line that ends it, which since 2026-12-20 is the library's own count,
     read by the runner.
-  - `capacity` rides on the loaded net's `enabled` only. A launch in a
+  - `threads` rides on the loaded net's `enabled` only. A launch in a
     net inside writes a loaded-net `enabled` for it.
   - To record a `step` of several firings exactly, roll-call's `Check
     the Front` became inline.
@@ -1377,7 +1377,7 @@ is built.
     a wake at a transition function's return (`wake_on_return`: the net
     calls the program's function, the program then calls `catch_up`);
     cancelling what is in flight (`cancel_in_flight`), for `reset` and
-    `load`; a press that states its capacity (`press_with`); and a hook
+    `load`; a press that states its thread limit (`press_with`); and a hook
     on the unnamed `fire`, called once a firing in a net inside has
     launched, so the runner can tell the loaded net as that launch left
     it. The first two are confirmed (above) and need twins in Python,
@@ -1412,7 +1412,7 @@ is built.
     itself when the function returns, outside any call of the
     program's.
   - For stage 6: `catch_up` lands the net's own firings only, though
-    the wake, the cancel and the capacity cover the nets inside; and
+    the wake, the cancel and the thread limit cover the nets inside; and
     the way down on a firing launched by a call on a net inside
     differs between the libraries.
 - Step 8, part one, what a net keeps, as Rust built it (2026-12-08):

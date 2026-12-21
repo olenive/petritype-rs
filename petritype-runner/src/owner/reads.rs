@@ -538,7 +538,8 @@ impl Owner {
         let in_flight = net.firings_in_flight();
         let reserved = net.firings_reserved();
         let between = net.firings_between_tries();
-        // The loaded tree's capacity, as the library counts it now.
+        // The loaded tree's thread limit and threads in use, as the library
+        // counts them now.
         let room = {
             let loaded = self.loaded_ref();
             Room::of(loaded.threads, &loaded.net)
@@ -744,7 +745,7 @@ impl Owner {
                     }
                 })
                 .collect(),
-            capacity: room.wire(),
+            threads: room.wire(),
             path,
             template: view.inner.as_ref().and_then(|inner| inner.template.clone()),
             held_by: match &nested_id {

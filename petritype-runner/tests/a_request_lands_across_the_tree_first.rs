@@ -168,7 +168,7 @@ impl Loaded {
                 .clone();
         assert!(loaded.resting.is_string(), "{state:#?}");
         assert_eq!(
-            state[0]["result"]["capacity"]["in_use"],
+            state[0]["result"]["threads"]["in_use"],
             json!([[1, 1]]),
             "the try's call, returned and not landed: {state:#?}"
         );

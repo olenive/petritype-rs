@@ -233,11 +233,11 @@ struct Loaded {
     topology: Topology,
     names: Names,
     running: bool,
-    /// The capacity in threads `load` stated (PROTOCOL.md §5, §6.3); what
-    /// is in use is the library's to tell ([`Room::of`]).
+    /// The thread limit `load` stated (PROTOCOL.md §5, §6.3); the threads
+    /// in use are the library's to tell ([`Room::of`]).
     threads: u64,
-    /// What is in use as the last `enabled` told it, or as the net was
-    /// installed.
+    /// The threads in use as the last `enabled` told them, or as the net
+    /// was installed.
     last_in_use: Vec<(u32, u64)>,
     /// The loaded net's own firings told launched and not yet landed or
     /// failed, oldest first: what each took and when, for its log entry,

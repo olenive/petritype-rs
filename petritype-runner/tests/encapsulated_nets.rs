@@ -773,12 +773,12 @@ fn the_post_office_delivers_at_a_port_refuses_an_inject_into_its_ledger_and_a_fo
     assert_eq!(
         (
             &lines[1]["params"]["transitions"],
-            &lines[1]["params"]["capacity"]
+            &lines[1]["params"]["threads"]
         ),
         (
             &json!({"Forge": {"enabling_degree": 0, "waiting_for_free_token": false,
                               "firable": false, "waiting_for_thread": false}}),
-            &json!({"threads": 4, "in_use": [[1, 1]]})
+            &json!({"limit": 4, "in_use": [[1, 1]]})
         ),
         "its one firing is in flight, its function on a thread"
     );
@@ -798,12 +798,12 @@ fn the_post_office_delivers_at_a_port_refuses_an_inject_into_its_ledger_and_a_fo
     assert_eq!(
         (
             &lines[3]["params"]["transitions"],
-            &lines[3]["params"]["capacity"]
+            &lines[3]["params"]["threads"]
         ),
         (
             &json!({"Forge": {"enabling_degree": 1, "waiting_for_free_token": false,
                               "firable": true, "waiting_for_thread": false}}),
-            &json!({"threads": 4, "in_use": []})
+            &json!({"limit": 4, "in_use": []})
         ),
         "enabled again, its tokens back and its thread free"
     );

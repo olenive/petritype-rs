@@ -465,17 +465,17 @@ fn a_session_over_real_pipes() {
             "enabled"
         ]
     );
-    let capacities: Vec<&Value> = s
+    let threads: Vec<&Value> = s
         .seen
         .iter()
         .filter(|line| line["method"] == "enabled")
-        .map(|line| &line["params"]["capacity"])
+        .map(|line| &line["params"]["threads"])
         .collect();
     assert_eq!(
-        capacities,
+        threads,
         [
-            &json!({"threads": 4, "in_use": [[1, 1]]}),
-            &json!({"threads": 4, "in_use": []})
+            &json!({"limit": 4, "in_use": [[1, 1]]}),
+            &json!({"limit": 4, "in_use": []})
         ]
     );
 }

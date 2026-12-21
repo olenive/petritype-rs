@@ -127,7 +127,7 @@ impl H {
 ///
 /// In a net with no priorities every enabled transition is firable, so an
 /// entry is firable exactly when its degree is above 0 or it waits; and no
-/// net here comes near its capacity in threads, so none waits for a thread.
+/// net here comes near its thread limit, so none waits for a thread.
 fn degree(enabling_degree: u32, waiting_for_free_token: bool) -> Value {
     json!({"enabling_degree": enabling_degree, "waiting_for_free_token": waiting_for_free_token,
            "firable": enabling_degree > 0 || waiting_for_free_token,
@@ -1553,8 +1553,8 @@ fn a_change_is_told_once_by_the_net_through_which_it_was_made() {
         json!({"Enter": degree(1, false)})
     );
     // Walk In, told by the level alone, whose set empties while Walk In is
-    // in flight. The world's `enabled` says only what its capacity in
-    // threads has in use, which counts the functions of the nets inside it.
+    // in flight. The world's `enabled` says only its threads in use, which
+    // count the functions of the nets inside it.
     let lines = h.send("fire", json!({"wait": true}));
     assert_eq!(
         sequence(&lines),
@@ -1570,13 +1570,13 @@ fn a_change_is_told_once_by_the_net_through_which_it_was_made() {
     );
     let world: Vec<(&Value, &Value)> = outer(&lines, "enabled")
         .into_iter()
-        .map(|params| (&params["transitions"], &params["capacity"]))
+        .map(|params| (&params["transitions"], &params["threads"]))
         .collect();
     assert_eq!(
         world,
         [
-            (&json!({}), &json!({"threads": 4, "in_use": [[1, 1]]})),
-            (&json!({}), &json!({"threads": 4, "in_use": []})),
+            (&json!({}), &json!({"limit": 4, "in_use": [[1, 1]]})),
+            (&json!({}), &json!({"limit": 4, "in_use": []})),
         ],
         "no transition of the world's changed"
     );
@@ -1959,10 +1959,10 @@ fn a_subnet_is_read_at_once_while_an_outer_firing_on_its_port_is_in_flight() {
     );
     let enabled = outer(&lines, "enabled")[0];
     assert_eq!(
-        (&enabled["transitions"], &enabled["capacity"]),
+        (&enabled["transitions"], &enabled["threads"]),
         (
             &json!({"Enter": degree(0, false)}),
-            &json!({"threads": 4, "in_use": [[1, 1]]})
+            &json!({"limit": 4, "in_use": [[1, 1]]})
         ),
         "Enter in flight is not enabled"
     );

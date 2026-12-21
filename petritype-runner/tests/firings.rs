@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use petritype::control::Control;
 use petritype::{Lent, Net, NetBuilder, Priority, TakeArc};
-use petritype_runner::protocol::Request;
+use petritype_runner::protocol::{Notification, Request, State, ThreadLimit};
 use petritype_runner::{
     InFlightNow, Input, LoadError, NetEntry, Outgoing, Owner, Params, StatusCell,
 };
@@ -159,13 +159,13 @@ impl Runner {
         }
     }
 
-    /// A runner with `yard` loaded with a cap of `threads` threads.
+    /// A runner with `yard` loaded with a thread limit of `threads`.
     fn loaded(held: Held, threads: u64) -> Runner {
         Runner::new(held).load("yard", threads)
     }
 
-    /// This runner with the net `name` loaded with a cap of `threads`
-    /// threads.
+    /// This runner with the net `name` loaded with a thread limit of
+    /// `threads`.
     fn load(mut self, name: &str, threads: u64) -> Runner {
         let lines = self.send("load", json!({"net": name, "threads": threads}));
         assert_eq!(
@@ -250,13 +250,13 @@ fn tags(lines: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// The `capacity` of each `enabled` among `lines`, `null` where one says
-/// nothing of it.
-fn capacities(lines: &[Value]) -> Vec<Value> {
+/// The `threads` of each `enabled` among `lines`, `null` where one says
+/// nothing of them.
+fn threads_told(lines: &[Value]) -> Vec<Value> {
     lines
         .iter()
         .filter(|line| line["method"] == "enabled")
-        .map(|line| line["params"]["capacity"].clone())
+        .map(|line| line["params"]["threads"].clone())
         .collect()
 }
 
@@ -276,20 +276,20 @@ fn two_firings_in_flight_land_as_their_functions_return_each_answered_at_launch(
         "answered at launch, with no status: its function runs on"
     );
     assert_eq!(
-        capacities(&first),
-        [json!({"threads": 4, "in_use": [[1, 1]]})]
+        threads_told(&first),
+        [json!({"limit": 4, "in_use": [[1, 1]]})]
     );
     gate.reached();
 
     let second = runner.send("fire", json!({"transition": "Slow"}));
     assert_eq!(tags(&second), ["launched", "enabled", "#3"]);
     assert_eq!(
-        capacities(&second),
-        [json!({"threads": 4, "in_use": [[1, 2]]})]
+        threads_told(&second),
+        [json!({"limit": 4, "in_use": [[1, 2]]})]
     );
     gate.reached();
     let state = runner.state();
-    assert_eq!(state["capacity"], json!({"threads": 4, "in_use": [[1, 2]]}));
+    assert_eq!(state["threads"], json!({"limit": 4, "in_use": [[1, 2]]}));
     assert_eq!(state["transitions"]["Slow"]["counts"]["launched"], 2);
     {
         let status = runner.status.lock().unwrap();
@@ -308,13 +308,13 @@ fn two_firings_in_flight_land_as_their_functions_return_each_answered_at_launch(
     let one = runner.returned();
     assert_eq!(tags(&one), ["landed", "enabled"]);
     assert_eq!(
-        capacities(&one),
-        [json!({"threads": 4, "in_use": [[1, 1]]})]
+        threads_told(&one),
+        [json!({"limit": 4, "in_use": [[1, 1]]})]
     );
     gate.open();
     let other = runner.returned();
     assert_eq!(tags(&other), ["landed", "enabled"]);
-    assert_eq!(capacities(&other), [json!({"threads": 4, "in_use": []})]);
+    assert_eq!(threads_told(&other), [json!({"limit": 4, "in_use": []})]);
     let landed: Vec<u64> = [&one, &other]
         .iter()
         .map(|lines| lines[0]["params"]["firing"].as_u64().unwrap())
@@ -429,7 +429,7 @@ fn a_transition_whose_function_does_not_fit_waits_for_a_thread_and_its_named_fir
                "waiting_for_thread": true}),
         "one more token, firable, its tokens free, and the one thread in use"
     );
-    assert_eq!(entry["capacity"], json!({"threads": 1, "in_use": [[1, 1]]}));
+    assert_eq!(entry["threads"], json!({"limit": 1, "in_use": [[1, 1]]}));
     assert_eq!(
         runner.state()["transitions"]["Slow"]["waiting_for_thread"],
         true
@@ -465,8 +465,8 @@ fn a_transition_whose_function_does_not_fit_waits_for_a_thread_and_its_named_fir
         false
     );
     assert_eq!(
-        entry["params"]["capacity"],
-        json!({"threads": 1, "in_use": []})
+        entry["params"]["threads"],
+        json!({"limit": 1, "in_use": []})
     );
 }
 
@@ -609,21 +609,21 @@ fn filing(held: Held) -> impl Fn(&Params) -> Result<Net, LoadError> + Send + Syn
     }
 }
 
-/// Whether every capacity among `lines` is within its cap: the calls at
-/// each `per_thread` over it, summed, no more than `threads`.
-fn within_the_cap(lines: &[Value]) -> bool {
+/// Whether every `threads` among `lines` is within its thread limit: the
+/// calls at each `per_thread` over it, summed, no more than `limit`.
+fn within_the_limit(lines: &[Value]) -> bool {
     lines
         .iter()
-        .filter_map(|line| line["params"].get("capacity"))
-        .all(|capacity| {
-            let threads = capacity["threads"].as_f64().unwrap();
-            let used: f64 = capacity["in_use"]
+        .filter_map(|line| line["params"].get("threads"))
+        .all(|threads| {
+            let limit = threads["limit"].as_f64().unwrap();
+            let used: f64 = threads["in_use"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .map(|pair| pair[1].as_f64().unwrap() / pair[0].as_f64().unwrap())
                 .sum();
-            used <= threads
+            used <= limit
         })
 }
 
@@ -632,7 +632,7 @@ fn within_the_cap(lines: &[Value]) -> bool {
 /// thread, and the `fire` of `Own` that follows is refused so, landing
 /// nothing, where it launched `Own` and told two calls in use. Once the
 /// result has come, `Slow`'s failure is told, the thread is free, and `Own`
-/// launches. No capacity told is above the cap.
+/// launches. No threads in use told are above the thread limit.
 #[test]
 fn a_result_on_its_way_keeps_its_thread_and_what_the_wire_tells_holds() {
     let (gate, held) = gate();
@@ -640,8 +640,8 @@ fn a_result_on_its_way_keeps_its_thread_and_what_the_wire_tells_holds() {
     let mut told = runner.send("fire", json!({"transition": "Slow"}));
     assert_eq!(told[0]["method"], "launched", "{told:#?}");
     assert_eq!(
-        capacities(&told),
-        [json!({"threads": 1, "in_use": [[1, 1]]})],
+        threads_told(&told),
+        [json!({"limit": 1, "in_use": [[1, 1]]})],
         "{told:#?}"
     );
     // The function has returned, and its result is held on its way.
@@ -662,7 +662,7 @@ fn a_result_on_its_way_keeps_its_thread_and_what_the_wire_tells_holds() {
     assert_eq!(tags(&refused), ["#4"], "{refused:#?}");
     assert_eq!(refused[0]["error"]["code"], "waiting_for_thread");
     let state = runner.state();
-    assert_eq!(state["capacity"], json!({"threads": 1, "in_use": [[1, 1]]}));
+    assert_eq!(state["threads"], json!({"limit": 1, "in_use": [[1, 1]]}));
     assert_eq!(state["transitions"]["Own"]["waiting_for_thread"], true);
 
     gate.open();
@@ -678,14 +678,14 @@ fn a_result_on_its_way_keeps_its_thread_and_what_the_wire_tells_holds() {
         false
     );
     assert_eq!(
-        entry["params"]["capacity"],
-        json!({"threads": 1, "in_use": []})
+        entry["params"]["threads"],
+        json!({"limit": 1, "in_use": []})
     );
     let fired = runner.send("fire", json!({"transition": "Own"}));
     assert_eq!(fired[0]["method"], "launched", "{fired:#?}");
     assert_eq!(
-        capacities(&fired),
-        [json!({"threads": 1, "in_use": [[1, 1]]})],
+        threads_told(&fired),
+        [json!({"limit": 1, "in_use": [[1, 1]]})],
         "{fired:#?}"
     );
     let landed = runner.returned();
@@ -693,7 +693,7 @@ fn a_result_on_its_way_keeps_its_thread_and_what_the_wire_tells_holds() {
     for lines in [injected, refused, returned, fired, landed] {
         told.extend(lines);
     }
-    assert!(within_the_cap(&told), "{told:#?}");
+    assert!(within_the_limit(&told), "{told:#?}");
 }
 
 // ----- reset and load ------------------------------------------------------------------
@@ -738,8 +738,8 @@ fn a_firing_in_flight_is_cancelled_by(method: &str, params: Value) {
     let state = runner.state();
     assert_eq!(state["generation"], 2);
     assert_eq!(
-        state["capacity"],
-        json!({"threads": 4, "in_use": [[1, 1]]}),
+        state["threads"],
+        json!({"limit": 4, "in_use": [[1, 1]]}),
         "its call counts in the new net until its return is told"
     );
     let mut abandoned = state["abandoned"].clone();
@@ -770,8 +770,8 @@ fn a_firing_in_flight_is_cancelled_by(method: &str, params: Value) {
                "marking_version": returned[0]["params"]["marking_version"], "running": false})
     );
     assert_eq!(
-        capacities(&returned),
-        [json!({"threads": 4, "in_use": []})],
+        threads_told(&returned),
+        [json!({"limit": 4, "in_use": []})],
         "{returned:#?}"
     );
     assert_eq!(runner.state()["abandoned"], json!([]));
@@ -796,15 +796,68 @@ fn a_load_cancels_a_firing_in_flight_and_the_new_net_waits_for_its_function() {
 fn a_reset_keeps_the_threads_load_stated() {
     let (_gate, held) = gate();
     let mut runner = Runner::loaded(held, 3);
-    assert_eq!(
-        runner.state()["capacity"],
-        json!({"threads": 3, "in_use": []})
-    );
+    assert_eq!(runner.state()["threads"], json!({"limit": 3, "in_use": []}));
     runner.send("reset", json!({}));
+    assert_eq!(runner.state()["threads"], json!({"limit": 3, "in_use": []}));
+}
+
+/// A state and the loaded net's `enabled` carry the thread limit and the
+/// threads in use as `threads`, `{limit, in_use}`, and nothing named
+/// `capacity`; the reader reads them there, and refuses a state without
+/// `threads`, the old `capacity` in its place included.
+#[test]
+fn a_state_and_an_enabled_carry_threads_with_its_limit_and_no_capacity() {
+    let (gate, held) = gate();
+    let mut runner = Runner::loaded(held, 3);
+
+    let fired = runner.send("fire", json!({"transition": "Slow"}));
+    let enabled = fired
+        .iter()
+        .find(|line| line["method"] == "enabled")
+        .expect("an enabled");
     assert_eq!(
-        runner.state()["capacity"],
-        json!({"threads": 3, "in_use": []})
+        enabled["params"]["threads"],
+        json!({"limit": 3, "in_use": [[1, 1]]})
     );
+    assert!(enabled["params"].get("capacity").is_none(), "{enabled}");
+    let read: Notification = serde_json::from_value(enabled.clone()).expect("an enabled");
+    let Notification::Enabled { threads, .. } = read else {
+        panic!("an enabled: {read:?}")
+    };
+    assert_eq!(
+        threads,
+        Some(ThreadLimit {
+            limit: 3,
+            in_use: vec![(1, 1)]
+        })
+    );
+    gate.reached();
+
+    let state = runner.state();
+    assert_eq!(state["threads"], json!({"limit": 3, "in_use": [[1, 1]]}));
+    assert!(state.get("capacity").is_none(), "{state:#}");
+    let read: State = serde_json::from_value(state.clone()).expect("a state");
+    assert_eq!((read.threads.limit, read.threads.in_use), (3, vec![(1, 1)]));
+    let mut lacking = state.clone();
+    let threads = lacking
+        .as_object_mut()
+        .unwrap()
+        .remove("threads")
+        .expect("threads");
+    for state in [lacking.clone(), {
+        let mut old = lacking;
+        old["capacity"] = json!({"threads": threads["limit"], "in_use": threads["in_use"]});
+        old
+    }] {
+        let refusal = serde_json::from_value::<State>(state)
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains("missing field `threads`"), "{refusal}");
+    }
+
+    gate.open();
+    let landed = runner.returned();
+    assert_eq!(threads_told(&landed), [json!({"limit": 3, "in_use": []})]);
 }
 
 // ----- threads at load -------------------------------------------------------------
@@ -828,13 +881,13 @@ fn threads_at_load_is_a_whole_number_of_one_or_more_and_null_is_the_default() {
     let lines = runner.send("load", json!({"net": "yard", "threads": null}));
     assert_eq!(runner.answer(&lines)["result"]["status"], "loaded");
     assert_eq!(
-        runner.state()["capacity"],
-        json!({"threads": 16, "in_use": []})
+        runner.state()["threads"],
+        json!({"limit": 16, "in_use": []})
     );
 }
 
 /// A `load` that states no `threads` gives 16 on every machine: the
-/// capacity a net of the library has until a call states another.
+/// thread limit a net of the library has until a call states another.
 #[test]
 fn a_load_that_states_no_threads_gives_sixteen() {
     let (_gate, held) = gate();
@@ -842,8 +895,8 @@ fn a_load_that_states_no_threads_gives_sixteen() {
     let lines = runner.send("load", json!({"net": "yard"}));
     assert_eq!(runner.answer(&lines)["result"]["status"], "loaded");
     assert_eq!(
-        runner.state()["capacity"],
-        json!({"threads": 16, "in_use": []})
+        runner.state()["threads"],
+        json!({"limit": 16, "in_use": []})
     );
     let fresh = NetBuilder::new().build().expect("an empty net");
     assert_eq!(fresh.threads().get(), 16, "the library's default");

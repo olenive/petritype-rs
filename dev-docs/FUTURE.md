@@ -54,11 +54,11 @@ freely; an entry moves out when it is designed.
 - **In-place editing of a net's structure**, as a shorthand for
   replacement.
 - **A visualizer option that makes ports stand out.**
-- **A transition function run elsewhere is outside the capacity in
-  threads.** Once a transition function, a transition or a whole net can
-  run on another machine (above), it uses none of the threads its net or
-  its runner is capped at, and the designer must be able to say so for a
-  transition or a net (Oleg, 2026-12-07). Today an inline or async
+- **A transition function run elsewhere is outside the thread limit.**
+  Once a transition function, a transition or a whole net can run on
+  another machine (above), it uses none of the thread limit of its net or
+  its runner, and the designer must be able to say so for a transition or
+  a net (Oleg, 2026-12-07). Today an inline or async
   transition function already uses none, and `per_thread` counts many
   calls of a transition function for each thread; work sent elsewhere will
   want a limit of its own in their place.

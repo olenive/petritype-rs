@@ -183,7 +183,7 @@ pub enum ErrorCode {
     /// carrying a net with a firing in flight.
     CarrierBusy,
     /// A `fire` or a press of a transition whose function does
-    /// not fit the capacity in threads.
+    /// not fit the thread limit.
     WaitingForThread,
     /// A request that would change a net, addressed into a net a firing
     /// holds (§12.3): an `inject` by its `nested_id`, or by a path through a

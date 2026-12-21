@@ -81,8 +81,8 @@
 //!
 //! - Every firing is reported as `launched` then `landed` or `failed`, each
 //!   with the firing's id in its net, and `enabled` after each batch that
-//!   changed a transition's entry or what is in use of the capacity in
-//!   threads `load` stated. `fire`, `step`, `launch` and a press that fires
+//!   changed a transition's entry or the threads in use against the thread
+//!   limit `load` stated. `fire`, `step`, `launch` and a press that fires
 //!   or launches answer at launch, or, with `wait`, once what they launched
 //!   has ended; a firing of a transition that waits for its launch is
 //!   reserved, listed apart and never waited for, until a `launch`. A

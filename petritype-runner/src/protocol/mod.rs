@@ -36,8 +36,8 @@ pub use framing::{ErrorBody, ErrorCode, Malformed, Outcome, Request, Response};
 pub use guard::{ArcKey, Guard};
 pub use lengths::{instant, seconds};
 pub use notifications::{
-    Capacity, EnabledTransitions, Enabling, FailureKind, FiringToken, HeldPlace, HiddenKind, Keys,
-    LaunchValue, Longest, Notification, OutrankedBy, Produced, PutBack,
+    EnabledTransitions, Enabling, FailureKind, FiringToken, HeldPlace, HiddenKind, Keys,
+    LaunchValue, Longest, Notification, OutrankedBy, Produced, PutBack, ThreadLimit,
 };
 pub use results::{
     Describe, DistinctResult, Fired, FiringStatus, Firings, LogEntry, LogOutcome, LogToken,

@@ -219,10 +219,10 @@ Step 2, Rust, by the assistant:
 
 - Declared on the builder, `capacity(place, n)` and `minimum(place, n)`,
   as a port's and a place's other options are; a limit on a port from the
-  net around is a `PortOption`. The API calls the capacity in threads
-  `threads` (`Net::threads`, `Launch::threads`), and the room left under
-  auto-concurrency has no public name, so neither meets a place's; the
-  wire's `capacity` is still the threads'.
+  net around is a `PortOption`. The limit on threads is the thread limit
+  (`Net::threads`, `Launch::threads`, the wire's `threads`), and the room
+  left under auto-concurrency has no public name, so neither meets a
+  place's capacity.
 - `coming` is the room a firing holds beyond its own tokens out of the
   place, so `held` is `present + out + coming`; `room_reserved` is the same
   number by place, and lists only places where it is more than 0.

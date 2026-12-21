@@ -73,7 +73,7 @@ pub(super) fn taken(tokens: &[InputToken]) -> Vec<InputToken> {
 /// `launched` tell, ahead of the landing the same call made
 /// ([`Owner::tell_events`]).
 pub(super) struct AfterLaunch {
-    /// The capacity in threads as the launch left it.
+    /// The thread limit and threads in use as the launch left them.
     room: Room,
     /// The loaded net's.
     outer: Vec<(String, Enabling)>,
@@ -91,7 +91,8 @@ impl AfterLaunch {
     /// `names`, its subnet places `seats`, the inner nets by `records`, for
     /// the firing `within` names in an inner net, by that net and its id
     /// there, or for one in the loaded net for `None`, each judged against
-    /// `room`, the capacity as that launch left it.
+    /// `room`, the thread limit and threads in use as that launch left
+    /// them.
     pub(super) fn take(
         outer: &Net,
         names: &Names,
@@ -205,7 +206,8 @@ pub(super) fn is_state_event(event: &Event) -> bool {
 
 /// Every transition of a net by name, in declaration order, with its
 /// entry ([`enabling`]), whether it waits for a thread judged against
-/// `room`, the loaded net's capacity in threads as the library counts it.
+/// `room`, the loaded net's thread limit and threads in use as the library
+/// counts them.
 pub(super) fn enablings(net: &Net, names: &Names, room: &Room) -> Vec<(String, Enabling)> {
     let standing = net.standing();
     net.transitions()
@@ -1094,7 +1096,7 @@ impl Loaded {
     }
 
     /// The loaded net's `enabled`, naming each transition whose entry
-    /// changed since the last one told, with the capacity when what is in
+    /// changed since the last one told, with `threads` when the threads in
     /// use changed since the last one told (PROTOCOL.md §7.2), then each
     /// touched inner net's ([`compare_inner_enabled`]): the entries as they
     /// stand, or with `after`, as a launch left them. None is sent where
@@ -1118,14 +1120,14 @@ impl Loaded {
         let changed = changed_since(&self.last_enabled, &now);
         self.last_enabled = now;
         let in_use = room.in_use();
-        let capacity = (in_use != self.last_in_use).then(|| room.wire());
+        let threads = (in_use != self.last_in_use).then(|| room.wire());
         self.last_in_use = in_use;
-        if !changed.is_empty() || capacity.is_some() {
+        if !changed.is_empty() || threads.is_some() {
             push(
                 out,
                 Notification::Enabled {
                     transitions: EnabledTransitions(changed),
-                    capacity,
+                    threads,
                     marking_version: outer_version,
                     running: self.running,
                 },
@@ -1207,7 +1209,7 @@ impl Loaded {
                     nested_id: id.to_string(),
                     event: Box::new(Notification::Enabled {
                         transitions: EnabledTransitions(changed),
-                        capacity: None,
+                        threads: None,
                         marking_version: inner.marking_version,
                         running,
                     }),
@@ -1292,8 +1294,8 @@ impl Owner {
     /// outer net raising its `marking_version` by one, each inner event
     /// `nested` and raising its own net's, each token a line tells as
     /// `placed`, drained with the batch, found it at its event. Then, if
-    /// anything happened, the outer `enabled` if an entry or the capacity
-    /// changed, and each touched inner net's after it.
+    /// anything happened, the outer `enabled` if an entry or the threads in
+    /// use changed, and each touched inner net's after it.
     ///
     /// Each firing is kept from its `launched` for its log entry and
     /// `duration_ms`, and its end kept for an answer that names it. A

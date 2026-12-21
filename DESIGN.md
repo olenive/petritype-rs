@@ -928,8 +928,8 @@ marked `reads_external_state`, with an `ExternalState`: it is asked again
 at each choice and reading, the mark is drawn and sent, and its
 `recheck_every`, an interval on the net's clock (§6.5), asks a waiting run
 to ask again after that long. The hold
-on a net, the capacity in threads, the refusal while an abandoned function
-runs and the selector's turn are read at every choice.
+on a net, the thread limit, the refusal while an abandoned function runs
+and the selector's turn are read at every choice.
 
 The presence condition is asked only of an
 arc whose kind `requires_presence()`: a reset arc with no least or a survey
@@ -990,7 +990,7 @@ let firing = net.fire(t)?.expect("named");  // launch: take what each arc takes,
 firing.id(); firing.transition(); firing.path();  // id: the FiringId its events carry (§8.1)
 let outcomes = net.wait(&[firing])?;        // land what returns until it has ended: Outcome::Landed or Outcome::Failed
 net.catch_up() -> Vec<Firing>               // land what has returned, fail what is out of time; never blocks
-net.fire_with(t, Launch::WAIT)?;            // launch and wait in one call; Launch::threads sets the capacity (§6.4)
+net.fire_with(t, Launch::WAIT)?;            // launch and wait in one call; Launch::threads sets the thread limit (§6.4)
 net.launch(t, value)?;                      // launch the oldest reservation of t, or a reserved firing by id
 net.in_flight() -> Vec<TransitionId>; net.firings_in_flight(); net.firings_reserved()
 ```
@@ -1068,8 +1068,8 @@ its `reason`), `Outranked`, `TokensBeingRead` or `CarrierBusy`, and
 function's failure is its firing's `Outcome`, never an error of these
 calls.
 
-Every launch, `fire` and `step` included, is judged against the capacity
-in threads (§6.4). A net a waiting transition of a net around holds still
+Every launch, `fire` and `step` included, is judged against the thread
+limit (§6.4). A net a waiting transition of a net around holds still
 (`rules/nets-inside-nets.md` 21) refuses a `fire` or `step` (`NetHeld`)
 and a run (`DriverError::NetHeld`). A call waits for the firings it
 launched only when asked: `Launch::WAIT`, `wait`, and the sequential
@@ -1088,20 +1088,20 @@ loop:
     stop when nothing enabled and nothing in flight
 ```
 
-- A tree has one thread limit and one count. The number a run, a `fire`, a
-  `step` or a `launch` on any of its nets states, `threads` of
-  `Mode::ConcurrentWith` or of `Launch`, is in force in the whole tree until
-  another is stated, kept with the clock the tree shares (`Net::threads`); a
-  call that states none is judged by it, 16 on every machine before any. The
-  count is kept there too, so that every net of the tree, lent by a scope or
-  read alone (`Net::threads_in_use`), reads and judges by it; a net that
-  leaves or enters the tree with its token takes its own calls out or brings
-  them in. `Net::step` is one sweep of the loop above, a maximal step of the
-  net's own transitions at the priority level fixed as it begins, each
-  launched as often as its auto-concurrency, its tokens and the cap allow,
-  returning at launch. A call of a transition function on a thread uses
-  `1 / per_thread` of it (`TransitionBuilder::per_thread`), summed exactly
-  in whole numbers (`capacity.rs`), from its launch until the net records
+- A tree has one thread limit and one count, its threads in use, both kept
+  with the clock the tree shares, so that every net of it, lent by a scope
+  or read alone, reads and judges by them (`Net::threads`,
+  `Net::threads_in_use`). The number a run, `fire`, `step` or `launch` on
+  any of its nets states (`threads` of `Mode::ConcurrentWith` or `Launch`)
+  is in force in the whole tree until another is stated; a call that states
+  none is judged by it, 16 on every machine before any. A net that leaves or
+  enters the tree with its token takes its own calls out or brings them in.
+  `Net::step` is one sweep of the loop above, a maximal step of the net's
+  own transitions at the priority level fixed as it begins, each launched as
+  often as its auto-concurrency, its tokens and the limit allow, returning
+  at launch. A call of a transition function on a thread uses
+  `1 / per_thread` of it (`TransitionBuilder::per_thread`), summed exactly in
+  whole numbers (`thread_limit.rs`), from its launch until the net records
   how it ended, an abandoned one until its return is told, so the count
   changes only at a call on a net; an inline or async one uses none. A
   firing launches only when its function can start: one whose share does not
@@ -1125,7 +1125,7 @@ loop:
   firings in flight have landed. Python's `step` asks its selector the
   same way.
 - The nets inside the net, at any depth, launch beside it in the same
-  way, each by its own choice, onto the same capacity in threads, as the
+  way, each by its own choice, within the same thread limit, as the
   stepping rules let them go, and a token whose nets have a firing in
   flight is passed over by every arc that takes until it lands (§13).
 - `Net::in_flight()` lists the transitions with a firing in flight, and
@@ -3124,11 +3124,11 @@ drivers::run_indefinitely(&mut net, mode, pace: Option<Duration>, signal: &RunSi
   channel, which the signal wakes it on too. It launches each net's
   maximal step, each launch the net's own choice (§6.4). A firing that
   reads runs on a worker as any other.
-- **Threads** (the capacity in threads, §6.4). The transition functions
+- **Threads** (the thread limit, §6.4). The transition functions
   run on worker threads, `std` only, each idle worker waiting on a channel
   of its own: a call is handed only to an idle worker or to one spawned
   for it, so none waits for a worker, and a worker puts itself back among
-  the idle before it hands on what came back. The cap is a variant of
+  the idle before it hands on what came back. The limit is a variant of
   `Mode` rather than a field of `Limits` because `run_indefinitely` takes
   no `Limits`. The workers are threads of their own, not of a scope, so
   that a run ends while a transition function abandoned at its limit runs
@@ -3221,7 +3221,7 @@ thread while the outer net's ran in parallel.
   round, and a net's own turn in it is a launch sweep of its own
   transitions (`Pass::own`), each launch its own choice by its selector,
   priorities and tie-break, its round robin's cursor moving, each function
-  on a thread within the call's one capacity, for every level. A pass that
+  on a thread within the call's one thread limit, for every level. A pass that
   launched is followed at once by the next.
 - **The rules keep their meaning** (§6.6); what changes is that the nets a
   band lets go go together. A net is *at rest* in a pass when its round
@@ -3336,8 +3336,8 @@ thread while the outer net's ran in parallel.
   in the tree has gone with its token, and the completion with it.
 - **Evidence.** `tests/deep_concurrent.rs`: sibling nets, subnets and nets
   three levels down whose transition functions wait for each other to
-  start, under each rule, on a deadline rather than a sleep; the cap
-  holding across levels; the busy rule for each arc, readers and guards
+  start, under each rule, on a deadline rather than a sleep; the thread
+  limit holding across levels; the busy rule for each arc, readers and guards
   included, reset arcs with and without a least waiting for every token of
   their place, one with no least on busy tokens alone among them; the
   hold, on take-turns and outer-first places of two nets that never rest
@@ -3353,8 +3353,8 @@ thread while the outer net's ran in parallel.
   rule's order beside the sequential driver's and no member starved, a
   take-turns subnet and the net around it sharing a port included; a
   confluent net three levels deep with ports, ending with the sequential
-  driver's marking and firings under caps 1, 2, 3, 8 and the default, and
-  sixty times more; a failure, a choice and a panic inside, each landing
+  driver's marking and firings under thread limits 1, 2, 3, 8 and the
+  default, and sixty times more; a failure, a choice and a panic inside, each landing
   what is in flight; the limits; and a carried net, taken and passed on,
   run on the pool of the run around it. The protocol runner does its own
   stepping, and its shared transcripts replay unchanged.
@@ -3783,7 +3783,7 @@ The decisions that shape it, all of 2026-10-03:
 | `marking_version` | the runner's own counter, one per state notification. Not `state_counter`, which starts at 0 again when `reset` rebuilds the net |
 | `generation` | the runner's counter of loads and resets; a rebuilt `Net` numbers its tokens from the start again, which is why the protocol has generations at all |
 | state notifications | `Event` variants, ids resolved to names through the read API, produced tokens labelled with `label()`; `ParamChanged { name }` under that name |
-| `enabled` notification | the runner compares each transition's entry, and what is in use of the capacity, after each batch of events |
+| `enabled` notification | the runner compares each transition's entry, and the threads in use, after each batch of events |
 | `fire`, `step`, `launch`, `start`, a press that fires or launches | `Net::fire_with`, `fire_choice_with`, `step_with`, `launch_with`, `press_with`, judged against `load`'s `threads`; a run takes one unnamed `fire` per turn; a transition function's return lands by `catch_up`, woken by `Net::wake_on_return` |
 | `inject {place, token}` | `apply_json` of `JsonCommand::Extend` with one token; the new id is read off the `Added` event. Needs a `serializable` place, else `not_serializable`. Into an inner net through `nested_scope` at each level, answered with that net's version, `path` and `nested_id` (slice 21) |
 | `switch_on`, `switch_off` | `net.switch_on(t)`, `net.switch_off(t)` (`Switched`) |
@@ -3952,11 +3952,11 @@ The core dropped these on purpose (§2); the runner keeps them:
 | `topology: Topology` | the name tables, taken once per generation (§19.2); every id in an event is resolved through it |
 | `generation`, `marking_version`, `running` | §4 of the protocol; `marking_version` continues across `load` and `reset` and never decreases, which is our reading of a spec that says both "sets a new value" and "does not move it" (flagged upstream) |
 | `flights` | the loaded net's firings told launched and not yet ended, for the log, `duration_ms`, the heartbeat and the earliest limit |
-| `threads` | the capacity in threads `load` stated; what is in use is the library's count (§19.3.5) |
+| `threads` | the thread limit `load` stated; the threads in use are the library's count (§19.3.5) |
 | `waits`, `ends`, `turn` | the `fire` and `step` requests whose answers wait, how each firing they name ended as its line told it, and the run's own firing |
 | `deferred: VecDeque<Request>` | reads addressed into a net a firing in flight holds, served after that landing |
 | `carried` | the abandoned functions taken on from the nets replaced, with their generation |
-| `last_enabled`, `last_in_use` | the last entries and capacity sent, compared after every batch |
+| `last_enabled`, `last_in_use` | the last entries and threads in use sent, compared after every batch |
 | `log: VecDeque<LogEntry>` (1000) | `get_log`; each entry keeps, off the wire, the chain of nested ids it happened in (slice 17) |
 | `inner: HashMap<NetId, Inner>` | slice 17: per inner net, its own `marking_version`, `Topology` and `Names`, progress, last enabled set, template and last path (§19.3.11) |
 | `touched: Vec<NetId>` | slice 17: inner nets with events since their enabled set was last compared |
@@ -4020,10 +4020,10 @@ PROTOCOL.md §6.3 is the contract; this is how the runner keeps it.
   channel drops loses nothing. `wake_in` asks for a `Tick` at the earliest
   limit in the tree, when `catch_up` fails the firing out of time. Nothing
   polls.
-- The capacity on the wire is the library's count, `Net::threads_in_use`,
-  which changes only at a line: a call counts from its `launched` to its
-  `landed`, `failed` or `try_failed`, an abandoned one to its
-  `function_returned`. `waiting_for_thread` is judged against it.
+- The threads in use on the wire, in `threads`, are the library's count,
+  `Net::threads_in_use`, which changes only at a line: a call counts from
+  its `launched` to its `landed`, `failed` or `try_failed`, an abandoned one
+  to its `function_returned`. `waiting_for_thread` is judged against them.
 - A running net takes one turn at a time, an unnamed `fire`, the next once
   its own firing has ended; a turn that ended within its call asks for a
   tick (`wants_tick`), which the loop holds back until no request waits,

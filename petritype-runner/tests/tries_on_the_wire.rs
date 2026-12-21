@@ -1227,14 +1227,14 @@ fn a_try_inside_the_loaded_net_launches_at_the_runners_wake() {
     );
 }
 
-/// Every capacity in threads `lines` tell, as threads in use: each count
-/// over its share, summed.
-fn capacities_told(lines: &[Value]) -> Vec<f64> {
+/// Every `threads` `lines` tell, as threads in use: each count over its
+/// share, summed.
+fn threads_in_use_told(lines: &[Value]) -> Vec<f64> {
     fn each(value: &Value, out: &mut Vec<f64>) {
         match value {
             Value::Object(fields) => {
                 if let (Some(_), Some(Value::Array(in_use))) =
-                    (fields.get("threads"), fields.get("in_use"))
+                    (fields.get("limit"), fields.get("in_use"))
                 {
                     out.push(
                         in_use
@@ -1255,7 +1255,7 @@ fn capacities_told(lines: &[Value]) -> Vec<f64> {
 }
 
 /// A try due in a net inside launches at the runner's wake only where it
-/// fits the loaded net's capacity in threads, counted over the whole tree.
+/// fits the loaded net's thread limit, counted over the whole tree.
 /// Loaded with one thread, `Work`, held at a gate, holds it when the next
 /// try of `Charge` comes due in the net at `Tills`: the wake leaves the try
 /// waiting and tells nothing above the one thread. Once `Work` has
@@ -1355,7 +1355,7 @@ fn a_try_inside_waits_at_the_runners_wake_for_a_thread_of_the_tree() {
     told.extend(woken);
     let state = send(&mut owner, "get_state", json!({}));
     assert_eq!(
-        state[0]["result"]["capacity"]["in_use"],
+        state[0]["result"]["threads"]["in_use"],
         json!([[1, 1]]),
         "{state:#?}"
     );
@@ -1383,11 +1383,11 @@ fn a_try_inside_waits_at_the_runners_wake_for_a_thread_of_the_tree() {
         "{charged:#?}"
     );
     told.extend(charged);
-    let capacities = capacities_told(&told);
-    assert!(!capacities.is_empty());
+    let in_use = threads_in_use_told(&told);
+    assert!(!in_use.is_empty());
     assert!(
-        capacities.iter().all(|&in_use| in_use <= 1.0),
-        "nothing told above the one thread: {capacities:?}"
+        in_use.iter().all(|&told| told <= 1.0),
+        "nothing told above the one thread: {in_use:?}"
     );
 }
 
@@ -1546,11 +1546,11 @@ fn a_wake_lands_in_every_net_before_it_launches_a_try_due() {
     let again = lines(owner.handle(Input::Returned));
     assert_eq!(H::told(&again, "landed")["params"]["transition"], "Again");
     told.extend(again);
-    let capacities = capacities_told(&told);
-    assert!(!capacities.is_empty());
+    let in_use = threads_in_use_told(&told);
+    assert!(!in_use.is_empty());
     assert!(
-        capacities.iter().all(|&in_use| in_use <= 1.0),
-        "nothing told above the one thread: {capacities:?}"
+        in_use.iter().all(|&told| told <= 1.0),
+        "nothing told above the one thread: {in_use:?}"
     );
 }
 
@@ -1857,7 +1857,7 @@ impl Desk {
         lines
     }
 
-    /// The capacity's `in_use`, and how many of `Charge`'s firings are
+    /// The threads in use, and how many of `Charge`'s firings are
     /// between tries, as the states say them.
     fn in_use_and_between(&mut self) -> (Value, usize) {
         let result = |lines: Vec<Value>| {
@@ -1870,7 +1870,7 @@ impl Desk {
         let till = self.till.clone();
         let inner = result(self.send("get_state", json!({"nested_id": till})));
         (
-            outer["capacity"]["in_use"].clone(),
+            outer["threads"]["in_use"].clone(),
             inner["transitions"]["Charge"]["between_tries"]
                 .as_array()
                 .map_or(0, Vec::len),
@@ -1893,24 +1893,24 @@ impl Desk {
             nested_methods(&charged).contains(&"landed".to_owned()),
             "{charged:#?}"
         );
-        let capacities = capacities_told(&self.told);
-        assert!(!capacities.is_empty());
+        let in_use = threads_in_use_told(&self.told);
+        assert!(!in_use.is_empty());
         assert!(
-            capacities.iter().all(|&in_use| in_use <= 1.0),
-            "nothing told above the one thread: {capacities:?}"
+            in_use.iter().all(|&told| told <= 1.0),
+            "nothing told above the one thread: {in_use:?}"
         );
     }
 }
 
 /// A `cancel` and a `launch` addressed to a net inside launch the tries due
-/// there only where they fit the loaded net's capacity in threads, counted
-/// over the whole tree, as the runner's wake does. Loaded with one thread,
+/// there only where they fit the loaded net's thread limit, counted over
+/// the whole tree, as the runner's wake does. Loaded with one thread,
 /// `Work` holds it; `Charge`'s next try is due in the net at `Desk`. A
 /// cancel of one reservation of `Approve` there, and a launch of the
 /// other, inline, each leave the try waiting and tell nothing above the
 /// one thread. Once `Work` lands, the try launches.
 #[test]
-fn a_cancel_or_a_launch_inside_launches_a_try_there_only_within_the_tree_s_capacity() {
+fn a_cancel_or_a_launch_inside_launches_a_try_there_only_within_the_tree_s_thread_limit() {
     let gate = Gate::new();
     let mut desk = Desk::at_a_try_due(&gate, false, 2);
     let till = desk.till.clone();
@@ -1949,13 +1949,13 @@ fn a_cancel_or_a_launch_inside_launches_a_try_there_only_within_the_tree_s_capac
 
 /// A `launch` addressed to a net inside, whose firing runs and lands
 /// within the request, launches a try due there as its firing lands only
-/// where the try fits the loaded net's capacity in threads, counted over
-/// the whole tree. Loaded with one thread, `Work` holds half of it;
+/// where the try fits the loaded net's thread limit, counted over the
+/// whole tree. Loaded with one thread, `Work` holds half of it;
 /// `Charge`'s next try, which needs a whole thread, is due in the net at
 /// `Desk`. `Approve`, half a thread, launches there and lands, and the try
 /// still waits.
 #[test]
-fn a_launch_inside_launches_no_try_there_past_the_tree_s_capacity_as_its_firing_lands() {
+fn a_launch_inside_launches_no_try_there_past_the_tree_s_thread_limit_as_its_firing_lands() {
     let gate = Gate::new();
     let mut desk = Desk::at_a_try_due(&gate, true, 1);
     let till = desk.till.clone();

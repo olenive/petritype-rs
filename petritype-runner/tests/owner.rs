@@ -291,7 +291,7 @@ impl H {
         h
     }
 
-    /// Loads `net` with a capacity of four threads.
+    /// Loads `net` with a thread limit of four.
     fn load(&mut self, net: &str) {
         let lines = self.send("load", json!({"net": net, "threads": 4}));
         assert_eq!(
@@ -767,8 +767,8 @@ fn get_state_has_the_protocol_shape() {
     );
     assert_eq!(s["abandoned"], json!([]), "no function abandoned");
     assert_eq!(
-        s["capacity"],
-        json!({"threads": 4, "in_use": []}),
+        s["threads"],
+        json!({"limit": 4, "in_use": []}),
         "the threads `load` stated, none in use"
     );
 }
@@ -843,9 +843,9 @@ fn reset_and_survey_arcs_go_out_as_they_are_declared() {
     assert_eq!(
         (
             &lines[3]["params"]["transitions"],
-            &lines[3]["params"]["capacity"]
+            &lines[3]["params"]["threads"]
         ),
-        (&json!({}), &json!({"threads": 4, "in_use": []}))
+        (&json!({}), &json!({"limit": 4, "in_use": []}))
     );
     assert_eq!(
         find(&lines, "launched")["tokens"],
@@ -1319,7 +1319,7 @@ fn a_fire_that_waits_reports_launched_and_landed_before_its_answer() {
     assert_eq!(
         lines[1]["params"],
         json!({"transitions": {"Double": degree(0, false)},
-               "capacity": {"threads": 4, "in_use": [[1, 1]]},
+               "threads": {"limit": 4, "in_use": [[1, 1]]},
                "marking_version": 1, "running": false})
     );
     assert!(took(&mut lines[2]["params"]) >= 0.0);
@@ -1332,7 +1332,7 @@ fn a_fire_that_waits_reports_launched_and_landed_before_its_answer() {
     assert_eq!(
         lines[3]["params"],
         json!({"transitions": {"Double": degree(1, false), "Tally": degree(1, false)},
-               "capacity": {"threads": 4, "in_use": []},
+               "threads": {"limit": 4, "in_use": []},
                "marking_version": 2, "running": false})
     );
     assert_eq!(
@@ -1418,7 +1418,7 @@ fn a_reading_firing_is_launched_and_landed_as_any_other() {
     assert_eq!(
         lines[1]["params"],
         json!({"transitions": {"Bump": degree(0, false)},
-               "capacity": {"threads": 4, "in_use": [[1, 1]]},
+               "threads": {"limit": 4, "in_use": [[1, 1]]},
                "marking_version": 1, "running": false}),
         "the counter is out, and the function uses a thread"
     );
@@ -1441,7 +1441,7 @@ fn a_reading_firing_is_launched_and_landed_as_any_other() {
     assert_eq!(
         lines[1]["params"],
         json!({"transitions": {"Bump": degree(1, false)},
-               "capacity": {"threads": 4, "in_use": []},
+               "threads": {"limit": 4, "in_use": []},
                "marking_version": 2, "running": false})
     );
 }
@@ -1668,8 +1668,8 @@ fn the_status_names_each_inner_transition_function_of_a_run_and_is_clear_after_a
 /// A `load` of a net that has no transition of the name lists the function
 /// the old net abandoned all the same, under its old transition's name and
 /// its generation, refuses to launch while it runs, counts it in the
-/// capacity in threads, and tells its return with that generation, which
-/// frees its share.
+/// threads in use, and tells its return with that generation, which frees
+/// its share.
 #[test]
 fn a_load_of_another_net_lists_the_old_function_and_tells_its_return() {
     let gate = Gate::new();
@@ -1697,14 +1697,14 @@ fn a_load_of_another_net_lists_the_old_function_and_tells_its_return() {
         json!([{"firing": 1, "transition": "Double", "generation": 1, "kind": "cancelled",
                 "launched_at": "<time>"}])
     );
-    assert_eq!(state["capacity"], json!({"threads": 4, "in_use": [[1, 1]]}));
+    assert_eq!(state["threads"], json!({"limit": 4, "in_use": [[1, 1]]}));
     assert_eq!(h.error("fire", json!({})), "function_still_running");
 
     let lines = h.let_one(&gate);
     assert_eq!(tags(&lines), ["function_returned", "enabled"], "{lines:#?}");
     assert_eq!(
-        lines[1]["params"]["capacity"],
-        json!({"threads": 4, "in_use": []})
+        lines[1]["params"]["threads"],
+        json!({"limit": 4, "in_use": []})
     );
     assert_eq!(
         (
@@ -1806,7 +1806,7 @@ fn reset_and_load_cancel_a_firing_in_flight_and_build_anew() {
         json!([{"firing": 1, "transition": "Double", "generation": 1, "kind": "cancelled",
                 "launched_at": "<time>"}])
     );
-    assert_eq!(state["capacity"], json!({"threads": 4, "in_use": [[1, 1]]}));
+    assert_eq!(state["threads"], json!({"limit": 4, "in_use": [[1, 1]]}));
     assert_eq!(h.error("fire", json!({})), "function_still_running");
 
     let lines = h.let_one(&gate);
@@ -1817,7 +1817,7 @@ fn reset_and_load_cancel_a_firing_in_flight_and_build_anew() {
                 "firing": 1, "transition": "Double", "generation": 1,
                 "marking_version": 3, "running": false}}),
             json!({"method": "enabled", "params": {
-                "transitions": {}, "capacity": {"threads": 4, "in_use": []},
+                "transitions": {}, "threads": {"limit": 4, "in_use": []},
                 "marking_version": 3, "running": false}})
         ],
         "of the first generation, its share free once its return is told"
@@ -1950,8 +1950,8 @@ fn a_continuous_net_idles_once_per_spell() {
         ]
     );
     assert_eq!(
-        lines[6]["params"]["capacity"],
-        json!({"threads": 4, "in_use": []}),
+        lines[6]["params"]["threads"],
+        json!({"limit": 4, "in_use": []}),
         "the landing frees the function's thread"
     );
     assert_eq!(lines.last().unwrap()["params"]["running"], true);
@@ -2317,10 +2317,9 @@ fn post_office(_: &Params) -> Result<Net, LoadError> {
 }
 
 /// How a net settles a conflict, and how many calls of a transition's
-/// function are counted for each thread of the capacity, go out on its topology
-/// (PROTOCOL.md §5.1): the
-/// tie-break always, the selector's name where there is
-/// one, and a net inside a net with its own.
+/// function count as one thread against the thread limit, go out on its
+/// topology (PROTOCOL.md §5.1): the tie-break always, the selector's name
+/// where there is one, and a net inside a net with its own.
 #[test]
 fn a_topology_tells_the_tie_break_the_selector_and_per_thread_of_each_net() {
     let mut h = H::over(vec![NetEntry::new("post-office", post_office)]);
@@ -3321,26 +3320,27 @@ fn an_inner_event_moves_its_own_net_s_version_and_not_the_outer_one() {
 }
 
 /// `lines` without the loaded net's `enabled` lines that tell nothing but
-/// its capacity, as a transition function inside takes a thread and gives
-/// it back; each one taken out is checked to be such.
-fn but_capacity(lines: Vec<Value>) -> Vec<Value> {
+/// its threads in use, as a transition function inside takes a thread and
+/// gives it back; each one taken out is checked to be such.
+fn but_threads(lines: Vec<Value>) -> Vec<Value> {
     lines
         .into_iter()
         .filter(|line| {
             let told = line["method"] == "enabled";
             if told {
                 assert_eq!(line["params"]["transitions"], json!({}), "{line}");
-                assert!(line["params"]["capacity"].is_object(), "{line}");
+                assert!(line["params"]["threads"].is_object(), "{line}");
             }
             !told
         })
         .collect()
 }
 
-/// The loaded net's capacity as an `enabled` tells it when nothing else
-/// changed: a transition function inside took a thread, or gave it back.
-fn capacity_told(in_use: Value, marking_version: &Value) -> Value {
-    json!({"transitions": {}, "capacity": {"threads": 4, "in_use": in_use},
+/// The loaded net's threads in use as an `enabled` tells them when nothing
+/// else changed: a transition function inside took a thread, or gave it
+/// back.
+fn threads_told(in_use: Value, marking_version: &Value) -> Value {
+    json!({"transitions": {}, "threads": {"limit": 4, "in_use": in_use},
            "marking_version": marking_version, "running": false})
 }
 
@@ -3352,7 +3352,7 @@ fn a_fire_fires_inside_when_the_outer_net_has_nothing() {
 
     let lines = h.send("fire", json!({"wait": true}));
     // Both moments of the inner firing, each in a `nested` line and each
-    // followed by the loaded net's capacity, which the transition
+    // followed by the loaded net's threads in use, which the transition
     // function's thread moves, and its own net's enabled set: none while
     // Move is in flight, then Move again.
     assert_eq!(
@@ -3361,8 +3361,8 @@ fn a_fire_fires_inside_when_the_outer_net_has_nothing() {
             "nested", "enabled", "nested", "nested", "enabled", "nested", "#4"
         ]
     );
-    assert_eq!(lines[1]["params"], capacity_told(json!([[1, 1]]), &outer));
-    assert_eq!(lines[4]["params"], capacity_told(json!([]), &outer));
+    assert_eq!(lines[1]["params"], threads_told(json!([[1, 1]]), &outer));
+    assert_eq!(lines[4]["params"], threads_told(json!([]), &outer));
     let mut lines: Vec<Value> = lines
         .into_iter()
         .filter(|line| line["method"] != "enabled")
@@ -3639,7 +3639,7 @@ fn an_inner_enabled_set_follows_the_outer_one_and_only_when_it_changed() {
     assert_eq!(lines[3]["params"]["firing"], 1, "the depot's first");
     assert_eq!(
         lines[4]["params"],
-        json!({"transitions": {}, "capacity": {"threads": 4, "in_use": []},
+        json!({"transitions": {}, "threads": {"limit": 4, "in_use": []},
                "marking_version": 4, "running": false})
     );
     // Two firings, each `launched` and `landed`, one `added` in the bin,
@@ -3670,7 +3670,7 @@ fn a_net_an_inner_firing_puts_in_an_inner_place_is_known_from_that_firing_on() {
             "nested", "enabled", "nested", "nested", "nested", "enabled", "#2"
         ]
     );
-    let lines = but_capacity(lines);
+    let lines = but_threads(lines);
     assert_eq!(lines[0]["params"]["event"]["method"], "launched");
     assert_eq!(lines[0]["params"]["event"]["params"]["transition"], "Spawn");
     assert_eq!(lines[1]["params"]["event"]["method"], "enabled");
@@ -3691,7 +3691,7 @@ fn a_net_an_inner_firing_puts_in_an_inner_place_is_known_from_that_firing_on() {
         lines[3]["params"]["event"]["params"]["produced"][0]["place"], "Box",
         "the bin's place in the middle net"
     );
-    let lines = but_capacity(h.send("fire", json!({"wait": true})));
+    let lines = but_threads(h.send("fire", json!({"wait": true})));
     assert_eq!(tags(&lines), ["nested", "nested", "nested", "#3"]);
     for (line, method) in lines.iter().zip(["launched", "enabled", "landed"]) {
         assert_eq!(&line["params"]["nested_id"], bin);
@@ -3726,7 +3726,7 @@ fn an_injected_tokens_inner_nets_are_known_from_the_inject_on() {
         "nothing announced for the bin"
     );
     let bin = held(&h.result("get_state", json!({})), "Gate");
-    let lines = but_capacity(h.send("fire", json!({"wait": true})));
+    let lines = but_threads(h.send("fire", json!({"wait": true})));
     assert_eq!(tags(&lines), ["nested", "nested", "nested", "#8"]);
     for (line, method) in lines.iter().zip(["launched", "enabled", "landed"]) {
         assert_eq!(line["params"]["nested_id"], bin["nested_id"]);
@@ -4010,7 +4010,7 @@ fn an_inner_failure_is_a_failed_firing_and_stops_a_run() {
     );
     h.send("fire", json!({"wait": true}));
     h.send("fire", json!({"wait": true}));
-    let lines = but_capacity(h.send("fire", json!({"wait": true})));
+    let lines = but_threads(h.send("fire", json!({"wait": true})));
     assert_eq!(lines[0]["params"]["event"]["method"], "launched");
     assert_eq!(
         (
@@ -4102,7 +4102,7 @@ fn get_log_keeps_one_ring_and_filters_it_by_the_chain_of_nets() {
         (&first["transition"], &first["nested_id"]),
         (&json!("Move"), &middle["nested_id"])
     );
-    let lines = but_capacity(h.send("fire", json!({"wait": true})));
+    let lines = but_threads(h.send("fire", json!({"wait": true})));
     for (line, method) in lines.iter().zip(["launched", "enabled", "landed"]) {
         assert_eq!(line["params"]["path"], leaf["path"]);
         assert_eq!(line["params"]["event"]["method"], method);
@@ -4997,8 +4997,8 @@ fn a_filter_on_an_inner_net_projects_that_net_alone() {
     assert_eq!(outer["marking"]["places"]["Lot"]["tokens"][0]["id"], "0");
 
     // Inside, `Move` takes from `In` (hidden) and gives to `Out` (shown).
-    // Its transition function takes a thread of the loaded net's capacity,
-    // which the loaded net's own `enabled` tells.
+    // Its transition function takes a thread of the loaded net's thread
+    // limit, which the loaded net's own `enabled` tells.
     let lines = h.send("fire", json!({"wait": true}));
     let event = &lines[0]["params"]["event"];
     assert_eq!(event["method"], "launched");
@@ -5006,7 +5006,7 @@ fn a_filter_on_an_inner_net_projects_that_net_alone() {
     assert_eq!(
         (
             &lines[1]["method"],
-            &lines[1]["params"]["capacity"]["in_use"]
+            &lines[1]["params"]["threads"]["in_use"]
         ),
         (&json!("enabled"), &json!([[1, 1]]))
     );
@@ -5213,7 +5213,7 @@ fn a_produced_tokens_inner_nets_are_known_from_its_landing_on() {
     );
     assert_eq!(
         lines[4]["params"],
-        capacity_told(json!([]), &lines[3]["params"]["marking_version"]),
+        threads_told(json!([]), &lines[3]["params"]["marking_version"]),
         "the outer net's, for the thread given back"
     );
     assert_eq!(
@@ -5225,7 +5225,7 @@ fn a_produced_tokens_inner_nets_are_known_from_its_landing_on() {
     let inner = h.result("get_state", json!({"nested_id": bin["nested_id"]}));
     assert_eq!(inner["transitions"]["Move"]["enabled"], true);
 
-    let lines = but_capacity(h.send("fire", json!({"wait": true})));
+    let lines = but_threads(h.send("fire", json!({"wait": true})));
     assert_eq!(tags(&lines), ["nested", "nested", "nested", "#6"]);
     assert_eq!(lines[0]["params"]["event"]["method"], "launched");
     assert_eq!(lines[1]["params"]["event"]["method"], "enabled");

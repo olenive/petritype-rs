@@ -321,7 +321,7 @@ fn a_firing_out_of_time_fails_and_its_function_keeps_the_net_until_it_returns() 
         "the teapot is back, and still in the hands of the function abandoned"
     );
     assert_eq!(
-        lines[1]["params"].get("capacity"),
+        lines[1]["params"].get("threads"),
         None,
         "the function abandoned keeps its thread until its return is told"
     );
@@ -337,7 +337,7 @@ fn a_firing_out_of_time_fails_and_its_function_keeps_the_net_until_it_returns() 
     );
 
     let state = h.state();
-    assert_ne!(state["capacity"]["in_use"], json!([]), "{state:#}");
+    assert_ne!(state["threads"]["in_use"], json!([]), "{state:#}");
     let mut abandoned = state["abandoned"].clone();
     assert!(abandoned[0]["launched_at"].is_string(), "{abandoned}");
     abandoned[0]["launched_at"] = json!("<time>");
@@ -393,7 +393,7 @@ fn a_firing_out_of_time_fails_and_its_function_keeps_the_net_until_it_returns() 
         ["function_returned", "enabled"],
         "{lines:#?}"
     );
-    assert_eq!(lines[1]["params"]["capacity"]["in_use"], json!([]));
+    assert_eq!(lines[1]["params"]["threads"]["in_use"], json!([]));
     assert_eq!(
         (
             &lines[0]["params"]["firing"],
@@ -702,7 +702,7 @@ fn office(gate: &Gate, hand: &ManualTime) -> Result<Net, LoadError> {
 }
 
 /// The runner's wake tells the return of a function abandoned in a net
-/// inside, whose only work it is, and frees its share of the capacity.
+/// inside, whose only work it is, and frees its share of the thread limit.
 /// Loaded with one thread, an unnamed `fire` runs `Dry` in the net at
 /// `Desk` within the request, past its real-time limit, so that it fails
 /// and its function runs on, holding the thread. Once the function
@@ -765,7 +765,7 @@ fn the_wake_tells_the_return_of_a_function_abandoned_inside() {
     );
     let state = send(&mut owner, "get_state", json!({}));
     assert_eq!(
-        state[0]["result"]["capacity"]["in_use"],
+        state[0]["result"]["threads"]["in_use"],
         json!([]),
         "{state:#?}"
     );

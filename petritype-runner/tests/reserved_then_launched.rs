@@ -537,10 +537,7 @@ fn a_reservation_takes_no_thread_and_its_launch_waits_for_one() {
         json!([{"firing": 1, "transition": "Plain"}])
     );
     let enabled = told(&lines, "enabled");
-    assert!(
-        !enabled.is_empty(),
-        "the capacity in use changed: {lines:?}"
-    );
+    assert!(!enabled.is_empty(), "the threads in use changed: {lines:?}");
     assert!(
         enabled
             .iter()

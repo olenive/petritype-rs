@@ -842,7 +842,7 @@ use Act::{Fire, Land, Launch, PutCrate, Switch};
 use Inside::{PutIn, PutOut, Step};
 
 /// One yard as the program drives it: its bins' ids, in the order they were
-/// made, the firing it launched, in flight, and the capacity in threads its
+/// made, the firing it launched, in flight, and the thread limit its
 /// launches state, 16 where none.
 #[derive(Default)]
 struct Run {
@@ -852,9 +852,9 @@ struct Run {
 }
 
 impl Run {
-    /// A run whose launches state two threads, another capacity than the
-    /// 16 the host's net starts with, which leaves room for anything enabled
-    /// beside the firing in flight.
+    /// A run whose launches state two threads, another thread limit than
+    /// the 16 the host's net starts with, which leaves room for anything
+    /// enabled beside the firing in flight.
     fn of_two_threads() -> Run {
         Run {
             threads: std::num::NonZeroUsize::new(2),
@@ -991,8 +991,8 @@ fn everything(host: &mut Host, ids: &[NetId]) -> Vec<String> {
 ///
 /// In a net with no priorities every enabled transition is firable, so an
 /// entry is firable exactly when its degree is above 0 or it waits. The
-/// tests that use it leave room in the capacity in threads: none waits for
-/// one.
+/// tests that use it leave room in the thread limit: none waits for a
+/// thread.
 fn degree(enabling_degree: u32, waiting_for_free_token: bool) -> Value {
     json!({"enabling_degree": enabling_degree, "waiting_for_free_token": waiting_for_free_token,
            "firable": enabling_degree > 0 || waiting_for_free_token,
@@ -1299,13 +1299,13 @@ fn a_launched_firing_may_cross_the_switch_either_way() {
     assert_eq!(landed["produced"].as_array().map(Vec::len), Some(1));
 }
 
-/// A launch made while nobody listens that states another capacity than
-/// the host's net had is the host's capacity from then on: `get_state`
+/// A launch made while nobody listens that states another thread limit
+/// than the host's net had is the host's limit from then on: `get_state`
 /// tells it once someone listens, and judges by it which transitions wait
 /// for a thread, as a host listening throughout does, and so do the lines
 /// after.
 #[test]
-fn a_host_quiet_while_a_launch_states_a_capacity_tells_that_capacity() {
+fn a_host_quiet_while_a_launch_states_a_thread_limit_tells_that_limit() {
     let one = || Run {
         threads: std::num::NonZeroUsize::new(1),
         ..Run::default()
@@ -1314,7 +1314,7 @@ fn a_host_quiet_while_a_launch_states_a_capacity_tells_that_capacity() {
     let mut watched = Host::new("yard", yard(&mut watched_run.ids));
     let mut quiet = Host::new("yard", yard(&mut quiet_run.ids));
     assert_eq!(
-        result(&mut quiet, "get_state", json!({}))["capacity"]["threads"],
+        result(&mut quiet, "get_state", json!({}))["threads"]["limit"],
         16
     );
     quiet.set_listening(false);
@@ -1324,7 +1324,7 @@ fn a_host_quiet_while_a_launch_states_a_capacity_tells_that_capacity() {
     quiet.set_listening(true);
 
     let state = result(&mut quiet, "get_state", json!({}));
-    assert_eq!(state["capacity"], json!({"threads": 1, "in_use": [[1, 1]]}));
+    assert_eq!(state["threads"], json!({"limit": 1, "in_use": [[1, 1]]}));
     assert_eq!(state["transitions"]["Double"]["firable"], true);
     assert_eq!(state["transitions"]["Double"]["waiting_for_thread"], true);
     assert_eq!(
@@ -1743,7 +1743,7 @@ fn a_landing_the_program_drains_itself_is_told_to_nobody_and_not_logged() {
     assert_eq!(lines[0]["params"]["firing"], 2);
     assert_eq!(lines[1]["params"]["firing"], 2);
     assert_eq!(lines[2]["params"]["transitions"], json!({}));
-    assert_eq!(lines[2]["params"]["capacity"]["in_use"], json!([]));
+    assert_eq!(lines[2]["params"]["threads"]["in_use"], json!([]));
     // The landing nobody was told of is not logged; the one after it is.
     let log = result(&mut host, "get_log", json!({}));
     let ids: Vec<&Value> = log["entries"]

@@ -192,7 +192,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | Firable while waiting for a free token | roll-call [17] | | | |
 | A named fire or a press refused as outranked | | | wildlife | |
 | A tie-break other than first declared | depot [23] | | | |
-| `per_thread` other than 1 (declared and sent; the cap is unit tests only) | workshop [12] | | | |
+| `per_thread` other than 1 (declared and sent; the thread limit is unit tests only) | workshop [12] | | | |
 | Switched off and on | parcel-distribution [03], workshop [12], odd-names [15] | parcel-sorter | | *transit* |
 | Switching an inner net's transition over the wire (refused) | transit [05] | | | |
 | A transition function that fails | workshop [12], couriers [16], post-office [19], ballroom [20, 21], kitchen [30] | | wildlife (?10), transit (?11) | *post-office* |
@@ -204,7 +204,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | Batch firing with a guard or a filter asked of each time, a minimum, tries, waiting for launch, auto-concurrency above 1, a token in use; `times` in the state of a firing reserved, in flight or between tries (unit tests only) | | | | |
 | A designer's wait, a wait on a simulated clock, tries with a real-time limit or a deadline, tries in a net inside (unit tests only) | | | | |
 | A failed firing's token back where it stood | workshop [12], couriers [16], post-office [19] (a token that carries a net), kitchen [30] (from three arcs on one place), [31] (a placement refused as it lands) | | | *post-office* |
-| An async function: a launch with no change of `capacity`, a landing, and one stopped at its limit, `failed` with no `abandoned` | workshop [12] (`Ship`, `runs` `"async"`) | two-branch | | |
+| An async function: a launch with no change of `threads`, a landing, and one stopped at its limit, `failed` with no `abandoned` | workshop [12] (`Ship`, `runs` `"async"`) | two-branch | | |
 | An inline transition function (any other runs on a thread, or as a task where it is async) | roll-call [17] | | | |
 | Waits for its launch: reserved, then launched on request | traffic-light [08] (`Hold`), cellar [13] (`Inspect`), harbour [14] (`Settle`), post-office [19] (`Audit`) | traffic-light | traffic-light | |
 | A launch value read by the transition function | traffic-light [08] | traffic-light | traffic-light | |
@@ -298,7 +298,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | `fire` with no name, its landing told after the answer | parcel-distribution [02] | | | |
 | `fire` naming a transition | parcel-distribution [02]; refused in [02], roll-call [17] | | | |
 | `step`: a maximal step of several firings; with `wait`, an inline transition function beside one on a thread; a reservation beside a launch | roll-call [17]; traffic-light [08] (a reservation) | | | |
-| `load` with `threads`; `capacity` and `waiting_for_thread` in the state and in `enabled` | every load states 4; the state in [02] | | | |
+| `load` with `threads`; `threads` and `waiting_for_thread` in the state and in `enabled` | every load states 4; the state in [02] | | | |
 | A token that says who holds it; a `failed` whose function, abandoned, has not returned; why and since when a function is abandoned; the error an abandoned function ends with, as `function_returned`'s `error` | workshop [12] (`Dry`, and a cracked pot whose function panics once abandoned) | | | |
 | What outranks, an enabled transition or a firing in flight, in the state and in `enabled` | [06], roll-call [17] | | | |
 | A priority function that failed | roll-call [17] (`Muster`) | | | |
@@ -412,7 +412,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 - Filters: `less_than`; `at_least`.
 - Guards: a guard on a transition with no inputs.
 - The order in which a weight's sets of tokens are tried.
-- A selector reading parameters, round robin, a run's capacity in threads: unit tests only (`test_priority_and_the_selector.py`, Rust `tests/priority.rs`).
+- A selector reading parameters, round robin, a run's thread limit: unit tests only (`test_priority_and_the_selector.py`, Rust `tests/priority.rs`).
 - A tie-break other than first declared (also the Rust transit example's own tests).
 - A net moved into a carried net's port (Rust `carried_nets.rs`, `passing_on.rs`).
 - Place limits: `below_minimum`, which a press of kiln's `break_one` at the shelf's minimum answers in Python, while Rust's control code refuses only with words (`internal`) (Python `test_the_wire_tells_a_place_s_limits.py`, Rust `place_limits_on_the_wire.rs`, `kiln.rs`).

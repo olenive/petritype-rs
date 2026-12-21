@@ -199,8 +199,7 @@ pub struct Place {
     pub group: Option<String>,
     /// The most tokens the place may hold, its own limit, 1 or more
     /// (§5.1); written exactly for a place that declares one, a port listed
-    /// in a subnet place's `ports` included. Not the state's `capacity`,
-    /// which is the loaded net's in threads.
+    /// in a subnet place's `ports` included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capacity: Option<u32>,
     /// The fewest tokens a token may leave behind in the place (§5.1);
@@ -346,8 +345,8 @@ pub struct Transition {
     /// transition alone, beside `batch_at_least`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_at_most: Option<BatchAtMost>,
-    /// How many calls of its transition function are counted for each
-    /// thread of a run's capacity, each running on a thread of its own, at
+    /// How many calls of its transition function count as one thread
+    /// against the thread limit, each running on a thread of its own, at
     /// least 1 (§5.1).
     pub per_thread: u32,
     /// Its priority (§5.1): a number, 0 for one that

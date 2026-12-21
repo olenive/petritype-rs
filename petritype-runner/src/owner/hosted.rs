@@ -114,7 +114,7 @@ impl Owner {
         // A token the host put in or a firing produced may carry nets
         // nobody has seen: their enabled sets are taken silently (§7.2).
         let live = loaded.know_new();
-        // The capacity in threads is the program's last call that launched,
+        // The thread limit is the program's last call that launched,
         // whether anyone listens or not.
         loaded.threads = loaded.net.threads().get() as u64;
         // Each firing is counted in the progress of the net it was in alone

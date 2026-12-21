@@ -23,9 +23,11 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
 4. A net is at rest when nothing more will happen in it without an input
    from outside. A run that is not meant to go on until stopped, and has
    no instant to run until (`time.md`), ends at a limit it was given or
-   once nothing it can launch or land remains. A run lands every firing
-   in flight in its net and in every net inside it, whoever launched it.
-   While it goes, a firing that fails there ends it, whoever launched or
+   once nothing it can launch or land remains. A run about to end or to
+   sleep (`time.md` 21) asks nothing again: it rests on its round's
+   answers (`nets-and-tokens.md` 14). A run lands every firing in flight
+   in its net and in every net inside it, whoever launched it. While it
+   goes, a firing that fails there ends it, whoever launched or
    landed the firing, unless a cancel that was asked for, or that an
    arc declares, failed it, or its failure switched its transition off
    (rule 28): the run launches nothing more, lands what is in flight,
@@ -105,9 +107,11 @@ Drawn: `waits for launch` in the transition's box.
     its own, in which none has been stated. A firing launches only when
     its function fits within the limit; otherwise a fire that names its
     transition is refused, and in a step or a run the transition waits,
-    firable, its tokens in their places. An async firing takes no thread
-    of the library's and counts against nothing but its transition's
-    auto-concurrency.
+    firable, its tokens in their places. Where the machine gives no thread
+    while a call counts, no function that needs one fits in the tree until
+    the net next records how a try on a thread ended. An async firing
+    takes no thread of the library's and counts against nothing but its
+    transition's auto-concurrency.
 16. A transition may count each call of its transition function as a
     share of a thread, so that several run for each thread counted; each
     still runs on a thread of its own. A share declared for an async

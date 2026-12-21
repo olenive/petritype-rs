@@ -2044,7 +2044,8 @@ fn worker_ids(h: &mut H, depth: usize) -> Vec<String> {
 
 /// A `fire` of a transition that would consume a carrier whose net has a
 /// firing reserved, at depth 0 and one level deeper, is `carrier_busy`,
-/// naming the reservation; once it is cancelled, the fire launches.
+/// naming the reservation and its net, and the net the token carries where
+/// that is another, by nested id; once it is cancelled, the fire launches.
 #[test]
 fn a_fire_that_would_consume_a_carrier_with_a_reservation_is_carrier_busy() {
     for depth in [0, 1] {
@@ -2056,9 +2057,16 @@ fn a_fire_that_would_consume_a_carrier_with_a_reservation_is_carrier_busy() {
         let refused = h.error("fire", json!({"transition": "Eat"}));
         assert_eq!(refused["code"], "carrier_busy", "depth {depth}: {refused}");
         let message = refused["message"].as_str().unwrap();
+        let worker = format!("the net with nested_id {}", ids.last().unwrap());
+        let net = match depth {
+            0 => worker,
+            _ => format!("{worker}, a net inside the net with nested_id {}", ids[0]),
+        };
         assert!(
-            message.contains("a firing of transition \"Work\" is reserved in net")
-                && message.contains("which a token it would take at place \"Dock\" carries"),
+            message.contains(&format!(
+                "a firing of transition \"Work\" is reserved in {net}, which a token it would \
+                 take at place \"Dock\" carries"
+            )),
             "depth {depth}: {message}"
         );
         h.result(

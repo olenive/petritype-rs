@@ -16,7 +16,7 @@ use crate::registry::Hosting;
 use crate::time::iso8601;
 use crate::translate;
 
-use super::address::{Found, Target, descend, descend_mut, inner_address};
+use super::address::{Found, Level, Target, descend, descend_mut, inner_address};
 use super::args::{Args, flag, optional, optional_string, u64_arg};
 use super::clock::next_due_of;
 use super::dispatch::Method;
@@ -264,7 +264,7 @@ impl Owner {
             Ok(Some(Ok(firing))) => firing,
             Ok(Some(Err(error))) => {
                 self.tell_now(None, None, out);
-                return Err(self.refusal(act, &error).answer);
+                return Err(self.refusal(act, &found.levels, &error).answer);
             }
             Ok(None) => {
                 self.tell_now(None, None, out);
@@ -354,7 +354,7 @@ impl Owner {
         self.tell_now(None, None, out);
         let firing = match called {
             Ok(Some(Ok(firing))) => firing,
-            Ok(Some(Err(error))) => return Err(self.refusal(act, &error).answer),
+            Ok(Some(Err(error))) => return Err(self.refusal(act, &found.levels, &error).answer),
             Ok(None) => {
                 return Err(RpcError::new(
                     ErrorCode::UnknownNet,
@@ -406,15 +406,17 @@ impl Owner {
     ) -> Result<R, RpcError> {
         match called {
             Ok(Ok(made)) => Ok(made),
-            Ok(Err(error)) => Err(self.refusal(act, &error).answer),
+            Ok(Err(error)) => Err(self.refusal(act, &[], &error).answer),
             Err(panic) => Err(panicked(act, panic.as_ref()).answer),
         }
     }
 
-    /// The answer to a launch `act` that the net refused with `error`
-    /// (PROTOCOL.md §6.3): its code, and the library's words after what was
-    /// refused; a failure before any launch is `net_function_failed`.
-    pub(super) fn refusal(&self, act: &str, error: &NetError) -> Refusal {
+    /// The answer to a launch `act` that the net `levels` lead to refused
+    /// with `error` (PROTOCOL.md §6.3): its code, and the library's words
+    /// after what was refused, each net inside named as the wire names it
+    /// ([`said`](Loaded::said)); a failure before any launch is
+    /// `net_function_failed`.
+    pub(super) fn refusal(&self, act: &str, levels: &[Level], error: &NetError) -> Refusal {
         let code = code_of(CoreError::Net(error));
         let (text, error_type) = match error {
             NetError::SelectionFailed(failed) => {
@@ -426,7 +428,7 @@ impl Owner {
             NetError::NotDue(refused) if refused.net == self.loaded_ref().net.id() => {
                 (self.loaded_ref().not_due_text(refused), "error")
             }
-            other => (other.to_string(), "error"),
+            other => (self.loaded_ref().said(levels, other), "error"),
         };
         let message = if code == ErrorCode::NetFunctionFailed {
             format!("{act} met an error before any launch: {text}")
@@ -484,7 +486,7 @@ impl Owner {
         self.tell_now(after.as_ref(), started, out);
         match called {
             Ok(Ok(fired)) => Ok(fired),
-            Ok(Err(error)) => Err(self.refusal(act, &error)),
+            Ok(Err(error)) => Err(self.refusal(act, &[], &error)),
             Err(panic) => Err(panicked(act, panic.as_ref())),
         }
     }
@@ -743,6 +745,7 @@ impl Owner {
         if let Some(refused) = net.function_ending_runs() {
             let refusal = self.refusal(
                 "the run's next firing",
+                &[],
                 &petritype::NetError::FunctionStillRunning(refused),
             );
             self.stop_on(refusal.error_type, refusal.answer.message, out);
@@ -901,7 +904,8 @@ impl Owner {
             petritype::Waiting::Clock(_) => next_due_of(net),
             _ => None,
         };
-        let said = super::waiting::wire(net, &[], None, &waiting);
+        let loaded = (net.id(), self.loaded_ref().name);
+        let said = super::waiting::wire(net, &[], None, loaded, &waiting);
         self.stop_for("waiting", next_due, Some(said), out);
     }
 
@@ -1012,7 +1016,9 @@ impl Owner {
         let loaded = self.loaded_mut();
         loaded.idle = true;
         let now = loaded.net.now();
-        let waiting = waiting.map(|waiting| super::waiting::wire(&loaded.net, &[], None, &waiting));
+        let named = (loaded.net.id(), loaded.name);
+        let waiting =
+            waiting.map(|waiting| super::waiting::wire(&loaded.net, &[], None, named, &waiting));
         push(
             out,
             Notification::Idle {

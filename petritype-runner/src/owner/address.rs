@@ -464,6 +464,44 @@ pub(super) fn descend<'a>(net: &'a Net, levels: &[Level]) -> Option<&'a Net> {
     })
 }
 
+/// The net one step of the core's way down leads to from `net`: a subnet
+/// place's subnet, or the net of that name a token carries, where the
+/// place keeps it or a firing took it, as the core steps.
+pub(super) fn step_into<'a>(net: &'a Net, step: &petritype::PathStep) -> Option<&'a Net> {
+    match step {
+        petritype::PathStep::Token {
+            place,
+            token,
+            net: named,
+            ..
+        } => net
+            .nested(*place, *token)
+            .or_else(|| net.taken_token(*place, *token)?.nested())
+            .and_then(|nets| {
+                nets.into_iter()
+                    .find(|(name, _)| name == named)
+                    .map(|(_, inner)| inner)
+            }),
+        petritype::PathStep::Subnet { place } => net.subnet(*place),
+        _ => None,
+    }
+}
+
+/// The net each step of the core's way down `steps` leads to from `net`
+/// ([`step_into`]), in order, as far as the way leads.
+pub(super) fn along<'a>(net: &'a Net, steps: &[petritype::PathStep]) -> Vec<&'a Net> {
+    let mut nets = Vec::with_capacity(steps.len());
+    let mut at = net;
+    for step in steps {
+        let Some(next) = step_into(at, step) else {
+            break;
+        };
+        nets.push(next);
+        at = next;
+    }
+    nets
+}
+
 /// Calls `f` with the net `levels` lead to, mutably, through
 /// `Net::nested_scope` or `Net::subnet_scope` at every level, so that what
 /// `f` did there is lifted level by level into the outer log as each scope

@@ -1,19 +1,22 @@
 //! The nets the core's text names by id, named as the wire names them: the
 //! text of a failed firing, which the core writes with the names this
 //! runner gives it
-//! ([`Net::drain_events_naming`](petritype::Net::drain_events_naming)), and
-//! a choice that could not be made; and the refusals of a change to a net a
-//! firing holds and of a launch of nothing reserved, which the runner words
-//! itself.
+//! ([`Net::drain_events_naming`](petritype::Net::drain_events_naming)), a
+//! choice that could not be made, and the core's refusals that name the
+//! nets of a way down or a net around; and the refusals of a change to a
+//! net a firing holds and of a launch of nothing reserved, which the runner
+//! words itself.
 
 use std::collections::HashMap;
 
-use petritype::{Event, Holder, Net, NetId, NetMention, NotReserved, SelectionFailed};
+use petritype::{
+    Event, Holder, Net, NetError, NetId, NetMention, NotReserved, PathStep, SelectionFailed,
+};
 
-use crate::errors::WireNet;
+use crate::errors::{CoreError, Named, WireNet, code_of, renamed};
 use crate::protocol::ErrorCode;
 
-use super::address::{Found, Level, descend, find, walk_all_held};
+use super::address::{Found, Level, along, descend, find, walk_all_held};
 use super::placed::{self, Placed};
 use super::{Inner, Loaded, RpcError};
 
@@ -22,6 +25,31 @@ use super::{Inner, Loaded, RpcError};
 const AS_CHOSEN: &str = "its firings launch as they are chosen";
 
 impl Loaded {
+    /// The words of `error`, a refusal of the core's that a request to the
+    /// net `levels` lead to met: the core's, with each net inside that they
+    /// name by the core's name for it, `net "NetId(9)"` or `net "Cabin"`,
+    /// named as the wire names it (PROTOCOL.md §3), the loaded net by the
+    /// name `load` gave it ([`said_nets`]).
+    pub(super) fn said(&self, levels: &[Level], error: &NetError) -> String {
+        let words = error.to_string();
+        let Some(asked) = descend(&self.net, levels) else {
+            return words;
+        };
+        let loaded = (self.net.id(), self.name);
+        let nets: Vec<(&str, Named)> = said_nets(&self.net, asked, error)
+            .into_iter()
+            .map(|(lead, net)| (lead, Named::in_tree(net, loaded)))
+            .collect();
+        renamed(&words, &nets)
+    }
+
+    /// The answer to a request to the net `levels` lead to that the core
+    /// refused with `error`: its code, and its words as
+    /// [`said`](Loaded::said) gives them.
+    pub(super) fn refused(&self, levels: &[Level], error: &NetError) -> RpcError {
+        RpcError::new(code_of(CoreError::Net(error)), self.said(levels, error))
+    }
+
     /// Every event the loaded net has logged, drained, the text of each
     /// failure in this runner's words: each net it names as the wire names
     /// it, and each place and transition by its name alone. Read before the
@@ -282,6 +310,72 @@ fn wire_of(
     }
 }
 
+/// The nets the words of `error`, a refusal of the core's to a request made
+/// of `asked`, a net of the tree `outer` heads, name by the core's name for
+/// each, in the order they name them, each with the words just before it:
+/// those of a way down from `asked` ([`way_nets`]), to the firing that holds
+/// or reads a token, to a firing reserved or in flight, to a transition that
+/// found no thread or executor, or to each abandoned function the refusal
+/// names; those of the way down from `outer` to a transition due; and the
+/// net around `asked` whose transition holds it still. None for a refusal
+/// whose words name no net.
+pub(super) fn said_nets<'a>(
+    outer: &'a Net,
+    asked: &'a Net,
+    error: &NetError,
+) -> Vec<(&'static str, &'a Net)> {
+    match error {
+        NetError::CarrierBusy { path, .. }
+        | NetError::TokensBeingRead { path, .. }
+        | NetError::BeingRead { path, .. }
+        | NetError::InFlight { path, .. } => way_nets(asked, path),
+        // A function in a net around, whose way is empty, names no net.
+        NetError::FunctionStillRunning(refused) => std::iter::once(refused)
+            .chain(&refused.also)
+            .flat_map(|each| way_nets(asked, &each.path))
+            .collect(),
+        NetError::ThreadUnavailable(refused) => way_nets(asked, &refused.path),
+        NetError::NoSpawner(refused) => way_nets(asked, &refused.path),
+        NetError::WaitWouldBlock(refused) => way_nets(asked, &refused.path),
+        NetError::NetHeld(held) => {
+            let around = if held.net == outer.id() {
+                Some(outer)
+            } else {
+                find(outer, |net| net.id() == held.net).map(|(_, net)| net)
+            };
+            around.map(|net| vec![("of ", net)]).unwrap_or_default()
+        }
+        // The way down to the transition due, which the core words but
+        // does not give, runs from the loaded net, as the walk's does.
+        NetError::DueFirst(due) => {
+            let Some((found, net)) = find(outer, |net| net.id() == due.net) else {
+                return Vec::new();
+            };
+            let carrier = descend(outer, &found.levels[..1]).filter(|_| found.levels.len() > 1);
+            std::iter::once(("in ", net))
+                .chain(carrier.map(|carrier| ("inside ", carrier)))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The nets the core's words for a way down `path` from `asked` name, as
+/// they name them: the net it leads to, ` in net "Worker"`, and, for a way
+/// of more than one step, the net its first step leads to, `, a net inside
+/// net "Middle"`. None for an empty way, and for one that leads to no net.
+fn way_nets<'a>(asked: &'a Net, path: &[PathStep]) -> Vec<(&'static str, &'a Net)> {
+    let nets = along(asked, path);
+    if nets.len() != path.len() {
+        return Vec::new();
+    }
+    match nets.as_slice() {
+        [] => Vec::new(),
+        [only] => vec![("in ", *only)],
+        [first, .., last] => vec![("in ", *last), ("inside ", *first)],
+    }
+}
+
 /// `items` as a list in a sentence: `a`, `a and b`, `a, b and c`.
 fn listed(items: &[String]) -> String {
     match items {
@@ -348,7 +442,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use petritype::{Net, NetBuilder, ReadArc};
+    use petritype::{Lent, Net, NetBuilder, ReadArc, TakeArc};
     use serde_json::{Value, json};
 
     use crate::protocol::Request;
@@ -459,5 +553,110 @@ mod tests {
             ask(&mut owner, "5", "inject", inject)["result"]["status"],
             "injected"
         );
+    }
+
+    /// `Tower` holds a keeper's net, whose `Rooms` holds a net whose `Watch`
+    /// takes the token of `Lamp`, its transition function telling `started`
+    /// it has started, then waiting until `go` hears.
+    fn lighthouse(
+        started: &mpsc::Sender<()>,
+        go: &Arc<Mutex<mpsc::Receiver<()>>>,
+    ) -> Result<Net, LoadError> {
+        let mut b = NetBuilder::new();
+        let lamp = b.place::<u32>("Lamp");
+        b.seed(lamp, [1]);
+        let go = Arc::clone(go);
+        let started = started.clone();
+        b.transition(
+            "Watch",
+            (TakeArc::new(lamp).named("lamp"),),
+            (),
+            move |_: Lent<u32>| {
+                let _ = started.send(());
+                let _ = go.lock().unwrap().recv_timeout(PATIENCE);
+            },
+        );
+        let room = b.build()?;
+        let mut b = NetBuilder::new();
+        let rooms = b.place_nested::<Net>("Rooms");
+        b.seed(rooms, [room]);
+        let keeper = b.build()?;
+        let mut b = NetBuilder::new();
+        let tower = b.place_nested::<Net>("Tower");
+        b.seed(tower, [keeper]);
+        Ok(b.build()?)
+    }
+
+    /// The nested id of the net of the first token of `place` in the state
+    /// an answer gives.
+    fn nested_id(answer: &Value, place: &str) -> String {
+        answer["result"]["marking"]["places"][place]["tokens"][0]["nets"][0]["nested_id"]
+            .as_str()
+            .expect("a nested id")
+            .to_owned()
+    }
+
+    /// A run refused for a function abandoned in a net inside names that
+    /// net, and the net its way down enters first, by nested id, as a
+    /// request addresses them.
+    #[test]
+    fn a_run_refused_for_a_function_abandoned_inside_names_its_nets() {
+        let (go, heard) = mpsc::channel::<()>();
+        let heard = Arc::new(Mutex::new(heard));
+        let (started, starts) = mpsc::channel::<()>();
+        let entry = NetEntry::new("lighthouse", move |_: &Params| lighthouse(&started, &heard));
+        let mut owner = Owner::new(vec![entry], Default::default(), Duration::from_secs(30));
+        let (returned, wake) = mpsc::channel::<()>();
+        owner.wake_on_return(move || {
+            let _ = returned.send(());
+        });
+        ask(
+            &mut owner,
+            "1",
+            "load",
+            json!({"net": "lighthouse", "threads": 2}),
+        );
+        let keeper = nested_id(&ask(&mut owner, "2", "get_state", json!({})), "Tower");
+        let room = nested_id(
+            &ask(&mut owner, "3", "get_state", json!({"nested_id": keeper})),
+            "Rooms",
+        );
+        // Launched by the program inside, then cancelled once its function
+        // has started, so that the function runs on, abandoned.
+        let loaded = owner.loaded.as_mut().expect("loaded");
+        let tower = loaded.net.place_named("Tower").expect("Tower");
+        let (token, _) = loaded.net.tokens(tower).next().expect("a keeper");
+        loaded
+            .net
+            .nested_scope(tower, token, |nets| {
+                let keeper = &mut *nets[0].1;
+                let rooms = keeper.place_named("Rooms").expect("Rooms");
+                let (token, _) = keeper.tokens(rooms).next().expect("a room");
+                keeper
+                    .nested_scope(rooms, token, |nets| {
+                        let room = &mut *nets[0].1;
+                        let watch = room.transition_named("Watch").expect("Watch");
+                        room.fire(watch).expect("Watch fires").expect("named");
+                        starts.recv_timeout(PATIENCE).expect("the function starts");
+                        room.cancel_in_flight();
+                    })
+                    .expect("the room's net");
+            })
+            .expect("the keeper's net");
+        assert!(loaded.net.function_ending_runs().is_some(), "abandoned");
+
+        assert_eq!(
+            ask(&mut owner, "4", "start", json!({}))["error"],
+            json!({"code": "function_still_running", "message": format!(
+                "the net launches nothing while the function of firing 1 of transition \"Watch\" \
+                 in the net with nested_id {room}, a net inside the net with nested_id {keeper}, \
+                 which token 0 at place \"Tower\" carries, has not returned: it was abandoned \
+                 when its firing was cancelled"
+            )})
+        );
+
+        go.send(()).unwrap();
+        wake.recv_timeout(PATIENCE).expect("the function returns");
+        owner.handle(Input::Returned);
     }
 }

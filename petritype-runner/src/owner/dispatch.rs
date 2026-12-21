@@ -513,7 +513,7 @@ impl Owner {
                 // off when its firing fails, and waits for the others.
                 if let Some(refused) = self.loaded_ref().net.function_ending_runs() {
                     let refused = petritype::NetError::FunctionStillRunning(refused);
-                    return Err(RpcError::core(crate::errors::CoreError::Net(&refused)));
+                    return Err(self.loaded_ref().refused(&[], &refused));
                 }
                 let loaded = self.loaded_mut();
                 loaded.running = true;

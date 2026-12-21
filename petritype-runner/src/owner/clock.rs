@@ -147,7 +147,7 @@ impl Owner {
             }
             (None, None) => self.loaded_mut().net.advance(),
         };
-        let reading = advanced.map_err(|error| clock_refused(&error))?;
+        let reading = advanced.map_err(|error| self.loaded_ref().refused(&[], &error))?;
         self.tell_advanced(out);
         respond(out, id, serde_json::json!({ "now": iso8601(reading) }));
         Ok(())

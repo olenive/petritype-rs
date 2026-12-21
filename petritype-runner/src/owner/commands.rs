@@ -9,7 +9,7 @@ use petritype::control::Pressed;
 use petritype::{Clock, Command, CommandError, Event, JsonCommand, Net, NetError, PressError};
 use serde_json::{Value, json};
 
-use crate::errors::CoreError;
+use crate::errors::{CoreError, Named, code_of, renamed};
 use crate::protocol::{self, ErrorCode, Notification};
 use crate::registry::Params;
 use crate::translate::{self, Names};
@@ -207,7 +207,7 @@ impl Owner {
                 // control as a `launch` is and a cancel control as a
                 // `cancel` is, each naming the press.
                 PressError::Fire(error) | PressError::Launch(error) | PressError::Cancel(error) => {
-                    return Err(self.refusal(&act, &error).answer);
+                    return Err(self.refusal(&act, &[], &error).answer);
                 }
                 // A write at a port of a subnet a firing holds at its ports.
                 PressError::Write(NetError::SubnetHeld {
@@ -223,8 +223,15 @@ impl Owner {
                     ));
                 }
                 // Any other refusal by its own code, a function's in its own
-                // words.
-                error => return Err(RpcError::core(CoreError::Press(&error))),
+                // words, a write's with each net inside named as the wire
+                // names it.
+                error => {
+                    let message = match &error {
+                        PressError::Write(refused) => self.loaded_ref().said(&[], refused),
+                        error => error.to_string(),
+                    };
+                    return Err(RpcError::new(code_of(CoreError::Press(&error)), message));
+                }
             },
             Err(panic) => {
                 return Err(RpcError::new(
@@ -427,15 +434,21 @@ impl Owner {
             Ok(Ok(mut net)) => match net.set_clock(clock.clone()) {
                 Ok(()) => net,
                 // A net the factory hands back with a firing reserved or in
-                // flight cannot be given the clock the request names.
+                // flight cannot be given the clock the request names. The
+                // nets inside it are named as nets that are not loaded.
                 Err(error @ NetError::InFlight { .. }) => {
+                    let nets: Vec<(&str, Named)> = super::naming::said_nets(&net, &net, &error)
+                        .into_iter()
+                        .map(|(lead, inner)| (lead, Named::not_loaded(inner)))
+                        .collect();
+                    let said = renamed(&error.to_string(), &nets);
                     respond_error(
                         out,
                         id,
                         RpcError::new(
                             ErrorCode::InvalidParams,
                             format!(
-                                "a firing of the net is reserved or in flight ({error}), and a \
+                                "a firing of the net is reserved or in flight ({said}), and a \
                                  clock is given only to a net at rest"
                             ),
                         ),

@@ -280,7 +280,7 @@ impl Named {
     pub(crate) fn new(net: &Net, loaded: Option<&'static str>) -> Named {
         let template = net.template();
         Named {
-            core: template.map_or_else(|| format!("{:?}", net.id()), str::to_owned),
+            core: core_name(net),
             wire: match loaded {
                 Some(name) => WireNet::Loaded(name),
                 None => WireNet::Inner {
@@ -290,6 +290,59 @@ impl Named {
             },
         }
     }
+
+    /// `net`, of the tree of the loaded net `loaded`, given by its id and
+    /// the name `load` gave it: that net by its name, and any other as a
+    /// net inside.
+    pub(crate) fn in_tree(net: &Net, (id, name): (NetId, &'static str)) -> Named {
+        Named::new(net, (net.id() == id).then_some(name))
+    }
+
+    /// `net`, which is not loaded: one a factory handed back, or a net
+    /// inside it.
+    pub(crate) fn not_loaded(net: &Net) -> Named {
+        Named {
+            core: core_name(net),
+            wire: WireNet::NotLoaded {
+                template: net.template().map(str::to_owned),
+            },
+        }
+    }
+
+    /// How the wire names it.
+    pub(crate) fn wire(&self) -> &WireNet {
+        &self.wire
+    }
+}
+
+/// The core's name for `net` in its sentences: its template, or its id's
+/// `Debug` form.
+fn core_name(net: &Net) -> String {
+    net.template()
+        .map_or_else(|| format!("{:?}", net.id()), str::to_owned)
+}
+
+/// `words`, a sentence of the core's, with each net of `nets`, in the order
+/// the sentence names them, named as the wire names it: where the core
+/// writes `{lead}net {core:?}`, `lead` being the words just before, as in
+/// `in net "NetId(9)"`, the sentence says `{lead}` and the wire's name. A
+/// net not found after the one before it is left in the core's words, and
+/// so is every net after it.
+pub(crate) fn renamed(words: &str, nets: &[(&str, Named)]) -> String {
+    let mut said = String::with_capacity(words.len());
+    let mut rest = words;
+    for (lead, named) in nets {
+        let core = format!("{lead}net {:?}", named.core);
+        let Some(at) = rest.find(&core) else {
+            break;
+        };
+        said.push_str(&rest[..at]);
+        said.push_str(lead);
+        said.push_str(&named.wire.to_string());
+        rest = &rest[at + core.len()..];
+    }
+    said.push_str(rest);
+    said
 }
 
 /// The nets a refusal of a request's write can name: the net written to,

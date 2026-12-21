@@ -391,7 +391,7 @@ Why a subnet is held by a place, and why groups, is in
   moments: landing never waits, no firing is reversed, and no place goes
   over its capacity. A taken token keeps its room, so a failed firing's
   tokens always fit back. So a place can refuse a token while it looks
-  empty, which a viewer shows; a net that wants a producer and a consumer
+  empty, which a drawing shows (`2 out`); a net that wants a producer and a consumer
   to overlap adds one to the capacity. Not taken: a failed firing that
   keeps its tokens until a caller retries, puts back or discards, which
   changes every failure in every net.

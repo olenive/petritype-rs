@@ -1,5 +1,4 @@
-//! The DESIGN §4.5 coloured-balls shape, with the corrections the
-//! implementation made to the sketch there: `placement_function` wraps the
+//! The DESIGN §4.5 coloured-balls shape: `placement_function` wraps the
 //! *transition function* rather than the `TransitionBuilder` (by the time
 //! `transition()` returns, the transition function's return type has been
 //! erased, and the placement function is handed exactly what the transition

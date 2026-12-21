@@ -464,7 +464,7 @@ impl Net {
             let place = PlaceId(index as u32);
             for mut token in tokens {
                 // What an incoming token's inner nets logged while they were
-                // being rebuilt is setup, as for a seed (DESIGN §6.6).
+                // being rebuilt is setup, as for a seed (DESIGN §9).
                 if let Some(nested) = nested {
                     forget_inner_events(nested, &mut token);
                 }

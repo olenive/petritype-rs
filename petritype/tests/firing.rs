@@ -1062,11 +1062,12 @@ fn two_takes_share_a_place_and_so_do_a_take_and_a_read() {
     assert_eq!(value.downcast_ref::<u32>(), Some(&3));
 }
 
-/// DESIGN §6.6: a transition function keeps no state between firings, so a
-/// net that does a function's work is a token it takes and passes on. A
-/// carried net fires on its own turn, never in a function's: `Feed` puts
-/// work in at one port, the net does it on its turns, and `Collect`,
-/// enabled once there is something at the other port, takes it out.
+/// DESIGN §4.4, §6.6: a transition function keeps no state between
+/// firings, so a net that does a function's work is a token it takes and
+/// passes on. A carried net fires on its own turn, never in a function's:
+/// `Feed` puts work in at one port, the net does it on its turns, and
+/// `Collect`, enabled once there is something at the other port, takes it
+/// out.
 #[test]
 fn a_net_carried_by_a_token_does_a_transition_function_s_work_on_its_own_turns() {
     // The inner net triples whatever is put into its input place. The

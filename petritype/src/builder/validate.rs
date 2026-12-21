@@ -1114,7 +1114,7 @@ impl NetBuilder {
             let nested = net.places[index].meta.nested;
             for mut token in tokens {
                 // Whatever a seeded token's inner nets logged while they were
-                // being set up is setup too (DESIGN §6.6).
+                // being set up is setup too (DESIGN §4.1).
                 if let Some(nested) = nested {
                     forget_inner_events(nested, &mut token);
                 }

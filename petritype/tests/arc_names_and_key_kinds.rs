@@ -1,5 +1,5 @@
 //! Integration tests for arcs in their declared form
-//! (`dev-docs/API_MODEL.md`): every arc named, the names reported and
+//! (`rules/arcs.md`): every arc named, the names reported and
 //! checked at build, a `same_key` on an arc that hands a list refused, a
 //! filter on a read or a survey arc and a least on a reset or a survey arc
 //! built; and for keys

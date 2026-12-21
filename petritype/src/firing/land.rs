@@ -754,11 +754,10 @@ impl Net {
         // carried on with the stand-ins it was left with.
         drop(kept);
 
-        // Rule 2 of DESIGN §6.6: what the transition function wrote into a
-        // nested token that landed is logged before the event that ends the
-        // firing, under the place and the id that event announces for it.
-        // An observer that panics as they are told does so once the firing
-        // has landed whole.
+        // What the transition function wrote into a nested token that
+        // landed is logged before the event that ends the firing, under the
+        // place and the id that event announces for it. An observer that
+        // panics as they are told does so once the firing has landed whole.
         let ((), lifting) = self.keeping_panics(|net| {
             for (place, token) in carrying {
                 net.lift(place, token);

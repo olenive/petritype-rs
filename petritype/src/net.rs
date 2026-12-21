@@ -1877,7 +1877,7 @@ impl Net {
 
     /// Tells the observers a caller's token arrived in `place`, then what a
     /// nested token's nets did before it arrived, which they say only once
-    /// its arrival has been told (DESIGN §6.6, rule 3).
+    /// its arrival has been told.
     fn announce(&mut self, place: PlaceId, token: TokenId) {
         self.emit(|| Event::Added {
             place,
@@ -2127,7 +2127,7 @@ impl Net {
             firing: None,
         });
         // What the incoming value's nets logged comes after the `Mutated`,
-        // under the id it takes (DESIGN §6.6, rule 3).
+        // under the id it takes.
         self.lift(place, token);
         Ok(())
     }

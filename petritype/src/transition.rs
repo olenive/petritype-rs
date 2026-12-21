@@ -55,11 +55,10 @@ pub(crate) enum ArgSource {
 /// One transition as the net holds it, with its transition function's types
 /// erased.
 ///
-/// There is no `routing` field, although DESIGN §4.4 lists one: a function
-/// that routes its outputs by type resolves its `TypeId -> output index`
-/// table when it is declared and the erased function captures it, so the
-/// net itself stores nothing about routing and firing costs one lookup
-/// either way.
+/// There is no `routing` field: a function that routes its outputs by type
+/// resolves its `TypeId -> output index` table when it is declared and the
+/// erased function captures it, so the net itself stores nothing about
+/// routing and firing costs one lookup either way.
 pub(crate) struct TransitionSlot {
     /// The name given in the builder; unique within a net.
     pub(crate) name: String,
@@ -165,8 +164,9 @@ pub(crate) struct TransitionSlot {
     /// enabled only while there are fewer than its
     /// [`auto_concurrency`](TransitionSlot::auto_concurrency).
     pub(crate) flights: Vec<Flight>,
-    /// The most of its firings that may be in flight at once, at least 1
-    /// once the net is built ([`TransitionBuilder::auto_concurrency`]).
+    /// The most of its firings that may be reserved, in flight or between
+    /// tries at once, at least 1 once the net is built
+    /// ([`TransitionBuilder::auto_concurrency`]).
     pub(crate) auto_concurrency: u32,
     /// Its batch firing, as declared ([`TransitionBuilder::batch`]), or
     /// `None` for a transition that fires one time a firing.
@@ -1638,9 +1638,9 @@ impl TransitionBuilder<'_> {
         self
     }
 
-    /// Lets up to `firings` firings of this transition be in flight at
-    /// once: its auto-concurrency, 1 unless this says more. A
-    /// transition with that many in flight is not
+    /// Lets up to `firings` firings of this transition be reserved, in
+    /// flight or between tries at once: its auto-concurrency, 1 unless this
+    /// says more. A transition with that many is not
     /// [enabled](crate::Net::enabled) until one lands or fails. Above 1, no
     /// order is promised between its firings, and two of them may read one
     /// token. A second call replaces the first.

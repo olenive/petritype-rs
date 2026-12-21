@@ -1,4 +1,4 @@
-//! Input arcs with a filter (DESIGN §8.3, "Arcs with a filter").
+//! Input arcs with a filter (DESIGN §8.3, "An arc with a filter").
 //!
 //! A `TakeArc` with a filter takes, and a `ReadArc` with a filter lends, the first
 //! token in queue order whose keys a filter accepts, leaving every other

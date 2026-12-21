@@ -1,5 +1,6 @@
 //! Shop: a survey arc, which reads a place that may be empty (DESIGN §4.4),
-//! and a library function wired into a net by field name (DESIGN §4.5).
+//! and a library function wired into a net by field name (DESIGN §4.4,
+//! §4.5).
 //!
 //! The conformance net `shop` of the shared protocol (`PROTOCOL.md` §11),
 //! which lives in [`net`] so that a runner can carry the same file. A shop

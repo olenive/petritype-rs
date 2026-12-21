@@ -725,7 +725,7 @@ mod tests {
 
     /// One firing in the order the net's choice took, here or inside, before
     /// places had stepping rules: the net's own choice, which a
-    /// [`Net::step`] within a capacity of one thread launches alone, waited
+    /// [`Net::step`] within a thread limit of one launches alone, waited
     /// for, and, when it fired nothing, its nested places in declaration
     /// order, their tokens oldest first, each token's nets in order, each of
     /// them in this same order one level down. Written on the public API

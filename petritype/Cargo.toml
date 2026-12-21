@@ -48,7 +48,7 @@ check-kept-answers = []
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(petritype_workspace)"] }
 
-# The first eight examples port the Python acceptance set (DESIGN §14). Each one is
+# The first five examples port the Python acceptance set (DESIGN §14). Each one is
 # a program that runs its net and a test module that asserts what the Python
 # example asserted, so `cargo test` covers them as well as `cargo run`.
 [[example]]
@@ -94,7 +94,7 @@ test = true
 required-features = ["serde"]
 
 # Input arcs that accept an empty place (DESIGN §4.4), the survey, and
-# wiring by name (DESIGN §4.5): a shop pricing orders with whatever
+# wiring by name (DESIGN §4.4, §4.5): a shop pricing orders with whatever
 # promotions are running, its transition function a library function taking
 # a struct of inputs. The net itself is `examples/shop/net.rs`, the protocol's
 # conformance net `shop`, whose tokens go over the wire as JSON: hence the

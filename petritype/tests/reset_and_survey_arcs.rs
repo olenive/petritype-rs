@@ -1,4 +1,4 @@
-//! Input arcs that accept an empty place (DESIGN §4.4, §6.1).
+//! Input arcs that accept an empty place (DESIGN §4.4).
 //!
 //! A `ResetArc` takes, and a `SurveyArc` lends, every token in its place,
 //! zero or more, and neither holds its transition back. What is

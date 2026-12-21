@@ -76,8 +76,8 @@
 //!   event log and the final token ids depend on how long the transition
 //!   functions took. No more firings of a transition at a time than its
 //!   [auto-concurrency](crate::TransitionBuilder::auto_concurrency), 1
-//!   unless it says more: a transition with that many in flight is not
-//!   enabled.
+//!   unless it says more: a transition with that many reserved, in flight
+//!   or between tries is not enabled.
 //! - **A run is judged by a thread limit**, one number for the whole call,
 //!   the nets inside the net included ([below](self#nets-inside-the-net)):
 //!   `threads` for [`Mode::ConcurrentWith`], in force in the net's tree

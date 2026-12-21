@@ -351,8 +351,8 @@ impl Net {
     /// Calls `f` with the net a member names, mutably, and the level that
     /// leads to it, lent what this net lends it to observe it with; then
     /// lifts what that net had to tell into this net, as a deep step lifts a
-    /// member's firing (DESIGN §6.6, rule 1), and, if it changed, indexes
-    /// its token again. On a panic of `f` too, and then the panic goes on.
+    /// member's firing, and, if it changed, indexes its token again. On a
+    /// panic of `f` too, and then the panic goes on.
     ///
     /// The member is found by its token's id and its own id, wherever the
     /// token stands now: `None`, with `f` not called, when the token or the
@@ -615,8 +615,9 @@ impl Net {
     /// What one of a token's nets had to tell, lifted into this net, each
     /// event as an [`Event::Nested`] under the place and the id the token
     /// has, and then, if the net changed, the token indexed again: a key
-    /// may read the nets it carries (DESIGN §8.3). The events go first, so
-    /// that a key function that panics loses none of them.
+    /// may read the nets it carries (`rules/nets-and-tokens.md` 9). The
+    /// events go first, so that a key function that panics loses none of
+    /// them.
     pub(crate) fn lift_token(
         &mut self,
         place: PlaceId,

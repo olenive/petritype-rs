@@ -334,8 +334,8 @@ impl Net {
     /// Whether a firing of this one transition is in flight, launched: a
     /// reserved one is not. An unknown id is not in flight.
     ///
-    /// A transition with as many firings in flight or reserved as its
-    /// [auto-concurrency](crate::TransitionBuilder::auto_concurrency) is
+    /// A transition with as many firings reserved, in flight or between
+    /// tries as its [auto-concurrency](crate::TransitionBuilder::auto_concurrency) is
     /// never [enabled](Net::enabled), whatever its places hold and whatever
     /// its switch says; how many it has is its
     /// [counts](Net::transition_counts)' [`unended`](crate::Counts::unended).

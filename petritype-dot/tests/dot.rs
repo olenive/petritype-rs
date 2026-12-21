@@ -897,7 +897,7 @@ fn auto_concurrency_above_one_is_drawn_straight_after_the_name() {
     assert!(
         text.contains(concat!(
             r#"label="Cook\n×3\n[open]\n<rush>", tooltip="Cook: the transition's name\n"#,
-            r#"×3: auto-concurrency, up to 3 firings in flight at once\n"#,
+            r#"×3: auto-concurrency, up to 3 firings reserved, in flight or between tries at once\n"#,
             r#"[open]: guard, which must pass for the transition to be enabled\n"#,
             r#"<rush>: parameters the transition function reads"];"#,
         )),
@@ -918,7 +918,7 @@ fn auto_concurrency_above_one_is_drawn_straight_after_the_name() {
     assert!(
         svg.contains(
             "xlink:title=\"Cook: the transition&#39;s name&#10;\
-             ×3: auto&#45;concurrency, up to 3 firings in flight at once&#10;\
+             ×3: auto&#45;concurrency, up to 3 firings reserved, in flight or between tries at once&#10;\
              [open]: guard, which must pass for the transition to be enabled&#10;\
              &lt;rush&gt;: parameters the transition function reads\""
         ),
@@ -1005,7 +1005,7 @@ fn per_thread_is_drawn_after_the_auto_concurrency_and_before_the_priority() {
         text.contains(concat!(
             r#"label="Fetch\n×3\n10 per thread\npriority 5", "#,
             r#"tooltip="Fetch: the transition's name\n"#,
-            r#"×3: auto-concurrency, up to 3 firings in flight at once\n"#,
+            r#"×3: auto-concurrency, up to 3 firings reserved, in flight or between tries at once\n"#,
             r#"10 per thread: 10 calls of its transition function count as one thread against "#,
             r#"the thread limit, "#,
             r#"each running on a thread of its own\n"#,

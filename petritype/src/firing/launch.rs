@@ -344,7 +344,7 @@ impl Net {
         let index = transition.0 as usize;
         debug_assert!(
             self.transitions[index].room() > 0,
-            "an enabled transition has fewer firings in flight than its auto-concurrency"
+            "an enabled transition has fewer firings reserved, in flight or between tries than its auto-concurrency"
         );
         // The due instant a timed transition is chosen for, asked before
         // anything moves.

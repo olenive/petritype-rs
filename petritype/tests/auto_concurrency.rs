@@ -1,7 +1,8 @@
 //! Auto-concurrency: a transition declares the most of its
-//! firings that may be in flight at once, 1 unless it says more, and is
-//! enabled only while fewer are. Each firing lands or fails as itself, by
-//! its id, and the transition is in flight until its last one ends. The
+//! firings that may be reserved, in flight or between tries at once, 1
+//! unless it says more, and is enabled only while fewer are. Each firing
+//! lands or fails as itself, by its id, and the transition is in flight
+//! until its last one ends. The
 //! enabling degree counts the firings a transition could start now: the
 //! launch's own search made again with what each binding found would take
 //! set aside, over the tokens free now, up to what auto-concurrency allows.

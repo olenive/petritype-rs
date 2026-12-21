@@ -275,7 +275,8 @@ pub struct TransitionState {
     /// The on/off switch.
     pub switched_on: bool,
     /// Whether it could fire now: switched on, its arcs and guard
-    /// satisfied, and fewer firings in flight than its auto-concurrency.
+    /// satisfied, and fewer firings reserved, in flight or between tries
+    /// than its auto-concurrency.
     pub enabled: bool,
     /// How many more of its firings could start now.
     pub enabling_degree: u32,

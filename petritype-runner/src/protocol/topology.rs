@@ -330,8 +330,8 @@ pub struct Transition {
     /// another runtime's, reads as empty.
     #[serde(default)]
     pub detail: TransitionDetail,
-    /// The most of its firings that may be in flight at once, at least 1
-    /// (§5.1).
+    /// The most of its firings that may be reserved, in flight or between
+    /// tries at once, at least 1 (§5.1).
     pub auto_concurrency: u32,
     /// For a transition that fires in batches (§5.1), the fewest times
     /// each of its firings does it, 1 or more. Written for such a

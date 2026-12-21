@@ -345,7 +345,8 @@ impl TransitionSlot {
     }
 
     /// How many more of its firings its auto-concurrency lets start now: a
-    /// reserved firing counts against it as one in flight does.
+    /// firing reserved or between tries counts against it as one in flight
+    /// does.
     pub(crate) fn room(&self) -> u32 {
         self.auto_concurrency
             .saturating_sub(u32::try_from(self.flights.len()).unwrap_or(u32::MAX))
@@ -949,8 +950,8 @@ pub struct TransitionInfo<'a> {
     /// Whether a firing of this transition is in flight right now: one was
     /// launched and has not landed or failed yet.
     ///
-    /// A transition with as many firings in flight or reserved as its
-    /// [`auto_concurrency`](TransitionInfo::auto_concurrency) is not
+    /// A transition with as many firings reserved, in flight or between
+    /// tries as its [`auto_concurrency`](TransitionInfo::auto_concurrency) is not
     /// enabled, whatever its places hold. A diagram usually draws it
     /// differently: this is the transition that is *working*. A firing
     /// whose transition function has returned is in flight here until a
@@ -961,8 +962,9 @@ pub struct TransitionInfo<'a> {
     /// draws one with a reservation and nothing in flight apart: it waits
     /// for someone, and is not working.
     pub reserved: bool,
-    /// The most of its firings that may be in flight at once, 1 unless
-    /// [`TransitionBuilder::auto_concurrency`] said more.
+    /// The most of its firings that may be reserved, in flight or between
+    /// tries at once, 1 unless [`TransitionBuilder::auto_concurrency`] said
+    /// more.
     pub auto_concurrency: u32,
     /// For a transition that fires in batches
     /// ([`TransitionBuilder::batch`]), the fewest and the most times each

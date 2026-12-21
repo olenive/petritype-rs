@@ -446,7 +446,7 @@ let weigh = b.transition(
     parcels.iter().any(|p| p.weight > config.max_weight) // handed what it names, by reference
 }))
 .priority(1.0)                                           // or Priority::function(name, asks, f)
-.auto_concurrency(2)                                     // up to two firings in flight at once; 1 unless declared
+.auto_concurrency(2)                                     // up to two firings reserved, in flight or between tries at once; 1 unless declared
 .real_time_limit(Duration::from_secs(60))                // the net's, five minutes by default, unless declared
 // also .inline(), .per_thread(n), .waits_for_launch(), .tries(n), .timing(..), .reads_external_state(..)
 .id();                                                   // TransitionId, only if needed later

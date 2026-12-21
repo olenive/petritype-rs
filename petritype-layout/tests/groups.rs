@@ -1,6 +1,6 @@
-//! Groups in the layout (`dev-docs/group-spec.md` §4): open groups against
-//! the clusters by name prefix they replace, nets with no groups unchanged
-//! to the number, and closed groups.
+//! Groups in the layout (DESIGN §6.8): open groups against the clusters by
+//! name prefix they replaced, nets with no groups unchanged to the number,
+//! and closed groups.
 //!
 //! The pinned numbers at the bottom are what the layout computed at
 //! eb323d3, the commit before groups came to it, for the same nets: then

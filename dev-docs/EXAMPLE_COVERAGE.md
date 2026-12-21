@@ -2,32 +2,8 @@
 
 Every kind of case the libraries offer, against the Petri nets that contain
 it: the shared conformance nets, the examples of both libraries and the
-viewer's, on the `api-model` branches, kept up to date through timed
-transitions and stage 4's wire.
-Removed:
-
-- as showing nothing another net does not: Python `02_move_unmatched`,
-  `01_fill_place`, `01_distribute_by_types` and `realtime_sorter` (merged
-  into `parcel_sorter`), `read_arc_scaler` in both libraries, and Python
-  `fine_tune`, drawn and never run;
-- folded into the one shop, the same in both libraries: Rust's `pricing`
-  example and Python's `priced-shop`; what `pricing` showed beside its
-  wiring is in `transit`, `wildlife` and `petritype/tests/wiring.rs`;
-- folded into the one levels net (round 8b): each runner's own conformance
-  `levels`, which both libraries' levels example now is;
-- Rust's runner nets `parcel-fleet` and `parcel-intake`, with Rust's own
-  four transcripts over them, whose checks are now in the shared
-  transcripts and the runner's tests;
-- as teaching what the model rules out: Python `net_in_a_transition`, a net
-  built and run inside a transition function, where the drawing cannot
-  show it;
-- on Oleg's choice: the caching example in both libraries, whose Python net
-  kept its cache between firings; `coloured_balls` in both, a
-  single-mechanic net whose placement function transit also shows; and
-  Python's parcel toy, whose one mechanic of its own was a cadence kept by
-  hand, which timed transitions replace;
-- from the viewer: `oxygen`, whose two arcs for two alike tokens a weight
-  now states, and whose fan of arcs `ballroom` shows.
+viewer's. Nets that showed nothing another net did not, or taught what the
+model rules out, were removed; this file's history names them.
 
 **What it is for** (Oleg, 2026-12-04): to tidy the examples towards fewer
 nets that each show several mechanics, without losing any mechanic. So:
@@ -208,6 +184,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | An inline transition function (any other runs on a thread, or as a task where it is async) | roll-call [17] | | | |
 | Waits for its launch: reserved, then launched on request | traffic-light [08] (`Hold`), cellar [13] (`Inspect`), harbour [14] (`Settle`), post-office [19] (`Audit`) | traffic-light | traffic-light | |
 | A launch value read by the transition function | traffic-light [08] | traffic-light | traffic-light | |
+| A transition function's note, told with its landing | traffic-light [08] (`Hold`) | traffic-light | traffic-light | |
 | A reservation holding a read token, a taker waiting for it | traffic-light [08] | | | |
 | A reservation counting against the auto-concurrency | traffic-light [08], post-office [19] | | | |
 | A reservation of a switched-off transition: not launched, refused `not_enabled` by transition, by firing id and by a press, and standing with its room | kiln [28] (`Load`) | | | |
@@ -286,13 +263,13 @@ nets that each show several mechanics, without losing any mechanic. So:
 
 | Mechanic | Conformance nets (shared transcripts) | Python examples | Rust examples | Viewer |
 |---|---|---|---|---|
-| `describe` | all but [02]–[04], [21], [26], [27] | | | remote |
+| `describe` | all but [02]–[04], [21], [26], [27], [29], [31] | | | remote |
 | `load`, with factory parameters | slow-function Py, slow-office Rs (process tests only) | | | remote |
 | `get_state` and `get_place_tokens` (paged) | parcel-distribution [01, 02, 04], wildlife [06], and most others | | | all remote tests |
-| `get_token` | [02], [04]–[09], [13], [15], [22], [24] | | | |
-| `start` and `execution_stopped` | parcel-distribution [04], stepping-rules [10], ballroom [21], traffic-light [08] and bakery [27] (`waiting_for_launch`); `start` alone, hosted 24/7: shop [07]; `transition_failed` for a host's `launch` that fails while the net runs, after a host's `cancel` of the run's reservation that stopped nothing: workshop [12] (`Pack`, 24/7) | | | test-server |
-| `stop` | shop [07] | | | test-server |
-| `reset`, `reloaded` | [03], [05], [09]–[11], [19] | | | remote |
+| `get_token` | [02], [04]–[09], [13], [15], [22], [24], [30] | | | |
+| `start` and `execution_stopped` | parcel-distribution [04], levels [09], stepping-rules [10], ballroom [21], traffic-light [08] and bakery [27] (`waiting`); `start` alone, hosted 24/7: shop [07]; `transition_failed` for a host's `launch` that fails while the net runs, after a host's `cancel` of the run's reservation that stopped nothing: workshop [12] (`Pack`, 24/7) | | | test-server |
+| `stop` | shop [07], workshop [12] | | | test-server |
+| `reset`, `reloaded` | [03], [05], [09]–[12], [14], [19], [31] | | | remote |
 | `shutdown` | parcel-distribution [03] | | | |
 | `fire` with no name, answered at its end (`wait`) | every net with a firing | | | |
 | `fire` with no name, its landing told after the answer | parcel-distribution [02] | | | |
@@ -312,22 +289,22 @@ nets that each show several mechanics, without losing any mechanic. So:
 | `launch` by transition; `launched` with no tokens, and with `launch_value` for a value | [08] (with a value), [13], [19], [28] (also by firing id) | | | |
 | `cancel` by firing id; its answer, the firing with its end | kiln [28] | | | |
 | `launch` by `nested_id` | harbour [14] | | | |
-| `inject` at a place | [02], [06]–[08], [12], [16], [17], [18], [22]–[24] | | | test-server |
+| `inject` at a place | [02], [06]–[08], [12], [15]–[18], [22]–[26], [28]–[31] | | | test-server |
 | `inject` by a port pair, by path, by nested id | cellar [13] (pair), workshop [12] (path), post-office [19] (path and id), levels [09] and transit [05] (refused) | | | *post-office* |
-| `switch_on`, `switch_off`, `switched` | [03], [12], [15], [28] (also by a switch control) | | | |
+| `switch_on`, `switch_off`, `switched` | [02], [03], [05], [08], [12], [15], [28] (also by a switch control) | | | |
 | `set_param`, `param_changed` | [05], [06], [23], [25], [26] | | | |
 | `press`, answered at launch; one that reserves; a launch control; refused when it cannot launch | traffic-light [08]; kiln [28] (a launch control refused `not_enabled`, a cancel control) | | | *traffic-light* |
-| `get_log` | [02], [03], [05], [09], [12], [14], [15], [25], [26] | | | |
+| `get_log` | [02], [03], [05], [09], [12], [14], [15], [25], [26], [29] | | | |
 | `query`, `distinct`, `set_filter` | [06], [09], [13], [16]–[18], [23] | | | *wildlife*, *depot* |
-| `launched`/`failed` | [12], [16], [19] (also a cancelled reservation), [20], [21], [28] (reservations cancelled) | | | *post-office* |
-| `mutated` (a caller's replace; no firing sends it) | | | | |
-| `removed` | cellar [13] | | | |
+| `launched`/`failed` | [12], [14], [16], [19] (also a cancelled reservation), [20], [21], [26], [28] (reservations cancelled), [30], [31] | | | *post-office* |
+| `mutated` (a replacement; no firing sends it) | kiln [28] (a control's replace) | | | |
+| `removed` | transit [05], trays [18], kiln [28] | | | |
 | `hidden` | wildlife [06], cellar [13] | | | |
-| `nested` (inner events) | [05], [09], [10], [12], [14], [15], [18], [19] | | | *transit*, *levels* |
-| `idle` | shop [07] | | | |
+| `nested` (inner events) | [05], [09], [10], [12], [14], [15], [17]–[19], [28] | | | *transit*, *levels* |
+| `idle` | shop [07], workshop [12] | | | |
 | `enabled` telling only the degrees that changed | all with a firing; a degree above 1 in [17] | | | |
 | `heartbeat` | | | | *slow-function* |
-| Refusals | `not_loaded`, `unknown_net`, `unknown_place`, `unknown_method` [01]; `unknown_token`, `invalid_token` [02]; `unknown_transition` [02, 03]; `not_enabled` [02, 08, 28]; `not_due`, `due_first` [25]; `outranked` [17, 25]; `function_still_running` [12]; `encapsulated_net` [05, 09, 19]; `invalid_params` [05, 06, 08, 09, 15, 16, 23]; `unknown_control` [08]; `not_reserved` [08, 28]; `held_by_firing` [19]; `place_full` [18, 28]; in runner tests only: `below_minimum`, `not_serializable`, `waiting_for_thread`, `thread_unavailable`, `net_function_failed`, a launched firing cancelled by `reset` or `load`, a request beside a running net's firing; `net_held` in none (the core's tests, and its word in the runner's) | | | |
+| Refusals | `not_loaded`, `unknown_net`, `unknown_place`, `unknown_method` [01]; `unknown_token`, `invalid_token` [02]; `unknown_transition` [02, 03]; `not_enabled` [02, 08, 18, 23, 28–30]; `not_due` [25]; `due_first` [12, 25]; `outranked` [17, 25]; `function_still_running` [12]; `encapsulated_net` [05, 09, 19]; `invalid_params` [05, 06, 08, 09, 15, 16, 23, 27]; `unknown_control` [08]; `not_reserved` [08, 28]; `held_by_firing` [19]; `place_full` [18, 28]; `below_minimum` [28]; in no recording, each runtime's own tests: `load_failed`, `not_serializable`, `tokens_being_read`, `carrier_busy`, `net_held`, `waiting_for_thread`, `thread_unavailable`, `no_spawner`, `wait_would_block`, `clock_not_simulated`, `net_function_failed`, `unsupported`, `internal`, a launched firing cancelled by `reset` or `load`, a request beside a running net's firing | | | |
 
 ### 1.13 Drawing (Graphviz/dot and the viewer)
 
@@ -358,7 +335,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | A transition function that reads its firing's `due_at` | | traffic-monitor (each reading stamped with it) | web-scrape (each scrape stamped with it) | |
 | A net-time deadline: `deadline_at`; a firing failed `deadline_passed`, its token put back; a deadline no clock keeps failing its firing at the launch, `net_function` | bakery [26] (`Proof`) | | | bakery |
 | A transition function held open until another lets it go, in one step | bakery [26] (`Proof`, `Ring`) | | | |
-| A run to `until` through several due instants on a clock that stands still; `start {until}` refused, `until_reached`, `waiting_for_clock` with `next_due` | bakery [27] | traffic-monitor | web-scrape | |
+| A run to `until` through several due instants on a clock that stands still; `start {until}` refused, `until_reached`, `waiting` for the clock with `next_due` | bakery [27] | traffic-monitor | web-scrape | |
 | The real clock read from a source of its own (`ManualTime`), which a transition function moves past its firing's real-time limit | workshop [12] (`Dry`) | | | |
 | A recheck of external state due on the clock | none: each runtime's own tests | | | |
 | A clock that moves, `set_clock_rate`, a run woken when something is due | none: each runtime's own tests | | | bakery (a clock rate control; Activate sleeps until due) |
@@ -366,10 +343,9 @@ nets that each show several mechanics, without losing any mechanic. So:
 
 ### 1.15 Planned in later stages, not built, no example yet
 
-- **A transition function's note**, specified with stage 3 and built in neither library.
-- **Timed transitions:** what a save keeps.
+- **Stage 8:** what a save keeps of time and of reservations.
 - **Stage 4, places:** the viewer's drawing of limits; which further limit mechanics get a recording.
-- **Stage 5:** quantitative places and the amounts function, with the planned example of a reaction.
+- **The binding function and stage 5:** quantitative places, with the planned example of a reaction.
 - **Stage 6, nets inside nets:**
   - autonomous and driven nets, the one fair rotation;
   - the `quiescent` key;
@@ -377,7 +353,7 @@ nets that each show several mechanics, without losing any mechanic. So:
   - keys declared from a carried net, as a place's declaration;
   - port directions.
 - **Stage 7, definitions:** definitions as data, registered names, templates and instances as data, the JSON Schema of a type.
-- **Stage 8, operations:** protocol 3 (`create`, `replace`, `discard`, `list`, `subscribe`, `remove`, `save`, `restore`, `duplicate`).
+- **Stage 8, operations:** `create`, `replace`, `discard`, `list`, `subscribe`, `remove`, `save`, `restore`, `duplicate` on the wire.
 - **In `FUTURE.md`:** invocation transitions, fusion places, rates and continuous flows, hosting across machines.
 
 ## 2. Mechanics with thin cover
@@ -395,10 +371,10 @@ nets that each show several mechanics, without losing any mechanic. So:
 - **groups:** a group inside a subnet.
 - **stepping-rules:** the stepping rules take-turns and passive.
 - **odd-names:** names that hold odd characters.
-- **cellar:** `removed`; a filter on an inner net by path; a query by port pair; a token held from the other side of a port.
+- **cellar:** a filter on an inner net by path; a query by port pair; a token held from the other side of a port.
 - **ballroom:** a failure stopping a running net.
 - **transit:** a reach on an arc that takes; a net instance injected as JSON; a guard reading a carried net's parameters; an inner switch refused.
-- **traffic-light:** a reset arc with no least; controls and `press`; place style and fill; a launch value and a launch control; `not_reserved`; a run stopping `waiting_for_launch`; a step that reserves beside a launch.
+- **traffic-light:** a reset arc with no least; controls and `press`; place style and fill; a launch value and a launch control; a transition function's note; `not_reserved`; a run stopping `waiting_for_launch`; a step that reserves beside a launch.
 - **post-office:** a held net read, and `held_by_firing`; a reservation cancelled by `reset`.
 - **traffic-monitor:** a source transition; three number priorities.
 - **two-branch:** the concurrent mode.
@@ -415,7 +391,6 @@ nets that each show several mechanics, without losing any mechanic. So:
 - A selector reading parameters, round robin, a run's thread limit: unit tests only (`test_priority_and_the_selector.py`, Rust `tests/priority.rs`).
 - A tie-break other than first declared (also the Rust transit example's own tests).
 - A net moved into a carried net's port (Rust `carried_nets.rs`, `passing_on.rs`).
-- Place limits: `below_minimum`, which a press of kiln's `break_one` at the shelf's minimum answers in Python, while Rust's control code refuses only with words (`internal`) (Python `test_the_wire_tells_a_place_s_limits.py`, Rust `place_limits_on_the_wire.rs`, `kiln.rs`).
 - An inhibitor arc that counts a token its own firing takes.
 - Takers that pass over a token being read (Rust `readers_and_takers.rs`, `reset_and_survey_arcs.rs`, `deep_concurrent.rs`): a taker that cannot launch, a reset arc waiting for a reader, what a survey holds, the program refused on a token being read, a net a reader holds passed over. Roll-call [17] has two readers of one token in flight at once; no net has a reader in flight beside a taker.
 - A whole list passed on at once (Rust `PassOnAll`), and a loan compared as its token (Rust `passing_on.rs`).
@@ -444,8 +419,8 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
 | stepping-rules | Py `tests/protocol_nets/stepping_rules.py` + Rs runner | 6/1; Worker 2/1, Team 3/1 | all four stepping rules, two levels, registered templates; [10] | take-turns and passive stepping |
 | levels | Py `examples/subnet_places/levels.py` (+ `levels_journey`), which `tests/protocol_nets/levels.py` imports, + Rs `examples/levels.rs` with `examples/levels/net.rs`, which the runner's example and the viewer's `levels.rs` include | 4/3; Level 3/3 | subnet places, arcs from and into ports, a registered template building two levels with different `reward` parameters, a transition function reading `reward`, a token passed on into a port (`Enter`) and a new one (`Climb`), designer's filters, a self-loop, injects refused by pair and by path, a stated run in each library; Rs: saved part of the way and loaded; [09] | template instances with different parameters |
 | groups | Py + Rs runner | 3/2; Box 2/1 | groups in the net and in a subnet, output into a port; [11] | a group in a subnet |
-| workshop | Py + Rs runner | 8/7; Kiln 1/0 | failing transition functions whose tokens come back, a failure from a port place, an exposed net, inject by path, switch off, the real clock on a source of its own, `Dry`'s function abandoned past its limit and, for a cracked pot, panicking once abandoned, told as `function_returned`'s `error`, a firing tried again and a failure that switches its transition off; `Ship`, an async function (`runs` `"async"`): a launch with no change of `capacity`, a landing, and a lost pot stopped at its limit, `failed` with no `abandoned`; [12] | declared tries; a failure that switches a transition off; an async function; an abandoned function's late error |
-| cellar | Py + Rs runner | 2/2; Cellar 1/0 | a take and a new token back on a subnet port, a read arc at a port that waits for its launch, a sink, a whole key, exposed, filter and query on an inner port; [13] | `removed`; a filter on an inner net by path; a token held from the other side of a port |
+| workshop | Py + Rs runner | 8/7; Kiln 1/0 | failing transition functions whose tokens come back, a failure from a port place, an exposed net, inject by path, switch off, the real clock on a source of its own, `Dry`'s function abandoned past its limit and, for a cracked pot, panicking once abandoned, told as `function_returned`'s `error`, a firing tried again and a failure that switches its transition off; `Ship`, an async function (`runs` `"async"`): a launch with no change of `threads`, a landing, and a lost pot stopped at its limit, `failed` with no `abandoned`; [12] | declared tries; a failure that switches a transition off; an async function; an abandoned function's late error |
+| cellar | Py + Rs runner | 2/2; Cellar 1/0 | a take and a new token back on a subnet port, a read arc at a port that waits for its launch, a sink, a whole key, exposed, filter and query on an inner port; [13] | a filter on an inner net by path; a token held from the other side of a port |
 | harbour | Py + Rs runner | 2/2; Ship 2/1, Hold 2/1 | carried net holding a subnet, two levels, a sink, paths that end, a deep step launching `Stow` in the carried net and one reserving `Settle` in its subnet, launched by nested id, and a second voyage that moves the ship with `Settle` reserved and scraps it through an arc that `cancels_reserved`; [14]. Deep steps that launch are also in [05], [09], [10], [15], [18], none into a subnet inside a carried net | a subnet inside a carried net; `launch` by `nested_id` |
 | odd-names | Py + Rs runner | 2/1; Cabinet 2/1 | odd names, a subnet, switch, inject at a port; [15] | odd names |
 | couriers | Py + Rs runner | 5/2 | `same_key` beside two takes, a new courier back in its place, a guard passing over the oldest, a failure whose token goes back where it stood, text keys; [16] | — |
@@ -511,20 +486,11 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
 
 ## Footnotes to `?`
 
-1. The reset arc's empty case never fires: `Go`'s guard needs a car. Only the viewer test `empty_places.rs` `build_light(false)`, a broken variant, fires it on an empty place.
-2. Unused: since the net is seeded with seven parcels, `Dispatch Last Truck` fires.
-3. In post-office, `Forge`'s output back to `Posts` never lands: the firing fails by design.
-4. Unused: `fine_tune` was removed.
-5. transit:
-   - The example's own run never instantiates `Pod`, though [05] injects one.
-   - It never fires `Board Airport`, `Alight Depot`, `Depart Airport` or the Deck's `Go To Door`.
-6. Unused: the wholesaler was removed.
-7. Rust wildlife's `main` sets `season` on a fresh net before running it, not while it runs.
-8. Unused: the unreachable error in match-lengths' transition function was
-   removed.
-9. The Python traffic light declares its controls and place style on the factory for the runner. The example's own scripts never use them.
-10. wildlife's `Settle` only ever routes to `Wetland`, so four of its five outputs are unused. The `Err` results of the Rust `Settle` are unreachable.
-11. The `Err` results of Rust transit's transition functions are
-    unreachable.
-12. Unused: the viewer's `oxygen` example was removed.
-13. No Python unit test was found in which a transition function fires its carried net. One may exist under another name.
+- **?1** The reset arc's empty case never fires: `Go`'s guard needs a car. Only the viewer test `empty_places.rs` `build_light(false)`, a broken variant, fires it on an empty place.
+- **?2** Unused: since the net is seeded with seven parcels, `Dispatch Last Truck` fires.
+- **?3** In post-office, `Forge`'s output back to `Posts` never lands: the firing fails by design.
+- **?5** transit's own run never instantiates `Pod`, though [05] injects one, and never fires `Board Airport`, `Alight Depot`, `Depart Airport` or the Deck's `Go To Door`.
+- **?7** Rust wildlife's `main` sets `season` on a fresh net before running it, not while it runs.
+- **?9** The Python traffic light declares its controls and place style on the factory for the runner. The example's own scripts never use them.
+- **?10** wildlife's `Settle` only ever routes to `Wetland`, so four of its five outputs are unused. The `Err` results of the Rust `Settle` are unreachable.
+- **?11** The `Err` results of Rust transit's transition functions are unreachable.

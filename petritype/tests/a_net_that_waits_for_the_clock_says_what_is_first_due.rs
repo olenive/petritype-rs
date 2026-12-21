@@ -1,6 +1,6 @@
 //! A net that waits for the clock says what is first due, and when, after
-//! the head `waits for the clock: `, which a program tests with
-//! `starts_with`, in the words a `DueFirst` uses for the same things, and
+//! the head `waits for the clock: `, in the words a `DueFirst` uses for the
+//! same things, and
 //! where it is, innermost first: a timed transition due to fire, a
 //! transition that reads external state due to be asked again, the next try
 //! of a firing between tries, and the net-time deadline such a firing
@@ -12,8 +12,8 @@
 //! tree; then its choice fires a timed transition, in the nets in the order
 //! a step comes to them, and of a net's own the one the net's choice takes.
 //! A run that ends says the same, at rest on a clock that stands still or at
-//! its `until` on one that moves; so does `waiting_for_clock`, whatever is
-//! reserved, and a run beside a reservation sleeps for what is due later as
+//! its `until` on one that moves; so does a launch waited for, of the clock
+//! beside it, and a run beside a reservation sleeps for what is due later as
 //! it says. No test sleeps: clocks stand still, or read a source moved by
 //! hand.
 
@@ -24,7 +24,7 @@ use std::time::{Duration, SystemTime};
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     Clock, Event, ExternalState, FailureKind, Guard, Lent, ManualTime, Net, NetBuilder, Stepping,
-    TakeArc, TieBreak, Timing, TransitionBuilder, TransitionId, WAITS_FOR_CLOCK, WAITS_FOR_LAUNCH,
+    TakeArc, TieBreak, Timing, TransitionBuilder, TransitionId, Waiting,
 };
 
 mod support;
@@ -48,7 +48,21 @@ const MODES: [Mode; 2] = [Mode::Sequential, Mode::Concurrent];
 
 /// What a net that waits for the clock says, `what` first due.
 fn due(what: &str) -> String {
-    format!("{WAITS_FOR_CLOCK}: {what}")
+    format!("waits for the clock: {what}")
+}
+
+/// What a net waits for, in words.
+fn said(waiting: &Option<Waiting>) -> Option<String> {
+    waiting.as_ref().map(Waiting::to_string)
+}
+
+/// What a net waits for on the clock beside a reservation, in words, or
+/// what it waits for, the clock or another, where nothing is reserved.
+fn on_the_clock(waiting: &Option<Waiting>) -> Option<String> {
+    match waiting {
+        Some(Waiting::Launch(launch)) => launch.clock.as_ref().map(|clock| clock.words.clone()),
+        other => said(other),
+    }
 }
 
 /// What declines its first call: `Charge`'s transition function.
@@ -152,8 +166,8 @@ impl Where {
         match self {
             Where::Own => "",
             Where::Subnet => " (in the net of the subnet place \"Desk\")",
-            Where::Token => " (in the net of token TokenId(0) of place \"Tills\")",
-            Where::Passive => " (in the net of token TokenId(0) of place \"Shelf\")",
+            Where::Token => " (in the net of token 0 of place \"Tills\")",
+            Where::Passive => " (in the net of token 0 of place \"Shelf\")",
         }
     }
 }
@@ -319,7 +333,7 @@ fn net_with(kind: Kind, place: Where, clock: Clock) -> Net {
 /// and a passive place's net: the net says it waits for the clock for it,
 /// when, and where, and `next_due` is that instant; a run that ends says
 /// the same, at rest on a clock that stands still and at its `until` on
-/// one that moves, in either mode, and so does `waiting_for_clock`. In a
+/// one that moves, in either mode. In a
 /// passive place's net, a timed transition or a recheck wakes no run, and
 /// the net does not wait.
 #[test]
@@ -349,8 +363,13 @@ fn names_what_is_first_due(kind: Kind, place: Where, mode: Mode, moving: bool) {
     let (what, seconds) = kind.first_due();
     let words = (place != Where::Passive || kind.wakes_a_run_in_a_passive_net())
         .then(|| due(&format!("{what}{}", place.words())));
-    assert_eq!(net.waiting(), words, "{case}");
-    assert_eq!(net.waiting_for_clock(), words, "{case}");
+    let waiting = net.waiting();
+    assert_eq!(said(&waiting), words, "{case}");
+    assert_eq!(
+        waiting.is_some(),
+        matches!(waiting, Some(Waiting::Clock(_))),
+        "{case}: the clock"
+    );
     assert_eq!(net.next_due(), Some(nine() + secs(seconds)), "{case}");
     let limits = Limits {
         until: moving.then(nine),
@@ -358,14 +377,11 @@ fn names_what_is_first_due(kind: Kind, place: Where, mode: Mode, moving: bool) {
     };
     let summary = drivers::run(&mut net, mode, limits).unwrap();
     assert_eq!(
-        (summary.quiesced, summary.waiting.as_deref()),
-        (words.is_none(), words.as_deref()),
+        (summary.quiesced, said(&summary.waiting)),
+        (words.is_none(), words),
         "{case}: a run that ends"
     );
     assert_eq!(net.now(), nine(), "{case}");
-    if let Some(words) = &words {
-        assert!(words.starts_with(WAITS_FOR_CLOCK), "{case}");
-    }
 }
 
 // ----- beside a reservation ----------------------------------------------------------------
@@ -420,29 +436,28 @@ fn bell_desk(clock: Clock) -> (Net, mpsc::Receiver<()>) {
     (net, looked)
 }
 
-/// `waiting_for_clock` says what the net waits for on the clock whatever is
-/// reserved, where `waiting` tells the reservation first; with something
-/// that can launch, neither says the clock.
+/// A launch carries what the net waits for on the clock beside the
+/// reservation, where `waiting` tells the reservation first; with something
+/// that can launch, nothing is said.
 #[test]
 fn waiting_for_the_clock_is_told_beside_a_reservation() {
     let (mut net, _) = bell_desk(Clock::simulated(nine()));
     let words = due(&format!("transition \"Ring\" is due to fire at {}", at(10)));
-    assert_eq!(net.waiting().as_deref(), Some(WAITS_FOR_LAUNCH));
-    assert_eq!(net.waiting_for_clock(), Some(words.clone()));
     let hold = net.transition_named("Hold").unwrap();
+    let waiting = net.waiting();
+    assert!(matches!(&waiting, Some(Waiting::Launch(launch)) if launch.transition == hold));
+    assert_eq!(on_the_clock(&waiting), Some(words.clone()));
     net.cancel(hold).unwrap();
     assert_eq!(net.waiting(), None, "Hold can launch");
-    assert_eq!(net.waiting_for_clock(), None, "Hold can launch");
     net.switch_off(hold).unwrap();
-    assert_eq!(net.waiting(), Some(words.clone()));
-    assert_eq!(net.waiting_for_clock(), Some(words));
+    assert_eq!(said(&net.waiting()), Some(words));
 }
 
 /// A run beside a reservation, which it does not launch, with `Ring` due
 /// later: on a clock that stands still it ends at once, saying it waits for
-/// a launch, or, given `until`, moves the clock to `Ring`'s instant, fires
-/// it and ends at `until` saying so; on one that moves it sleeps, as
-/// `waiting_for_clock` says,
+/// a launch and the clock beside it, or, given `until`, moves the clock to
+/// `Ring`'s instant, fires it and ends at `until` saying it waits for the
+/// launch alone; on one that moves it sleeps, as the launch's clock says,
 /// fires `Ring` at its instant, and then ends, saying it waits for a
 /// launch, the reservation still reserved.
 #[test]
@@ -451,13 +466,14 @@ fn a_run_beside_a_reservation_sleeps_for_what_is_due_later() {
         let (mut net, _) = bell_desk(Clock::simulated(nine()));
         let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
         assert_eq!(
-            (
-                summary.quiesced,
-                summary.waiting.as_deref(),
-                summary.counts.launched
-            ),
-            (false, Some(WAITS_FOR_LAUNCH), 0),
+            (summary.quiesced, summary.counts.launched),
+            (false, 0),
             "{mode:?}: a clock that stands still"
+        );
+        assert!(
+            matches!(&summary.waiting, Some(Waiting::Launch(launch))
+                if launch.clock.as_ref().is_some_and(|clock| clock.at == nine() + secs(10))),
+            "{mode:?}: {summary:?}"
         );
         let (mut net, _) = bell_desk(Clock::simulated(nine()));
         let until = Limits {
@@ -466,13 +482,13 @@ fn a_run_beside_a_reservation_sleeps_for_what_is_due_later() {
         };
         let summary = drivers::run(&mut net, mode, until).unwrap();
         assert_eq!(
-            (
-                summary.waiting.as_deref(),
-                summary.counts.launched,
-                net.now()
-            ),
-            (Some(WAITS_FOR_LAUNCH), 1, nine() + secs(20)),
+            (summary.counts.launched, net.now()),
+            (1, nine() + secs(20)),
             "{mode:?}: given until, on a clock that stands still, Ring on the way"
+        );
+        assert!(
+            matches!(&summary.waiting, Some(Waiting::Launch(launch)) if launch.clock.is_none()),
+            "{mode:?}: {summary:?}"
         );
 
         let hand = ManualTime::new(nine());
@@ -490,13 +506,13 @@ fn a_run_beside_a_reservation_sleeps_for_what_is_due_later() {
         let (summary, mut net) = within_patience("the run", move || running.join()).unwrap();
         let summary = summary.unwrap();
         assert_eq!(
-            (
-                summary.quiesced,
-                summary.waiting.as_deref(),
-                summary.counts.launched
-            ),
-            (false, Some(WAITS_FOR_LAUNCH), 1),
+            (summary.quiesced, summary.counts.launched),
+            (false, 1),
             "{mode:?}: a clock that moves"
+        );
+        assert!(
+            matches!(&summary.waiting, Some(Waiting::Launch(launch)) if launch.clock.is_none()),
+            "{mode:?}: {summary:?}"
         );
         let launched: Vec<SystemTime> = net
             .drain_events()
@@ -511,7 +527,11 @@ fn a_run_beside_a_reservation_sleeps_for_what_is_due_later() {
             "{mode:?}: Ring, at its instant"
         );
         assert_eq!(net.in_flight_summary().reserved, 1, "{mode:?}");
-        assert_eq!(net.waiting_for_clock(), None, "{mode:?}: nothing due later");
+        assert_eq!(
+            on_the_clock(&net.waiting()),
+            None,
+            "{mode:?}: nothing due later"
+        );
     }
 }
 
@@ -592,7 +612,7 @@ fn a_try_due_with_a_timed_transition_is_named_since_the_round_launches_it_first(
         );
         fire_charge(&mut net, Where::Own, false);
         assert_eq!(
-            net.waiting(),
+            said(&net.waiting()),
             Some(due(&format!(
                 "the next try of firing 1 of transition \"Charge\" is due at {}",
                 at(10)
@@ -621,7 +641,7 @@ fn a_try_due_inside_with_a_timed_transition_around_is_named_and_where() {
             );
             fire_charge(&mut net, place, false);
             assert_eq!(
-                net.waiting(),
+                said(&net.waiting()),
                 Some(due(&format!(
                     "the next try of firing 1 of transition \"Charge\" is due at {}{}",
                     at(10),
@@ -653,7 +673,7 @@ fn a_deadline_due_with_its_firings_next_try_is_named_since_the_round_fails_it_fi
         );
         fire_charge(&mut net, Where::Own, false);
         assert_eq!(
-            net.waiting(),
+            said(&net.waiting()),
             Some(due(&format!(
                 "firing 1 of transition \"Charge\" reaches its net_time_deadline at {}",
                 at(10)
@@ -692,7 +712,7 @@ fn of_timed_transitions_due_together_the_one_the_choice_takes_is_named() {
         for mode in MODES {
             let mut net = placed(Where::Own, Clock::simulated(nine()), declare, |_| {});
             assert_eq!(
-                net.waiting(),
+                said(&net.waiting()),
                 Some(due(&format!(
                     "transition \"{first}\" is due to fire at {}",
                     at(10)
@@ -740,11 +760,7 @@ fn of_timed_transitions_due_together_in_two_nets_the_one_a_step_comes_to_first_i
             }
             ping(&mut b, "Pong", 10);
             let mut net = b.build().unwrap();
-            assert_eq!(
-                net.waiting().as_deref(),
-                Some(due(words).as_str()),
-                "{case}"
-            );
+            assert_eq!(said(&net.waiting()), Some(due(words)), "{case}");
             let done = done_at(&mut net, Where::Subnet, mode, 10);
             assert_eq!(
                 done.first().map(String::as_str),
@@ -770,7 +786,7 @@ fn what_is_due_sooner_inside_is_named_before_what_is_due_later_around() {
         },
     );
     assert_eq!(
-        net.waiting(),
+        said(&net.waiting()),
         Some(due(&format!(
             "transition \"Ping\" is due to fire at {}{}",
             at(5),
@@ -809,7 +825,11 @@ fn a_recheck_is_named_only_where_it_comes_sooner() {
             |_| {},
         );
         let summary = drivers::run(&mut net, Mode::Sequential, Limits::default()).unwrap();
-        assert_eq!(summary.waiting, Some(due(&words)), "{recheck}, {slow}");
+        assert_eq!(
+            said(&summary.waiting),
+            Some(due(&words)),
+            "{recheck}, {slow}"
+        );
         assert_eq!(net.next_due(), Some(nine() + secs(recheck.min(slow))));
     }
 }
@@ -835,7 +855,7 @@ fn what_holds_a_run_given_until_is_named() {
         let summary = drivers::run(&mut net, mode, limits).unwrap();
         assert_eq!(net.now(), nine() + secs(4), "{mode:?}");
         assert_eq!(
-            summary.waiting,
+            said(&summary.waiting),
             Some(due(&format!(
                 "transition \"Ping\" is due to fire at {}{}",
                 at(4),

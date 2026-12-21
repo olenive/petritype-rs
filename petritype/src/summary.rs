@@ -298,16 +298,17 @@ impl Summary {
 }
 
 /// A net directly inside another, as the summary walks them.
-struct Inside<'n> {
-    step: PathStep,
-    net: &'n Net,
+pub(crate) struct Inside<'n> {
+    /// The step to it, its token's net named.
+    pub(crate) step: PathStep,
+    pub(crate) net: &'n Net,
     /// In its place, rather than taken by a firing in flight.
-    at_rest: bool,
+    pub(crate) at_rest: bool,
     /// At rest in a place a deep step steps.
-    stepped: bool,
+    pub(crate) stepped: bool,
     /// Held still by a firing here: one that reads its token, or one on a
     /// window of its subnet.
-    held: bool,
+    pub(crate) held: bool,
 }
 
 impl Net {
@@ -600,75 +601,30 @@ impl Net {
         self.readiness().first_due_after(self.now())
     }
 
-    /// What [`waiting`](Net::waiting) says of the first firing between
-    /// tries whose transition is switched off
-    /// ([`switched_off_between_tries`](Net::switched_off_between_tries)):
-    /// this net's own, else one in a net at rest inside it that no firing
-    /// here holds still, at any depth, whatever its place's stepping, in walk
-    /// order, said where. The nets whose deadlines
-    /// [`due_later`](Net::due_later) counts.
-    pub(crate) fn switched_off_within(&self) -> Option<String> {
-        self.between_within(&|net| net.switched_off_between_tries())
-    }
-
-    /// What a run's round does first at `at` of the firings between tries
-    /// of the nets [`switched_off_within`](Net::switched_off_within) looks
-    /// in, in [`waiting`](Net::waiting)'s words: as the round goes down the
-    /// tree, failing what is past its deadline and launching the tries due
-    /// net by net, this net's own first
-    /// ([`between_first_at`](Net::between_first_at)), then each net inside
-    /// in walk order, everything inside it before the next, said where.
-    pub(crate) fn between_said_at(&self, at: SystemTime) -> Option<String> {
-        self.between_within(&|net| net.between_first_at(at))
-    }
-
-    /// The first words `find` gives of this net, else of a net at rest
+    /// The first value `find` gives of this net, else of a net at rest
     /// inside it that no firing here holds still, at any depth, whatever its
-    /// place's stepping, in walk order, a net before those inside it, said
-    /// where; only where a firing is between tries.
-    fn between_within(&self, find: &dyn Fn(&Net) -> Option<String>) -> Option<String> {
+    /// place's stepping, in walk order, a net before those inside it, with
+    /// the way down to the net that gave it; only where a firing is between
+    /// tries. The nets whose tries and deadlines
+    /// [`due_later`](Net::due_later) counts.
+    pub(crate) fn between_within<T>(
+        &self,
+        find: &dyn Fn(&Net) -> Option<T>,
+    ) -> Option<(Vec<PathStep>, T)> {
         if self.summary().between_tries == 0 {
             return None;
         }
-        if let Some(words) = find(self) {
-            return Some(words);
+        if let Some(found) = find(self) {
+            return Some((Vec::new(), found));
         }
         let mut found = None;
         self.each_inside(&mut |inside| {
             if found.is_some() || !inside.at_rest || inside.held {
                 return;
             }
-            if let Some(words) = inside.net.between_within(find) {
-                found = Some(words + &self.where_words(&inside.step));
-            }
-        });
-        found
-    }
-
-    /// What [`waiting`](Net::waiting) says of what is due first in this
-    /// net's tree ([`first_due`](Net::first_due)), where a run given
-    /// [`Limits::until`](crate::drivers::Limits::until) on a clock that
-    /// stands still cannot bring it about: the clock's head, then what is
-    /// due, and when, said where.
-    pub(crate) fn first_due_words(&self) -> Option<String> {
-        let due = self.first_due()?;
-        let words = self.due_along(&due.path, &due)?;
-        Some(format!("{}: {words}", crate::WAITS_FOR_CLOCK))
-    }
-
-    /// `due`, found down `path` from this net, in
-    /// [`waiting`](Net::waiting)'s words, said where.
-    fn due_along(&self, path: &[PathStep], due: &Due) -> Option<String> {
-        let Some((step, deeper)) = path.split_first() else {
-            return Some(self.own_due_words(due.transition.0 as usize, due.at, due.kind));
-        };
-        let mut found = None;
-        self.each_inside(&mut |inside| {
-            if found.is_none() && inside.step == *step {
-                found = inside
-                    .net
-                    .due_along(deeper, due)
-                    .map(|words| words + &self.where_words(step));
+            if let Some((mut path, value)) = inside.net.between_within(find) {
+                path.insert(0, inside.step.clone());
+                found = Some((path, value));
             }
         });
         found
@@ -741,7 +697,7 @@ impl Net {
     pub(crate) fn first_due(&self) -> Option<Due> {
         let fires = self
             .earliest_wait()
-            .map(|(at, index)| (at, index, DueKind::Fires));
+            .map(|(at, index)| (at, index, DueKind::Fire));
         let rechecked = self
             .earliest_recheck()
             .map(|(at, index)| (at, index, DueKind::Recheck));
@@ -754,7 +710,7 @@ impl Net {
             .min_by_key(|&(at, _, firing)| (at, firing.0))
             .map(|(at, index, firing)| (at, index, DueKind::Try(firing)));
         let order = |index: usize, kind: DueKind| match kind {
-            DueKind::Fires => (0, index as u64),
+            DueKind::Fire => (0, index as u64),
             DueKind::Recheck => (1, index as u64),
             DueKind::Deadline(firing) => (2, firing.0),
             DueKind::Try(firing) => (3, firing.0),
@@ -901,7 +857,7 @@ impl Net {
     /// Calls `visit` with each net directly inside this one: its subnets,
     /// and the nets of each token of a place that holds nets, at rest or
     /// taken by a firing in flight, places in order.
-    fn each_inside(&self, visit: &mut dyn FnMut(Inside<'_>)) {
+    pub(crate) fn each_inside(&self, visit: &mut dyn FnMut(Inside<'_>)) {
         if !self.holds_nets {
             return;
         }

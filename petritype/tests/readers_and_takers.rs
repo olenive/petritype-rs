@@ -17,9 +17,9 @@ use std::sync::{Arc, Mutex};
 
 use petritype::drivers::{self, Limits, Mode, RunSignal};
 use petritype::{
-    Command, CommandError, Does, Event, Filter, Firing, InhibitorArc, Inputs, Launch, Lent, Net,
-    NetBuilder, NetError, Outcome, PathStep, PlaceRef, ReadArc, ResetArc, Stepping, SurveyArc,
-    TakeArc, TokenId, TokenUse, TransitionId, Waited,
+    Command, CommandError, Does, Event, Filter, Firing, HolderState, InhibitorArc, Inputs, Launch,
+    Lent, Net, NetBuilder, NetError, Outcome, PathStep, PlaceRef, ReadArc, ResetArc, Stepping,
+    SurveyArc, TakeArc, TokenId, TokenUse, TransitionId, Waited,
 };
 
 mod support;
@@ -1013,10 +1013,30 @@ fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
         Err(NetError::CarrierBusy { .. })
     ));
     assert_eq!(net.step_one().unwrap(), None);
-    let why = net.waiting().expect("Unload waits");
-    assert!(
-        why.contains("\"Unload\"") && why.contains("\"Inspect\""),
-        "{why}"
+    let Some(petritype::Waiting::FreeToken(free)) = net.waiting() else {
+        panic!("Unload waits")
+    };
+    assert_eq!(
+        (
+            free.transition,
+            free.token_use,
+            free.token.place,
+            free.token.id
+        ),
+        (unload, TokenUse::Take, yard.id(), carrier)
+    );
+    let holder = free.holder.expect("Inspect holds the ship");
+    assert_eq!(
+        (holder.transition, holder.state, holder.path),
+        (
+            inspect,
+            HolderState::InFlight,
+            vec![PathStep::Token {
+                place: yard.id(),
+                token: carrier,
+                net: String::new()
+            }]
+        )
     );
     assert_eq!(ids(&net, yard), [carrier], "nothing moved");
     assert!(inspecting.outcome().is_none(), "Inspect is in flight still");
@@ -1641,7 +1661,25 @@ fn a_survey_whose_filter_over_all_answers_otherwise_without_a_busy_carrier_is_re
          {BUSY_WHY}"
     );
     assert_eq!(refused.to_string(), said);
-    assert_eq!(room.net.waiting(), Some(said), "a run ending there says so");
+    let Some(petritype::Waiting::FreeToken(free)) = room.net.waiting() else {
+        panic!("a run ending there says so")
+    };
+    assert_eq!(
+        (
+            free.token_use,
+            free.token.id,
+            free.holder.map(|holder| holder.transition)
+        ),
+        (TokenUse::AtPlace, first, Some(file))
+    );
+    assert_eq!(
+        free.words,
+        format!(
+            "transition \"Count\" waits for a free token: a firing of transition \"File\" is in \
+             flight in net \"{busy:?}\", which a token at place \"Posts\" carries, until it lands, \
+             and {BUSY_WHY}"
+        )
+    );
     release.open();
     lands_in_post(&mut room, first, &filing);
 }
@@ -1798,10 +1836,20 @@ fn a_run_takes_over_a_reader_in_flight_and_goes_on() {
         } = shelf(&[1]);
         let reading = net.fire(look).unwrap().expect("named");
         assert_eq!(net.step_one().unwrap(), None, "{mode:?}");
-        let why = net.waiting().expect("Take waits");
-        assert!(
-            why.contains("\"Take\"") && why.contains("\"Look\"") && why.contains("being read"),
-            "{why}"
+        let Some(petritype::Waiting::FreeToken(free)) = net.waiting() else {
+            panic!("Take waits")
+        };
+        assert_eq!(
+            free.words,
+            "transition \"Take\" waits for a free token: firing 1 of transition \"Look\" reads a \
+             token it would take, until it lands, and a firing that takes a token needs it alone, \
+             and one being read is held, shared, until its firing lands. Fire it again once that \
+             firing has landed"
+        );
+        let holder = free.holder.expect("Look holds the token");
+        assert_eq!(
+            (holder.transition, holder.state),
+            (look, HolderState::Reads)
         );
 
         looking.open();

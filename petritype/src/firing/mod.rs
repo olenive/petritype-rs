@@ -139,11 +139,12 @@ pub(crate) use hand_over::{
 pub use in_flight::{FiringInFlight, FiringReserved, Holder, Outranker, TakenToken};
 pub(crate) use outcome::{End, Ping};
 pub use outcome::{Firing, Launch, Outcome, Reservation, Waited};
-pub(crate) use selection::Choice;
+pub(crate) use selection::{Choice, Held};
 pub use selection::{Standing, TieBreak};
 pub(crate) use task::Unseated;
 pub use task::{FiringTask, SpawnRefused, Spawner};
 pub use tries::FiringBetweenTries;
+pub(crate) use tries::held_by_switch;
 
 use hand_over::{Returned, run_on};
 

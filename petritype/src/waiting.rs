@@ -1,0 +1,1050 @@
+//! What a net waits for, as one typed answer ([`Waiting`]): what
+//! [`Net::waiting`] tells at any time, and a run's
+//! [`RunSummary::waiting`](crate::drivers::RunSummary::waiting) as it ends.
+//!
+//! Each kind is a value of its own, so that a program reads the kind, the
+//! instant and the names from fields and never from the sentence,
+//! [`words`](Waiting::words), which is for people.
+
+use std::fmt;
+
+use crate::clock::{Due, DueKind, SystemTime};
+use crate::error::{PathStep, TokenUse, carrier_said, token_use_words};
+use crate::event::FailureKind;
+use crate::firing::{Held, held_by_switch};
+use crate::ids::{FiringId, PlaceId, TokenId, TransitionId};
+use crate::nested::At;
+use crate::net::Net;
+
+/// What a net waits for where nothing in it, or in a net its deep step
+/// enters, can launch, and it is not quiescent: the first of these kinds
+/// that holds, in this order. Each carries [`words`](Waiting::words), the
+/// sentence for people, and every value the sentence names as a field, each
+/// net named by its [`path`](Waiting::path) from the net asked down.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Waiting {
+    /// A firing reserved, here or in a net inside, waits for its
+    /// [launch](Net::launch) from outside.
+    Launch(LaunchWaiting),
+    /// The clock: nothing is in flight in the tree, and something a run
+    /// wakes for is due later.
+    Clock(ClockWaiting),
+    /// A firing between tries waits for its transition to be switched on,
+    /// with no deadline that comes first.
+    Switch(SwitchWaiting),
+    /// A transition kept enabled, here or in a net a deep step enters, every
+    /// binding of which fits a token in use.
+    FreeToken(FreeTokenWaiting),
+    /// A transition enabled as last asked for which a search for a launch
+    /// finds no binding, no token at its places in use: a guard or a filter
+    /// that reads external state answered otherwise when asked again.
+    NoBinding(NoBindingWaiting),
+    /// A net a token carries has something enabled, at any depth, and is
+    /// held still by a firing that reads the token, or whose abandoned
+    /// function keeps it.
+    Held(HeldWaiting),
+}
+
+/// A firing reserved waits for its launch ([`Waiting::Launch`]): the first
+/// reserved in the order the tree is walked, this net's before those of the
+/// nets inside it, each net's in the order reserved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LaunchWaiting {
+    /// `firing 3 of transition "Approve" waits for a launch`, said where.
+    pub words: String,
+    /// The firing, in its net.
+    pub firing: FiringId,
+    /// Its transition, in its net.
+    pub transition: TransitionId,
+    /// That transition's name.
+    pub name: String,
+    /// The way down to its net from the net asked, empty for that net.
+    pub path: Vec<PathStep>,
+    /// What the net waits for on the clock beside the reservation, where
+    /// it does, as if nothing were reserved: what a run on a clock that
+    /// moves sleeps for, the firing left reserved.
+    pub clock: Option<ClockWaiting>,
+}
+
+/// The net waits for the clock ([`Waiting::Clock`]): the first thing due
+/// later that a run wakes for, or a recheck that comes sooner, and of
+/// things due at one instant the one a run does first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ClockWaiting {
+    /// `waits for the clock: transition "Ring" is due to fire at
+    /// 2027-01-15T08:00:10.000Z`, said where.
+    pub words: String,
+    /// The instant, on the tree's clock. At or before the clock's reading
+    /// where a run given an instant on a clock that stands still ended at
+    /// something due it could not bring about
+    /// ([`waiting_at_rest`](Net::waiting_at_rest)).
+    pub at: SystemTime,
+    /// What is due then, with the firing for a deadline or a try.
+    pub due: DueKind,
+    /// The transition it is due of, in its net.
+    pub transition: TransitionId,
+    /// That transition's name.
+    pub name: String,
+    /// The way down to its net from the net asked, empty for that net.
+    pub path: Vec<PathStep>,
+    /// Whether it is the deadline of a firing between tries whose
+    /// transition is switched off.
+    pub switched_off: bool,
+}
+
+/// A firing between tries waits for its transition to be switched on
+/// ([`Waiting::Switch`]): the first by id in the first net, in walk order,
+/// that has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SwitchWaiting {
+    /// `firing 1 of transition "Charge" waits between tries for its
+    /// transition to be switched on`, said where.
+    pub words: String,
+    /// The firing, in its net.
+    pub firing: FiringId,
+    /// Its transition, in its net.
+    pub transition: TransitionId,
+    /// That transition's name.
+    pub name: String,
+    /// The way down to its net from the net asked, empty for that net.
+    pub path: Vec<PathStep>,
+}
+
+/// An enabled transition waits for a free token ([`Waiting::FreeToken`]):
+/// the first token in use of its binding, its arcs in declaration order,
+/// as a named [`fire`](Net::fire) of it is refused
+/// ([`NetError::TokensBeingRead`](crate::NetError::TokensBeingRead),
+/// [`NetError::CarrierBusy`](crate::NetError::CarrierBusy)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FreeTokenWaiting {
+    /// `transition "Change" waits for a free token: firing 1 of transition
+    /// "Look" reads a token it would take, until it lands, and ...`, with
+    /// why and when to fire it again, said where.
+    pub words: String,
+    /// The transition that waits, in its net.
+    pub transition: TransitionId,
+    /// That transition's name.
+    pub name: String,
+    /// The way down to its net from the net asked, empty for that net.
+    pub path: Vec<PathStep>,
+    /// The token in use, at a place of that net.
+    pub token: WaitingToken,
+    /// What the transition would do with it.
+    pub token_use: TokenUse,
+    /// The firing that holds it; `None` for a firing of the net around the
+    /// net asked, which reads a token at one of its ports and which a net
+    /// does not see ([`Net::token_held_by`]).
+    pub holder: Option<WaitingHolder>,
+}
+
+/// A transition enabled as last asked for which a search for a launch
+/// finds no binding ([`Waiting::NoBinding`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NoBindingWaiting {
+    /// `transition "Grab" is enabled as last asked, but a search for a
+    /// launch finds no binding`, said where.
+    pub words: String,
+    /// The transition, in its net.
+    pub transition: TransitionId,
+    /// That transition's name.
+    pub name: String,
+    /// The way down to its net from the net asked, empty for that net.
+    pub path: Vec<PathStep>,
+}
+
+/// A net a token carries has something enabled and is held still by the
+/// firing that holds the token ([`Waiting::Held`]): it takes no turn of a
+/// deep step until that firing lands, or that function returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HeldWaiting {
+    /// `a net of token 4 of place "Shelf" has something enabled and is held
+    /// still: firing 3 of transition "Read" reads the token that carries
+    /// it, until it lands`, said where.
+    pub words: String,
+    /// The way down from the net asked to the net the token rests in,
+    /// empty for that net.
+    pub path: Vec<PathStep>,
+    /// The token there.
+    pub token: WaitingToken,
+    /// The firing that holds it, which reads it or whose abandoned
+    /// function keeps it.
+    pub holder: WaitingHolder,
+}
+
+/// A token a [`Waiting`] names, at a place of the net its path leads to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WaitingToken {
+    /// The place, as that net names it: for a port of one of its subnet
+    /// places, the place it has for the port, whose tokens carry the
+    /// subnet's ids.
+    pub place: PlaceId,
+    /// The place's name, the port's for such a place.
+    pub name: String,
+    /// The subnet place whose port the place is, by name; `None` for a
+    /// place of the net's own.
+    pub subnet: Option<String>,
+    /// The token's id there.
+    pub id: TokenId,
+}
+
+/// The firing that holds a token a [`Waiting`] names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WaitingHolder {
+    /// The firing, in its net.
+    pub firing: FiringId,
+    /// Its transition, in its net.
+    pub transition: TransitionId,
+    /// That transition's name.
+    pub name: String,
+    /// The way down to its net from the net asked, empty for that net.
+    pub path: Vec<PathStep>,
+    /// What holds the token.
+    pub state: HolderState,
+}
+
+/// What holds a token a [`Waiting`] names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HolderState {
+    /// The firing reads it, until it lands.
+    Reads,
+    /// The firing's function, abandoned, was handed it, until it returns.
+    Keeps,
+    /// The firing is in flight in a net the token carries, at any depth.
+    InFlight,
+    /// The firing is reserved, or between tries, in a net the token
+    /// carries, at any depth.
+    Reserved,
+}
+
+impl Waiting {
+    /// The sentence for people, ending where it is, innermost first: ` (in
+    /// the net "cabin" of token 1 of place "Depot")`, ` (in the net of
+    /// token 1 of place "Tills")` for a token that is itself a net, or ` (in
+    /// the net of the subnet place "Desk")`. A program reads the fields.
+    pub fn words(&self) -> &str {
+        match self {
+            Waiting::Launch(waiting) => &waiting.words,
+            Waiting::Clock(waiting) => &waiting.words,
+            Waiting::Switch(waiting) => &waiting.words,
+            Waiting::FreeToken(waiting) => &waiting.words,
+            Waiting::NoBinding(waiting) => &waiting.words,
+            Waiting::Held(waiting) => &waiting.words,
+        }
+    }
+
+    /// The way down from the net asked to the net the answer is about,
+    /// empty for that net: for [`Held`](Waiting::Held), the net the token
+    /// rests in.
+    pub fn path(&self) -> &[PathStep] {
+        match self {
+            Waiting::Launch(waiting) => &waiting.path,
+            Waiting::Clock(waiting) => &waiting.path,
+            Waiting::Switch(waiting) => &waiting.path,
+            Waiting::FreeToken(waiting) => &waiting.path,
+            Waiting::NoBinding(waiting) => &waiting.path,
+            Waiting::Held(waiting) => &waiting.path,
+        }
+    }
+}
+
+impl fmt::Display for Waiting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.words())
+    }
+}
+
+/// Why a firing that would take a token another firing reads waits.
+const TAKER_WHY: &str = "a firing that takes a token needs it alone, and one being read is held, \
+                         shared, until its firing lands. Fire it again once that firing has landed";
+
+/// Why a firing that would take a token an abandoned function keeps waits.
+const ABANDONED_TOKEN_WHY: &str = "a firing that ran out of time, passed its deadline or was \
+                                   cancelled keeps every token it was handed in use, those put \
+                                   back included, while its function, abandoned, has not \
+                                   returned. Make the change once the function has returned";
+
+/// Something due at an instant in the net that found it, as a
+/// [`ClockWaiting`] tells it, its words not yet said where.
+struct DueHere {
+    at: SystemTime,
+    due: DueKind,
+    transition: TransitionId,
+    name: String,
+    switched_off: bool,
+    words: String,
+}
+
+/// The firing that holds a token of a net, as
+/// [`token_holder`](Net::token_holder) finds it.
+struct TokenHolder {
+    holder: WaitingHolder,
+    /// Why its function was abandoned, for one that keeps the token.
+    abandoned: Option<FailureKind>,
+    /// The net it is a firing of, named for its words where that is
+    /// another net than the token's: ` of net "Level"`.
+    of: String,
+}
+
+impl Net {
+    /// What this net waits for, at any time ([`Waiting`]): `None` where
+    /// something here or in a net a deep step enters can launch, a try due
+    /// among them, and where the net is quiescent at every depth. Else the
+    /// first kind that holds, in this order:
+    ///
+    /// - a firing reserved, here or in a net inside, waits for its
+    ///   [launch](Net::launch) ([`LaunchWaiting`]), with what the net waits
+    ///   for on the clock beside it;
+    /// - the clock ([`ClockWaiting`]): nothing is in flight and something a
+    ///   run wakes for is due later, a [timed](crate::timing) transition
+    ///   here or in a net a deep step enters, enabled and not yet due, or
+    ///   the next try or the net-time deadline of a firing between tries
+    ///   here or in any net at rest inside that no firing holds still, a
+    ///   passive place's included; or, where it comes sooner, the recheck
+    ///   of a transition that reads external state, here or in a net a step
+    ///   enters. Of things due at one instant, the one a run comes to first:
+    ///   its round fails the firings past their deadline, then launches the
+    ///   tries due, net by net, this net first and then each net inside in
+    ///   walk order, each net's firings by id; then its choice fires a timed
+    ///   transition, the nets in the order a deep step comes to them
+    ///   ([`Stepping`](crate::Stepping)), and of one net's own, of the
+    ///   highest priority, the one its [tie-break](crate::TieBreak) takes.
+    ///   On a clock that moves a run sleeps until that instant;
+    /// - a firing between tries whose transition is switched off, here or
+    ///   in such a net inside ([`SwitchWaiting`]);
+    /// - a transition enabled whose every binding fits a token in use, here
+    ///   or else in a net a deep step enters, as a named `fire` of it is
+    ///   refused ([`FreeTokenWaiting`]);
+    /// - one enabled as last asked for which a search for a launch finds no
+    ///   binding ([`NoBindingWaiting`]), a token in use anywhere coming
+    ///   first;
+    /// - a net in a token a firing of its net holds, which takes no turn
+    ///   while it is held, has something enabled ([`HeldWaiting`]).
+    ///
+    /// It asks again what reads external state, here and inside.
+    ///
+    /// ```
+    /// use std::sync::{Arc, Barrier};
+    ///
+    /// use petritype::{HolderState, Lent, NetBuilder, ReadArc, TakeArc, TokenUse, Waiting};
+    ///
+    /// // Look's transition function waits at a gate, so that its firing stays
+    /// // in flight.
+    /// let gate = Arc::new(Barrier::new(2));
+    /// let held = Arc::clone(&gate);
+    /// let mut b = NetBuilder::new();
+    /// let light = b.place::<u32>("Light");
+    /// let looks = b.place::<()>("Looks");
+    /// b.seed(light, [1]);
+    /// b.seed(looks, [()]);
+    /// let look = b
+    ///     .transition("Look", (TakeArc::new(looks).named("look"), ReadArc::new(light).named("light")), (), move |_: Lent<()>, _: &u32| {
+    ///         held.wait();
+    ///     })
+    ///     .id();
+    /// let change = b.transition("Change", (TakeArc::new(light).named("light"),), (), |_: Lent<u32>| {}).id();
+    /// let mut net = b.build()?;
+    ///
+    /// let reading = net.fire(look)?.expect("named");
+    /// assert_eq!(net.enabled(), [change], "the light is in its place");
+    /// assert_eq!(net.fire(None)?, None, "and Change cannot launch");
+    /// let Some(Waiting::FreeToken(free)) = net.waiting() else { panic!("Change waits") };
+    /// assert_eq!((free.transition, free.token_use), (change, TokenUse::Take));
+    /// let holder = free.holder.expect("Look holds the light");
+    /// assert_eq!((holder.transition, holder.state), (look, HolderState::Reads));
+    ///
+    /// gate.wait();
+    /// net.wait(&[reading])?;
+    /// assert_eq!(net.waiting(), None, "Change can launch");
+    /// assert_eq!(net.fire(None)?.map(|firing| firing.transition()), Some(change));
+    /// assert_eq!(net.waiting(), None, "nothing is enabled");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn waiting(&self) -> Option<Waiting> {
+        self.begin_need();
+        if self.can_launch_deep() {
+            return None;
+        }
+        self.first_waiting(None)
+    }
+
+    /// What a run that has come to rest says it waits for
+    /// ([`RunSummary::waiting`](crate::drivers::RunSummary::waiting)):
+    /// [`waiting`](Net::waiting), unless the run was given `until`
+    /// ([`Limits::until`](crate::drivers::Limits::until)), the clock stands
+    /// still short of it, and something is due at or before the clock's
+    /// reading that the run cannot bring about ([`next_due`](Net::next_due)):
+    /// a timed transition in a net no step enters, or a try that waits. The
+    /// clock then names that, at or before the reading, beside a
+    /// reservation where one is. What a program that runs the net itself
+    /// says once at rest, as the protocol runner does.
+    pub fn waiting_at_rest(&self, until: Option<SystemTime>) -> Option<Waiting> {
+        self.begin_need();
+        let now = self.now();
+        let stuck = until
+            .filter(|&until| self.clock_rate() == Some(0.0) && now < until)
+            .and_then(|_| self.first_due())
+            .filter(|due| due.at <= now);
+        match stuck {
+            Some(due) => {
+                let stuck = self.due_waiting(due);
+                self.first_waiting(stuck)
+            }
+            None if self.can_launch_deep() => None,
+            None => self.first_waiting(None),
+        }
+    }
+
+    /// The first kind of [`Waiting`] that holds, nothing able to launch;
+    /// `stuck`, where given, what the net waits for on the clock.
+    fn first_waiting(&self, stuck: Option<ClockWaiting>) -> Option<Waiting> {
+        let clock = stuck.or_else(|| self.clock_waiting());
+        if let Some((path, (firing, transition, name))) = self.first_reserved() {
+            return Some(Waiting::Launch(LaunchWaiting {
+                words: format!(
+                    "{} waits for a launch{}",
+                    crate::error::firing_of(firing, &name),
+                    self.where_said(&path)
+                ),
+                firing,
+                transition,
+                name,
+                path,
+                clock,
+            }));
+        }
+        if let Some(clock) = clock {
+            return Some(Waiting::Clock(clock));
+        }
+        if let Some(switch) = self.switch_waiting() {
+            return Some(Waiting::Switch(switch));
+        }
+        let mut unbound = None;
+        if let Some(free) = self.tokens_within(self, &mut Vec::new(), &mut unbound) {
+            return Some(Waiting::FreeToken(free));
+        }
+        if let Some(unbound) = unbound {
+            return Some(Waiting::NoBinding(unbound));
+        }
+        self.held_within(self, &mut Vec::new()).map(Waiting::Held)
+    }
+
+    /// The first firing reserved in this net, by id, or else in a net
+    /// inside it, at rest or taken, in walk order, a firing between tries
+    /// not among them: the way down to its net, and it with its transition.
+    fn first_reserved(&self) -> Option<(Vec<PathStep>, (FiringId, TransitionId, String))> {
+        if self.summary().reserved == 0 {
+            return None;
+        }
+        let own = self
+            .transitions
+            .iter()
+            .enumerate()
+            .flat_map(|(index, slot)| {
+                slot.flights
+                    .iter()
+                    .filter(|flight| flight.is_reserved())
+                    .map(move |flight| (flight.id, index))
+            })
+            .min_by_key(|(id, _)| id.0);
+        if let Some((firing, index)) = own {
+            let transition = TransitionId::of(self.id, index);
+            let name = self.transitions[index].name.clone();
+            return Some((Vec::new(), (firing, transition, name)));
+        }
+        let mut found = None;
+        self.each_inside(&mut |inside| {
+            if found.is_some() {
+                return;
+            }
+            if let Some((mut path, reserved)) = inside.net.first_reserved() {
+                path.insert(0, inside.step.clone());
+                found = Some((path, reserved));
+            }
+        });
+        found
+    }
+
+    /// What this net waits for on the clock, whatever is reserved, nothing
+    /// here or in a net a deep step enters able to launch: where nothing is
+    /// in flight and something a run at rest wakes for is due later
+    /// ([`due_later`](Net::due_later)), the one it wakes for first. A
+    /// recheck in this net or a net a step enters, held still by nothing,
+    /// where one comes sooner, the first in the order a step comes to the
+    /// nets ([`first_in_turns`](Net::first_in_turns)); else what is due
+    /// first, and of things due together the one the run comes to first.
+    /// Its round fails what is past its deadline and launches the tries due
+    /// before anything is chosen, net by net down the tree
+    /// ([`between_first_at`](Net::between_first_at)); then its choice fires
+    /// a timed transition, in a net in the order a step comes to the nets,
+    /// and of a net's own the one its choice takes
+    /// ([`timed_first_at`](Net::timed_first_at)).
+    fn clock_waiting(&self) -> Option<ClockWaiting> {
+        if self.summary().flights > 0 {
+            return None;
+        }
+        let due = self.due_later()?;
+        let now = self.now();
+        let mut recheck: Option<SystemTime> = None;
+        self.first_in_turns(&mut |net| {
+            if let Some((until, _)) = net.earliest_recheck().filter(|&(until, _)| until > now) {
+                recheck = Some(recheck.map_or(until, |earliest| earliest.min(until)));
+            }
+            None::<()>
+        });
+        let found = match recheck.filter(|&recheck| recheck < due) {
+            Some(at) => self.first_in_turns(&mut |net| {
+                let (_, index) = net.earliest_recheck().filter(|&(until, _)| until == at)?;
+                Some(net.due_here(index, at, DueKind::Recheck))
+            }),
+            None => self
+                .between_within(&|net| {
+                    let (index, kind) = net.between_first_at(due)?;
+                    Some(net.due_here(index, due, kind))
+                })
+                .or_else(|| {
+                    self.first_in_turns(&mut |net| {
+                        let index = net.timed_first_at(due)?;
+                        Some(net.due_here(index, due, DueKind::Fire))
+                    })
+                }),
+        };
+        // What a run wakes for at `due` is found where the kept readiness
+        // found it.
+        #[cfg(feature = "check-kept-answers")]
+        assert!(found.is_some(), "what a run wakes for at {due:?} is found");
+        let (path, here) = found?;
+        Some(self.clock_said(path, here))
+    }
+
+    /// `due`, found down its path from this net, as a [`ClockWaiting`].
+    fn due_waiting(&self, due: Due) -> Option<ClockWaiting> {
+        let net = due
+            .path
+            .iter()
+            .try_fold(self, |net, step| net.step_into(step))?;
+        let here = net.due_here(due.transition.0 as usize, due.at, due.kind);
+        Some(self.clock_said(due.path, here))
+    }
+
+    /// What is due at `at` of this net's transition at `index`.
+    fn due_here(&self, index: usize, at: SystemTime, due: DueKind) -> DueHere {
+        let slot = &self.transitions[index];
+        let switched_off = matches!(due, DueKind::Deadline(id) if !slot.switched_on
+            && slot.flight(id).is_some_and(|flight| flight.is_between_tries()));
+        DueHere {
+            at,
+            due,
+            transition: TransitionId::of(self.id, index),
+            name: slot.name.clone(),
+            switched_off,
+            words: self.own_due_words(index, at, due),
+        }
+    }
+
+    /// `here`, in the net `path` leads to, as this net tells it.
+    fn clock_said(&self, path: Vec<PathStep>, here: DueHere) -> ClockWaiting {
+        ClockWaiting {
+            words: format!(
+                "waits for the clock: {}{}",
+                here.words,
+                self.where_said(&path)
+            ),
+            at: here.at,
+            due: here.due,
+            transition: here.transition,
+            name: here.name,
+            path,
+            switched_off: here.switched_off,
+        }
+    }
+
+    /// The first firing between tries whose transition is switched off,
+    /// this net's own, else one in a net at rest inside it that no firing
+    /// here holds still, at any depth, whatever its place's stepping, in
+    /// walk order.
+    fn switch_waiting(&self) -> Option<SwitchWaiting> {
+        let (path, (firing, transition, name)) = self.between_within(&|net| {
+            let (firing, index) = net.switched_off_between_tries()?;
+            let name = net.transitions[index].name.clone();
+            Some((firing, TransitionId::of(net.id, index), name))
+        })?;
+        Some(SwitchWaiting {
+            words: format!(
+                "{}{}",
+                held_by_switch(firing, &name),
+                self.where_said(&path)
+            ),
+            firing,
+            transition,
+            name,
+            path,
+        })
+    }
+
+    /// The first transition of this net, at `path` from `top`, the net
+    /// asked, or of a net its deep step enters, kept enabled and unable to
+    /// launch for a token in use ([`token_in_use`](Net::token_in_use)); and
+    /// in `unbound`, the first so kept for which no token at its places is
+    /// in use, unless one is there already. The nets in walk order, each
+    /// net's transitions in declaration order.
+    fn tokens_within(
+        &self,
+        top: &Net,
+        path: &mut Vec<PathStep>,
+        unbound: &mut Option<NoBindingWaiting>,
+    ) -> Option<FreeTokenWaiting> {
+        for index in 0..self.transitions.len() {
+            if !self.kept_enabled(index) || self.kept_can_launch(index) {
+                continue;
+            }
+            let transition = TransitionId::of(self.id, index);
+            match self.token_in_use(transition) {
+                Some(held) => return Some(self.free_token(top, path, index, held)),
+                None if unbound.is_none() => {
+                    let name = self.transitions[index].name.clone();
+                    *unbound = Some(NoBindingWaiting {
+                        words: format!(
+                            "transition {name:?} is enabled as last asked, but a search for a \
+                             launch finds no binding{}",
+                            top.where_said(path)
+                        ),
+                        transition,
+                        name,
+                        path: path.clone(),
+                    });
+                }
+                None => {}
+            }
+        }
+        for member in self.members() {
+            let Some(inner) = self.member(member) else {
+                continue;
+            };
+            // Nothing enabled in there, at any depth, or a net held still.
+            if !inner.readiness().busy || self.held(&member) {
+                continue;
+            }
+            path.push(self.member_step(&member));
+            let found = inner.tokens_within(top, path, unbound);
+            path.pop();
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    /// The transition at `index` of this net, at `path` from `top`, waits
+    /// for the token `held`: the words a refusal to fire it gives, said
+    /// where, and the same as values.
+    fn free_token(
+        &self,
+        top: &Net,
+        path: &[PathStep],
+        index: usize,
+        held: Held,
+    ) -> FreeTokenWaiting {
+        let name = self.transitions[index].name.clone();
+        let below = |way: &[PathStep]| path.iter().chain(way).cloned().collect::<Vec<_>>();
+        let (place, id, token_use, holder, who, why) = match held {
+            Held::Read(place, id, takes) => {
+                let token_use = if takes {
+                    TokenUse::Take
+                } else {
+                    TokenUse::Handed
+                };
+                let what = token_use_words(token_use);
+                let found = self.token_holder(place, id);
+                let who = match &found {
+                    Some(found) => found.said(what),
+                    None => {
+                        format!("a firing of a net around this one reads {what}, until it lands")
+                    }
+                };
+                let keeps = found
+                    .as_ref()
+                    .is_some_and(|found| found.abandoned.is_some());
+                let why = match (takes, keeps) {
+                    (false, false) => {
+                        format!(
+                            "{}. Fire it again once that firing has landed",
+                            crate::error::HANDED_WHY
+                        )
+                    }
+                    (false, true) => format!(
+                        "{}. Fire it again once the function has returned",
+                        crate::error::HANDED_WHY
+                    ),
+                    (true, false) => TAKER_WHY.to_owned(),
+                    (true, true) => ABANDONED_TOKEN_WHY.to_owned(),
+                };
+                let holder = found.map(|found| WaitingHolder {
+                    path: below(&found.holder.path),
+                    ..found.holder
+                });
+                (place, id, token_use, holder, who, why)
+            }
+            Held::Inside {
+                inside,
+                reserved,
+                place,
+                carrier,
+                token_use,
+            } => {
+                let id = match inside.path.first() {
+                    Some(PathStep::Token { token, .. }) => *token,
+                    _ => unreachable!("a carrier's way begins with its token"),
+                };
+                let (who, why) = carrier_said(
+                    &inside.name,
+                    reserved,
+                    (
+                        &inside.net_name,
+                        (inside.path.len() > 1).then_some(carrier.as_str()),
+                    ),
+                    token_use,
+                    &self.place_said(place),
+                );
+                let holder = WaitingHolder {
+                    firing: inside.firing,
+                    transition: inside.transition,
+                    name: inside.name,
+                    path: below(&self.way_by_ports(inside.path)),
+                    state: if reserved {
+                        HolderState::Reserved
+                    } else {
+                        HolderState::InFlight
+                    },
+                };
+                (place, id, token_use, Some(holder), who, why)
+            }
+        };
+        FreeTokenWaiting {
+            words: format!(
+                "transition {name:?} waits for a free token: {who}, and {why}{}",
+                top.where_said(path)
+            ),
+            transition: TransitionId::of(self.id, index),
+            name,
+            path: path.to_vec(),
+            token: self.waiting_token(place, id),
+            token_use,
+            holder,
+        }
+    }
+
+    /// The first net held still with something enabled, at any depth
+    /// ([`enabled_deep`](Net::enabled_deep)), in a token a firing of this
+    /// net, at `path` from `top`, holds, or of a net its deep step enters,
+    /// in walk order: a firing that reads it, or whose abandoned function
+    /// keeps it. A passive place's nets are not looked at, nor a subnet a
+    /// firing holds at a port.
+    fn held_within(&self, top: &Net, path: &mut Vec<PathStep>) -> Option<HeldWaiting> {
+        for member in self.members() {
+            let Some(inner) = self.member(member) else {
+                continue;
+            };
+            // Nothing enabled in there, at any depth: nothing waits.
+            if !inner.readiness().busy {
+                continue;
+            }
+            match member.at {
+                At::Token { token, .. } if self.held(&member) => {
+                    let place = PlaceId(member.place as u32);
+                    if !inner.enabled_deep() {
+                        continue;
+                    }
+                    let Some(found) = self.token_holder(place, token) else {
+                        continue;
+                    };
+                    let who = found.said("the token that carries it");
+                    return Some(HeldWaiting {
+                        words: format!(
+                            "a net of token {token} of place {:?} has something enabled and is \
+                             held still: {who}{}",
+                            self.place_name(place),
+                            top.where_said(path)
+                        ),
+                        path: path.clone(),
+                        token: self.waiting_token(place, token),
+                        holder: WaitingHolder {
+                            path: path.iter().chain(&found.holder.path).cloned().collect(),
+                            ..found.holder
+                        },
+                    });
+                }
+                _ if self.held(&member) => continue,
+                _ => {
+                    path.push(self.member_step(&member));
+                    let found = inner.held_within(top, path);
+                    path.pop();
+                    if found.is_some() {
+                        return found;
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether a transition of this net, or of a net its deep step would
+    /// enter and nothing here holds still, at any depth, is enabled as
+    /// kept.
+    fn enabled_deep(&self) -> bool {
+        (0..self.transitions.len()).any(|index| self.kept_enabled(index))
+            || self.members().into_iter().any(|member| {
+                !self.held(&member) && self.member(member).is_some_and(Net::enabled_deep)
+            })
+    }
+
+    /// The first firing that holds the token `token` of `place`: one of
+    /// this net's that reads it, the first by declaration order of its
+    /// transition; else a function this net abandoned that keeps it; else,
+    /// for the place this net has for a port of one of its subnet places,
+    /// the subnet's, with the way down to it. `None` for a firing of a net
+    /// around this one, which no net sees.
+    fn token_holder(&self, place: PlaceId, token: TokenId) -> Option<TokenHolder> {
+        let wanted = (place, token);
+        let own = |firing, index: usize, abandoned: Option<FailureKind>| TokenHolder {
+            holder: WaitingHolder {
+                firing,
+                transition: TransitionId::of(self.id, index),
+                name: self.transitions[index].name.clone(),
+                path: Vec::new(),
+                state: if abandoned.is_some() {
+                    HolderState::Keeps
+                } else {
+                    HolderState::Reads
+                },
+            },
+            abandoned,
+            of: String::new(),
+        };
+        let reading = self
+            .transitions
+            .iter()
+            .enumerate()
+            .find_map(|(index, slot)| {
+                let flight = slot
+                    .flights
+                    .iter()
+                    .find(|flight| flight.reading.contains(&wanted))?;
+                Some((flight.id, index))
+            });
+        if let Some((firing, index)) = reading {
+            return Some(own(firing, index, None));
+        }
+        if let Some(each) = self
+            .abandoned
+            .iter()
+            .find(|each| each.net == self.id && each.held.contains(&wanted))
+        {
+            return Some(own(
+                each.firing,
+                each.transition.0 as usize,
+                Some(each.kind),
+            ));
+        }
+        let window = self.places.get(place.0 as usize)?.meta.window?;
+        let subnet = &self.places[window.subnet.0 as usize].subnet.as_deref()?.net;
+        let mut found = subnet.token_holder(window.port, token)?;
+        found.holder.path.insert(
+            0,
+            PathStep::Subnet {
+                place: window.subnet,
+            },
+        );
+        found.of = format!(" of net {:?}", subnet.display_name());
+        Some(found)
+    }
+
+    /// The token `id` of this net's `place`, as a [`Waiting`] names it.
+    fn waiting_token(&self, place: PlaceId, id: TokenId) -> WaitingToken {
+        let subnet = self
+            .places
+            .get(place.0 as usize)
+            .and_then(|slot| slot.meta.window)
+            .map(|window| self.place_name(window.subnet));
+        WaitingToken {
+            place,
+            name: self.place_name(place),
+            subnet,
+            id,
+        }
+    }
+
+    /// A place of this net, in words: `place "Door"`, or `port "Lobby" of
+    /// subnet place "Level 3"` for the place it has for a port.
+    fn place_said(&self, place: PlaceId) -> String {
+        let window = self
+            .places
+            .get(place.0 as usize)
+            .and_then(|slot| slot.meta.window);
+        match window {
+            Some(window) => format!(
+                "port {:?} of subnet place {:?}",
+                self.place_name(place),
+                self.place_name(window.subnet)
+            ),
+            None => format!("place {:?}", self.place_name(place)),
+        }
+    }
+
+    /// `way`, down from this net, with a first step through the place this
+    /// net has for a port of one of its subnet places written as the path
+    /// goes: into the subnet, then through the port.
+    fn way_by_ports(&self, mut way: Vec<PathStep>) -> Vec<PathStep> {
+        let window = way
+            .first()
+            .and_then(|step| self.places.get(step.place().0 as usize))
+            .and_then(|slot| slot.meta.window);
+        if let (Some(window), Some(PathStep::Token { place, .. })) = (window, way.first_mut()) {
+            *place = window.port;
+            way.insert(
+                0,
+                PathStep::Subnet {
+                    place: window.subnet,
+                },
+            );
+        }
+        way
+    }
+
+    /// Where `path` leads from this net, said after words about the net it
+    /// leads to, innermost first, once for each step: ` (in the net "cabin"
+    /// of token 1 of place "Depot")`, ` (in the net of token 1 of place
+    /// "Tills")` for a token that is itself a net, ` (in the net of the
+    /// subnet place "Desk")`.
+    pub(crate) fn where_said(&self, path: &[PathStep]) -> String {
+        let mut said = Vec::with_capacity(path.len());
+        let mut at = Some(self);
+        for step in path {
+            let place = at.map_or_else(
+                || step.place().to_string(),
+                |net| net.place_name(step.place()),
+            );
+            said.push(match step {
+                PathStep::Token { token, net, .. } if !net.is_empty() => {
+                    format!(" (in the net {net:?} of token {token} of place {place:?})")
+                }
+                PathStep::Token { token, .. } => {
+                    format!(" (in the net of token {token} of place {place:?})")
+                }
+                PathStep::Subnet { .. } => format!(" (in the net of the subnet place {place:?})"),
+            });
+            at = at.and_then(|net| net.step_into(step));
+        }
+        said.reverse();
+        said.concat()
+    }
+}
+
+impl TokenHolder {
+    /// Who holds `what`, a token, in words: `firing 1 of transition "Look"
+    /// reads a token it would take, until it lands`, or `the function of
+    /// firing 1 of transition "Look", abandoned when its firing ran out of
+    /// time, was handed a token it would take, until it returns`.
+    fn said(&self, what: &str) -> String {
+        let firing = crate::error::firing_of(self.holder.firing, &self.holder.name);
+        let of = &self.of;
+        match self.abandoned {
+            Some(kind) => {
+                let how = match kind {
+                    FailureKind::TimedOut => "ran out of time",
+                    FailureKind::DeadlinePassed => "passed its deadline",
+                    _ => "was cancelled",
+                };
+                format!(
+                    "the function of {firing}{of}, abandoned when its firing {how}, was handed \
+                     {what}, until it returns"
+                )
+            }
+            None => format!("{firing}{of} reads {what}, until it lands"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        HolderState, Lent, Net, NetBuilder, PathStep, ReadArc, TakeArc, TokenUse, Waiting,
+    };
+
+    /// A carrier whose net has a firing reserved is told so, its holder
+    /// reserved. No answer of [`Net::waiting`] comes to it, a reservation
+    /// anywhere in the tree being told first, so the walk is asked
+    /// directly.
+    #[test]
+    fn a_carrier_whose_net_has_a_firing_reserved_is_told_so() {
+        let mut ship = NetBuilder::new();
+        let hold = ship.place::<u32>("Hold");
+        ship.seed(hold, [1]);
+        let inspect = ship
+            .transition(
+                "Inspect",
+                (ReadArc::new(hold).named("hold"),),
+                (),
+                |_: &u32| {},
+            )
+            .waits_for_launch()
+            .id();
+        let mut b = NetBuilder::new();
+        let yard = b.place_nested::<Net>("Yard");
+        b.seed(yard, [ship.build().unwrap()]);
+        let unload = b
+            .transition(
+                "Unload",
+                (TakeArc::new(yard).named("ship"),),
+                (),
+                |_: Lent<Net>| {},
+            )
+            .id();
+        let mut net = b.build().unwrap();
+        let carrier = net.tokens(yard.id()).next().unwrap().0;
+        let reserved = net
+            .nested_scope(yard.id(), carrier, |nets| nets[0].1.fire(inspect))
+            .unwrap()
+            .unwrap()
+            .expect("reserved");
+        assert!(matches!(net.waiting(), Some(Waiting::Launch(_))));
+        let held = net.token_in_use(unload).expect("the ship is in use");
+        let free = net.free_token(&net, &[], unload.0 as usize, held);
+        assert_eq!(free.token_use, TokenUse::Take);
+        let holder = free.holder.expect("Inspect holds it");
+        assert_eq!(
+            (holder.firing, holder.transition, holder.state),
+            (reserved.id(), inspect, HolderState::Reserved)
+        );
+        assert_eq!(
+            holder.path,
+            [PathStep::Token {
+                place: yard.id(),
+                token: carrier,
+                net: String::new()
+            }]
+        );
+        let ship_net = net.nested(yard.id(), carrier).unwrap()[0].1.id();
+        assert_eq!(
+            free.words,
+            format!(
+                "transition \"Unload\" waits for a free token: a firing of transition \
+                 \"Inspect\" is reserved in net \"{ship_net:?}\", which a token it would take at \
+                 place \"Yard\" carries, until it lands or is cancelled, and an arc that takes \
+                 passes over a token whose net, at any depth, has a firing reserved, unless \
+                 every token the arc takes is passed on, so that the firing lands in the tree it \
+                 began in, or the arc declares that it cancels what is reserved. Fire it again \
+                 once that firing has landed or has been cancelled"
+            )
+        );
+    }
+}

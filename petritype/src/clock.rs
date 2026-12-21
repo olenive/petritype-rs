@@ -861,19 +861,36 @@ pub(crate) struct Due {
     pub(crate) kind: DueKind,
 }
 
-/// What is due.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DueKind {
-    /// The recheck of a transition that reads external state.
+/// What is due at an instant on a net's clock, as a
+/// [`ClockWaiting`](crate::ClockWaiting) names it: a timed transition's
+/// firing, a recheck, a firing's net-time deadline or its next try, the
+/// last two with the firing's id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DueKind {
+    /// A [timed](crate::timing) transition, enabled, is due to fire.
+    Fire,
+    /// A transition that reads external state is due to be asked again
+    /// ([`ExternalState::recheck_every`](crate::ExternalState::recheck_every)).
     Recheck,
-    /// A timed transition's firing.
-    Fires,
-    /// The net-time deadline of this firing in flight, which happens once
-    /// the firing has ended.
+    /// This firing reaches its
+    /// [net-time deadline](crate::TransitionBuilder::net_time_deadline),
+    /// which happens once the firing has ended.
     Deadline(crate::ids::FiringId),
-    /// The next try of this firing between tries, which happens once it is
-    /// launched or the firing has ended.
+    /// The next try of this firing between tries is due, which happens
+    /// once it is launched or the firing has ended.
     Try(crate::ids::FiringId),
+}
+
+impl DueKind {
+    /// The firing a deadline or a try is of; `None` for a timed
+    /// transition's firing and a recheck.
+    pub fn firing(self) -> Option<crate::ids::FiringId> {
+        match self {
+            DueKind::Deadline(firing) | DueKind::Try(firing) => Some(firing),
+            DueKind::Fire | DueKind::Recheck => None,
+        }
+    }
 }
 
 impl Due {

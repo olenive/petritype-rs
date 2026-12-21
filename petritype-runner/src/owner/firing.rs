@@ -892,7 +892,8 @@ impl Owner {
     /// unless it waits for the clock.
     ///
     /// Without `until`, a net that waits for the clock as
-    /// [`Net::waiting_for_clock`](petritype::Net::waiting_for_clock) says,
+    /// [`Net::waiting`](petritype::Net::waiting) says, beside a reservation
+    /// or not,
     /// for a timed transition or for a try or the deadline of a firing
     /// between tries, wherever the library's run wakes for one, whatever is
     /// reserved, on a clock that moves, goes on and does not idle, as the
@@ -910,10 +911,16 @@ impl Owner {
             .ok()
             .flatten();
         let reserved = net.in_flight_summary().reserved > 0;
-        let waits_for_clock = catch_unwind(AssertUnwindSafe(|| net.waiting_for_clock()))
-            .ok()
-            .flatten()
-            .is_some();
+        let waits_for_clock = matches!(
+            catch_unwind(AssertUnwindSafe(|| net.waiting()))
+                .ok()
+                .flatten(),
+            Some(petritype::Waiting::Clock(_))
+                | Some(petritype::Waiting::Launch(petritype::LaunchWaiting {
+                    clock: Some(_),
+                    ..
+                }))
+        );
         if let Some(until) = loaded.until {
             if !still {
                 if continuous && !waits_for_clock {

@@ -13,7 +13,7 @@ use petritype::control::{Control, Value};
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
     Clock, Lent, ManualTime, Net, NetBuilder, NetError, NotEnabledReason, Offered, PressError,
-    ReadArc, Selector, TakeArc, Timing, TransitionBuilder, TransitionId, WAITS_FOR_CLOCK,
+    ReadArc, Selector, TakeArc, Timing, TransitionBuilder, TransitionId,
 };
 
 mod support;
@@ -170,7 +170,7 @@ fn everything_that_chooses_asks_firable() {
     let summary = drivers::run(&mut net, Mode::Sequential, Limits::default()).unwrap();
     assert_eq!(summary.counts.launched, 0, "a run");
     assert_eq!(
-        summary.waiting.as_deref(),
+        summary.waiting.as_ref().map(petritype::Waiting::words),
         Some(
             "waits for the clock: transition \"Inside\" is due to fire at \
              2027-01-15T09:00:10.000Z (in the net of the subnet place \"Bay\")"
@@ -377,8 +377,10 @@ fn one_due_later_waits_behind_the_earliest_that_cannot_launch() {
     hand.move_on(secs(25));
     assert!(net.is_firable(early).unwrap() && net.is_firable(later).unwrap());
     assert_eq!(net.fire(None).unwrap(), None, "Later waits behind Early");
-    let why = net.waiting().expect("Early waits for its token");
-    assert!(why.contains("\"Early\""), "{why}");
+    assert!(
+        matches!(net.waiting(), Some(petritype::Waiting::FreeToken(free)) if free.transition == early),
+        "Early waits for its token"
+    );
     gate.open();
     net.wait(&[reading]).unwrap();
     net.switch_off(read).unwrap();
@@ -466,10 +468,11 @@ fn the_fuse_does_not_blow_on_a_transition_waiting_out_its_delay() {
         let summary = drivers::run(&mut net, mode, fused).unwrap();
         assert_eq!(summary.counts.launched, 0, "{mode:?}");
         assert_eq!(
-            summary.waiting,
-            Some(format!(
-                "{WAITS_FOR_CLOCK}: transition \"Send\" is due to fire at 2027-01-15T09:00:10.000Z"
-            )),
+            summary.waiting.as_ref().map(petritype::Waiting::words),
+            Some(
+                "waits for the clock: transition \"Send\" is due to fire at \
+                 2027-01-15T09:00:10.000Z"
+            ),
             "{mode:?}"
         );
         assert!(!summary.quiesced, "{mode:?}");

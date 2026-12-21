@@ -567,33 +567,33 @@ impl Net {
 }
 
 impl Net {
-    /// What [`waiting`](Net::waiting) says of the first firing of this
-    /// net's own between tries, in the order of ids, whose transition is
-    /// switched off, which no clock launches: `None` where none is.
-    pub(crate) fn switched_off_between_tries(&self) -> Option<String> {
+    /// The first firing of this net's own between tries, in the order of
+    /// ids, whose transition is switched off, which no clock launches, with
+    /// its transition's index: `None` where none is.
+    pub(crate) fn switched_off_between_tries(&self) -> Option<(FiringId, usize)> {
         if !self.has_between_tries() {
             return None;
         }
         self.transitions
             .iter()
-            .filter(|slot| !slot.switched_on)
-            .flat_map(|slot| {
+            .enumerate()
+            .filter(|(_, slot)| !slot.switched_on)
+            .flat_map(|(index, slot)| {
                 slot.flights
                     .iter()
                     .filter(|flight| flight.is_between_tries())
-                    .map(move |flight| (flight.id, &slot.name))
+                    .map(move |flight| (flight.id, index))
             })
             .min_by_key(|(id, _)| id.0)
-            .map(|(id, name)| held_by_switch(id, name))
     }
 
     /// What a run's round does first at `at` of this net's own firings
-    /// between tries, in [`waiting`](Net::waiting)'s words: it fails each
-    /// whose net-time deadline is then before it launches any try, so the
-    /// first of those by id, whatever its switch says; else, of those whose
+    /// between tries, by its transition's index: it fails each whose
+    /// net-time deadline is then before it launches any try, so the first
+    /// of those by id, whatever its switch says; else, of those whose
     /// transition is switched on and whose next try is then, the first by
     /// id. `None` where none is.
-    pub(crate) fn between_first_at(&self, at: SystemTime) -> Option<String> {
+    pub(crate) fn between_first_at(&self, at: SystemTime) -> Option<(usize, DueKind)> {
         if !self.has_between_tries() {
             return None;
         }
@@ -611,13 +611,13 @@ impl Net {
             })
             .min_by_key(|(id, _)| id.0);
         if let Some((id, index)) = deadline {
-            return Some(self.own_due_words(index, at, DueKind::Deadline(id)));
+            return Some((index, DueKind::Deadline(id)));
         }
         self.next_tries()
             .into_iter()
             .filter(|&(due, _, _)| due == at)
             .min_by_key(|&(_, _, id)| id.0)
-            .map(|(_, index, id)| self.own_due_words(index, at, DueKind::Try(id)))
+            .map(|(_, index, id)| (index, DueKind::Try(id)))
     }
 
     /// What is due at `at` of this net's own transition at `index`, in the
@@ -646,7 +646,7 @@ impl Net {
 
 /// That firing `id` of transition `name` waits between tries for its
 /// transition to be switched on, in [`waiting`](Net::waiting)'s words.
-fn held_by_switch(id: FiringId, name: &str) -> String {
+pub(crate) fn held_by_switch(id: FiringId, name: &str) -> String {
     format!(
         "{} waits between tries for its transition to be switched on",
         crate::error::firing_of(id, name)

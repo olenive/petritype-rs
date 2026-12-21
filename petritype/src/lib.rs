@@ -573,6 +573,7 @@ pub mod tokio;
 mod topology;
 mod transition;
 mod transition_fn;
+mod waiting;
 mod waits;
 #[doc(hidden)]
 pub mod wiring;
@@ -587,7 +588,7 @@ pub use carried::CarriedNet;
 /// `SystemTime`, or on `wasm32`, where std has no clock, `web-time`'s, which
 /// reads the page's and has the same methods.
 pub use clock::SystemTime;
-pub use clock::{Clock, ManualTime, RealTime};
+pub use clock::{Clock, DueKind, ManualTime, RealTime};
 pub use command::Command;
 #[cfg(feature = "serde")]
 pub use command::JsonCommand;
@@ -644,29 +645,15 @@ pub use transition_fn::{
     Accepts, AsyncTransitionFn, IntoOutcome, IntoTokens, OutputPlaces, PositionalOutputs,
     TransitionFn, marker,
 };
+pub use waiting::{
+    ClockWaiting, FreeTokenWaiting, HeldWaiting, HolderState, LaunchWaiting, NoBindingWaiting,
+    SwitchWaiting, Waiting, WaitingHolder, WaitingToken,
+};
 
 /// The real-time limit of a transition that gives none of its own in a net
 /// that gives no default: five minutes. See
 /// [`TransitionBuilder::real_time_limit`].
 pub const DEFAULT_REAL_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
-
-/// What [`Net::waiting`] and a run's
-/// [`RunSummary::waiting`](drivers::RunSummary::waiting) say when nothing
-/// can launch and a firing is reserved, waiting for its
-/// [launch](Net::launch): `waits for a launch`.
-pub const WAITS_FOR_LAUNCH: &str = "waits for a launch";
-
-/// What [`Net::waiting`], [`Net::waiting_for_clock`] and a run's
-/// [`RunSummary::waiting`](drivers::RunSummary::waiting) begin with when
-/// nothing is firable and nothing in flight, and something a run wakes for
-/// is due later: a [timed](crate::timing) transition enabled and not yet
-/// due, or the next try or the net-time deadline of a firing between
-/// tries: `waits for the clock`. On a clock that moves a run sleeps until
-/// then. The words go on with `: ` and the one thing a run wakes for first,
-/// and when, said where ([`Net::waiting`]), so a program asks whether a net
-/// waits for the clock with `starts_with`. Where a firing is reserved as
-/// well, `waiting` says [`WAITS_FOR_LAUNCH`].
-pub const WAITS_FOR_CLOCK: &str = "waits for the clock";
 
 /// Routes a returned value along the output arc its type fits; see
 /// [`RoutedOutput`] and the [`routing`] module.

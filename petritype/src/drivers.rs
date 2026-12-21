@@ -493,8 +493,8 @@ pub struct Limits {
     /// ([`DriverError::BeforeNow`]), and so is one after the last a clock
     /// keeps ([`DriverError::PastLastInstant`]).
     ///
-    /// Without it, a run of a net that
-    /// [waits for the clock](crate::WAITS_FOR_CLOCK) ends there on a clock
+    /// Without it, a run of a net that waits for the clock
+    /// ([`Waiting::Clock`](crate::Waiting::Clock)) ends there on a clock
     /// that stands still, and on one that moves sleeps until the next
     /// thing due and goes on: a net with a cadence then needs another limit.
     pub until: Option<SystemTime>,
@@ -539,26 +539,21 @@ pub struct RunSummary {
     /// that the run lands: the four counts say everything that happened
     /// while the run went on, whoever made it.
     pub counts: Counts,
-    /// Why the call ended short of quiescence with nothing of its own in
-    /// flight and nothing left it could launch, in words, as
-    /// [`Net::waiting`] tells it: a firing reserved waits for its launch,
-    /// which a run does not make; the net waits for the clock, for a timed
-    /// transition or for the next try or the deadline of a firing between
-    /// tries, a passive place's net's included, the words naming the one
-    /// first due, and when; a firing between tries
-    /// waits for its transition to be switched on; a transition
-    /// is enabled, and every token it fits is in use by a firing the call
-    /// did not launch, which the words name; or a net a reader holds still
-    /// has something enabled. A run given [`Limits::until`] on a clock that
-    /// stands still that cannot advance past something due in a net no step
-    /// enters waits for the clock too, for that, unless a launch is waited
-    /// for.
-    /// `None` otherwise: the call quiesced, a limit, the fuse or the signal's
-    /// stop ended it with something it could still launch, or it failed. A
-    /// summary carried by a [`DriverError`] has none. Words rather than a
-    /// [`NetError`] so that a summary stays `Clone` and comparable; a named
-    /// [`Net::fire`] gives the error itself.
-    pub waiting: Option<String>,
+    /// What the call ended waiting for, short of quiescence with nothing of
+    /// its own in flight and nothing left it could launch
+    /// ([`Net::waiting_at_rest`], [`Waiting`](crate::Waiting)): a firing
+    /// reserved waits for its launch, which a run does not make; the net
+    /// waits for the clock; a firing between tries waits for its transition
+    /// to be switched on; a transition is enabled, and every token it fits
+    /// is in use by a firing the call did not launch; one enabled as last
+    /// asked finds no binding; or a net a firing holds still has something
+    /// enabled. A run given [`Limits::until`] on a clock that stands still
+    /// that cannot advance past something due in a net no step enters
+    /// waits for the clock, for that, beside a reservation where there is
+    /// one. `None` otherwise: the call quiesced, a limit, the fuse or the
+    /// signal's stop ended it with something it could still launch, or it
+    /// failed. A summary carried by a [`DriverError`] has none.
+    pub waiting: Option<crate::Waiting>,
 }
 
 /// A run that ended badly: the fuse blew, a firing failed, or a net could
@@ -1342,22 +1337,17 @@ fn sequential_round(
     })
 }
 
-/// The summary of a run that came to rest ([`Tally::summary_at_end`]). One
-/// given [`Limits::until`] on a clock that stands still, short of it, could
-/// not advance past something due at the reading in a net no step enters:
-/// it waits for the clock, for that, which the advance was refused for,
-/// unless a launch is waited for.
+/// The summary of a run that came to rest, saying what it waits for as
+/// [`Net::waiting_at_rest`] does: one given [`Limits::until`] on a clock
+/// that stands still, short of it, that could not advance past something
+/// due at the reading waits for the clock, for that.
 fn summary_at_rest(net: &Net, tally: &Tally, limits: Limits) -> RunSummary {
-    let mut summary = tally.summary_at_end(net, true);
-    let now = net.now();
-    let held_by_clock = net.clock_rate() == Some(0.0)
-        && limits.until.is_some_and(|until| now < until)
-        && net.next_due().is_some_and(|due| due <= now);
-    if held_by_clock && summary.waiting.as_deref() != Some(crate::WAITS_FOR_LAUNCH) {
-        summary.waiting = net.first_due_words();
-        summary.quiesced = false;
+    let waiting = net.waiting_at_rest(limits.until);
+    RunSummary {
+        quiesced: waiting.is_none(),
+        waiting,
+        ..tally.summary(false)
     }
-    summary
 }
 
 /// Whether a run on a clock that moves has reached [`Limits::until`]: the

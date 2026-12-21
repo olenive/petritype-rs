@@ -1103,7 +1103,7 @@ fn a_firing_between_tries_is_cancelled_by_its_id() {
     // A run on a clock that stands still ends at rest with it between tries.
     let summary = drivers::run(&mut till.net, Mode::Sequential, Limits::default()).unwrap();
     assert_eq!(
-        summary.waiting.as_deref(),
+        said(&summary.waiting).as_deref(),
         Some(NEXT_TRY_AT_ONE_SECOND),
         "the try is due"
     );
@@ -1286,7 +1286,7 @@ fn a_run_on_a_clock_that_stands_still_rests_between_tries() {
         });
         let summary = drivers::run(&mut till.net, mode, Limits::default()).unwrap();
         assert_eq!(
-            summary.waiting.as_deref(),
+            said(&summary.waiting).as_deref(),
             Some(NEXT_TRY_AT_ONE_SECOND),
             "{mode:?}"
         );
@@ -2068,7 +2068,7 @@ fn a_try_held_by_its_switch_is_what_a_run_waits_for() {
     assert_eq!(till.net.next_due(), None, "held by its switch, due nowhere");
     let summary = drivers::run(&mut till.net, Mode::Sequential, Limits::default()).unwrap();
     assert_eq!(
-        summary.waiting.as_deref(),
+        said(&summary.waiting).as_deref(),
         Some(
             "firing 1 of transition \"Charge\" waits between tries for its transition to be \
              switched on"
@@ -2949,6 +2949,11 @@ fn left_till(
     (net, firing, looked.expect("Look is declared"))
 }
 
+/// What a net waits for, in words.
+fn said(waiting: &Option<petritype::Waiting>) -> Option<String> {
+    waiting.as_ref().map(petritype::Waiting::to_string)
+}
+
 /// Where the till of a [`left_till`] is, in `waiting`'s words: ` (in the
 /// net of ...)` for each net on the way down, innermost first.
 fn said_where(net: &Net, within: Option<Within>) -> String {
@@ -2962,7 +2967,7 @@ fn said_where(net: &Net, within: Option<Within>) -> String {
             " (in the net of the subnet place \"Desk\")".to_owned()
         }
         Some(Within::Place | Within::PassivePlace) => format!(
-            " (in the net of token {:?} of place \"Tills\")",
+            " (in the net of token {} of place \"Tills\")",
             token(net, "Tills")
         ),
         Some(Within::InsidePassive) => {
@@ -2970,7 +2975,7 @@ fn said_where(net: &Net, within: Option<Within>) -> String {
             let carried = token(net, "Shelf");
             let yard = net.nested(shelf, carried).unwrap()[0].1;
             format!(
-                " (in the net of token {:?} of place \"Tills\") (in the net of token {carried:?} \
+                " (in the net of token {} of place \"Tills\") (in the net of token {carried} \
                  of place \"Shelf\")",
                 token(yard, "Tills")
             )
@@ -2994,11 +2999,7 @@ fn waits_for(net: &Net, within: Option<Within>, left: Left) -> String {
         }
         Left::Switch => return format!("{switch}{}", said_where(net, within)),
     };
-    format!(
-        "{}: {due}{}",
-        petritype::WAITS_FOR_CLOCK,
-        said_where(net, within)
-    )
+    format!("waits for the clock: {due}{}", said_where(net, within))
 }
 
 /// The nets a till may be in, for [`left_till`].
@@ -3038,11 +3039,19 @@ fn says_what_a_run_does(within: Option<Within>, left: Left, mode: Mode) {
 
     let (mut net, _, _) = left_till(within, Clock::simulated(nine()), left, false);
     let words = waits_for(&net, within, left);
-    assert_eq!(net.waiting().as_deref(), Some(words.as_str()), "{case}");
+    assert_eq!(
+        said(&net.waiting()).as_deref(),
+        Some(words.as_str()),
+        "{case}"
+    );
     assert_eq!(net.next_due(), due, "{case}");
     let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
     assert_eq!(
-        (summary.quiesced, summary.waiting.as_deref(), net.now()),
+        (
+            summary.quiesced,
+            said(&summary.waiting).as_deref(),
+            net.now()
+        ),
         (false, Some(words.as_str()), nine()),
         "{case}: a run on a clock that stands still ends there"
     );
@@ -3053,7 +3062,11 @@ fn says_what_a_run_does(within: Option<Within>, left: Left, mode: Mode) {
             .source(ManualTime::new(nine()))
     };
     let (mut net, _, _) = left_till(within, moving(), left, false);
-    assert_eq!(net.waiting().as_deref(), Some(words.as_str()), "{case}");
+    assert_eq!(
+        said(&net.waiting()).as_deref(),
+        Some(words.as_str()),
+        "{case}"
+    );
     assert_eq!(net.next_due(), due, "{case}");
     let until = Limits {
         until: Some(nine()),
@@ -3061,7 +3074,7 @@ fn says_what_a_run_does(within: Option<Within>, left: Left, mode: Mode) {
     };
     let summary = drivers::run(&mut net, mode, until).unwrap();
     assert_eq!(
-        (summary.quiesced, summary.waiting.as_deref()),
+        (summary.quiesced, said(&summary.waiting).as_deref()),
         (false, Some(words.as_str())),
         "{case}: a run on a clock that moves ends at until"
     );
@@ -3131,18 +3144,22 @@ fn a_firing_held_by_its_switch_is_said_where_it_is_and_after_the_clock() {
             let case = format!("{within:?}, {mode:?}");
             let (mut net, _, _) = left_till(within, Clock::simulated(nine()), Left::Switch, false);
             let words = waits_for(&net, within, Left::Switch);
-            assert_eq!(net.waiting().as_deref(), Some(words.as_str()), "{case}");
+            assert_eq!(
+                said(&net.waiting()).as_deref(),
+                Some(words.as_str()),
+                "{case}"
+            );
             assert_eq!(net.next_due(), None, "{case}");
             let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
             assert_eq!(
-                (summary.quiesced, summary.waiting.as_deref()),
+                (summary.quiesced, said(&summary.waiting).as_deref()),
                 (false, Some(words.as_str())),
                 "{case}"
             );
 
             let (net, _, _) = left_till(within, Clock::simulated(nine()), Left::Switch, true);
             assert_eq!(
-                net.waiting().as_deref(),
+                said(&net.waiting()).as_deref(),
                 Some(
                     "waits for the clock: transition \"Ring\" is due to fire at \
                      2027-01-15T08:00:30.000Z"
@@ -3175,7 +3192,7 @@ fn a_firing_held_by_its_switch_is_said_where_it_is_and_after_the_clock() {
             let (summary, _) = within_patience("the run", move || running.join()).unwrap();
             assert_eq!(at, Ok(nine() + secs(30)), "{case}: Ring, at its instant");
             assert_eq!(
-                summary.unwrap().waiting.as_deref(),
+                said(&summary.unwrap().waiting).as_deref(),
                 Some(words.as_str()),
                 "{case}: and then the switch"
             );

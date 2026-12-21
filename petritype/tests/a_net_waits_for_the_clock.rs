@@ -14,8 +14,8 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
 use petritype::{
-    Clock, Event, ExternalState, Guard, Lent, ManualTime, Net, NetBuilder, NetError, ReadArc,
-    Stepping, TakeArc, Timing, TransitionBuilder, TransitionId, WAITS_FOR_CLOCK, WAITS_FOR_LAUNCH,
+    Clock, Event, ExternalState, Guard, Lent, ManualTime, Net, NetBuilder, NetError, PathStep,
+    ReadArc, Stepping, TakeArc, Timing, TransitionBuilder, TransitionId, Waiting,
 };
 
 mod support;
@@ -34,7 +34,12 @@ const MODES: [Mode; 2] = [Mode::Sequential, Mode::Concurrent];
 
 /// What a net that waits for the clock says, `what` due first.
 fn clock_due(what: &str) -> String {
-    format!("{WAITS_FOR_CLOCK}: {what}")
+    format!("waits for the clock: {what}")
+}
+
+/// What a net waits for, in words.
+fn said(waiting: &Option<Waiting>) -> Option<String> {
+    waiting.as_ref().map(Waiting::to_string)
 }
 
 /// A builder going by `clock`, its places open to the test.
@@ -123,18 +128,24 @@ fn a_net_that_waits_for_the_clock_says_so() {
     gate.open();
     net.wait(&[firing]).unwrap();
     let words = clock_due("transition \"Send\" is due to fire at 2027-01-15T09:00:10.000Z");
-    assert_eq!(net.waiting(), Some(words));
+    let Some(Waiting::Clock(clock)) = net.waiting() else {
+        panic!("Send waits for the clock")
+    };
+    assert_eq!(
+        (clock.words, clock.transition, clock.at),
+        (words, send, nine() + secs(10))
+    );
     assert!(!net.is_quiescent_deep());
     assert_eq!(net.enabled(), [send], "not a dead marking");
     assert!(net.firable().unwrap().is_empty());
 
     net.switch_on(hold).unwrap();
     assert!(net.fire(hold).unwrap().unwrap().is_reserved());
-    assert_eq!(
-        net.waiting().as_deref(),
-        Some(WAITS_FOR_LAUNCH),
-        "a reservation and the clock both wait: the launch is told"
-    );
+    let Some(Waiting::Launch(launch)) = net.waiting() else {
+        panic!("a reservation and the clock both wait: the launch is told")
+    };
+    assert_eq!(launch.transition, hold);
+    assert_eq!(launch.clock.map(|clock| clock.transition), Some(send));
 }
 
 /// Where more than one reason holds, a net tells one, in this order: a
@@ -189,11 +200,12 @@ fn the_reasons_a_net_waits_are_told_in_order() {
         .unwrap()
         .unwrap();
 
-    let why = net.waiting().expect("nothing can launch");
-    assert!(
-        why.contains("\"Change\"") && why.contains("\"Bay\""),
-        "tokens in use before a net held still: {why}"
-    );
+    let Some(Waiting::FreeToken(free)) = net.waiting() else {
+        panic!("tokens in use before a net held still")
+    };
+    assert_eq!(free.transition, change);
+    assert_eq!(free.path, [PathStep::Subnet { place: bay }]);
+    assert_eq!(free.holder.map(|holder| holder.transition), Some(look));
     look_gate.open();
     net.subnet_scope(bay, |tower| {
         tower.wait(&[looked]).unwrap();
@@ -201,14 +213,14 @@ fn the_reasons_a_net_waits_are_told_in_order() {
         tower.switch_off(change).unwrap();
     })
     .unwrap();
-    let why = net.waiting().expect("the shelf's net is held still");
-    assert!(
-        why.contains("\"Shelf\"") && why.contains("\"Peek\""),
-        "{why}"
-    );
+    let Some(Waiting::Held(held)) = net.waiting() else {
+        panic!("the shelf's net is held still")
+    };
+    assert_eq!(held.token.place, shelf.id());
+    assert_eq!(held.holder.transition, peek);
     net.switch_on(hold).unwrap();
     assert!(net.fire(hold).unwrap().unwrap().is_reserved());
-    assert_eq!(net.waiting().as_deref(), Some(WAITS_FOR_LAUNCH));
+    assert!(matches!(net.waiting(), Some(Waiting::Launch(launch)) if launch.transition == hold));
     peek_gate.open();
     net.wait(&[peeked]).unwrap();
 }
@@ -275,7 +287,7 @@ fn on_a_still_clock_a_run_ends_waiting_for_the_clock() {
         assert_eq!(summary.counts.launched, 1, "{mode:?}: Post");
         assert!(!summary.quiesced, "{mode:?}");
         assert_eq!(
-            summary.waiting,
+            said(&summary.waiting),
             Some(clock_due(
                 "transition \"Send\" is due to fire at 2027-01-15T09:00:10.000Z"
             )),
@@ -297,10 +309,9 @@ fn on_a_still_clock_a_run_ends_waiting_for_the_clock() {
         let mut net = b.build().unwrap();
         let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
         assert_eq!(summary.counts.reserved, 1, "{mode:?}");
-        assert_eq!(
-            summary.waiting.as_deref(),
-            Some(WAITS_FOR_LAUNCH),
-            "{mode:?}"
+        assert!(
+            matches!(&summary.waiting, Some(Waiting::Launch(_))),
+            "{mode:?}: {summary:?}"
         );
     }
 }
@@ -330,7 +341,7 @@ fn on_a_still_clock_a_run_that_goes_on_idles_until_its_signal() {
                 } else if seen.swap(false, Ordering::SeqCst) {
                     net.advance().unwrap();
                 } else if call == 2 {
-                    let _ = told.send(net.waiting().unwrap_or_default());
+                    let _ = told.send(said(&net.waiting()).unwrap_or_default());
                 }
             });
             (summary, net)
@@ -407,7 +418,7 @@ fn on_a_moving_clock_a_run_that_goes_on_sleeps_until_the_next_due() {
                 if net.counts().landed == 1 {
                     run_signal.stop();
                 } else if last == Some(counter)
-                    && net.waiting()
+                    && said(&net.waiting())
                         == Some(clock_due(
                             "transition \"Ring\" is due to fire at 2027-01-15T09:00:10.000Z",
                         ))
@@ -497,7 +508,7 @@ fn on_a_moving_clock_a_run_that_ends_sleeps_until_until() {
         assert_eq!(summary.counts.launched, 1, "{mode:?}: Kick");
         assert!(!summary.quiesced, "{mode:?}");
         assert_eq!(
-            summary.waiting,
+            said(&summary.waiting),
             Some(clock_due(
                 "transition \"Ring\" is due to fire at 2027-01-15T09:01:00.000Z"
             )),
@@ -790,10 +801,10 @@ fn what_is_due_where_no_step_goes_holds_a_run_given_until() {
         assert_eq!(net.now(), nine() + secs(20), "{mode:?}: as far as it");
         assert!(!summary.quiesced, "{mode:?}");
         assert_eq!(
-            summary.waiting,
+            said(&summary.waiting),
             Some(clock_due(
                 "transition \"Carried\" is due to fire at 2027-01-15T09:00:20.000Z \
-                 (in the net of token TokenId(0) of place \"Shelf\")"
+                 (in the net of token 0 of place \"Shelf\")"
             )),
             "{mode:?}: what the advance is refused for"
         );
@@ -831,7 +842,7 @@ fn on_a_still_clock_a_run_advances_to_each_due_and_ends_at_until() {
         assert_eq!(net.now(), nine() + secs(35), "{mode:?}");
         assert!(!summary.quiesced, "{mode:?}");
         assert_eq!(
-            summary.waiting,
+            said(&summary.waiting),
             Some(clock_due(
                 "transition \"Ping\" is due to fire at 2027-01-15T09:00:40.000Z"
             )),

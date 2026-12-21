@@ -15,7 +15,7 @@ use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     AskFiring, BuildError, Counts, Event, FailureKind, Firing, FiringId, FiringInfo, Launch, Lent,
     Net, NetBuilder, NetError, NotEnabledReason, Outcome, Param, PlaceRef, PressError, ReadArc,
-    Reservation, Stepping, TakeArc, TransitionId, WAITS_FOR_LAUNCH, Waited,
+    Reservation, Stepping, TakeArc, TransitionId, Waited, Waiting,
 };
 #[cfg(feature = "serde")]
 use petritype::{CommandError, Marking, Params, Templates};
@@ -251,7 +251,11 @@ fn a_step_and_a_run_reserve_and_a_finite_run_says_it_waits_for_a_launch() {
             .iter()
             .all(|firing| firing.is_reserved() && firing.transition() == approve)
     );
-    assert_eq!(net.waiting().as_deref(), Some(WAITS_FOR_LAUNCH));
+    assert!(matches!(
+        net.waiting(),
+        Some(Waiting::Launch(launch)) if launch.transition == approve
+            && launch.firing == reserved[0].id() && launch.path.is_empty()
+    ));
     assert!(
         net.is_quiescent_deep(),
         "a net with only reservations is at rest"
@@ -261,10 +265,10 @@ fn a_step_and_a_run_reserve_and_a_finite_run_says_it_waits_for_a_launch() {
         let (mut net, places, _, seen) = approval(&[1, 2], 2);
         let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
         assert!(!summary.quiesced, "{mode:?}");
-        assert_eq!(
-            summary.waiting.as_deref(),
-            Some("waits for a launch"),
-            "{mode:?}"
+        assert!(
+            matches!(&summary.waiting, Some(Waiting::Launch(launch))
+                if launch.words == "firing 1 of transition \"Approve\" waits for a launch"),
+            "{mode:?}: {summary:?}"
         );
         assert_eq!(summary.counts, counts(2, 0, 0, 0), "{mode:?}");
         assert_eq!(net.firings_reserved().len(), 2, "{mode:?}");
@@ -316,10 +320,9 @@ fn the_limit_and_the_fuse_of_a_run_count_launches_alone() {
         let (mut net, _) = mixed(&[1, 2], &[]);
         let summary = drivers::run(&mut net, mode, limit(1)).unwrap();
         assert_eq!(summary.counts, counts(2, 0, 0, 0), "{mode:?}");
-        assert_eq!(
-            summary.waiting.as_deref(),
-            Some(WAITS_FOR_LAUNCH),
-            "{mode:?}"
+        assert!(
+            matches!(&summary.waiting, Some(Waiting::Launch(_))),
+            "{mode:?}: {summary:?}"
         );
         let (mut net, _) = mixed(&[1, 2], &[]);
         let summary = drivers::run(&mut net, mode, fuse(0)).unwrap();
@@ -421,7 +424,11 @@ fn an_unnamed_fire_reserves_a_firing_inside_and_hands_it_back() {
         summary.longest.is_none(),
         "the longest is among the launched"
     );
-    assert_eq!(net.waiting().as_deref(), Some(WAITS_FOR_LAUNCH));
+    assert!(matches!(
+        net.waiting(),
+        Some(Waiting::Launch(launch)) if launch.transition == approve
+            && launch.firing == firing.id() && launch.path == firing.path()
+    ));
     assert!(
         matches!(&net.wait(std::slice::from_ref(&firing)).unwrap()[..],
             [Waited::Reserved(handed)] if *handed == firing && handed.is_reserved()),

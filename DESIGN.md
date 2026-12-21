@@ -3078,7 +3078,7 @@ goes, a cancel included.
 ```rust
 pub enum Mode { Sequential, Concurrent, ConcurrentWith { threads: NonZeroUsize } } // Default: Sequential
 pub struct Limits { pub stop_after_n_firings: Option<u64>, pub error_after_n_firings: Option<u64> }
-pub struct RunSummary { pub quiesced: bool, pub counts: Counts, pub waiting: Option<String> }
+pub struct RunSummary { pub quiesced: bool, pub counts: Counts, pub waiting: Option<Waiting> }
 pub enum DriverError {
     TooManyFirings { limit: u64, transition: TransitionId, summary: RunSummary },
     FiringFailed   { summary: RunSummary, error: FiringFailed },

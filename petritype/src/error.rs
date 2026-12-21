@@ -2667,13 +2667,13 @@ fn due_first(
     let way = way_words(path, names) + if path.is_empty() { "" } else { "," };
     let what = due_what(name, &way, due, kind);
     let when = match kind {
-        DueKind::Fires => "it happens when its net next chooses",
+        DueKind::Fire => "it happens when its net next chooses",
         DueKind::Recheck => "it happens when its net next chooses or is read",
         DueKind::Deadline(_) => "it ends when its net next lands or fails it",
         DueKind::Try(_) => "it happens when its net next lands and fails firings",
     };
     let tail = match (reached, kind) {
-        (true, DueKind::Fires) => "the clock's reading, and has not been chosen: that happens \
+        (true, DueKind::Fire) => "the clock's reading, and has not been chosen: that happens \
                                    when its net next chooses, once nothing holds it up"
             .to_owned(),
         (true, DueKind::Recheck) => "the clock's reading, and has not been: that happens when \
@@ -2702,7 +2702,7 @@ pub(crate) fn due_what(
     use crate::clock::DueKind;
     let due = crate::clock::written(due);
     match kind {
-        DueKind::Fires => format!("transition {name:?}{way} is due to fire at {due}"),
+        DueKind::Fire => format!("transition {name:?}{way} is due to fire at {due}"),
         DueKind::Recheck => format!("transition {name:?}{way} is due to be asked again at {due}"),
         DueKind::Deadline(firing) => format!(
             "{}{way} reaches its net_time_deadline at {due}",
@@ -5629,16 +5629,33 @@ fn carrier_busy_words(error: &NetError) -> String {
     else {
         unreachable!("the words of a CarrierBusy");
     };
-    let CarrierNames {
-        place: place_name,
-        net: net_name,
-        carrier,
-    } = &**names;
+    let (who, why) = carrier_said(
+        busy_name,
+        *reserved,
+        (&names.net, names.carrier.as_deref()),
+        *token_use,
+        &format!("place {:?}", names.place),
+    );
+    format!("transition {name:?} cannot launch now: {who}, and {why}")
+}
+
+/// A firing of transition `busy_name`, in flight or `reserved`, in the net
+/// `net`, a net inside the net `carrier` where that is named, which the
+/// token at `place` carries, as a transition that would `token_use` it is
+/// told it: who holds the token, and why the transition waits, with when
+/// to fire it again. What [`NetError::CarrierBusy`] and
+/// [`Net::waiting`](crate::Net::waiting) say.
+pub(crate) fn carrier_said(
+    busy_name: &str,
+    reserved: bool,
+    (net, carrier): (&str, Option<&str>),
+    token_use: TokenUse,
+    place: &str,
+) -> (String, String) {
     let within = carrier
-        .as_ref()
         .map(|carrier| format!(", a net inside net {carrier:?}"))
         .unwrap_or_default();
-    let (stage, until, passed_over, once) = if *reserved {
+    let (stage, until, passed_over, once) = if reserved {
         (
             "reserved",
             "until it lands or is cancelled",
@@ -5656,22 +5673,35 @@ fn carrier_busy_words(error: &NetError) -> String {
             "that firing has landed",
         )
     };
-    let (what, why) = match token_use {
-        TokenUse::Take => ("a token it would take", passed_over),
-        TokenUse::Read => ("a token it would read", passed_over),
-        TokenUse::Handed => ("a token its filter would be handed", HANDED_WHY),
-        TokenUse::AtPlace => ("a token", passed_over),
+    let why = match token_use {
+        TokenUse::Handed => HANDED_WHY,
+        TokenUse::Take | TokenUse::Read | TokenUse::AtPlace => passed_over,
     };
-    format!(
-        "transition {name:?} cannot launch now: a firing of transition {busy_name:?} is {stage} in \
-         net {net_name:?}{within}, which {what} at place {place_name:?} carries, {until}, and \
-         {why}. Fire it again once {once}"
+    (
+        format!(
+            "a firing of transition {busy_name:?} is {stage} in net {net:?}{within}, which {} at \
+             {place} carries, {until}",
+            token_use_words(token_use)
+        ),
+        format!("{why}. Fire it again once {once}"),
     )
+}
+
+/// The token a transition that would `token_use` it waits for, in words:
+/// `a token it would take`, `a token it would read`, `a token its filter
+/// would be handed` or `a token`.
+pub(crate) fn token_use_words(token_use: TokenUse) -> &'static str {
+    match token_use {
+        TokenUse::Take => "a token it would take",
+        TokenUse::Read => "a token it would read",
+        TokenUse::Handed => "a token its filter would be handed",
+        TokenUse::AtPlace => "a token",
+    }
 }
 
 /// Why a transition waits for a token its reset arc's filter over all
 /// would be handed and not take.
-const HANDED_WHY: &str =
+pub(crate) const HANDED_WHY: &str =
     "its filter is handed every token the other arcs leave, none in use, so it waits while one is";
 
 /// The firing a [`NetError::BeingRead`] or a [`NetError::TokensBeingRead`]
@@ -6219,7 +6249,7 @@ mod tests {
                     format!("the clock stands still, and the next try of {named}"),
                 ),
                 (
-                    due(DueKind::Fires).to_string(),
+                    due(DueKind::Fire).to_string(),
                     format!("the clock stands still, and transition {quoted} is due to fire"),
                 ),
             ] {

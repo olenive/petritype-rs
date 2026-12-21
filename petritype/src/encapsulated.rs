@@ -82,9 +82,6 @@ pub(crate) const TAKE: &str = "take tokens out of";
 pub(crate) const REPLACE: &str = "replace a token in";
 /// The act of [`Net::nested_scope`] as a [`NetError::BeingRead`] names it.
 pub(crate) const REACH_INTO: &str = "reach into a token of";
-/// A turn in a token's nets, as [`Net::waiting`] names it when a reader
-/// holds the token.
-pub(crate) const STEP_THE_NETS_IN: &str = "step the nets of a token of";
 
 /// What a refused import was, as [`NetError::EncapsulatedNet`] says it.
 #[cfg(feature = "serde")]

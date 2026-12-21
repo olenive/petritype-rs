@@ -31,12 +31,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use crate::error::PathStep;
 use crate::event::Event;
-use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
+use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::nested::{At, Member, Stepping};
 use crate::net::Net;
 use crate::observe::Lifted;
 use crate::place::{PlaceSlot, exclusive, is_read};
-use crate::transition::TransitionSlot;
+use crate::transition::{Flight, TransitionSlot};
 
 /// One level of the way down to a net inside another: the step a path
 /// names it by, and the net's own id.
@@ -63,8 +63,8 @@ pub(crate) fn split(way: &[Level]) -> (Vec<PathStep>, Vec<NetId>) {
 
 /// A firing in flight or reserved inside a net, as
 /// [`Net::first_in_flight_deep`] and [`Net::first_reserved_deep`] find it:
-/// the way down to its net, that net's id and its name in a message, and
-/// its transition.
+/// the way down to its net, that net's id and its name in a message, its
+/// transition, and the firing itself, its transition's first so found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FiringInside {
     pub(crate) path: Vec<PathStep>,
@@ -72,6 +72,7 @@ pub(crate) struct FiringInside {
     pub(crate) net_name: String,
     pub(crate) transition: TransitionId,
     pub(crate) name: String,
+    pub(crate) firing: FiringId,
 }
 
 /// What makes a token in its place *busy* for an arc, which passes it over
@@ -274,7 +275,7 @@ impl Net {
     /// it, in walk order, at any depth: the way down to its net, empty for
     /// this one, that net's id, and the transition with its name.
     pub(crate) fn first_in_flight_deep(&self) -> Option<FiringInside> {
-        self.first_deep(&TransitionSlot::in_flight)
+        self.first_deep(&|flight: &Flight| !flight.is_waiting())
     }
 
     /// [`first_in_flight_deep`](Net::first_in_flight_deep) for a firing
@@ -286,19 +287,28 @@ impl Net {
         if self.summary().waiting() == 0 {
             return None;
         }
-        self.first_deep(&|slot: &TransitionSlot| slot.has_reserved() || slot.has_between_tries())
+        self.first_deep(&|flight: &Flight| flight.is_waiting())
     }
 
-    /// The first transition `found` picks in this net, or else in a net
-    /// inside it, in walk order, at any depth.
-    fn first_deep(&self, found: &dyn Fn(&TransitionSlot) -> bool) -> Option<FiringInside> {
-        if let Some(index) = self.transitions.iter().position(found) {
+    /// The first transition, in declaration order, with a firing `found`
+    /// picks, in this net or else in a net inside it, in walk order, at any
+    /// depth, with its first such firing, in the order it keeps them.
+    fn first_deep(&self, found: &dyn Fn(&Flight) -> bool) -> Option<FiringInside> {
+        let own = self
+            .transitions
+            .iter()
+            .enumerate()
+            .find_map(|(index, slot)| {
+                Some((index, slot.flights.iter().find(|flight| found(flight))?.id))
+            });
+        if let Some((index, firing)) = own {
             return Some(FiringInside {
                 path: Vec::new(),
                 net: self.id,
                 net_name: self.display_name(),
                 transition: TransitionId::of(self.id, index),
                 name: self.transitions[index].name.clone(),
+                firing,
             });
         }
         if !self.holds_nets {
@@ -504,7 +514,7 @@ impl Net {
     /// The net one step of a way leads to from this net: a subnet place's
     /// subnet, or the net of that name a token carries, at rest or taken by
     /// a firing.
-    fn step_into(&self, step: &PathStep) -> Option<&Net> {
+    pub(crate) fn step_into(&self, step: &PathStep) -> Option<&Net> {
         match step {
             PathStep::Subnet { place } => self
                 .places

@@ -951,41 +951,8 @@ impl Net {
     /// where none is, a guard answered otherwise when it was asked again,
     /// and it is not enabled.
     pub(crate) fn cannot_launch(&self, transition: TransitionId) -> NetError {
-        let slot = &self.transitions[transition.0 as usize];
-        let name = slot.name.clone();
-        let found = self.kept_enabling(transition.0 as usize);
-        // Each arc that takes or reads, in declaration order, with its place.
-        let arcs = || {
-            slot.inputs
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, kind))| !kind.inhibits())
-                .filter_map(|(arc, &(place, _))| Some((arc, slot_of(&self.places, place)?)))
-        };
-        let held = found.as_ref().and_then(|found| {
-            arcs()
-                .find_map(|(arc, holder)| {
-                    let taken = found[arc].positions();
-                    // Its filter over all is handed no token in use, so it
-                    // cannot say it would not take one.
-                    let handed: Vec<usize> = looked_at(slot, found, arc, holder)
-                        .into_iter()
-                        .filter(|at| !taken.contains(at))
-                        .collect();
-                    let tokens = taken
-                        .iter()
-                        .map(|&at| (at, Role::Chosen))
-                        .chain(handed.into_iter().map(|at| (at, Role::Handed)));
-                    self.first_token_in_use(slot, arc, holder, tokens)
-                })
-                .or_else(|| {
-                    arcs().find_map(|(arc, holder)| {
-                        let tokens = (0..holder.tokens.len()).map(|at| (at, Role::AtPlace));
-                        self.first_token_in_use(slot, arc, holder, tokens)
-                    })
-                })
-        });
-        match held {
+        let name = self.transitions[transition.0 as usize].name.clone();
+        match self.token_in_use(transition) {
             Some(Held::Read(place, token, takes)) => {
                 let (reader, path) = self.reader_of(place, token);
                 NetError::TokensBeingRead {
@@ -1023,6 +990,47 @@ impl Net {
             // when it was asked again.
             None => self.not_enabled(transition),
         }
+    }
+
+    /// The first token of `transition`'s binding a launch passes over for
+    /// a firing that holds it, as [`cannot_launch`](Net::cannot_launch)
+    /// names it, and why: a token being read, with whether the transition
+    /// would take it, or one whose nets have a firing in flight or
+    /// reserved; `None` where no token at its places is in use.
+    pub(crate) fn token_in_use(&self, transition: TransitionId) -> Option<Held> {
+        let slot = &self.transitions[transition.0 as usize];
+        let found = self.kept_enabling(transition.0 as usize);
+        // Each arc that takes or reads, in declaration order, with its place.
+        let arcs = || {
+            slot.inputs
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, kind))| !kind.inhibits())
+                .filter_map(|(arc, &(place, _))| Some((arc, slot_of(&self.places, place)?)))
+        };
+        found.as_ref().and_then(|found| {
+            arcs()
+                .find_map(|(arc, holder)| {
+                    let taken = found[arc].positions();
+                    // Its filter over all is handed no token in use, so it
+                    // cannot say it would not take one.
+                    let handed: Vec<usize> = looked_at(slot, found, arc, holder)
+                        .into_iter()
+                        .filter(|at| !taken.contains(at))
+                        .collect();
+                    let tokens = taken
+                        .iter()
+                        .map(|&at| (at, Role::Chosen))
+                        .chain(handed.into_iter().map(|at| (at, Role::Handed)));
+                    self.first_token_in_use(slot, arc, holder, tokens)
+                })
+                .or_else(|| {
+                    arcs().find_map(|(arc, holder)| {
+                        let tokens = (0..holder.tokens.len()).map(|at| (at, Role::AtPlace));
+                        self.first_token_in_use(slot, arc, holder, tokens)
+                    })
+                })
+        })
     }
 
     /// The first of `tokens`, positions in `holder`, the place of the input
@@ -1465,13 +1473,24 @@ enum Role {
 /// or a firing in flight, or reserved, in a net it carries, with the place,
 /// the name of the net the token carries and what the transition would do
 /// with it.
-enum Held {
+/// A token a launch passes over for a firing that holds it
+/// ([`Net::token_in_use`]).
+pub(crate) enum Held {
+    /// The token of this place, read by a firing, which the transition
+    /// would take (`true`) or its filter over all be handed (`false`).
     Read(PlaceId, TokenId, bool),
+    /// A token whose nets have a firing in flight or reserved.
     Inside {
+        /// That firing, and the way down to its net from the transition's,
+        /// the token's step first.
         inside: FiringInside,
+        /// Whether that firing is reserved or between tries.
         reserved: bool,
+        /// The token's place, as the transition names it.
         place: PlaceId,
+        /// The name of the net the token carries.
         carrier: String,
+        /// What the transition would do with the token.
         token_use: TokenUse,
     },
 }

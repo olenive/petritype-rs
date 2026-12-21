@@ -38,10 +38,9 @@ use proptest::prelude::*;
 
 use petritype::control::Value;
 use petritype::{
-    AskFiring, Clock, Counts, Does, Event, ExternalState, FailureKind, Firing, FiringId,
+    AskFiring, Clock, Counts, Does, DueKind, Event, ExternalState, FailureKind, Firing, FiringId,
     FiringInfo, Guard, Launch, Lent, ManualTime, Net, NetBuilder, NetError, Outcome, Parameter,
-    PassOn, PlaceId, PlaceRef, TakeArc, Timing, TokenId, TransitionId, WAITS_FOR_CLOCK,
-    WAITS_FOR_LAUNCH,
+    PassOn, PlaceId, PlaceRef, TakeArc, Timing, TokenId, TransitionId, Waiting,
 };
 
 use crate::common::{config, start_time};
@@ -514,12 +513,10 @@ fn assert_still_invariants(
         // Waiting reason must agree with firable & timed-not-yet-due.
         let waiting = fix.net.waiting();
         if firable.is_empty() && any_waiting_later {
-            let head = format!("{WAITS_FOR_CLOCK}: transition ");
             prop_assert!(
-                waiting.as_deref().is_some_and(
-                    |words| words.starts_with(&head) && words.contains(" is due to fire at ")
-                ),
-                "{}: expected WAITS_FOR_CLOCK and the timed transition first due when only \
+                matches!(&waiting, Some(Waiting::Clock(clock))
+                    if clock.due == DueKind::Fire && fix.timed.contains(&clock.transition)),
+                "{}: expected the clock and the timed transition first due when only \
                  future timed transitions enabled, got {:?}",
                 label,
                 waiting
@@ -1333,10 +1330,8 @@ proptest! {
                     if firable.is_empty() && !timed_later {
                         let waiting = net.waiting();
                         prop_assert!(
-                            !waiting
-                                .as_deref()
-                                .is_some_and(|words| words.starts_with(WAITS_FOR_CLOCK)),
-                            "{}: recheck alone must not report WAITS_FOR_CLOCK, got {:?}",
+                            !matches!(waiting, Some(Waiting::Clock(_))),
+                            "{}: recheck alone must not report the clock, got {:?}",
                             label,
                             waiting
                         );
@@ -3023,7 +3018,12 @@ impl ClockLifecycleAudit {
             && net.firable().unwrap().is_empty()
         {
             let waiting = net.waiting();
-            prop_assert_eq!(waiting.as_deref(), Some(WAITS_FOR_LAUNCH));
+            prop_assert!(
+                matches!(&waiting, Some(Waiting::Launch(launch))
+                    if reserved.iter().any(|each| each.firing == launch.firing)),
+                "{:?}",
+                waiting
+            );
         }
 
         Ok(())

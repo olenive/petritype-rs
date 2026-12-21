@@ -257,10 +257,8 @@ fn waits(net: &mut Net, dock: PlaceId, depth: usize, t: TransitionId, name: &str
         1,
         "the reservation stands"
     );
-    let why = net.waiting().expect("something waits");
-    assert_eq!(
-        why,
-        petritype::WAITS_FOR_LAUNCH,
+    assert!(
+        matches!(net.waiting(), Some(petritype::Waiting::Launch(_))),
         "a reservation is waited for first"
     );
 }

@@ -1288,17 +1288,17 @@ fn between_tries_in_held_subnet_keeps_readiness_consistent_across_advance() {
     outer.fire(hold).unwrap().unwrap();
     // Populate outer's kept readiness before the retry is due.
     assert!(!outer.is_quiescent_deep());
-    assert_eq!(
-        outer.waiting().as_deref(),
-        Some(petritype::WAITS_FOR_LAUNCH)
-    );
+    assert!(matches!(
+        outer.waiting(),
+        Some(petritype::Waiting::Launch(launch)) if launch.transition == hold
+    ));
     // Advance to start + 2s (when Retry is due): kept readiness must still agree with fresh.
     outer.advance().unwrap();
     assert!(!outer.is_quiescent_deep());
-    assert_eq!(
-        outer.waiting().as_deref(),
-        Some(petritype::WAITS_FOR_LAUNCH)
-    );
+    assert!(matches!(
+        outer.waiting(),
+        Some(petritype::Waiting::Launch(launch)) if launch.transition == hold
+    ));
 }
 
 /// A net taken through a window onto a subnet's port is counted, once its

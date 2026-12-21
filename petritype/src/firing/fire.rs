@@ -18,6 +18,7 @@ use crate::ids::{FiringId, NetId, TransitionId};
 use crate::net::Net;
 use crate::observe::resume;
 
+use super::tries::along;
 use super::{Firing, Launch, Ping, Reservation, Seat, Unseated, Waited, Wake};
 
 /// Why a transition function has no seat for now.
@@ -738,7 +739,8 @@ impl Net {
     /// around a net a scope lends hold it, the firing is handed back
     /// between tries at once, but for a net-time deadline ahead on a clock
     /// that moves. One of a net inside is handed back between tries as it
-    /// stands.
+    /// stands, unless the wait launches its try, due, as any call that lands
+    /// launches the tries due in its tree: it then waits for that try.
     ///
     /// # Errors
     ///
@@ -778,7 +780,7 @@ impl Net {
             // function abandoned inside, frees the share a try here may
             // need, which no return of this net's would tell the wait.
             self.land_down();
-            self.launch_tries_here();
+            self.launch_tries_due();
             // A reserved firing is not waited for: nothing in the wait could
             // launch it; nor one between tries on a clock that stands still,
             // its try not yet due, or whose transition is switched off. A
@@ -870,12 +872,33 @@ impl Net {
                     }
                 }
             }
+            // A firing of a net inside whose try the wait launched, as any
+            // call that lands launches a try due in its tree, tells the wait
+            // as one of this net's does.
+            let mut blocks = None;
+            for firing in awaited.iter().filter(|firing| firing.net != self.id) {
+                returned |= firing.end.arm(&tell);
+                if let Some((watch, name)) = self.flight_inside(firing) {
+                    if !watch.returned() && watch.is_launched() {
+                        sooner(watch.ends_in());
+                    }
+                    if watch.would_block() && !watch.let_go() {
+                        blocks.get_or_insert(WaitWouldBlock {
+                            firing: Some(firing.id),
+                            transition: firing.transition,
+                            name,
+                            path: firing.path.clone(),
+                            names: None,
+                        });
+                    }
+                }
+            }
             if returned {
                 continue;
             }
             // Nothing runs an async function whose executor runs on this
             // thread while the wait blocks it.
-            if let Some(refused) = self.would_block(&awaited, &functions) {
+            if let Some(refused) = blocks.or_else(|| self.would_block(&awaited, &functions)) {
                 return Err(NetError::WaitWouldBlock(refused));
             }
             // A transition function that has returned and not yet handed
@@ -894,6 +917,31 @@ impl Net {
                 None => Waited::Reserved(firing.clone()),
             })
             .collect())
+    }
+
+    /// The watch of the try in flight of `firing`, of a net inside this
+    /// one at any depth, and its transition's name: `None` where it is not
+    /// in flight there.
+    fn flight_inside(&self, firing: &Firing) -> Option<(Arc<super::FunctionWatch>, String)> {
+        let mut found = None;
+        self.each_net_within(&mut |_, inner| {
+            if found.is_some() {
+                return;
+            }
+            found = if inner.id == firing.net {
+                inner
+                    .transitions
+                    .get(firing.transition.0 as usize)
+                    .and_then(|slot| {
+                        let flight = slot.flight(firing.id)?;
+                        (!flight.is_waiting())
+                            .then(|| (Arc::clone(&flight.watch), slot.name.clone()))
+                    })
+            } else {
+                inner.flight_inside(firing)
+            };
+        });
+        found
     }
 
     /// The refusal of a step that waits, asked before its first choice,
@@ -1023,20 +1071,26 @@ impl Net {
         if still { TryWait::No } else { TryWait::Yes }
     }
 
-    /// Launches every try due in this net, within the tree's thread limit,
-    /// each inline one landed here, and again until none is due: what a call that lands and fails firings does
-    /// once it has ([`launch_due_tries`](Net::launch_due_tries)). Hands
-    /// back the firings whose tries it launched.
-    pub(crate) fn launch_tries_here(&mut self) -> Vec<Firing> {
+    /// Launches every try due in this net and in every net inside it, in
+    /// the order [`tries_due_down`](Net::tries_due_down) gives, within the
+    /// tree's thread limit, each inline one landed: what a call that lands
+    /// and fails firings does once it has. Hands back the firings whose
+    /// tries it launched, or failed as they were to launch, each with the
+    /// way down to its net.
+    pub(crate) fn launch_tries_due(&mut self) -> Vec<Firing> {
         let capacity = self.account(self.cap_in_force());
-        self.launch_tries_within(capacity, None).1
+        let wake = self.wake_in_force();
+        self.launch_tries_down(capacity, wake.as_ref()).1
     }
 
-    /// [`launch_tries_here`](Net::launch_tries_here) within `capacity`,
+    /// [`launch_tries_due`](Net::launch_tries_due) within `capacity`,
     /// handed back with what it took counted in, each try whose net gives
     /// it nothing to call when its transition function returns calling
-    /// `wake`.
-    pub(super) fn launch_tries_within(
+    /// `wake`. Again until a pass launches none, so that an inline try that
+    /// fails with its next due at once tries again. None launches while a
+    /// function the engine abandoned runs in the tree, or in a net around
+    /// it that lent it (`firing.md` 19).
+    pub(super) fn launch_tries_down(
         &mut self,
         capacity: Capacity,
         wake: Option<&Wake>,
@@ -1050,30 +1104,55 @@ impl Net {
             wait: false,
         };
         let mut tried = Vec::new();
-        if !self.has_between_tries() {
+        if self.summary().between_tries == 0 || !self.abandoned_everywhere().is_empty() {
             return (seats.capacity, tried);
         }
+        let held = self.refuse_while_held().is_err();
         loop {
-            let count = self.launch_due_tries(&mut seats);
-            // A firing failed as its try was to launch has ended.
-            tried.append(&mut seats.ended);
-            // An observer that panics as an inline try lands does so once it
-            // has landed.
-            let (now, told) = self.keeping_panics(|net| {
-                let mut now = std::mem::take(&mut seats.tried);
-                let mut swept = Vec::new();
-                for firing in &now {
-                    if net.lands_at_launch(firing.transition, firing.id) {
-                        net.land_firing_into(firing.id, &mut swept);
-                    }
-                }
-                now.extend(swept);
-                now
-            });
-            resume(told);
-            tried.extend(now);
-            if count == 0 {
+            let mut above = self.held_from_around();
+            let mut now: Vec<(crate::deep::Way, Firing)> = Vec::new();
+            for due in self.tries_due_down(held, &mut above, &mut |_| {}) {
+                let launched = self.within_way(&due.way, |inner: &mut Net, _: &[_]| {
+                    inner.launch_due_try(due.firing, due.transition, &mut seats);
+                    (
+                        std::mem::take(&mut seats.tried),
+                        std::mem::take(&mut seats.ended),
+                    )
+                });
+                // A net no longer where the walk found it launches nothing.
+                let Ok((launched, ended)) = launched else {
+                    continue;
+                };
+                // A firing failed as its try was to launch has ended.
+                tried.extend(ended.into_iter().map(|firing| along(&due.way, firing)));
+                now.extend(
+                    launched
+                        .into_iter()
+                        .map(|firing| (due.way.clone(), along(&due.way, firing))),
+                );
+            }
+            if now.is_empty() {
                 return (seats.capacity, tried);
+            }
+            for (way, firing) in now {
+                // An observer that panics as an inline try lands does so once
+                // it has landed.
+                let landed = self.within_way(&way, |inner: &mut Net, _: &[_]| {
+                    inner.keeping_panics(|inner| {
+                        let mut swept = Vec::new();
+                        if inner.lands_at_launch(firing.transition, firing.id) {
+                            inner.land_firing_into(firing.id, &mut swept);
+                        }
+                        swept
+                    })
+                });
+                if let Ok((swept, told)) = landed {
+                    tried.extend(swept.into_iter().map(|each| along(&way, each)));
+                    tried.push(firing);
+                    resume(told);
+                } else {
+                    tried.push(firing);
+                }
             }
         }
     }
@@ -1081,7 +1160,9 @@ impl Net {
     /// Lands every firing whose transition function has returned, in the
     /// order the firings were launched, and fails every one whose time is
     /// up, without blocking, in this net and in every net inside it, a net
-    /// before the nets inside it; then launches the tries due here. Hands
+    /// before the nets inside it; then launches the tries due there, across
+    /// the tree the earliest due first, then the net reached first, then
+    /// the lower firing id. Hands
     /// back what it ended of this net's own, in the order of the firings'
     /// ids, each with its [`Outcome`](super::Outcome); what it ended inside
     /// is told to the nets' observers and logs, and handed back by
@@ -1124,11 +1205,11 @@ impl Net {
             .filter(|(way, _)| way.is_empty())
             .flat_map(|(_, own)| own)
             .collect();
-        // The tries due launch then; an inline one has ended here.
+        // The tries due launch then; an inline one here has ended.
         ended.extend(
-            self.launch_tries_here()
+            self.launch_tries_due()
                 .into_iter()
-                .filter(|firing| firing.outcome().is_some()),
+                .filter(|firing| firing.path.is_empty() && firing.outcome().is_some()),
         );
         ended.sort_by_key(|firing| firing.id.0);
         ended.dedup();
@@ -1380,8 +1461,9 @@ impl Net {
             self.state_threads(threads);
         }
         let capacity = self.account(self.threads());
-        // The tries due launch before anything new is chosen.
-        self.launch_tries_within(capacity, None).0
+        // The tries due in the tree launch before anything new is chosen.
+        let wake = self.wake_in_force();
+        self.launch_tries_down(capacity, wake.as_ref()).0
     }
 
     /// A named fire, the net caught up: launched with its transition

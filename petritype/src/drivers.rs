@@ -1317,7 +1317,7 @@ fn sequential_round(
         ending: &mut *ending,
         above: net.held_from_around(),
     };
-    if tries.launch(net, &mut Way::new()) > 0 {
+    if tries.launch(net) > 0 {
         return Ok((landed, Fired::Moved));
     }
     // A try no executor took ends the run.
@@ -1463,50 +1463,46 @@ struct Tries<'t> {
 }
 
 impl Tries<'_> {
-    /// Launches the tries due in `net`, `way` the way down to it, and in
-    /// every net inside it with a firing between tries, at any depth, each
-    /// kept by the crew with the way to its net; but in a net held still
-    /// ([`Net::holds_still`]) and the nets inside it. Each net first fails
-    /// what is out of time there ([`Net::sweep_firings`]), a firing between
-    /// tries past its deadline among them, whose try is then not launched;
-    /// a failure is told to the run as any is. Returns how many it launched.
-    fn launch(&mut self, net: &mut Net, way: &mut Way) -> usize {
-        self.crew.sweep(net);
-        let mut timed = Vec::new();
-        let mut seats = CrewSeats {
-            crew: &mut *self.crew,
-            limits: self.limits,
-            tally: &mut *self.tally,
-            ending: &mut *self.ending,
-            timed: &mut timed,
-            way,
-            launched: 0,
-        };
-        let mut launched = net.launch_due_tries(&mut seats);
-        let mut inside = Vec::new();
-        net.each_net_within(&mut |step, inner| {
-            if inner.summary().between_tries > 0 && !net.holds_still(&step, inner.id(), &self.above)
-            {
-                inside.push(Level {
-                    step,
-                    id: inner.id(),
-                });
+    /// Launches the tries due in `net` and in every net inside it with a
+    /// firing between tries, at any depth, but in a net held still and the
+    /// nets inside it, in the order [`Net::tries_due_down`] gives: the
+    /// earliest due first, then the net a walk down the tree comes to
+    /// first, then the lower firing id. Each is kept by the crew with the
+    /// way down to its net. Each net the walk comes to first fails what is
+    /// out of time there ([`Crew::sweep`]), a firing between tries past its
+    /// deadline among them, whose try is then not launched; a failure is
+    /// told to the run as any is. Returns how many it launched.
+    fn launch(&mut self, net: &mut Net) -> usize {
+        let held = net.refuse_while_held().is_err();
+        let crew = &mut *self.crew;
+        let due = net.tries_due_down(held, &mut self.above, &mut |inner| crew.sweep(inner));
+        let mut launched = 0;
+        for each in due {
+            let mut timed = Vec::new();
+            let seated = net.within_way(&each.way, |inner, _| {
+                let mut seats = CrewSeats {
+                    crew: &mut *self.crew,
+                    limits: self.limits,
+                    tally: &mut *self.tally,
+                    ending: &mut *self.ending,
+                    timed: &mut timed,
+                    way: &each.way,
+                    launched: 0,
+                };
+                if !seats.more() {
+                    return None;
+                }
+                inner.launch_due_try(each.firing, each.transition, &mut seats);
+                Some(seats.launched)
+            });
+            match seated {
+                Ok(Some(count)) => launched += count as usize,
+                // The limits, the fuse or a failure end the launching.
+                Ok(None) => break,
+                // A net no longer where the walk found it launches nothing.
+                Err(_) => {}
             }
-        });
-        let above = self.above.len();
-        self.above.extend(net.holds.iter().map(|&(_, held)| held));
-        for level in inside {
-            way.push(level.clone());
-            // A net no longer where it was listed, or one a firing reads, is
-            // passed over.
-            if let Ok(inner) = net.within_way(std::slice::from_ref(&level), |inner, _| {
-                self.launch(inner, way)
-            }) {
-                launched += inner;
-            }
-            way.pop();
         }
-        self.above.truncate(above);
         launched
     }
 }
@@ -1767,7 +1763,7 @@ fn launch_phase(
         ending: &mut *ending,
         above: net.held_from_around(),
     };
-    let mut launched = tries.launch(net, &mut Way::new()) as u64;
+    let mut launched = tries.launch(net) as u64;
     let mut timed = Vec::new();
     loop {
         let mut pass = Pass {
@@ -1855,7 +1851,7 @@ fn launch_tries_landed(
         ending,
         above: net.held_from_around(),
     };
-    tries.launch(net, &mut Way::new()) as u64
+    tries.launch(net) as u64
 }
 
 /// [`Mode::Sequential`] for [`run_indefinitely`]: a round is

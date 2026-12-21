@@ -327,6 +327,9 @@ fn tower_with_a_function_abandoned_in_a_room() -> (Net, Gate, PlaceRef<Net>, Pla
     in_room(&mut net, tower, rooms, |room| {
         let watch = room.transition_named("Watch").expect("Watch");
         room.fire(watch).unwrap().expect("named");
+        // Cancelled once its function has come to the gate, so that it
+        // runs on.
+        gate.arrivals(1);
         room.cancel_in_flight();
         assert_eq!(room.abandoned().len(), 1, "its function runs on");
     });

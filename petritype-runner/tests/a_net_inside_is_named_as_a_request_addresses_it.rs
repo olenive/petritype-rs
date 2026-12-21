@@ -847,6 +847,7 @@ fn a_launch_inside_refused_for_a_function_abandoned_deeper_names_its_net() {
         // the clock moved on to its deadline fails it there, and its
         // function runs on, abandoned.
         h.second_try_in_flight();
+        gate.arrivals(1);
         h.result("advance", json!({}));
         let woken = h.raw(Input::Tick);
         assert!(

@@ -242,7 +242,7 @@ fn a_wait_whose_due_try_waits_for_a_thread_held_inside_waits_until_it_is_given_b
 
 /// A wait for a thread a function holds ends at that function's real-time
 /// limit, as rule 19 says: with one thread, `Work`, held in the net at
-/// `Desk`, runs past its limit of 5 seconds, and `Again`'s try is due. The
+/// `Desk`, runs out of its limit of 5 seconds, and `Again`'s try is due. The
 /// wait finds it out of time and abandoned: where `Work` is not switched
 /// off when it fails, the wait is refused naming it; where it is, the wait
 /// waits for its return, which an observer lets come at `Work`'s failure,

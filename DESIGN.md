@@ -2248,7 +2248,7 @@ until it lands or fails (a dropped one at the net's next call that
 launches, lands, waits or cancels, §7), and every reader reads it there (`firings_in_flight`,
 `firings_reserved`): a fact that has a home on the net goes there, not
 into a channel per reader, so a heartbeat can say which transition has
-run for fifteen minutes. A transition function that runs past its
+run for fifteen minutes. A transition function that runs out of its
 real-time limit fails its firing and runs on, abandoned (§6.5), since a
 function on a thread cannot be stopped.
 

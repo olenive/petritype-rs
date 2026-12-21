@@ -36,7 +36,7 @@ fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
-/// Which limit `Cook` runs past: its real-time limit of five seconds, or its
+/// Which limit `Cook` runs out of: its real-time limit of five seconds, or its
 /// deadline five seconds after its launch on the net's clock, under a
 /// real-time limit of a minute.
 #[derive(Clone, Copy, Debug)]
@@ -70,7 +70,7 @@ struct Kitchen {
 }
 
 /// The kitchen, `Orders` holding `orders` and at most `capacity`, its
-/// clock following `hand`; `Cook` runs past `limit`, its transition
+/// clock following `hand`; `Cook` runs out of `limit`, its transition
 /// function held at `gate`. A parameter `burners`, a control `order` that
 /// puts a 9 into `Orders`, a control `look` whose function gives no command
 /// and is refused unless it finds a firing in flight, and, with `inside`, a

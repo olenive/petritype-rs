@@ -1,5 +1,5 @@
 //! A firing that tries again ([`TransitionBuilder::tries`]): a try whose
-//! function fails, or runs past its real-time limit, is followed by the
+//! function fails, or runs out of its real-time limit, is followed by the
 //! next while tries remain. Between tries the firing is kept as a
 //! reservation is, its tokens and its room held, no thread taken; its next
 //! try launches in a call that lands and fails firings once it is due.

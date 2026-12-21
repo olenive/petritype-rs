@@ -1,11 +1,11 @@
-//! A transition function that runs past its real-time limit cannot be
+//! A transition function that runs out of its real-time limit cannot be
 //! stopped: it is abandoned, runs on, and its writes are refused. Until it
 //! returns, the net it ran in, every net around it and every net inside
 //! them launch nothing; reads and puts work. A reset, which builds a new
 //! net, does not lift that. Its return is logged as `FunctionReturned` at
 //! the net's next call that changes it.
 //!
-//! A function that runs past its limit here waits at a gate until the test
+//! A function that runs out of its limit here waits at a gate until the test
 //! opens it, so that it runs on for as long as the test needs.
 
 use std::sync::mpsc;
@@ -33,7 +33,7 @@ struct Shop {
     other_in: PlaceRef<u32>,
 }
 
-/// `Slow`, which runs past its limit, held at the gate handed back with the
+/// `Slow`, which runs out of its limit, held at the gate handed back with the
 /// shop until the test opens it, and `Other`, which is quick, each with a
 /// token, and a control `other` that fires `Other`.
 fn shop() -> (Shop, Gate) {
@@ -351,7 +351,7 @@ fn garage() -> Net {
     b.build().unwrap()
 }
 
-/// A transition function that runs past its limit and then writes into the
+/// A transition function that runs out of its limit and then writes into the
 /// net it took is refused, as its result is.
 #[test]
 fn a_write_by_an_abandoned_transition_function_is_refused() {

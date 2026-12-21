@@ -2741,7 +2741,7 @@ pub struct NotDue {
 /// wherever the function's firing was.
 ///
 /// A transition function on a thread cannot be stopped. One that has not
-/// returned when its firing runs past its
+/// returned when its firing runs out of its
 /// [real-time limit](crate::TransitionBuilder::real_time_limit) or its
 /// [net-time deadline](crate::TransitionBuilder::net_time_deadline), or is
 /// [cancelled](crate::Net::cancel_in_flight), is abandoned: its firing
@@ -3417,11 +3417,11 @@ fn function_after_its_time(
     }
 }
 
-/// What a firing that ran past its transition's real-time limit fails
+/// What a firing that ran out of its transition's real-time limit fails
 /// with: the [`FiringFailed::error`] of a failure of kind
 /// [`FailureKind::TimedOut`](crate::FailureKind::TimedOut). Its words say
 /// what became of its transition function, in the Python library's words:
-/// `firing 3 of transition "Glaze" ran past its real_time_limit of 0.05 s:
+/// `firing 3 of transition "Glaze" ran out of its real_time_limit of 0.05 s:
 /// its function, abandoned, has not returned, and no net launches beside it
 /// until it returns`, `...: it ended late, and its result is refused`,
 /// `...: it failed late` for a function that failed as it returned late, or
@@ -3467,23 +3467,20 @@ pub struct TimedOut {
 /// What a firing that had not landed when its net's clock read its
 /// [net-time deadline](crate::TransitionBuilder::net_time_deadline) fails
 /// with: the [`FiringFailed::error`] of a failure of kind
-/// [`FailureKind::DeadlinePassed`](crate::FailureKind::DeadlinePassed),
-/// worded as a [`TimedOut`] is: `firing 3 of transition "Glaze" ran past
-/// its net_time_deadline of 2027-01-15T09:05:00.000Z: its function,
+/// [`FailureKind::DeadlinePassed`](crate::FailureKind::DeadlinePassed), in
+/// the Python library's words: `firing 3 of transition "Glaze" had not
+/// landed by its net-time deadline, 2027-01-15T09:05:00.000Z: its function,
 /// abandoned, has not returned, and no net launches beside it until it
-/// returns`, `...: it ended late, and its result is refused`, `...: it
-/// failed late`, or `...: its transition function had not begun, and never
-/// runs`; for a firing between tries, `...: it was between tries, and its
-/// next try never runs`. A firing whose deadline the clock read already at
-/// its launch says so in the Python library's words: `firing 3 of
-/// transition "Glaze" had not landed by its net-time deadline,
-/// 2027-01-15T09:05:00.000Z: its deadline was its launch, so its transition
-/// function never started`. Its [`source`](std::error::Error::source) is a
-/// [`TimedOut`]'s.
+/// returns`, and as a [`TimedOut`] ends, `...: it ended late, and its result
+/// is refused` and so on; for a firing between tries, `...: it was between
+/// tries, and its next try never runs`; and for one whose deadline the
+/// clock read already at its launch, `...: its deadline was its launch, so
+/// its transition function never started`. Its
+/// [`source`](std::error::Error::source) is a [`TimedOut`]'s.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct DeadlinePassed {
-    /// The firing that ran past its deadline.
+    /// The firing that had not landed by its deadline.
     pub firing: FiringId,
     /// Its transition.
     pub transition: TransitionId,
@@ -3533,7 +3530,7 @@ impl std::fmt::Display for TimedOut {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} ran past its real_time_limit of {} s: {}",
+            "{} ran out of its real_time_limit of {} s: {}",
             firing_of(self.firing, &self.name),
             seconds_g(self.limit),
             function_after_its_time(
@@ -3559,28 +3556,22 @@ impl std::error::Error for TimedOut {
 
 impl std::fmt::Display for DeadlinePassed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Nothing ran past anything: in the Python library's words.
-        if self.at_launch {
-            return write!(
-                f,
-                "{} had not landed by its net-time deadline, {}: its deadline was its launch, so \
-                 its transition function never started",
-                firing_of(self.firing, &self.name),
-                crate::clock::written(self.deadline_at),
-            );
-        }
-        write!(
-            f,
-            "{} ran past its net_time_deadline of {}: {}",
-            firing_of(self.firing, &self.name),
-            crate::clock::written(self.deadline_at),
+        let after = if self.at_launch {
+            "its deadline was its launch, so its transition function never started"
+        } else {
             function_after_its_time(
                 self.begun,
                 self.abandoned,
                 self.between,
                 self.stopped,
-                self.failure.is_some()
+                self.failure.is_some(),
             )
+        };
+        write!(
+            f,
+            "{} had not landed by its net-time deadline, {}: {after}",
+            firing_of(self.firing, &self.name),
+            crate::clock::written(self.deadline_at),
         )
     }
 }
@@ -4334,7 +4325,7 @@ fn later_words(kind: crate::event::FailureKind) -> &'static str {
         FailureKind::TokenCopy => "a copy of a token it took failed",
         FailureKind::ParameterCopy => "a copy of a net parameter it reads failed",
         FailureKind::Cancelled => "it was cancelled",
-        FailureKind::TimedOut => "it ran past its real-time limit",
+        FailureKind::TimedOut => "it ran out of its real-time limit",
         FailureKind::DeadlinePassed => "it passed its deadline",
     }
 }
@@ -5948,7 +5939,7 @@ mod tests {
         let cracked = timed_out(Some(says("cracked")));
         assert_eq!(
             cracked.to_string(),
-            "firing 1 of transition \"Dry\" ran past its real_time_limit of 5 s: it failed late"
+            "firing 1 of transition \"Dry\" ran out of its real_time_limit of 5 s: it failed late"
         );
         assert_eq!(
             cracked.source().map(ToString::to_string).as_deref(),
@@ -6028,10 +6019,10 @@ mod tests {
         assert_ne!(passed(true), passed(false));
     }
 
-    /// A firing whose deadline the clock read at its launch ran past
-    /// nothing: it says so in the Python library's words, and it is not
-    /// equal to one whose function had not begun when its deadline passed
-    /// later.
+    /// A firing that had not landed by its deadline says so in the Python
+    /// library's words; one whose deadline the clock read at its launch
+    /// says its function never started, and it is not equal to one whose
+    /// function had not begun when its deadline passed later.
     #[test]
     fn a_deadline_at_the_launch_says_its_function_never_started() {
         let passed = |at_launch| DeadlinePassed {
@@ -6051,6 +6042,11 @@ mod tests {
             "firing 1 of transition \"Dry\" had not landed by its net-time deadline, \
              1970-01-01T00:00:00.000Z: its deadline was its launch, so its transition function \
              never started"
+        );
+        assert_eq!(
+            passed(false).to_string(),
+            "firing 1 of transition \"Dry\" had not landed by its net-time deadline, \
+             1970-01-01T00:00:00.000Z: its transition function had not begun, and never runs"
         );
         assert_ne!(passed(true), passed(false));
     }

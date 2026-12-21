@@ -451,8 +451,8 @@ fn the_real_time_limit_passed_before_the_thread_called_the_function() {
     assert_eq!(
         cause.to_string(),
         format!(
-            "firing {} of transition \"Work\" ran past its real_time_limit of 30 s: its function, \
-             abandoned, has not returned, and no net launches beside it until it returns",
+            "firing {} of transition \"Work\" ran out of its real_time_limit of 30 s: its \
+             function, abandoned, has not returned, and no net launches beside it until it returns",
             firing.id()
         )
     );
@@ -484,7 +484,7 @@ fn the_deadline_passed_before_the_thread_called_the_function() {
     assert_eq!(
         cause.to_string(),
         format!(
-            "firing {} of transition \"Work\" ran past its net_time_deadline of \
+            "firing {} of transition \"Work\" had not landed by its net-time deadline, \
              2027-01-15T09:00:05.000Z: its function, abandoned, has not returned, and no net \
              launches beside it until it returns",
             firing.id()

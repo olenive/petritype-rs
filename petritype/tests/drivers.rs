@@ -891,7 +891,7 @@ fn run_indefinitely_waits_for_stop_on_an_idle_net() {
 /// though the stop came in the round before that wait, and the round's
 /// looks at the run's channel took what it told: here an observer stops
 /// the run as the round's look at the net finds another such function
-/// returned. Two firings run past their limit at once and fail, their
+/// returned. Two firings run out of their limit at once and fail, their
 /// functions abandoned; the first returns once both have failed, and the
 /// second only once the run has ended.
 #[test]
@@ -1202,7 +1202,7 @@ impl Drop for Brittle {
 /// A driver's worker on which a late result breaks as it is let go of, a
 /// token's `Drop` panicking there, still marks its function returned, tells
 /// the panic with the return, and works on. `Charge`, of priority 1,
-/// switched off when its firing fails, runs past its limit and fails, its
+/// switched off when its firing fails, runs out of its limit and fails, its
 /// function abandoned; that function then returns a `Brittle` receipt,
 /// late. The run waits for the return, then launches `Refund`, which
 /// `Charge` held back, on the same worker, and comes to rest.

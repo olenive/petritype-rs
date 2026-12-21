@@ -483,7 +483,7 @@ fn a_firing_held_open_past_its_deadline_fails_once_the_net_looks() {
     );
     assert_eq!(
         failed.error.to_string(),
-        "firing 1 of transition \"Glaze\" ran past its net_time_deadline of \
+        "firing 1 of transition \"Glaze\" had not landed by its net-time deadline, \
          2027-01-15T09:05:00.000Z: its function, abandoned, has not returned, and no net \
          launches beside it until it returns"
     );
@@ -545,7 +545,7 @@ fn a_firing_whose_function_returned_before_its_deadline_lands() {
                 assert_eq!(failed.kind, FailureKind::DeadlinePassed);
                 assert_eq!(
                     failed.error.to_string(),
-                    "firing 1 of transition \"Glaze\" ran past its net_time_deadline of \
+                    "firing 1 of transition \"Glaze\" had not landed by its net-time deadline, \
                      2027-01-15T09:05:00.000Z: it ended late, and its result is refused"
                 );
                 assert!(net.abandoned().is_empty(), "it had returned");
@@ -652,8 +652,7 @@ fn a_transition_function_that_ends_at_its_deadline_fails_however_it_ends() {
 }
 
 /// What a firing of `Glaze` whose deadline was its launch fails with,
-/// however it launched: nothing ran past anything, so in the Python
-/// library's words.
+/// however it launched.
 const AT_THE_LAUNCH: &str = "firing 1 of transition \"Glaze\" had not landed by its net-time \
                              deadline, 2027-01-15T09:00:00.000Z: its deadline was its launch, so \
                              its transition function never started";

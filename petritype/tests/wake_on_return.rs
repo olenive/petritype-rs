@@ -20,7 +20,7 @@ use petritype::{
 mod support;
 use support::gate::{Gate, Returns};
 
-/// A limit a transition function held at a gate runs past. Its function is
+/// A limit a transition function held at a gate runs out of. Its function is
 /// abandoned whether or not its thread has called it by then.
 const LIMIT: Duration = Duration::from_millis(100);
 

@@ -587,7 +587,7 @@ let mut net = b.build()?;
 drivers::run(&mut net, Mode::ConcurrentWith { threads: NonZeroUsize::new(2).unwrap() }, Limits::default())?;
 ```
 
-A firing that runs past its real-time limit, counted in real time from its launch, fails as timed out. A transition
+A firing that runs out of its real-time limit, counted in real time from its launch, fails as timed out. A transition
 function on a thread cannot be stopped: it is abandoned, its result and writes refused, and until it returns nothing
 launches in its net, the nets around it or the nets inside them (`net.abandoned()`). An inline one is never cut off:
 it fails as timed out when it returns late.
@@ -653,7 +653,7 @@ b.transition("Charge", (TakeArc::new(orders).named("order"),), (receipts.named("
     .switched_off_when_failed(true);                            // drawn `switched off when failed`
 ```
 
-A transition function that fails or runs past its real-time limit while tries remain fails only its try: the same
+A transition function that fails or runs out of its real-time limit while tries remain fails only its try: the same
 firing, with its id, tokens and binding, holds them between tries and tries again once due (`Event::TryFailed`,
 `TryLaunched`), and a failed try leaves nothing behind. A cancel, a passed deadline and a result that cannot be placed
 fail the firing whatever tries remain. Where a transition declares that a failure switches it off, a firing of it that

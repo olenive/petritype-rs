@@ -716,7 +716,7 @@ pub struct Abandoned {
     /// transition ids are its own.
     pub net: NetId,
     /// Why it was abandoned: [`FailureKind::TimedOut`] for a firing that
-    /// ran past its real-time limit, [`FailureKind::DeadlinePassed`] for
+    /// ran out of its real-time limit, [`FailureKind::DeadlinePassed`] for
     /// one past its net-time deadline, [`FailureKind::Cancelled`] for one
     /// cancelled or dropped.
     pub kind: FailureKind,
@@ -1400,7 +1400,7 @@ impl TransitionBuilder<'_> {
     /// or else to
     /// [`DEFAULT_REAL_TIME_LIMIT`](crate::DEFAULT_REAL_TIME_LIMIT).
     ///
-    /// A firing that runs past it fails as
+    /// A firing that runs out of it fails as
     /// [timed out](crate::FailureKind::TimedOut): its tokens go back with
     /// their ids, and a run stops. A function on a thread cannot be
     /// stopped: one that has not returned is abandoned, its result and
@@ -1422,7 +1422,7 @@ impl TransitionBuilder<'_> {
 
     /// Gives this transition its own number of tries: how many times the
     /// function of one of its firings may be started, 1 or more. A try
-    /// whose function fails, or runs past its real-time limit, is followed
+    /// whose function fails, or runs out of its real-time limit, is followed
     /// by the next while tries remain, after the
     /// [wait between tries](TransitionBuilder::wait_between_tries): the
     /// same firing, with the same id, tokens, binding and launch value,

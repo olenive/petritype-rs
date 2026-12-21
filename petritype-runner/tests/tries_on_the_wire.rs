@@ -8,7 +8,7 @@
 //! switched off when its firing fails.
 //!
 //! The clock is simulated and stands still, so that every instant is
-//! exact; a transition function that must run past its limit waits at a
+//! exact; a transition function that must run out of its limit waits at a
 //! gate, and real time, a `ManualTime`, is moved past the limit once it has
 //! come there.
 
@@ -728,9 +728,9 @@ fn a_parameter_copy_that_panics_as_a_try_launches_stops_a_started_net_with_the_t
 
 /// What `late-till`'s deadline says, passed between tries, and the try
 /// after it.
-const BETWEEN_TRIES: &str = "firing 1 of transition \"Charge\" ran past its net_time_deadline of \
-                             2027-01-15T08:00:00.500Z: it was between tries, and its next try \
-                             never runs; its try had failed: declined";
+const BETWEEN_TRIES: &str = "firing 1 of transition \"Charge\" had not landed by its net-time \
+                             deadline, 2027-01-15T08:00:00.500Z: it was between tries, and its \
+                             next try never runs; its try had failed: declined";
 
 /// The deadline passes while the firing waits between tries: `failed`
 /// tells it, `deadline_passed`, then the try as its `try_failed` told it,

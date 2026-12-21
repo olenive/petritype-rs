@@ -463,8 +463,8 @@ fn past_its_limit_a_waiting_function_is_stopped_at_the_next_call() {
     assert!(timed_out.begun && !timed_out.abandoned);
     assert_eq!(
         timed_out.to_string(),
-        "firing 1 of transition \"Fetch\" ran past its real_time_limit of 5 s: its async function \
-         was stopped, and nothing runs on"
+        "firing 1 of transition \"Fetch\" ran out of its real_time_limit of 5 s: its async \
+         function was stopped, and nothing runs on"
     );
     assert!(
         dropped.load(Ordering::SeqCst),

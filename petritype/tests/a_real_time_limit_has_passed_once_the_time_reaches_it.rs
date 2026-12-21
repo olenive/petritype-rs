@@ -145,7 +145,7 @@ fn an_inline_function_that_returns_as_its_limit_is_reached_ends_late() {
         assert!(timed_out.begun && !timed_out.abandoned);
         assert_eq!(
             words,
-            "firing 1 of transition \"Work\" ran past its real_time_limit of 5 s: it ended late, \
+            "firing 1 of transition \"Work\" ran out of its real_time_limit of 5 s: it ended late, \
              and its result is refused"
         );
         assert!(net.abandoned().is_empty());

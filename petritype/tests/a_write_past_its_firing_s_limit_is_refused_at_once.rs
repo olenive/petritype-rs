@@ -125,7 +125,7 @@ fn put_car(garage: &Lent<Net>, told: &mpsc::Sender<Result<(), String>>) -> Resul
     put
 }
 
-/// Which limit a firing runs past before any call has noticed.
+/// Which limit a firing runs out of before any call has noticed.
 #[derive(Debug, Clone, Copy)]
 enum Limit {
     /// Its real-time limit, five seconds.
@@ -418,8 +418,8 @@ fn a_later_try_is_not_refused_for_the_limit_an_earlier_try_ran_out_of() {
     assert_eq!(
         tried[0].1,
         format!(
-            "firing {} of transition \"Park\" ran past its real_time_limit of 5 s: it ended late, \
-             and its result is refused",
+            "firing {} of transition \"Park\" ran out of its real_time_limit of 5 s: it ended \
+             late, and its result is refused",
             firing.id()
         ),
         "the limit alone"

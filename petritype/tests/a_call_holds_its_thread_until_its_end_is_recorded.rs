@@ -981,7 +981,7 @@ fn a_run_launches_a_try_due_in_the_round_whose_landing_gave_its_thread_back() {
 /// The tries a round launches once its landings are done wait, as those of
 /// its launch phase do, while a function the engine abandoned runs anywhere
 /// in the tree (`firing.md` 19). With two threads, `Work`, in the net
-/// around, has run past its real-time limit at its gate, its transition
+/// around, has run out of its real-time limit at its gate, its transition
 /// switched off when its firing fails, so that the run waits for its
 /// return; `Charge`'s second try is due in the net at `Desk`, and a thread
 /// is free for it. The first round fails `Work` and launches no try; the

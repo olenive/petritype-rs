@@ -79,7 +79,7 @@ fn a_transition_function_reads_its_firings_id_and_the_time_it_has_left() {
     assert_eq!(info.input_names, ["inbox"]);
 }
 
-/// A transition function that runs past its limit reads that it is
+/// A transition function that runs out of its limit reads that it is
 /// abandoned from the clock, on time, though no call has been made on the
 /// net, which notices only at its next call that lands; and its time left
 /// is none. The function waits out the time it has left, then reads until

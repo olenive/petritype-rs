@@ -282,9 +282,9 @@
 //! # Failure
 //!
 //! A firing fails when its transition function returns `Err`, panics, names
-//! a place it may not write to or runs past its real-time limit or its
-//! deadline on the net's clock, when an output cannot land, or when it is
-//! cancelled.
+//! a place it may not write to or runs out of its real-time limit, when it
+//! has not landed by its deadline on the net's clock, when an output cannot
+//! land, or when it is cancelled.
 //!
 //! **While a run goes, a failure of any firing in its net or in a net
 //! inside it, at any depth, ends the run**, a cancel excepted, whoever

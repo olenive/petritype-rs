@@ -1157,8 +1157,8 @@ enum Drying {
     Passive,
 }
 
-/// A transition function still running past its real-time limit when a
-/// run reaches `until` fails its firing, timed out, on a clock that moves
+/// A transition function still running once its real-time limit has passed
+/// when a run reaches `until` fails its firing, timed out, on a clock that moves
 /// as on one that stands still: `Dry`, on a thread, of a limit of 10 ms,
 /// waits at a gate; the test moves the source of real time, the clock's,
 /// on a second, to `until`. In the net run, in a subnet and in a passive

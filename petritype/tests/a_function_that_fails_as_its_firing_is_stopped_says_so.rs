@@ -415,7 +415,7 @@ fn a_function_on_a_thread_that_raises_past_its_limit_is_told_alike_whenever_a_ca
             .collect();
         let both = |firing: petritype::FiringId| {
             format!(
-                "firing {firing} of transition \"Dry\" ran past its real_time_limit of 5 s: it \
+                "firing {firing} of transition \"Dry\" ran out of its real_time_limit of 5 s: it \
                  failed late; then its transition function failed: {CRACKED}"
             )
         };
@@ -944,7 +944,7 @@ fn a_write_judged_as_its_function_is_abandoned_is_told_by_the_moment_its_refusal
     }
 }
 
-/// A transition of two tries whose first try runs past its real-time limit
+/// A transition of two tries whose first try runs out of its real-time limit
 /// while a write of its function, a [`Doubled`] into a port of the unit it
 /// took, has passed the check that its function is not abandoned and is
 /// not yet judged: the try is abandoned and its firing goes between tries.

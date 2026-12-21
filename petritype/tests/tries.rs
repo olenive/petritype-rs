@@ -912,9 +912,9 @@ fn a_deadline_between_tries_leads_and_the_try_it_ended_is_told_after_it() {
         assert_eq!(till.net.catch_up(), std::slice::from_ref(&firing));
         let failed = firing.outcome().and_then(Outcome::failure).unwrap();
         assert_eq!(failed.kind, FailureKind::DeadlinePassed, "inline {inline}");
-        let deadline = "firing 1 of transition \"Charge\" ran past its net_time_deadline of \
-                        2027-01-15T08:00:00.001Z: it was between tries, and its next try never \
-                        runs";
+        let deadline = "firing 1 of transition \"Charge\" had not landed by its net-time \
+                        deadline, 2027-01-15T08:00:00.001Z: it was between tries, and its next \
+                        try never runs";
         assert_eq!(failed.error.to_string(), deadline, "the deadline leads");
         assert!(
             std::error::Error::source(&*failed.error).is_none(),
@@ -1834,7 +1834,7 @@ fn failed_alone(kind: FailureKind) -> &'static str {
         FailureKind::TransitionFunction => "declined on call 1",
         FailureKind::PlacementFunction => "panicked: no tray for 1",
         _ => {
-            "firing 1 of transition \"Charge\" ran past its real_time_limit of 0.05 s: it ended \
+            "firing 1 of transition \"Charge\" ran out of its real_time_limit of 0.05 s: it ended \
              late, and its result is refused"
         }
     }
@@ -3973,7 +3973,7 @@ fn a_try_past_both_real_time_limit_and_net_time_deadline_ends_in_one_sweep() {
     assert!(net.catch_up().is_empty());
     assert!(net.abandoned().is_empty());
 
-    // 2. Inline transition function that runs past both limits on a moving
+    // 2. Inline transition function that runs out of both limits on a moving
     //    clock ends as `DeadlinePassed` within `fire` itself, rather than
     //    staying between tries.
     let hand = ManualTime::new(nine());

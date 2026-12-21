@@ -744,7 +744,7 @@ pub enum FailureKind {
     Unplaced,
     /// The firing was cancelled, or let go of, before it landed.
     Cancelled,
-    /// The firing ran past its transition's real-time limit.
+    /// The firing ran out of its transition's real-time limit.
     TimedOut,
     /// The firing had not landed when its net's clock read its net-time
     /// deadline.

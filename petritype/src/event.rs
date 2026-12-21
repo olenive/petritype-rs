@@ -560,7 +560,7 @@ pub enum FailureKind {
     /// cancels. `"cancelled"`
     /// with serde, as on the wire.
     Cancelled,
-    /// The firing ran past its transition's real-time limit: its transition
+    /// The firing ran out of its transition's real-time limit: its transition
     /// function had not returned when its time was up, or returned late.
     /// The error is a [`TimedOut`](crate::TimedOut). A function on a
     /// thread that has not returned is abandoned, and the net launches

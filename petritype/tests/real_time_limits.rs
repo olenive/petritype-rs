@@ -1,13 +1,13 @@
 //! Every transition has a real-time limit: its own, its net's default, or
 //! the library's five minutes; never zero, never unlimited. It counts real
 //! time from a firing's launch until its transition function returns,
-//! whatever happens in between, and a firing that runs past it fails as
+//! whatever happens in between, and a firing that runs out of it fails as
 //! timed out, its tokens back with their ids, and a run stops. The net
 //! notices a limit that has passed at its next call that launches, lands,
 //! waits or cancels; a read or a write notices nothing. A result waiting to
 //! be landed is not late.
 //!
-//! A function meant to run past its limit waits at a gate the test opens at
+//! A function meant to run out of its limit waits at a gate the test opens at
 //! the end, and a test that needs a function to have returned waits to hear
 //! it, so that what the tests see never hangs on how long a function takes.
 //! Real time passes only where a limit must be reached, while nothing
@@ -28,7 +28,7 @@ use support::gate::{Gate, Returns};
 
 /// A limit a transition function is meant to keep to by far.
 const AMPLE: Duration = Duration::from_secs(10);
-/// A limit a transition function is meant to run past by far.
+/// A limit a transition function is meant to run out of long before it returns.
 const SHORT: Duration = Duration::from_millis(30);
 /// How long a late inline transition function takes, which the test cannot
 /// hold at a gate since it runs on the test's own thread: twice [`SHORT`],
@@ -297,7 +297,7 @@ fn an_inline_transition_function_is_checked_when_it_returns() {
     assert_eq!(limit_of(failed), Some(SHORT));
     assert_eq!(
         failed.error.to_string(),
-        "firing 1 of transition \"Work\" ran past its real_time_limit of 0.03 s: \
+        "firing 1 of transition \"Work\" ran out of its real_time_limit of 0.03 s: \
          it ended late, and its result is refused"
     );
     assert_eq!(last_failed(&mut w.net).0, FailureKind::TimedOut);
@@ -444,7 +444,7 @@ fn a_result_waiting_to_be_landed_is_not_late() {
     assert!(outcomes[0].landed(), "in time");
 }
 
-/// `Slow` runs past its limit, held at its gate, and `Quick` does not: a
+/// `Slow` runs out of its limit, held at its gate, and `Quick` does not: a
 /// run stops on the time-out, waits for `Quick` to land, and ends while
 /// `Slow`'s function still runs. Quick is held at a gate of its own, which
 /// opens as Slow's failure is told, so that it is in flight when the run

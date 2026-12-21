@@ -4,7 +4,9 @@
 //! the firing waits for its next. A function the engine abandoned counts
 //! until the net tells its return. So the count changes only at moments
 //! the net tells, and every reading of it says the same: `threads_in_use`,
-//! `is_waiting_for_thread`, and a launch refused for want of a thread.
+//! `is_waiting_for_thread`, and a launch refused for want of a thread. A
+//! try due that waits for a thread launches in the deep catch-up or the
+//! run's round whose landings gave it back.
 //!
 //! Every function a test needs held waits at a [`Gate`]; a return is heard
 //! through `wake_on_return`, once the result is with the net; and a result
@@ -20,8 +22,8 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Mode, RunSignal};
 use petritype::{
-    Clock, Event, Firing, Launch, Lent, Net, NetBuilder, NetError, Outcome, PassOn, PlaceRef,
-    TakeArc, TransitionId,
+    Clock, Event, Firing, Launch, Lent, ManualTime, Net, NetBuilder, NetError, Outcome, PassOn,
+    PlaceRef, TakeArc, TransitionId,
 };
 
 mod support;
@@ -612,7 +614,9 @@ fn a_share_of_a_thread_is_held_until_its_call_s_end_is_recorded() {
 /// between two rounds, heard by the program's `each_round`: the next
 /// round's launch phase finds its result with the net, not landed, and
 /// launches nothing on its thread; its land phase lands `Work`, and only
-/// the round after launches `Other`.
+/// the round after launches `Other`, a new firing, which only a launch
+/// phase chooses. A try due launches after the landings of the same round
+/// (below).
 #[test]
 fn a_run_launches_nothing_on_the_thread_of_a_function_come_home_until_it_lands() {
     let Desk {
@@ -788,6 +792,345 @@ fn a_deep_catch_up_launches_a_try_inside_only_within_the_tree_s_capacity() {
     net.catch_up_deep();
     assert!(landed(&charging), "its second call charged");
     assert!(net.threads_in_use().is_empty());
+}
+
+/// The net around: `Again`, on a thread, of two tries, whose first call
+/// declines, from `Retry` into `Out`; and `Work`, on a thread, held at a
+/// gate, in the net in the place `Desk` where `inside`, else beside `Again`.
+/// Each has one token, and the clock is `clock`.
+struct Retrying {
+    net: Net,
+    again: TransitionId,
+    work: TransitionId,
+    desk: Option<PlaceRef<Net>>,
+    out: PlaceRef<u32>,
+    gate: Gate,
+}
+
+fn retrying(clock: Clock, inside: bool) -> Retrying {
+    let gate = Gate::new();
+    let mut b = NetBuilder::new();
+    b.clock(clock);
+    let retry = b.place::<u32>("Retry");
+    let out = b.place::<u32>("Out");
+    b.seed(retry, [1]);
+    let calls = AtomicBool::new(false);
+    let again = b
+        .transition(
+            "Again",
+            (TakeArc::new(retry).named("order"),),
+            (out.named("done").passing_on("order"),),
+            move |order: Lent<u32>| -> Result<(PassOn<u32>,), Declined> {
+                if calls.swap(true, Ordering::SeqCst) {
+                    Ok((order.pass_on(),))
+                } else {
+                    Err(Declined)
+                }
+            },
+        )
+        .tries(2)
+        .id();
+    let (work, desk) = if inside {
+        let mut inner = NetBuilder::new();
+        let todo = inner.place::<u32>("Todo");
+        let done = inner.place::<u32>("Done");
+        inner.seed(todo, [2]);
+        let work = gated(&mut inner, "Work", todo, done, &gate);
+        let desk = b.place_nested::<Net>("Desk");
+        b.seed(desk, [inner.build().unwrap()]);
+        (work, Some(desk))
+    } else {
+        let work_in = b.place::<u32>("WorkIn");
+        b.seed(work_in, [2]);
+        (gated(&mut b, "Work", work_in, out, &gate), None)
+    };
+    let mut net = b.build().unwrap();
+    net.record_events(true);
+    Retrying {
+        net,
+        again,
+        work,
+        desk,
+        out,
+        gate,
+    }
+}
+
+/// [`retrying`] on a clock that stands still, with one thread: `Again`'s
+/// first call declined, `Work` launched and held at its gate, and the clock
+/// advanced to `Again`'s next try, which waits for the thread `Work` holds.
+/// Hands back `Again`'s firing, between tries, and `Work`'s, whose returns
+/// `returns` hears.
+fn a_try_due_behind_work(retrying: &mut Retrying) -> (Firing, Firing, Returns) {
+    let (again, work) = (retrying.again, retrying.work);
+    let net = &mut retrying.net;
+    let again = net.fire_with(again, capped(1)).unwrap().expect("named");
+    net.wait(std::slice::from_ref(&again)).unwrap();
+    assert!(again.is_between_tries(), "its first call declined");
+    let working = match retrying.desk {
+        Some(desk) => inside(net, desk, |inner| {
+            inner.fire_with(work, capped(1)).unwrap().expect("named")
+        }),
+        None => net.fire_with(work, capped(1)).unwrap().expect("named"),
+    };
+    // Heard from here on, by every function in the tree.
+    let returns = Returns::of(net);
+    net.advance().unwrap();
+    assert_eq!(net.threads_in_use(), one_at(1), "Work's call");
+    assert!(again.is_between_tries(), "its try waits for the thread");
+    net.drain_events().for_each(drop);
+    (again, working, returns)
+}
+
+/// What the net told since it was last asked of a landing, a failure or a
+/// try's launch, in order, at any depth: `"landed Work"`, `"try Again"`.
+fn ends_and_tries(net: &mut Net) -> Vec<String> {
+    let names: Vec<String> = net.transitions().map(|(_, t)| t.name.to_owned()).collect();
+    fn said(event: &Event, names: &[String], inner: bool) -> Option<String> {
+        let name = |transition: &TransitionId| {
+            if inner {
+                // The nets inside these tests each have one transition.
+                String::from("Work")
+            } else {
+                names[transition.index() as usize].clone()
+            }
+        };
+        match event {
+            Event::Landed { transition, .. } => Some(format!("landed {}", name(transition))),
+            Event::Failed { transition, .. } => Some(format!("failed {}", name(transition))),
+            Event::TryLaunched { transition, .. } => Some(format!("try {}", name(transition))),
+            Event::Nested { event, .. } => said(event, names, true),
+            _ => None,
+        }
+    }
+    net.drain_events()
+        .filter_map(|event| said(&event, &names, false))
+        .collect()
+}
+
+/// A deep catch-up lands what has returned and fails what is out of time in
+/// every net of the tree before it launches the tries due, so that a try
+/// launches on the thread a landing anywhere in the tree gives back.
+/// With one thread, `Again`'s second try is due in the net around and
+/// waits for the thread `Work` holds in the net at `Desk`. Once `Work` has
+/// returned, the deep catch-up lands it there and then launches the try,
+/// though it looks at the net around before the net inside.
+#[test]
+fn a_deep_catch_up_lands_every_net_before_it_launches_a_try_due() {
+    let mut retrying = retrying(Clock::simulated(nine()), true);
+    let (again, working, returns) = a_try_due_behind_work(&mut retrying);
+    let net = &mut retrying.net;
+    assert_eq!(net.catch_up_deep(), [], "nothing has returned");
+    assert!(again.is_between_tries(), "the thread is Work's");
+    assert_eq!(ends_and_tries(net), Vec::<String>::new());
+
+    retrying.gate.open();
+    returns.next();
+    let ended = net.catch_up_deep();
+    assert_eq!(ended, std::slice::from_ref(&working));
+    assert!(landed(&working));
+    assert!(
+        !again.is_between_tries(),
+        "its try took the thread Work gave back"
+    );
+    assert_eq!(ends_and_tries(net), ["landed Work", "try Again"]);
+    assert_eq!(net.threads_in_use(), one_at(1), "the try's call alone");
+    returns.next();
+    net.catch_up_deep();
+    assert!(landed(&again), "its second call went through");
+    assert_eq!(net.count(retrying.out.id()), 1);
+}
+
+/// A run's round, either way of running, lands what has come home and then
+/// launches the tries due in it, so that a try waiting for a thread
+/// launches in the round whose landing gave that thread back. With one
+/// thread, `Work` holds it and has returned, its result not yet landed, and
+/// `Again`'s second try is due: the first round lands `Work` and launches
+/// the try, which `each_round` sees in flight at that round's end.
+#[test]
+fn a_run_launches_a_try_due_in_the_round_whose_landing_gave_its_thread_back() {
+    for mode in [
+        Mode::Sequential,
+        Mode::ConcurrentWith {
+            threads: NonZeroUsize::MIN,
+        },
+    ] {
+        let mut retrying = retrying(Clock::simulated(nine()), false);
+        let (again, working, returns) = a_try_due_behind_work(&mut retrying);
+        retrying.gate.open();
+        returns.next();
+        let out = retrying.out;
+        let signal = RunSignal::new();
+        let _deadline = Deadline::on(&signal);
+        let stop = signal.clone();
+        let watched = again.clone();
+        let mut seen = Vec::new();
+        drivers::run_indefinitely(&mut retrying.net, mode, None, &signal, |net| {
+            // Called once before the first round, then at the end of each.
+            seen.push((watched.is_between_tries(), ends_and_tries(net)));
+            if net.count(out.id()) == 2 {
+                stop.stop();
+            }
+        })
+        .unwrap();
+        assert!(landed(&working) && landed(&again), "{mode:?}");
+        assert_eq!(
+            seen.get(1),
+            Some(&(
+                false,
+                vec!["landed Work".to_owned(), "try Again".to_owned()]
+            )),
+            "{mode:?}: the first round launched the try on the thread it freed: {seen:?}"
+        );
+    }
+}
+
+/// The tries a round launches once its landings are done wait, as those of
+/// its launch phase do, while a function the engine abandoned runs anywhere
+/// in the tree (`firing.md` 19). With two threads, `Work`, in the net
+/// around, has run past its real-time limit at its gate, its transition
+/// switched off when its firing fails, so that the run waits for its
+/// return; `Charge`'s second try is due in the net at `Desk`, and a thread
+/// is free for it. The first round fails `Work` and launches no try; the
+/// try launches once `Work`'s function has returned.
+#[test]
+fn a_round_launches_no_try_after_its_landings_while_an_abandoned_function_runs() {
+    const LIMIT: Duration = Duration::from_secs(10);
+    let hand = ManualTime::new(nine());
+    let gate = Gate::new();
+    let mut inner = NetBuilder::new();
+    let orders = inner.place::<u32>("Orders");
+    let paid = inner.place::<u32>("Paid");
+    inner.seed(orders, [1]);
+    let calls = AtomicBool::new(false);
+    let charge = inner
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid").passing_on("order"),),
+            move |order: Lent<u32>| -> Result<(PassOn<u32>,), Declined> {
+                if calls.swap(true, Ordering::SeqCst) {
+                    Ok((order.pass_on(),))
+                } else {
+                    Err(Declined)
+                }
+            },
+        )
+        .tries(2)
+        .id();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()).source(hand.clone()));
+    let desk = b.place_nested::<Net>("Desk");
+    let work_in = b.place::<u32>("WorkIn");
+    let out = b.place::<u32>("Out");
+    b.seed(desk, [inner.build().unwrap()]);
+    b.seed(work_in, [1]);
+    let held = gate.clone();
+    let work = b
+        .transition(
+            "Work",
+            (TakeArc::new(work_in).named("from"),),
+            (out.named("to").passing_on("from"),),
+            move |n: Lent<u32>| {
+                held.pass();
+                (n.pass_on(),)
+            },
+        )
+        .real_time_limit(LIMIT)
+        .switched_off_when_failed(true)
+        .id();
+    let mut net = b.build().unwrap();
+    let charging = inside(&mut net, desk, |inner| {
+        let charging = inner.fire_with(charge, capped(2)).unwrap().expect("named");
+        inner.wait(std::slice::from_ref(&charging)).unwrap();
+        charging
+    });
+    assert!(charging.is_between_tries(), "its first call declined");
+    net.fire_with(work, capped(2)).unwrap().expect("named");
+    gate.arrivals(1);
+    net.advance().unwrap();
+    hand.move_on(LIMIT);
+
+    let signal = RunSignal::new();
+    let _deadline = Deadline::on(&signal);
+    let stop = signal.clone();
+    let watched = charging.clone();
+    let mut seen = Vec::new();
+    drivers::run_indefinitely(
+        &mut net,
+        Mode::ConcurrentWith {
+            threads: NonZeroUsize::new(2).unwrap(),
+        },
+        None,
+        &signal,
+        |net| {
+            // Called once before the first round, then at the end of each.
+            seen.push((watched.is_between_tries(), net.abandoned().len()));
+            if seen.len() == 2 {
+                gate.open();
+            }
+            if landed(&watched) {
+                stop.stop();
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        seen.get(1),
+        Some(&(true, 1)),
+        "the first round failed Work and launched no try beside its function: {seen:?}"
+    );
+    assert!(landed(&charging), "its try launched once Work returned");
+}
+
+/// The round a run given an instant to run until makes last, on a clock
+/// that moves, lands and then launches the tries due as any round does, and
+/// the run lands what that launched before it ends. With one thread, `Work`
+/// holds it and has returned, and `Again`'s second try is due: a run until
+/// the clock's reading lands `Work`, then the try, and comes to rest.
+#[test]
+fn a_run_s_last_round_launches_a_try_its_landing_gave_a_thread_back() {
+    let hand = ManualTime::new(nine());
+    let mut retrying = retrying(Clock::real().source(hand.clone()), false);
+    let returns = Returns::of(&mut retrying.net);
+    let net = &mut retrying.net;
+    let again = net
+        .fire_with(retrying.again, capped(1))
+        .unwrap()
+        .expect("named");
+    returns.next();
+    net.catch_up();
+    assert!(again.is_between_tries(), "its first call declined");
+    let working = net
+        .fire_with(retrying.work, capped(1))
+        .unwrap()
+        .expect("named");
+    hand.move_on(Duration::from_secs(1));
+    retrying.gate.open();
+    returns.next();
+    assert!(again.is_between_tries(), "its try waits for the thread");
+    net.drain_events().for_each(drop);
+
+    let until = net.now();
+    let ran = drivers::run(
+        net,
+        Mode::ConcurrentWith {
+            threads: NonZeroUsize::MIN,
+        },
+        drivers::Limits {
+            until: Some(until),
+            ..drivers::Limits::default()
+        },
+    )
+    .unwrap();
+    assert!(landed(&working));
+    assert!(landed(&again), "the last round launched the try: {ran:?}");
+    assert_eq!(
+        ends_and_tries(net),
+        ["landed Work", "try Again", "landed Again"]
+    );
+    assert!(ran.quiesced, "{ran:?}");
+    assert_eq!(net.count(retrying.out.id()), 2);
 }
 
 /// An unnamed fire that tells a return in a net inside as it enters it

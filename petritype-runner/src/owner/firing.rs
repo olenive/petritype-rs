@@ -612,11 +612,12 @@ impl Owner {
         }
     }
 
-    /// Lands every firing whose transition function has returned, fails
-    /// every one whose time is up and launches the tries due, in the loaded
-    /// net and in every net inside it with a firing in flight or between
-    /// tries, and tells what that changed ([`Net::catch_up_deep`]): a
-    /// function the engine abandoned that returned among it.
+    /// Lands every firing whose transition function has returned and fails
+    /// every one whose time is up, in the loaded net and in every net inside
+    /// it with a firing in flight or between tries, then launches the tries
+    /// due there, on whatever those gave back, and tells what that changed
+    /// ([`Net::catch_up_deep`]): a function the engine abandoned that
+    /// returned among it.
     pub(super) fn catch_up(&mut self, out: &mut Vec<Outgoing>) {
         if self.hosted || self.loaded.is_none() {
             return;

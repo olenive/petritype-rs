@@ -1374,6 +1374,169 @@ fn a_try_inside_waits_at_the_runners_wake_for_a_thread_of_the_tree() {
     );
 }
 
+/// The loaded net of [`a_wake_lands_in_every_net_before_it_launches_a_try_due`]:
+/// `Retry -Again-> Done`, `Again` of two tries, its first call declining,
+/// and `Retry` empty; and in the place `Tills` a net whose `Charge`, of two
+/// tries, declines its first call and holds its second at `gate`. Each
+/// function runs on a thread, and real time is `hand`.
+fn retrying_tills(gate: &Gate, hand: &ManualTime) -> Result<Net, LoadError> {
+    let mut inner = NetBuilder::new();
+    let orders = inner.place::<u32>("Orders");
+    let paid = inner.place::<u32>("Paid");
+    inner.seed(orders, [1]);
+    let calls = std::sync::atomic::AtomicBool::new(false);
+    let held = gate.clone();
+    inner
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid"),),
+            move |order: Lent<u32>| {
+                if calls.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    held.pass();
+                    Ok((*order,))
+                } else {
+                    Err(Declined)
+                }
+            },
+        )
+        .tries(2);
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    let tills = b.place_nested::<Net>("Tills");
+    let retry = b.place::<u32>("Retry");
+    let done = b.place::<u32>("Done");
+    for place in [retry, done] {
+        b.serializable(place);
+    }
+    b.port(retry);
+    b.seed(tills, [inner.build()?]);
+    let calls = std::sync::atomic::AtomicBool::new(false);
+    b.transition(
+        "Again",
+        (TakeArc::new(retry).named("order"),),
+        (done.named("done"),),
+        move |order: Lent<u32>| {
+            if calls.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                Ok((*order,))
+            } else {
+                Err(Declined)
+            }
+        },
+    )
+    .tries(2);
+    Ok(b.build()?)
+}
+
+/// A wake lands what has returned in every net of the tree before it
+/// launches the tries due, so that a try in the loaded net launches on the
+/// thread a landing in a net inside gives back, in the same wake. Loaded
+/// with one thread: `Charge`'s second try, in the net at `Tills`, holds it
+/// at a gate, and `Again`'s second try comes due in the loaded net and
+/// waits. The wake at `Charge`'s return lands it and then launches `Again`'s
+/// try, though it looks at the loaded net before the net inside.
+#[test]
+fn a_wake_lands_in_every_net_before_it_launches_a_try_due() {
+    let hand = ManualTime::new(nine());
+    let gate = Gate::new();
+    let (held, source) = (gate.clone(), hand.clone());
+    let mut owner = Owner::new(
+        vec![NetEntry::new("retrying-tills", move |_| {
+            retrying_tills(&held, &source)
+        })],
+        Default::default(),
+        Duration::from_secs(30),
+    );
+    let wakes = Wakes::of(&mut owner);
+    let mut next = 0;
+    let mut send = |owner: &mut Owner, method: &str, params: Value| {
+        next += 1;
+        lines(settle(
+            owner,
+            &wakes,
+            Input::Request(Request {
+                id: next.to_string(),
+                method: method.into(),
+                params,
+            }),
+            false,
+        ))
+    };
+    let mut told = send(
+        &mut owner,
+        "load",
+        json!({"net": "retrying-tills", "threads": 1}),
+    );
+    assert_eq!(told.last().unwrap()["result"]["status"], "loaded");
+    // The turn falls to the net inside, whose `Charge` declines within it.
+    let fired = send(&mut owner, "fire", json!({}));
+    assert!(
+        nested_methods(&fired).contains(&"try_failed".to_owned()),
+        "{fired:#?}"
+    );
+    told.extend(fired);
+    wakes.take(1);
+    hand.move_on(Duration::from_millis(500));
+    told.extend(send(
+        &mut owner,
+        "inject",
+        json!({"place": "Retry", "token": 2}),
+    ));
+    told.extend(send(&mut owner, "fire", json!({"transition": "Again"})));
+    wakes.take(1);
+    let declined = lines(owner.handle(Input::Returned));
+    assert!(
+        H::methods(&declined).contains(&"try_failed".to_owned()),
+        "{declined:#?}"
+    );
+    told.extend(declined);
+
+    // `Charge`'s try comes due first and takes the one thread.
+    hand.move_on(Duration::from_millis(500));
+    let woken = lines(owner.handle(Input::Tick));
+    assert!(
+        nested_methods(&woken).contains(&"try_launched".to_owned()),
+        "{woken:#?}"
+    );
+    told.extend(woken);
+    gate.arrivals(1);
+    hand.move_on(Duration::from_millis(500));
+    let woken = lines(owner.handle(Input::Tick));
+    assert!(
+        !H::methods(&woken).contains(&"try_launched".to_owned()),
+        "Again's try waits for the one thread: {woken:#?}"
+    );
+    told.extend(woken);
+
+    gate.open();
+    wakes.take(1);
+    let landed = lines(owner.handle(Input::Returned));
+    let order: Vec<String> = landed
+        .iter()
+        .filter_map(|line| match line["method"].as_str() {
+            Some("nested") => Some(format!("nested {}", line["params"]["event"]["method"])),
+            Some(method @ ("try_launched" | "landed")) => Some(method.to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        order,
+        ["nested \"landed\"", "try_launched"],
+        "Charge landed inside, then Again's try took the thread it gave back: {landed:#?}"
+    );
+    told.extend(landed);
+    wakes.take(1);
+    let again = lines(owner.handle(Input::Returned));
+    assert_eq!(H::told(&again, "landed")["params"]["transition"], "Again");
+    told.extend(again);
+    let capacities = capacities_told(&told);
+    assert!(!capacities.is_empty());
+    assert!(
+        capacities.iter().all(|&in_use| in_use <= 1.0),
+        "nothing told above the one thread: {capacities:?}"
+    );
+}
+
 /// A started net whose only work left is a firing in flight in a passive
 /// place's net runs on until that firing lands, as the library's run waits
 /// for every firing in flight in its tree, and then stops at rest. `Charge`,

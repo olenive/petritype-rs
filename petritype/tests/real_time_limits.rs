@@ -207,10 +207,16 @@ fn every_transition_keeps_to_its_own_limit_its_nets_or_the_librarys() {
     );
 }
 
+/// A limit of zero, or one the clock cannot count to, is refused as the
+/// net is built, the refusal naming whose limit it is and saying why.
 #[test]
 fn a_limit_of_zero_or_one_the_clock_cannot_count_to_is_refused_at_build() {
     let pass = |n: Lent<u32>| (n.pass_on(),);
-    for limit in [Duration::ZERO, Duration::MAX] {
+    let why = "a limit is more than zero and finite, so that every firing ends in a known time";
+    for (limit, written) in [
+        (Duration::ZERO, "0ns"),
+        (Duration::MAX, "18446744073709551615.999999999s"),
+    ] {
         let mut b = NetBuilder::new();
         let inbox = b.place::<u32>("Inbox");
         b.transition(
@@ -220,12 +226,17 @@ fn a_limit_of_zero_or_one_the_clock_cannot_count_to_is_refused_at_build() {
             pass,
         )
         .real_time_limit(limit);
+        let refused = b.build().err();
         assert_eq!(
-            b.build().err(),
+            refused,
             Some(BuildError::InvalidRealTimeLimit {
                 transition: Some("Work".to_owned()),
                 limit
             })
+        );
+        assert_eq!(
+            refused.unwrap().to_string(),
+            format!("transition \"Work\" has a real-time limit of {written}: {why}")
         );
 
         let mut b = NetBuilder::new();
@@ -237,12 +248,17 @@ fn a_limit_of_zero_or_one_the_clock_cannot_count_to_is_refused_at_build() {
             (inbox.named("back").passing_on("inbox"),),
             pass,
         );
+        let refused = b.build().err();
         assert_eq!(
-            b.build().err(),
+            refused,
             Some(BuildError::InvalidRealTimeLimit {
                 transition: None,
                 limit
             })
+        );
+        assert_eq!(
+            refused.unwrap().to_string(),
+            format!("the net's default has a real-time limit of {written}: {why}")
         );
     }
 }

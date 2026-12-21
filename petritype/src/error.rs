@@ -468,7 +468,14 @@ pub enum BuildError {
     /// would never end a firing
     /// ([`TransitionBuilder::real_time_limit`](crate::TransitionBuilder::real_time_limit),
     /// [`NetBuilder::real_time_limit`](crate::NetBuilder::real_time_limit)).
-    #[error("{} has a real-time limit of {limit:?}: a limit is more than zero, and finite", limit_of(.transition))]
+    /// Its words say why: `transition "Work" has a real-time limit of 0ns:
+    /// a limit is more than zero and finite, so that every firing ends in a
+    /// known time`.
+    #[error(
+        "{} has a real-time limit of {limit:?}: a limit is more than zero and finite, so that \
+         every firing ends in a known time",
+        limit_of(.transition)
+    )]
     InvalidRealTimeLimit {
         /// The transition whose own limit it is, or `None` for the net's
         /// default.

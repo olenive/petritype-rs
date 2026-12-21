@@ -7,6 +7,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
+use crate::capacity::Counted;
 use crate::clock::SystemTime;
 use crate::deep::{Level, Way};
 use crate::encapsulated::Hold;
@@ -959,11 +960,18 @@ impl Net {
         if self.abandoned.iter().all(|each| !each.watch.released()) {
             return;
         }
-        let (returned, running): (Vec<_>, Vec<_>) = std::mem::take(&mut self.abandoned)
+        let (mut returned, running): (Vec<_>, Vec<_>) = std::mem::take(&mut self.abandoned)
             .into_iter()
             .partition(|each| each.watch.released());
         self.abandoned = running;
         self.kept.forget_summary();
+        // Every one that has returned is counted out before the first is
+        // told, as it leaves the list.
+        for each in &mut returned {
+            if each.counted.take().is_some() {
+                self.share_given_back();
+            }
+        }
         for AbandonedFunction {
             firing,
             transition,
@@ -971,13 +979,9 @@ impl Net {
             held,
             shares,
             watch,
-            share,
             ..
         } in returned
         {
-            if share.is_some() {
-                self.share_given_back();
-            }
             // The tokens it held are free from here, and no sooner.
             drop(shares);
             for (place, _) in held {
@@ -1030,7 +1034,7 @@ impl Net {
     /// Lists the function of the firing `firing` of `transition`, which
     /// has not returned, as abandoned, with the net's share of each token it
     /// reads: the tokens stay in use, and a function on a thread counts
-    /// against the capacity in threads, until the net tells it returned
+    /// against its tree's thread limit, until the net tells it returned
     /// ([`tell_returned`](Net::tell_returned)), and not as its thread lets go.
     pub(crate) fn abandon(
         &mut self,
@@ -1038,17 +1042,14 @@ impl Net {
         watch: Arc<FunctionWatch>,
         (reading, shares): (Vec<(PlaceId, TokenId)>, Vec<ErasedToken>),
     ) {
-        let slot = &self.transitions[transition.0 as usize];
-        let (waited_for, share) = (
-            slot.switches_off_when_failed(),
-            slot.needs_thread().then(|| slot.share()),
-        );
+        let waited_for = self.transitions[transition.0 as usize].switches_off_when_failed();
+        let counted = self.count_call(transition);
         self.abandoned.push(AbandonedFunction {
             firing,
             transition,
             net: self.id,
             waited_for,
-            share,
+            counted,
             name: self.transition_name(transition),
             kind,
             launched_at,
@@ -1284,7 +1285,7 @@ impl Net {
                         transition: TransitionId::of(before.id, index),
                         net: before.id,
                         waited_for: slot.switches_off_when_failed(),
-                        share: slot.needs_thread().then(|| slot.share()),
+                        counted: None,
                         name: slot.name.clone(),
                         kind: FailureKind::Cancelled,
                         launched_at: flight.launched_at()?,
@@ -1292,20 +1293,38 @@ impl Net {
                         held: Vec::new(),
                         shares: Vec::new(),
                     })
+                    .map(|each| (each, slot.needs_thread().then(|| slot.share())))
                 })
             });
         let own = before
             .abandoned
             .iter()
-            .map(|each| AbandonedFunction {
-                // Its tokens were the old marking's.
-                held: Vec::new(),
-                shares: Vec::new(),
-                ..each.clone()
+            .map(|each| {
+                let carried = AbandonedFunction {
+                    firing: each.firing,
+                    transition: each.transition,
+                    net: each.net,
+                    waited_for: each.waited_for,
+                    counted: None,
+                    name: each.name.clone(),
+                    kind: each.kind,
+                    launched_at: each.launched_at,
+                    watch: Arc::clone(&each.watch),
+                    // Its tokens were the old marking's.
+                    held: Vec::new(),
+                    shares: Vec::new(),
+                };
+                (carried, each.counted.as_ref().map(Counted::per_thread))
             })
             .chain(in_flight)
-            .filter(|each| !each.watch.released());
-        self.abandoned.extend(own);
+            .filter(|(each, _)| !each.watch.released());
+        // Each counts in this net's tree from now, as its own.
+        let tree = self.clock.shared();
+        self.abandoned
+            .extend(own.map(|(each, per_thread)| AbandonedFunction {
+                counted: per_thread.map(|per_thread| Counted::new(&tree, per_thread)),
+                ..each
+            }));
         let mut deeper = Vec::new();
         before.abandoned_within(&mut deeper);
         before.in_flight_within(&mut deeper);

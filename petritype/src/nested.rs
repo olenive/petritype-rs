@@ -747,12 +747,11 @@ impl Net {
     /// refuses a `fire` or a `step` inside `f` ([`NetError::NetHeld`]). A
     /// launch `f` makes on a net it lends, a try due included, is judged by
     /// the tree's thread limit ([`threads`](Net::threads)) against every call
-    /// on a thread in the tree, those of the nets around it included, and
+    /// on a thread in the tree ([`threads_in_use`](Net::threads_in_use)),
+    /// those of the nets around it and of the token's other nets included,
+    /// a launch `f` made on one of those a moment before among them, and
     /// its function's return calls the tree's
-    /// [`wake_on_return`](Net::wake_on_return) where the net has none. Of
-    /// the token's other nets, each net lent counts what they had in use as
-    /// the scope began: a launch `f` makes on one is not counted by a later
-    /// call of `f` on another.
+    /// [`wake_on_return`](Net::wake_on_return) where the net has none.
     ///
     /// # Errors
     ///
@@ -1337,17 +1336,12 @@ impl Net {
         // Before the walk, so that the tokens a dropped firing took are
         // back and its transition free for every part; and nothing
         // launches while a function the engine abandoned has not returned.
-        // A return the sweep tells frees its share of the step's capacity,
-        // and at the net asked, so does each return of a function abandoned
-        // in a net inside, at any depth, whether or not the step enters it.
-        let before = self.in_use_deep();
+        // A return the sweep tells frees its share of the tree's count, and
+        // at the net asked, so does each return of a function abandoned in a
+        // net inside, at any depth, whether or not the step enters it.
         self.sweep_firings();
         if watch.path.is_empty() {
             self.tell_returned_within();
-        }
-        let after = self.in_use_deep();
-        if before != after {
-            watch.capacity.recount(&before, &after);
         }
         self.refuse_while_abandoned()?;
         // One walk for both parts: a turn that fires nothing changes
@@ -1411,7 +1405,7 @@ impl Net {
                     self.wait_would_block(chosen.transition, None),
                 ));
             }
-            match self.seat_within(chosen.transition, &mut watch.capacity) {
+            match self.seat_within(chosen.transition, &watch.capacity) {
                 Ok(seat) => break Some((chosen, Some(seat))),
                 Err(NoSeat::Waiting(_)) => (self.last_pick, self.ring_cursor) = before,
                 // Its path is filled in one level at a time on the way back

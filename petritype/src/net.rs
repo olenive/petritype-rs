@@ -128,11 +128,6 @@ pub struct Net {
     /// keeps, which lapses when it ends, as [`around`](Net::around) does.
     /// Never saved, duplicated or copied.
     pub(crate) held_still: Option<std::sync::Weak<crate::encapsulated::HeldStill>>,
-    /// The calls on threads in the nets around this one, while a scope has
-    /// lent it: a [`Weak`](std::sync::Weak) to what the scope keeps, which
-    /// lapses when it ends, as [`around`](Net::around) does. Never saved,
-    /// duplicated or copied.
-    pub(crate) threads_lent: Option<std::sync::Weak<crate::capacity::ThreadsLent>>,
     /// Whether the author declared the net safe to rebuild as a reset. See
     /// [`is_resettable`](Net::is_resettable).
     pub(crate) resettable: bool,

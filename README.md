@@ -574,9 +574,10 @@ its own unless its transition is `inline`, which runs it on the thread of the ca
 [async](#async-functions). A tree of nets has one thread limit, the number the last call on any of its nets that stated
 one stated (`Launch`, `Mode::ConcurrentWith`), 16 on every machine before any (`net.threads()`); a call that states none
 is judged by it. Every function running on a thread anywhere in the tree counts against it, using `1 / per_thread` of a
-thread until its firing lands or fails, or its try fails, and an abandoned one until its return is told. A firing
-launches only when its function can start at once; until then a step or a run leaves its transition waiting, firable,
-its tokens in their places, and a fire by name is refused.
+thread until its firing lands or fails, or its try fails, and an abandoned one until its return is told; every net of
+the tree reads that one count (`net.threads_in_use()`), and a net taken out with its token takes its own calls with it.
+A firing launches only when its function can start at once; until then a step or a run leaves its transition waiting,
+firable, its tokens in their places, and a fire by name is refused.
 
 ```rust
 b.transition("Fetch", (TakeArc::new(urls).named("url"),), (pages.named("page"),), fetch)

@@ -861,6 +861,20 @@ impl Net {
         self.forget_held();
         if self.kept.check {
             self.check_deep();
+            self.check_count();
+        }
+    }
+
+    /// On the outermost net of a tree, checks the tree's count of the calls
+    /// on threads against those found afresh in every net of the tree: each
+    /// firing in flight on a thread and each abandoned function counted.
+    fn check_count(&self) {
+        if self.clock.is_outermost() {
+            assert_eq!(
+                self.clock.shared().in_use(),
+                self.in_use_deep(),
+                "the tree's count of calls on threads is what its nets hold"
+            );
         }
     }
 

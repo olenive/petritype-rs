@@ -354,7 +354,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -1308,8 +1308,7 @@ fn sequential_round(
     }
     // The tries due in every net of the tree that is not held still launch
     // before anything new is chosen, kept by the run, judged by the count
-    // the net keeps.
-    crew.recount(net);
+    // the tree keeps.
     let mut tries = Tries {
         crew: &mut *crew,
         limits,
@@ -1469,13 +1468,14 @@ impl Tries<'_> {
     /// earliest due first, then the net a walk down the tree comes to
     /// first, then the lower firing id. Each is kept by the crew with the
     /// way down to its net. Each net the walk comes to first fails what is
-    /// out of time there ([`Crew::sweep`]), a firing between tries past its
+    /// out of time there ([`Net::sweep_firings`]), a firing between tries past its
     /// deadline among them, whose try is then not launched; a failure is
     /// told to the run as any is. Returns how many it launched.
     fn launch(&mut self, net: &mut Net) -> usize {
         let held = net.refuse_while_held().is_err();
-        let crew = &mut *self.crew;
-        let due = net.tries_due_down(held, &mut self.above, &mut |inner| crew.sweep(inner));
+        let due = net.tries_due_down(held, &mut self.above, &mut |inner| {
+            inner.sweep_firings();
+        });
         let mut launched = 0;
         for each in due {
             let mut timed = Vec::new();
@@ -1732,9 +1732,9 @@ fn run_rounds(
 /// others. A timed transition launches once in it, in whichever pass.
 /// Returns how many firings it launched.
 ///
-/// It is judged by the count the net keeps ([`Crew::recount`]): a function
-/// come home since the round's first landing holds its share until the
-/// land phase lands its firing. The
+/// It is judged by the count the tree keeps ([`Net::threads_in_use`]): a
+/// function come home since the round's first landing holds its share
+/// until the land phase lands its firing. The
 /// phase launches nothing once a limit, the fuse, a failure or a choice
 /// that cannot be made has ended the launching, nor while a function the
 /// engine abandoned has not returned ([`may_launch`]).
@@ -1752,7 +1752,6 @@ fn launch_phase(
     if !ending.is_clear() || !may_launch(net, crew, ending) {
         return 0;
     }
-    crew.recount(net);
     // The tries due in every net of the tree that is not held still launch
     // before anything new is chosen, whatever place holds the net and
     // whether a step enters it.
@@ -1843,7 +1842,6 @@ fn launch_tries_landed(
     if !ending.is_clear() || !may_launch(net, crew, ending) {
         return 0;
     }
-    crew.recount(net);
     let mut tries = Tries {
         crew,
         limits,
@@ -2160,9 +2158,8 @@ impl Pass<'_> {
         // when the phase began would have kept it from beginning, and one
         // returned since is told and left out by the sweep): nothing more
         // launches in this pass, as nothing launches in a launch phase
-        // that begins while one runs ([`may_launch`]). What the sweep
-        // changed of the count reaches the run's account.
-        self.crew.sweep(net);
+        // that begins while one runs ([`may_launch`]).
+        net.sweep_firings();
         if !net.abandoned.is_empty() {
             self.blocked = true;
             return 0;
@@ -2490,10 +2487,6 @@ struct Airborne {
     /// Its transition's name: what its failure says should its net be gone
     /// when it runs out of time.
     name: String,
-    /// Its share of the run's capacity, by its transition's `per_thread`,
-    /// for a transition function on a thread, until the run takes it back
-    /// to land or end it; `None` for an inline or an async one.
-    share: Option<NonZeroU32>,
     /// Whether its transition function has come home, or it ended, its
     /// result waiting to be landed or accounted for.
     home: bool,
@@ -2510,10 +2503,9 @@ type Idle = Mutex<Vec<Sender<Job>>>;
 /// its function can start now: its share of the run's [`Capacity`] fits,
 /// and a worker is had for it, an idle one or one spawned for it. So no
 /// function ever waits for a worker. The capacity is the cap of
-/// [`Mode::ConcurrentWith`], else the tree's thread limit in force, for
-/// every firing of the net's tree,
-/// whoever launched it: each launch phase begins from what the tree has in
-/// use ([`recount`](Crew::recount)), and a function's
+/// [`Mode::ConcurrentWith`], else the tree's thread limit in force, judged
+/// against the tree's count ([`Net::threads_in_use`]) of every call on a
+/// thread, whoever launched it: a function's
 /// share is free once its firing lands, or its try's failure is recorded,
 /// and an abandoned function's once its return is told, never as the
 /// function comes home. A worker is reused for a later function
@@ -2550,9 +2542,7 @@ struct Crew {
     /// How many firings the run has launched or taken over: the order of
     /// the next.
     launches: u64,
-    /// The run's capacity in threads, and what of it is in use: the net's
-    /// own count as the launch phase began, with what the run launched and
-    /// swept since.
+    /// The run's thread limit, judged against the tree's count.
     capacity: Capacity,
     /// Firings in flight the run lands, by the id of the net each is in
     /// and its id there.
@@ -2608,10 +2598,10 @@ impl Crew {
         let mut crew = Crew {
             idle: Arc::default(),
             ears: Ears::new(signal, clock.real_time()),
+            capacity: Capacity::of(cap, Arc::clone(&clock)),
             clock,
             home: Vec::new(),
             launches: 0,
-            capacity: Capacity::new(cap),
             airborne: HashMap::new(),
             inside: HashMap::new(),
             hire,
@@ -2733,10 +2723,6 @@ impl Crew {
         let flight = slot
             .flight(firing.id)
             .expect("a firing kept by the run is in flight in its net");
-        let share = slot.needs_thread().then(|| slot.share());
-        if let Some(share) = share {
-            self.capacity.take(share);
-        }
         self.launches += 1;
         firing.end.arm(&self.ears.to);
         self.airborne.insert(
@@ -2747,33 +2733,10 @@ impl Crew {
                 mark: Weak::clone(&flight.mark),
                 launched: self.launches,
                 name: slot.name.clone(),
-                share,
                 home: false,
                 firing,
             },
         );
-    }
-
-    /// Takes the run's account afresh from the tree's count
-    /// ([`Net::account`]), the cap kept: what each launch phase begins
-    /// with, so that the run judges by the one count, a function abandoned
-    /// until its return is told among it, and by a thread the system
-    /// refused in the tree, until a call's share is given back there.
-    fn recount(&mut self, net: &Net) {
-        self.capacity = net.account(self.capacity.cap());
-    }
-
-    /// Sweeps `net`, the net run or one inside it
-    /// ([`Net::sweep_firings`]), and keeps the run's account with what that
-    /// changed of the count there: a function abandoned whose return it told,
-    /// or a firing found dropped, counted out.
-    fn sweep(&mut self, net: &mut Net) {
-        let before = net.in_use_deep();
-        net.sweep_firings();
-        let after = net.in_use_deep();
-        if before != after {
-            self.capacity.recount(&before, &after);
-        }
     }
 
     /// Firings in flight the run lands.
@@ -3006,13 +2969,9 @@ impl Crew {
     }
 
     /// The firing keyed `key` taken back, if it was airborne, to land or
-    /// end it: one fewer airborne, fewer inside each net on its way, and
-    /// its share of the capacity free.
+    /// end it: one fewer airborne, and fewer inside each net on its way.
     fn taken(&mut self, key: (NetId, FiringId)) -> Option<Airborne> {
-        let mut each = self.airborne.remove(&key)?;
-        if let Some(share) = each.share.take() {
-            self.capacity.release(share);
-        }
+        let each = self.airborne.remove(&key)?;
         for level in &each.way {
             if let Entry::Occupied(mut count) = self.inside.entry(level.id) {
                 *count.get_mut() -= 1;
@@ -3684,7 +3643,6 @@ mod tests {
     /// A transition function's share of the capacity is held until its
     /// firing lands, not freed as the function comes home: with one thread,
     /// `Second` cannot start while `First`, come home, is still in flight,
-    /// whether the run's account is its own or taken afresh from the net,
     /// and can once the land phase has landed `First`.
     #[test]
     fn a_share_is_held_until_its_firing_lands() {
@@ -3698,8 +3656,11 @@ mod tests {
         assert_eq!(crew.home.len(), 1, "First came home");
         assert_eq!(net.in_flight(), [first], "First has not landed");
         assert!(!crew.can_start(&net, second), "First's share is held");
-        crew.recount(&net);
-        assert!(!crew.can_start(&net, second), "and the net says so too");
+        assert_eq!(
+            net.threads_in_use().values().sum::<u64>(),
+            1,
+            "and the net says so too"
+        );
 
         let mut tally = Tally::default();
         let mut ending = Ending::default();
@@ -3707,13 +3668,10 @@ mod tests {
         assert!(net.in_flight().is_empty());
         assert!(crew.capacity.in_use().is_empty(), "freed once, not twice");
         assert!(crew.can_start(&net, second), "free once First has landed");
-        crew.recount(&net);
-        assert!(crew.capacity.in_use().is_empty());
     }
 
     /// A function the engine abandoned counts against the run's capacity
-    /// until its return is told, not as its thread comes free: taken afresh
-    /// as a launch phase begins, the run's account has it, and the sweep
+    /// until its return is told, not as its thread comes free: the sweep
     /// that tells its return counts it out.
     #[test]
     fn an_abandoned_function_counts_against_the_run_until_its_return_is_told() {
@@ -3726,18 +3684,16 @@ mod tests {
             .unwrap()
             .expect("named");
         assert_eq!(net.cancel_in_flight().len(), 1);
-        let mut crew = Crew::new(&mut net, NonZeroUsize::new(1), Box::new(hire), None);
-        crew.recount(&net);
+        let crew = Crew::new(&mut net, NonZeroUsize::new(1), Box::new(hire), None);
         assert!(!crew.can_start(&net, second), "First's function still runs");
 
         go_first.send(()).unwrap();
         heard.recv_timeout(Duration::from_secs(20)).unwrap();
-        crew.recount(&net);
         assert!(
             !crew.can_start(&net, second),
             "its thread is free, its return not yet told"
         );
-        crew.sweep(&mut net);
+        net.sweep_firings();
         assert!(net.abandoned().is_empty(), "the sweep told its return");
         assert!(crew.can_start(&net, second));
     }
@@ -3979,14 +3935,14 @@ mod tests {
         assert_eq!(crew.capacity.cap().get(), 1);
         assert_eq!(waiting(&net, &crew), [false; 4], "nothing in use");
         launch(&mut net, &mut crew, a);
-        assert_eq!(crew.capacity.in_use(), &BTreeMap::from([(two, 1)]));
+        assert_eq!(crew.capacity.in_use(), BTreeMap::from([(two, 1)]));
         assert_eq!(
             waiting(&net, &crew),
             [false, false, false, true],
             "a half is in use: another half fits, a whole thread does not"
         );
         launch(&mut net, &mut crew, b_);
-        assert_eq!(crew.capacity.in_use(), &BTreeMap::from([(two, 2)]));
+        assert_eq!(crew.capacity.in_use(), BTreeMap::from([(two, 2)]));
         assert_eq!(
             waiting(&net, &crew),
             [false, true, false, true],
@@ -3998,11 +3954,7 @@ mod tests {
         let mut ending = Ending::default();
         assert!(crew.land_all(&mut net, &mut tally, &mut ending).is_none());
         assert!(ending.first_failure.is_none());
-        assert_eq!(
-            crew.capacity.in_use(),
-            &BTreeMap::new(),
-            "every share freed"
-        );
+        assert_eq!(crew.capacity.in_use(), BTreeMap::new(), "every share freed");
         assert_eq!(waiting(&net, &crew), [false; 4], "the thread is free");
     }
 

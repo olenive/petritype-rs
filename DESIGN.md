@@ -1088,28 +1088,30 @@ loop:
     stop when nothing enabled and nothing in flight
 ```
 
-- A tree has one thread limit and one count. The number a run, a `fire`,
-  a `step` or a `launch` on any of its nets states, `threads` of
-  `Mode::ConcurrentWith` or of `Launch`, is in force in the whole tree
-  until another is stated, kept with the clock the tree shares
-  (`Net::threads`); a call that states none is judged by it, 16 on every
-  machine before any. A net a scope lends counts the calls on threads of
-  the nets around it. `Net::step` is one sweep of the loop above, a maximal step of the net's
-  own transitions at the priority level fixed as it begins, each launched
-  as often as its auto-concurrency, its tokens and the cap allow,
+- A tree has one thread limit and one count. The number a run, a `fire`, a
+  `step` or a `launch` on any of its nets states, `threads` of
+  `Mode::ConcurrentWith` or of `Launch`, is in force in the whole tree until
+  another is stated, kept with the clock the tree shares (`Net::threads`); a
+  call that states none is judged by it, 16 on every machine before any. The
+  count is kept there too, so that every net of the tree, lent by a scope or
+  read alone (`Net::threads_in_use`), reads and judges by it; a net that
+  leaves or enters the tree with its token takes its own calls out or brings
+  them in. `Net::step` is one sweep of the loop above, a maximal step of the
+  net's own transitions at the priority level fixed as it begins, each
+  launched as often as its auto-concurrency, its tokens and the cap allow,
   returning at launch. A call of a transition function on a thread uses
   `1 / per_thread` of it (`TransitionBuilder::per_thread`), summed exactly
   in whole numbers (`capacity.rs`), from its launch until the net records
   how it ended, an abandoned one until its return is told, so the count
   changes only at a call on a net; an inline or async one uses none. A
-  firing launches only when its function can start: one whose share does
-  not fit is *waiting for a thread*, firable, holding lower ones back and
-  not offered, its tokens in their places. A thread the system refuses
-  while a function runs on a thread is the same wait; with none in flight
-  it is `ThreadUnavailable`. A sweep that launched is followed at once by
-  the next, so a transition a launch enables does not wait for an
-  unrelated landing. No firing waits in a queue with its tokens taken and
-  its limit counting.
+  firing launches only when its function can start: one whose share does not
+  fit is *waiting for a thread*, firable, holding lower ones back and not
+  offered, its tokens in their places. A thread the system refuses while a
+  function runs on a thread is the same wait; with none in flight it is
+  `ThreadUnavailable`. A sweep that launched is followed at once by the
+  next, so a transition a launch enables does not wait for an unrelated
+  landing. No firing waits in a queue with its tokens taken and its limit
+  counting.
 
 - Consuming synchronously in the launch sweep is the conflict resolver. No
   locks.

@@ -413,11 +413,11 @@ impl Net {
                 }
             }
         }
-        summary.on_threads.extend(
-            self.abandoned
-                .iter()
-                .filter_map(|each| Some((each.share?, Arc::clone(&each.watch)))),
-        );
+        summary
+            .on_threads
+            .extend(self.abandoned.iter().filter_map(|each| {
+                Some((each.counted.as_ref()?.per_thread(), Arc::clone(&each.watch)))
+            }));
         summary
             .abandoned
             .extend(self.abandoned.iter().map(|each| StillRunning {

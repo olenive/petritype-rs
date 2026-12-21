@@ -13,7 +13,7 @@
 //! The types the instants are: std's, or in a browser, which has none std
 //! can read, the page's through `web-time`.
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -28,6 +28,7 @@ pub(crate) use web_time::Instant;
 #[cfg(target_arch = "wasm32")]
 pub use web_time::SystemTime;
 
+use crate::capacity::InUse;
 use crate::error::{DueFirst, NetError, PathStep};
 use crate::ids::{NetId, TransitionId};
 use crate::net::Net;
@@ -399,18 +400,24 @@ struct Link {
 /// The clock of a tree of nets, shared by every net in it; the spawner
 /// its outermost net was given, which serves every net in the tree as its
 /// clock does ([`Net::set_spawner`](crate::Net::set_spawner)); the thread
-/// limit in force in the tree ([`Net::threads`](crate::Net::threads)); and
-/// whether the system refused a thread in the tree
+/// limit in force in the tree ([`Net::threads`](crate::Net::threads)), the
+/// calls on threads counted against it
+/// ([`Net::threads_in_use`](crate::Net::threads_in_use)), and whether the
+/// system refused a thread in the tree
 /// ([`Net::thread_refused`](crate::Net::thread_refused)). A net that leaves
 /// the tree, or one built, restored or duplicated, has a clock of its own,
 /// and so no spawner until given one, a thread limit of 16 until a call
-/// states another, and no thread refused.
+/// states another, only the calls it counts itself, and no thread refused.
 pub(crate) struct SharedClock {
     reading: Mutex<Reading>,
     spawner: Mutex<Option<crate::firing::Spawner>>,
     /// The number of threads the last call in the tree that stated one
     /// stated, 16 before any.
     threads: AtomicUsize,
+    /// The calls on threads counted in the tree, by their `per_thread`,
+    /// none at 0: one for each [`Counted`](crate::capacity::Counted) of a
+    /// net of the tree.
+    in_use: Mutex<InUse>,
     /// Whether the system refused a thread to a launch in the tree while a
     /// call on a thread counted there, and no call's share has been given
     /// back in the tree since.
@@ -527,13 +534,20 @@ impl std::fmt::Debug for NetClock {
 }
 
 impl SharedClock {
-    /// The clock of a tree that reads `reading`, with no spawner and no
-    /// thread limit stated.
+    /// The clock of a tree on the machine's real time, for a unit test.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> SharedClock {
+        SharedClock::of(Clock::real().made(RealTime::machine()))
+    }
+
+    /// The clock of a tree that reads `reading`, with no spawner, no
+    /// thread limit stated and no call counted.
     fn of(reading: Reading) -> SharedClock {
         SharedClock {
             reading: Mutex::new(reading),
             spawner: Mutex::new(None),
             threads: AtomicUsize::new(crate::capacity::Capacity::DEFAULT_CAP.get()),
+            in_use: Mutex::new(InUse::new()),
             thread_refused: AtomicBool::new(false),
         }
     }
@@ -564,6 +578,37 @@ impl SharedClock {
     /// Makes `threads` the thread limit in force in the tree.
     pub(crate) fn set_threads(&self, threads: NonZeroUsize) {
         self.threads.store(threads.get(), Ordering::Relaxed);
+    }
+
+    /// The calls on threads counted in the tree, by their `per_thread`.
+    pub(crate) fn in_use(&self) -> InUse {
+        self.in_use
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Counts a call at `per_thread` in.
+    pub(crate) fn count_in(&self, per_thread: NonZeroU32) {
+        *self
+            .in_use
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(per_thread)
+            .or_default() += 1;
+    }
+
+    /// Counts a call at `per_thread` out, one counted in before.
+    pub(crate) fn count_out(&self, per_thread: NonZeroU32) {
+        let mut in_use = self.in_use.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(count) = in_use.get_mut(&per_thread) else {
+            debug_assert!(false, "a call at {per_thread} counted out was counted in");
+            return;
+        };
+        *count -= 1;
+        if *count == 0 {
+            in_use.remove(&per_thread);
+        }
     }
 
     /// Whether the system refused a thread in the tree, and no call's
@@ -1083,12 +1128,29 @@ impl Net {
 
     /// Goes by `shared`, the clock of the tree this net enters, and so does
     /// every net inside it: what each waits for starts over, since an
-    /// instant of another clock means nothing on this one. Nothing changes
-    /// for a net that goes by it already, nor inside it.
+    /// instant of another clock means nothing on this one, and the calls on
+    /// threads each counts come into the tree's count. Nothing changes for
+    /// a net that goes by it already, nor inside it.
     pub(crate) fn enter_clock(&self, shared: &Arc<SharedClock>) {
         if self.clock.enter(shared) {
             self.forget_timed();
+            self.count_calls_in(shared);
             self.each_net_within(&mut |_, inner| inner.enter_clock(shared));
+        }
+    }
+
+    /// Counts the calls on threads this net counts itself, of its firings
+    /// in flight and its abandoned functions, in the tree whose clock is
+    /// `shared` from now, and out of the tree they were counted in.
+    fn count_calls_in(&self, shared: &Arc<SharedClock>) {
+        let flights = self.transitions.iter().flat_map(|slot| slot.flights.iter());
+        let counted = flights.filter_map(|flight| flight.counted.as_ref()).chain(
+            self.abandoned
+                .iter()
+                .filter_map(|each| each.counted.as_ref()),
+        );
+        for each in counted {
+            each.move_to(shared);
         }
     }
 
@@ -1115,9 +1177,12 @@ impl Net {
     /// with every net inside it: it is the outermost net of a tree of its
     /// own, going by a copy of the clock it went by, which the old tree's
     /// clock moves no more. The copy reads the same instants, so every
-    /// wait, and every answer kept until an instant, holds as it was.
+    /// wait, and every answer kept until an instant, holds as it was. The
+    /// calls on threads it and the nets inside it count go with them, out
+    /// of the old tree's count and into the new one's.
     pub(crate) fn leave_tree(&self) {
         let copy = self.clock.leave();
+        self.count_calls_in(&copy);
         self.each_net_within(&mut |_, inner| inner.follow_clock(&copy));
     }
 
@@ -1125,6 +1190,7 @@ impl Net {
     /// [`leave_tree`](Net::leave_tree).
     fn follow_clock(&self, copy: &Arc<SharedClock>) {
         self.clock.follow(copy);
+        self.count_calls_in(copy);
         self.each_net_within(&mut |_, inner| inner.follow_clock(copy));
     }
 }

@@ -59,7 +59,6 @@
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use crate::capacity::ThreadsLent;
 use crate::carried::{Act, Write};
 use crate::error::{EncapsulatedRefusal, NetError};
 use crate::ids::{NetId, PlaceId, TokenId};
@@ -424,8 +423,9 @@ pub(crate) fn mark(nested: NestedVtable, value: &mut ErasedToken, mark: &Mark) {
 /// [`subnet_scope`](Net::subnet_scope) lends its nets with, for the
 /// closure's time: the shield, when the net the scope is opened on is
 /// encapsulated or shielded itself; the functions abandoned and the holds
-/// that keep them from launching; the calls on threads in the tree; and
-/// the tree's wake.
+/// that keep them from launching; and the tree's wake. The thread limit
+/// and the calls on threads are the tree's, on the clock every net of it
+/// goes by, and need no lending.
 ///
 /// The scope keeps it until it ends, also when the closure panics: the
 /// shield lives in it, so every net it shielded is shielded no longer once
@@ -440,10 +440,6 @@ pub(crate) struct Lending {
     /// What holds the nets lent still, none when
     /// nothing does.
     held: Option<Arc<HeldStill>>,
-    /// The calls on threads in the net the scope is opened on, in the nets
-    /// inside it and in the nets around it: the tree's count, of which each
-    /// net lent is lent what its own count leaves out.
-    threads: crate::capacity::InUse,
     /// What a transition function launched in a net lent calls when it
     /// returns, where that net has no wake of its own: the wake in force on
     /// the net the scope is opened on ([`Net::wake_in_force`]).
@@ -480,23 +476,17 @@ pub(crate) struct Shield {
     pub(crate) id: NetId,
 }
 
-/// What a [`Lending`] found on one net, for [`Lending::restore`], and the
-/// calls on threads around it it lent that net, kept until then.
+/// What a [`Lending`] found on one net, for [`Lending::restore`].
 pub(crate) struct Found {
     shield: Option<Weak<Shield>>,
     around: Option<Weak<Vec<crate::firing::Elsewhere>>>,
     held_still: Option<Weak<HeldStill>>,
-    threads_lent: Option<Weak<ThreadsLent>>,
-    lent: Option<Arc<ThreadsLent>>,
     wake_lent: Option<Weak<dyn Fn() + Send + Sync>>,
 }
 
 impl Lending {
     /// Lends `net` with this lending's shield, and gives back what it had.
     pub(crate) fn lend(&self, net: &mut Net) -> Found {
-        let lent = Some(Arc::new(ThreadsLent {
-            around: crate::capacity::less(self.threads.clone(), &net.in_use_deep()),
-        }));
         Found {
             shield: std::mem::replace(&mut net.shield, self.shield.as_ref().map(Arc::downgrade)),
             around: std::mem::replace(&mut net.around, self.abandoned.as_ref().map(Arc::downgrade)),
@@ -504,11 +494,6 @@ impl Lending {
                 &mut net.held_still,
                 self.held.as_ref().map(Arc::downgrade),
             ),
-            threads_lent: std::mem::replace(
-                &mut net.threads_lent,
-                lent.as_ref().map(Arc::downgrade),
-            ),
-            lent,
             wake_lent: std::mem::replace(
                 &mut net.wake_lent,
                 self.wake.as_ref().map(Arc::downgrade),
@@ -534,15 +519,12 @@ impl Lending {
             .collect()
     }
 
-    /// Puts back on `net` what [`lend`](Lending::lend) found there; the
-    /// capacity it lent lapses.
+    /// Puts back on `net` what [`lend`](Lending::lend) found there.
     pub(crate) fn restore(net: &mut Net, found: Found) {
         net.shield = found.shield;
         net.around = found.around;
         net.held_still = found.held_still;
-        net.threads_lent = found.threads_lent;
         net.wake_lent = found.wake_lent;
-        drop(found.lent);
     }
 
     /// [`restore`](Lending::restore) for every net of the token, matched by
@@ -569,8 +551,6 @@ impl Lending {
                     shield: None,
                     around: None,
                     held_still: None,
-                    threads_lent: None,
-                    lent: None,
                     wake_lent: None,
                 }),
             );
@@ -715,7 +695,6 @@ impl Net {
             shield: self.shield_for(window).map(Arc::new),
             abandoned: (!abandoned.is_empty()).then(|| Arc::new(abandoned)),
             held: self.held_lent(),
-            threads: self.in_use_counted(),
             wake: self.wake_in_force(),
         }
     }

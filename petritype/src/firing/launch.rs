@@ -448,6 +448,12 @@ impl Net {
             }
             (Stage::Launched(at), Some(launched))
         };
+        let counted = if reserve {
+            None
+        } else {
+            self.count_call(transition)
+        };
+        let slot = &mut self.transitions[index];
         slot.flights.push(Flight {
             id,
             mark: weak,
@@ -460,6 +466,7 @@ impl Net {
             stage,
             shares,
             watch,
+            counted,
             priority,
             end,
             hold: held,
@@ -522,6 +529,7 @@ impl Net {
         // Worked out at the launch, from the parameters as they are now.
         let deadline = self.deadline_of(transition, id, at);
         let wake = self.wake_in_force();
+        let counted = self.count_call(transition);
         let flight = self.transitions[index]
             .flights
             .iter_mut()
@@ -529,6 +537,7 @@ impl Net {
             .expect("a firing launched is reserved");
         let due_at = flight.due_at;
         flight.try_number = 1;
+        flight.counted = counted;
         let Stage::Reserved(launched) = std::mem::replace(&mut flight.stage, Stage::Launched(at))
         else {
             unreachable!("only a reserved firing is launched")
@@ -617,11 +626,13 @@ impl Net {
         let index = transition.0 as usize;
         let at = self.now();
         let wake = self.wake_in_force();
+        let counted = self.count_call(transition);
         let flight = self.transitions[index]
             .flights
             .iter_mut()
             .find(|flight| flight.id == id)
             .expect("a try is launched of a firing between tries");
+        flight.counted = counted;
         let first = flight
             .launched_at()
             .expect("a firing between tries was launched");

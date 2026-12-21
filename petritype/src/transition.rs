@@ -465,6 +465,10 @@ pub(crate) struct Flight {
     pub(crate) shares: Vec<crate::place::ErasedToken>,
     /// What its transition function has done, against its real-time limit.
     pub(crate) watch: Arc<FunctionWatch>,
+    /// Its try's call on a thread, counted in its tree's thread limit while
+    /// it is launched: `None` while it is reserved or between tries, and
+    /// for an inline or async transition function.
+    pub(crate) counted: Option<crate::capacity::Counted>,
     /// The priority worked out from its binding when it was reserved, which
     /// holds lower transitions back from its launch to its end.
     pub(crate) priority: f64,
@@ -620,7 +624,7 @@ pub(crate) struct BetweenTries {
 /// A function the engine abandoned that had not returned when the net last
 /// looked: what [`Net::abandoned`](crate::Net::abandoned) lists and what
 /// keeps the net from launching.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct AbandonedFunction {
     /// The firing it ran for, and its transition, in the net `net`.
     pub(crate) firing: FiringId,
@@ -638,10 +642,10 @@ pub(crate) struct AbandonedFunction {
     pub(crate) launched_at: SystemTime,
     /// Its watch, which says when it returns.
     pub(crate) watch: Arc<FunctionWatch>,
-    /// Its transition's share of a thread, which it counts against the
-    /// capacity in threads until its return is told: `None` for an async
-    /// function, which takes no thread.
-    pub(crate) share: Option<std::num::NonZeroU32>,
+    /// Its call on a thread, counted in its tree's thread limit until its
+    /// return is told: `None` for an async function, which takes no
+    /// thread.
+    pub(crate) counted: Option<crate::capacity::Counted>,
     /// The tokens of this net its firing held, read, or taken and put
     /// back, and the net's own share of each: what keeps them in use until
     /// the net finds the function returned.
